@@ -41,6 +41,7 @@ import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { SlackAttestation, SlackRefusal } from "./SlackNotice";
+import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import {
   ACCEPT_ABSENT_IGNORED,
   ACCEPT_ABSENT_SUBMIT,
@@ -59,12 +60,16 @@ import {
   emptyAssignmentDraft,
   emptySourceForm,
   formFollowStore,
+  isRequesterInvalid,
   KIND_FORM,
   KIND_OPTIONS,
   missingScopeLine,
   normalisedName,
   NOTHING_CHANGED,
+  notRemovedForGoodMessage,
   probeCount,
+  REMOVAL_WORDS,
+  removedForGoodMessage,
   retiredMessage,
   retireRetentionLines,
   sharedOnlyKind,
@@ -89,6 +94,7 @@ import {
   type KnowledgeSourceProbe,
   type PendingChange,
   type PlaceNoun,
+  type RemovalAsk,
   type SourceForm,
   type WorkerKind,
 } from "../lib/knowledgeSources";
@@ -1066,11 +1072,15 @@ export function RetireSourceDialog({
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
-  const [deleteDocuments, setDeleteDocuments] = useState(false);
+  // Whether its documents are removed for good too, and why and who asked.
+  const [forGood, setForGood] = useState(false);
+  const [asked, setAsked] = useState<RemovalAsk>(FIRST_ASK);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A mirrored or worker source's copies go with it either way, restorably without
+  // `forGood`; a namespace source's stay unless they are removed for good.
   const always = access === "mirrored" || worker !== null;
-  const retireDocuments = always || deleteDocuments;
+  const retireDocuments = always || forGood;
   // What retiring its documents does to the decisions mined from them, read as it opens; a
   // failed read says nothing of them.
   const [decisions, setDecisions] = useState("");
@@ -1090,25 +1100,31 @@ export function RetireSourceDialog({
         : access === "mirrored"
           ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
           : access === "namespace"
-            ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
-            : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the retirement request unchecked.";
+            ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you remove them for good."
+            : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the removal unchecked.";
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
+      const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), forGood ? asked : null);
       // A worker source's answer words its copies; an answer without the word, as of any
       // other source, keeps the sentence its kind and access give. An assigned source's
       // answer counts the copies still live, which says more than `retiring`.
       const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
-      const retired = said
-        ? `Retired ${name}. ${said}`
-        : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned");
-      toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), "ok");
+      // A server a release behind retires the documents restorably: never said to be gone.
+      const behind = forGood && notApplied(out, ["reason", "requester"]).length > 0;
+      const retired = behind
+        ? notRemovedForGoodMessage(name)
+        : forGood
+          ? removedForGoodMessage(name, out)
+          : said
+            ? `Retired ${name}. ${said}`
+            : retiredMessage(name, out.documents_pending, enabled, access, worker === "assigned");
+      toast(withKept(retired, out.documents_on_hold ?? 0, documentsOnHold != null), behind ? "error" : "ok");
       onRetired();
       onOpenChange(false);
     } catch (e) {
-      setError(humanizeError(e));
+      setError(isRequesterInvalid(e) ? REMOVAL_WORDS.requesterInvalid : humanizeError(e));
     } finally {
       setBusy(false);
     }
@@ -1135,16 +1151,18 @@ export function RetireSourceDialog({
         </>
       }
     >
-      {!always && (
-        <Checkbox
-          label={
-            access === "namespace" ? "Also retire the documents it wrote" : "Request retirement of imported documents"
-          }
-          checked={deleteDocuments}
-          onCheckedChange={(v) => setDeleteDocuments(v === true)}
-        />
+      {/* A worker source's copies go with it, as its kind says above. */}
+      {worker === null && (
+        <Checkbox label={REMOVAL_WORDS.forGood} checked={forGood} onCheckedChange={(v) => setForGood(v === true)} />
       )}
-      {retireDocuments && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
+      {forGood && (
+        <>
+          <p className="text-sm text-text-muted">{REMOVAL_WORDS.forGoodBody}</p>
+          <RemovalAskFields value={asked} onChange={setAsked} disabled={busy} />
+        </>
+      )}
+      {/* What a restorable retirement does to the decisions; a removal for good restores nothing. */}
+      {retireDocuments && !forGood && decisions && <p className="text-sm text-text-muted">{decisions}</p>}
       {/* The documents stay: the retention that would have deleted them ends with the source. */}
       {!retireDocuments &&
         retireRetentionLines(retentionDays, pendingChanges).map((line) => (

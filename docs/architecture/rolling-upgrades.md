@@ -6574,7 +6574,7 @@ in ClickHouse as before.
      process of N serves, its boot runs each step `boot.MODE_STEPS` names that has not
      passed, and N's CLI refuses a command that runs an erasure saga until every one has
      ([how a table moves](storage-layout.md#how-a-table-moves)); `loom migrate` run before
-     the start runs them first. N names these thirty-eight steps:
+     the start runs them first. N names these steps, in this order:
      `queue_carried:delete_version_checks`, which carries the owed delete_version checks
      into Postgres jobs (rule 323), `run_claims_copied`, which copies the run id claims
      (rule 343), `tasks_copied`, which copies the live tasks and empties the lease KeeperMap
@@ -6603,6 +6603,7 @@ in ClickHouse as before.
      `table_copied:oauth_state`, which copies the live OAuth clients, refresh grants and
      owed revocations and drops ClickHouse's partition of refresh grants,
      `table_copied:scim_users`, which copies every SCIM user, deactivated and deleted ones
+     too, `table_copied:sso_links`, which copies every single sign-on link, unlinked ones
      too, `heads_copied:document_catalog` and `heads_copied:document_uploaders`, the
      document catalog's and upload records' copies (rule 417),
      `queue_carried:memory_projection_failures`, which copies the active and abandoned
@@ -6612,8 +6613,17 @@ in ClickHouse as before.
      watches (rule 435), `table_copied:namespace_calibration_result` and
      `table_copied:embedder_calibration`, which copy the similarity calibrations and keep
      the ClickHouse tables (rule 446), `head_copied:namespace_grants`, which copies the
-     namespace grants into their Postgres head and leaves the ClickHouse rows frozen
-     (rule 496), `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
+     namespace grants into their Postgres head and leaves the ClickHouse rows frozen (rule
+     496), `head_copied:principal_groups` and `head_copied:collections`, which copy the
+     groups with their members and the collection tree into their Postgres heads and leave
+     the ClickHouse rows frozen (rule 504), `table_copied:runtime_overrides`, which copies
+     every runtime override (rate limits, budgets, live settings, org quotas and in-flight
+     caps) and leaves the ClickHouse table unread, `table_copied:provider_configuration`,
+     which copies the provider configuration and keeps the ClickHouse table (when a boot
+     or `loom migrate` applies migration files, the migration fence runs it first, ahead
+     of the other steps), `table_copied:org_model_calls`, which copies each org's
+     model-call switch but those of orgs deleting or deleted,
+     `heads_copied:knowledge_sources`, `heads_copied:knowledge_source_push` and
      `heads_copied:knowledge_mirrors`, the document-source registry's copies (rule 454),
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
@@ -10674,8 +10684,124 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_source_kind_options.py` checks the gate; the mixed-version
      gate does not.
 
-519. **A session erasure's audit rows around its ledger rows** (migration
-     `288_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+519. **Single sign-on links in Postgres** (`loom.sso_links`, Postgres migration
+     `120_sso_links.sql`): under the Postgres authority N reads and writes every single
+     sign-on link in Postgres, each link and unlink in the transaction that moves the org's
+     grants generation (rule 348), and a read that takes the links beside the namespace
+     registry or the grants reads them in the same Postgres statement. The first boot of N
+     copies the newest version of every ClickHouse link once, unlinked ones too; a link
+     whose text or key Postgres cannot store is left out and logged, which leaves its
+     account's email unverified until it is linked again. The ClickHouse rows stay, frozen:
+     no link read or write reaches them but the copy and org deletion; a statement over
+     every table with an `org` column (the org name probe, the held-bytes count) still sees
+     them. A Postgres restored to a point before the copy ended has no record of it, and the
+     next boot copies the frozen rows again before it serves, so the links come back as they
+     were at the copy. A link holds no memory content: a user erasure leaves it, and org
+     deletion deletes it in both stores. N-1 reads and writes the ClickHouse table; N is
+     part of the full stop after 1.4, so no N-1 process serves beside it. Under the
+     ClickHouse authority N reads and writes the table as N-1. A rollback is the full stop's
+     restore of both stores. `tests/unit/test_sso_links_pg.py` and
+     `tests/integration/test_sso_links_pg.py` check N's side; the mixed-version gate does
+     not check this rule.
+
+520. **A case's evidence pins** (migration `288_suite_case_pins_gate.sql`, no statement;
+     `SuiteCase.pins` inside `cases` of `loom.knowledge_suites` and
+     `loom.suite_revisions`, `drifted` on the suite reads): N-1 parses a case without
+     `pins` and drops the key when it copies a case, so `knowledge.suites.publish` with
+     a pin answers 503 `OVERLOADED` with `retry_after_s: 30` until every live replica of
+     every deployment on the store runs the migration (`PINS_MIGRATION`,
+     `machines.fleet_at`), and while the fleet cannot be read. A publish without pins
+     lands on either build with the same stored text, because N stores no empty `pins`
+     and sorts the pins of a case. N-1 answers `knowledge.suites.get`,
+     `knowledge.suites.results`, `knowledge.suites.submit_results`, a proposal's
+     `checks` and a held write's entries without `drifted`, and N's clients read the
+     absent field as no drift; while both serve, an N-1 replica counts a drifted case's
+     outcome where N leaves it out, so the two may answer another state for one content
+     until the rollout ends. After a rollback, a publish made from N-1's `get` drops the
+     pins of the cases it sends, and the stored pins of earlier revisions apply again
+     once N serves.
+     `tests/unit/test_knowledge_suites.py` checks the gate and the constant against the
+     migration's file name, and the mixed-version gate does not check this rule
+     ([regression suites](regression-suites.md#rolling-upgrades)).
+
+521. **Blacklist cache generations** (`loom.cache_generations` kind `blacklist`, no
+     migration): under the Postgres authority N records a blacklist change as a bump of its
+     org's `blacklist` generation (`''` for a global pattern) in the transaction that moves
+     its policy generation, and sends the new generation as a notice once the change
+     committed, failing the change when the notice was not sent. Each web process of N hears
+     it on its listener (rule 348); the workers child and the CLI read the kind's rows on
+     the pool once per `blacklist_version_check_interval_seconds`. N neither writes nor
+     polls `loom.blacklist_version` there; N-1 writes and polls it, so neither build would
+     hear the other's changes before `blacklist_cache_ttl_seconds`. N is part of the full
+     stop after 1.4, so no N-1 process serves beside it. Nothing is copied: a process of N
+     starts with an empty cache, and an org's generation is 0 until a change bumps it. Under
+     the ClickHouse authority N writes and polls `loom.blacklist_version` as N-1 does. A
+     rollback is the full stop's restore; N-1 does not read the kind's rows. The
+     mixed-version gate does not check this rule.
+
+522. **A removal for good waits for the whole fleet** (migration 289, `reason` and
+     `requester` on `knowledge_source_rules` and `knowledge_source_changes`; the change
+     cause and the removal cause `source_removed`): N-1 rewrites a rule row without the
+     two columns, reads a change of cause `source_removed` as unreadable, retires a
+     removed source's documents restorably and does not remove a deferral of that cause
+     at a hold's release. N-1 also enforces no exclusion list or rule of a mirrored
+     source: its mirrored turns open no gate and write any listed file. So a
+     `knowledge.source.set_rules` that writes a `document` rule, a
+     `knowledge.source.remove` with `delete_documents`, and a `knowledge.source.exclude`
+     of a mirrored source, answer 503 `OVERLOADED` (reason `rollout_incomplete`) until
+     every live replica runs migration 289 (`machines.fleet_at`), and write nothing; a
+     dry run is answered. Any other restorable `knowledge.source.exclude` with `reason`
+     or `requester` is served on both; N-1 names them in `ignored_args`. Once the fleet
+     is N, a removal's change row is written before its retired source row, so no N
+     process reads the request as restorable. A rollback leaves the columns, which N-1
+     never reads; a removal N recorded and had not finished is then retired restorably
+     by N-1, and its held copies wait until N runs again. N-1 then stops enforcing a
+     mirrored source's `document` rules and exclusion list, so its next full listing
+     fetches a mirror copy removed for good or excluded again.
+     `tests/unit/test_source_remove_privacy.py`, `tests/unit/test_source_set_rules.py`
+     and `tests/unit/test_source_exclusions.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+523. **`memory.search` takes `tags_every` and `exclude_tags`** (no migration; a parked
+     page's `tag_filter` key): N applies both on `memory.search` and `memory.search_trace`.
+     N-1 answers as though neither were sent and names them in `ignored_args`, on which the
+     Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied error
+     (`APPLIED_FIELDS`); the Java and .NET SDKs, which read no `ignored_args`, return the
+     rows as served. A page N parks records its hard tag filter under `tag_filter`, null
+     without one, and an N page call refuses a page whose filter differs from the hard
+     filter the call sends; a call that sends none reads the page as parked. N-1 neither
+     reads nor writes the key, so an N-1 page call that sends `exclude_tags` gets those five
+     SDKs' not-applied error, whether or not the first page filtered the tail. A page N-1
+     parked carries no key and was kept by a hard `tags` as any one of them, which tags N
+     cannot tell: N serves it to a call with any plain `tags`, as N-1 does, until the page
+     expires, and refuses one that sends `exclude_tags`, or `tags_every` over two tags or
+     more. A plain hard `tags` search answers differently on the two builds: N serves no
+     entity summary or `derived_aggregate` under it and reads a current-state value or a
+     date difference only from rows carrying the tags, where N-1 serves both and reads every
+     row. Nothing is stored but the page, which expires, so a rollback leaves nothing
+     behind. `tests/unit/test_search_date_window.py` and `tests/unit/test_applied_fields.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+524. **Receipts of list reads, source copies and live legs** (rows of
+     `loom.read_receipts` and `loom.read_receipts_private`, no migration, no column): N
+     writes a `list_entry` receipt for each entry a `memory.list` or `knowledge.list`
+     answer lists, a `source_copy` receipt for a source's copy `knowledge.get` serves,
+     and `live_op` and `live_item` receipts for each live leg an answer served from
+     ([read receipts](read-receipts.md#kinds)). N keeps a note made under private work and
+     files its answer in the private store, and over MCP labels `knowledge.list` with the
+     session's run. N-1 writes none of those rows, drops such a note and labels no
+     `knowledge.list`. While both serve, such a read has receipts or none by the replica
+     that answered, and a missing receipt means "not recorded". N's `run.reliance` lists
+     memory, document, skill and catch-up rows alone; N-1's lists every kind under a
+     run's label, so through an N-1 replica a run that listed a namespace also lists each
+     entry, under its kind. Both builds erase the rows by namespace and by reader. No gate
+     holds the rollout and a rollback has nothing to undo.
+     `tests/unit/test_list_receipts.py`, `tests/unit/test_source_copy_receipts.py` and
+     `tests/unit/test_live_receipts.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+525. **A session erasure's audit rows around its ledger rows** (migration
+     `290_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -10708,7 +10834,7 @@ in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 287: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 289: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window and the shutdown drain (`receipts_from`), and
@@ -10739,7 +10865,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-520. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+526. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

@@ -235,6 +235,8 @@ def test_classify_reads_the_layout() -> None:
     assert allowed("server.memory.app.fanout", "server.knowledge.api.models_knowledge")
     assert not allowed("server.memory.app.fanout", "server.knowledge.api.ops_knowledge")
     assert not allowed("server.memory.domain.x", "server.knowledge.api.models_knowledge")
+    # One plane's pure logic may build on another's: the tracker feed's shared composer.
+    assert allowed("server.tracker.domain.github_feed", "server.knowledge.domain.kinds.issues")
 
 
 def _all_imports(path: Path) -> set[str]:

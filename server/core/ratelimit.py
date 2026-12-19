@@ -120,7 +120,7 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # knowledge.corrections.get and knowledge.corrections.list (writer); and
 # knowledge.source.worker_resources (writer), where a person pages and searches an
 # account several times in a row, and the worker channel's four slots bound each call.
-# Two are not idempotent, so that an answer is never replayed:
+# Two are not idempotent and declare `replays=False`, so an answer is never replayed:
 # knowledge.source.push_status (admin) and knowledge.source.worker_assign_preview (admin).
 # With the preview here, a dialog that previews before each save leaves the bucket the
 # assignment itself draws on full.

@@ -1708,7 +1708,11 @@ and shared duplicate selection by phrase completion.
    cannot hide a passage. Anonymous user and session spellings compare as the same
    sentinel. Blank-session ingests retain independent generated session ids. A chunk
    with no matching canonical parent, including such a generated session, stays
-   eligible. Hard tags also require a matching searchable parent. Stage 2 and the
+   eligible. Hard tags also require a matching searchable parent, and excluded tags a
+   parent key none of whose searchable rows carries one. Both test the key among the rows
+   the read reaches (its user, session and run bounds), so one writer's row with an
+   excluded tag leaves out every writer's chunks of that key within the read.
+   Under the Postgres authority both read the ClickHouse mirror's tags. Stage 2 and the
    window reads name their chunks, so they read only those chunks' parents from `memory`,
    by key; the candidate read names none and reads the namespace's rows.
 

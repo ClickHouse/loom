@@ -83,8 +83,6 @@ async def _postgres_mode(ch: RecordingCH, c: dict[str, Any]) -> None:
     await revocation._copy_page(ch, "00", 5000)
     await oauth_store._copy_page(ch, ["client", "loom-a"], 5000)
     await scim._copy_page(ch, "", 5000)
-    # The addresses that reach an account, whose inactive SCIM users Postgres then reads.
-    await ch.query_all(scim._reaching("loom.namespaces FINAL"), params={"s": "alice@x.io"})
     # The registered pairs, and those of a chunk of SCIM-revoked owners read from Postgres.
     await ch.query_all(adoption._REGISTERED_PAIRS + adoption._PAIRS_SETTINGS)
     await ch.query_all(

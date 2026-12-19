@@ -140,7 +140,14 @@ async def require_controls_fleet() -> None:
 
 
 def require_governable(src: KnowledgeSource) -> None:
-    """Only a source whose copies live in the namespace takes controls."""
+    """Exclusions and document rules: a source this build serves, or a mirrored source the
+    sync writes into the namespace's mirror (`domain.governed`)."""
+    if not domain.governed(src):
+        raise not_governable(src.name)
+
+
+def require_retention_governable(src: KnowledgeSource) -> None:
+    """Retention and the store check: only a source whose copies live in the namespace."""
     if not domain.served(src):
         raise not_governable(src.name)
 
@@ -707,7 +714,7 @@ async def handle_knowledge_source_set_retention(
     # Everything below reads outside the sources lease; a dry run never takes it.
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
-    require_governable(src)
+    require_retention_governable(src)
     _refuse_follow(input, src)
     if input.retention_days:
         require_controls_kind(src)
@@ -858,7 +865,7 @@ async def _start_store_check(
         raise ValidationError("start_store_check: send it alone")
     with sequential_reads():
         src = await source_ops._source_or_404(input.org, input.namespace, name)
-    require_governable(src)
+    require_retention_governable(src)
     if src.kind != "recording":
         raise store_kind_refused(src.kind, "start_store_check")
     if not settings.knowledge_source_sync_enabled:
@@ -1151,10 +1158,14 @@ def _raw(stored: StoredControls, input: KnowledgeSourceSetRetentionInput) -> str
 
 
 async def _held(src: KnowledgeSource) -> HeldSet:
-    """The namespace's held set; HOLDS_UNREADABLE when it cannot be read, since an unread
-    hold state would count everything held."""
+    """The held set of where the source's copies live (its namespace, or a mirrored
+    source's mirror); HOLDS_UNREADABLE when it cannot be read, since an unread hold state
+    would count everything held. A mirrored source in a namespace with no mirror holds no
+    copy, so none is held."""
+    if not domain.has_home(src):
+        return HeldSet({}, {})
     try:
-        return await legal_holds.held_set(src.org, src.namespace)
+        return await legal_holds.held_set(src.org, domain.home(src)[0])
     except HoldsUnreadable as e:
         log.warning("legal holds unread: %s", type(e).__name__)
         raise HoldsUnreadableError(unreadable_message("holds")) from e
@@ -1397,7 +1408,7 @@ async def _cancel_call(
     async with source_ops.sources_lease(input.org, input.namespace):  # keyed reads, two inserts
         with sequential_reads():
             src = await source_ops._source_or_404(input.org, input.namespace, name)
-        require_governable(src)
+        require_retention_governable(src)
         state = await read_state(src)
         change, written = await _cancel(src, state, input.cancel_pending)
     if written:  # after the lease: paged and idempotent

@@ -43,6 +43,7 @@ from server.observability.budgets import request_time_left_s
 if TYPE_CHECKING:
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
+    from server.live.domain.model import LegResult
     from server.memory.api.models_loom_search import SearchInput
     from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
 
@@ -151,6 +152,8 @@ class SectionResult:
     error: BaseException | None = None
     # Legs the section ran besides its own, listed after it: one per live source.
     legs: list[LegCoverage] = field(default_factory=list)
+    # What those live legs served, for the answer's read receipts.
+    live_legs: tuple[LegResult, ...] = ()
 
 
 class Section(Protocol):

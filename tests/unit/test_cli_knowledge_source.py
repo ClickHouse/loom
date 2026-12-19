@@ -1273,6 +1273,37 @@ def test_list_says_how_far_a_slack_source_follows_slack(
     assert _list_lines(monkeypatch, capsys, _slack_source(sync, []), other) == [""]
 
 
+def test_list_prints_the_reader_options_an_assigned_sources_worker_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `list` leaves out the options a sitemap worker reported, prints one
+    that is not set, prints a nested option other than as its mode and values, or
+    prints a line for a source whose worker reported none."""
+    options = {
+        "sitemap_path": "/sitemap.xml",
+        "max_pages": 1000,
+        "path_tag_segments": 0,
+        "follow_redirects": "same_origin",
+        "markdown_alternate": {"mode": "suffix", "suffix": ".md", "root_document": "index.md"},
+        "drop_leading_blockquote_prefix": False,
+    }
+    docs = {"name": "docs", "kind": "mcp", "sync": {}, "reader_options": options}
+    assert _list_lines(monkeypatch, capsys, docs) == [
+        "docs: reader options: sitemap_path=/sitemap.xml, max_pages=1000, "
+        "path_tag_segments=0, follow_redirects=same_origin, "
+        "markdown_alternate=suffix (.md, index.md)"
+    ]
+    noted = {**options, "markdown_alternate": None, "drop_leading_blockquote_prefix": True}
+    lines = _list_lines(monkeypatch, capsys, {**docs, "reader_options": noted})
+    assert lines[0].endswith("follow_redirects=same_origin, drop_leading_blockquote_prefix=true")
+    # Before its first sync, and from an older server, no line; nor for another source.
+    for unreported in (
+        {**docs, "reader_options": None},
+        {"name": "docs", "kind": "mcp", "sync": {}},
+    ):
+        assert _list_lines(monkeypatch, capsys, unreported) == [""]
+
+
 def test_list_says_until_when_a_source_is_rate_limited(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -31,7 +31,8 @@ EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 RULES_HELP: Final = """\
 One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items
 before Loom fetches them, from the moment it is saved, and deletes for good the stored
-items it matches: one hour after you confirm, or at once for a --document rule. A rule
+items it matches: one hour after you confirm, or at once for a --document rule, which
+records why (--reason, default privacy) and who asked (--requester, default you). A rule
 that deletes is previewed first: at a terminal without --preview-sha256 the command
 previews, prints the counts and asks for the source's name; elsewhere --dry-run prints the
 counts and the exact command that applies them, with the full hash. Stop a deletion within
@@ -44,10 +45,12 @@ together.
   loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
       --dry-run
   loom sources rules add --namespace legal --name board-calls \\
-      --document https://drive.google.com/file/d/1AbC/view
+      --document https://drive.google.com/file/d/1AbC/view --reason privacy
   loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run
   loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31
 """
+# Why a document rule removes its document, as the server records it.
+REASONS: Final = ("privacy", "legal", "quality", "other")
 # The store in a sentence about what comes back, by kind: the dashboard's `storeStill`
 # says the same (frontend/src/lib/knowledgeSources.ts).
 STORE_STILL: Final[Mapping[str, str]] = {
@@ -134,6 +137,18 @@ def add_parser(cmds: Any, common: Any) -> None:
         "--tz", metavar="ZONE", help="the occurrence's time zone, such as Europe/Berlin"
     )
     add.add_argument("--note", default="", help="why the rule exists, for namespace admins")
+    add.add_argument(
+        "--reason",
+        choices=REASONS,
+        help="with --document: why it goes, recorded with the removal (default privacy)",
+    )
+    add.add_argument(
+        "--requester",
+        default="",
+        metavar="EMAIL_OR_PRINCIPAL",
+        help="with --document: who asked, an email address or a Loom principal (user:<id>); "
+        "default you",
+    )
     add.add_argument("--dry-run", action="store_true", help="print what it matches; add nothing")
     add.add_argument("--confirm", metavar="NAME", default="", help="the source's name")
     add.add_argument("--preview-sha256", metavar="H", default="", help="the hash --dry-run printed")
@@ -246,6 +261,10 @@ def asked_rule(args: argparse.Namespace) -> dict[str, Any]:
         rule: dict[str, Any] = {"kind": kind, "value": value}
         if args.note:
             rule["note"] = args.note
+        if getattr(args, "reason", None):
+            rule["reason"] = args.reason
+        if getattr(args, "requester", ""):
+            rule["requester"] = args.requester
         return rule
     return {}
 
@@ -261,6 +280,10 @@ def rule_flags(args: argparse.Namespace) -> list[str]:
             flags += ["--on", args.on or "", "--tz", args.tz or ""]
         if args.note:
             flags += ["--note", args.note]
+        if getattr(args, "reason", None):
+            flags += ["--reason", args.reason]
+        if getattr(args, "requester", ""):
+            flags += ["--requester", args.requester]
         return flags
     return []
 
@@ -285,6 +308,8 @@ def usage_error(args: argparse.Namespace) -> str:
         return ""
     if (args.on or args.tz) and args.occurrence is None:
         return "loom sources rules add: --on and --tz go with --occurrence"
+    if (getattr(args, "reason", None) or getattr(args, "requester", "")) and args.document is None:
+        return "loom sources rules add: --reason and --requester go with --document"
     if args.occurrence is not None and not (args.on and args.tz):
         return (
             "loom sources rules add: --occurrence needs --on DATE and --tz ZONE, for example "

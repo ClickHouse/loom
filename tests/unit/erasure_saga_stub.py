@@ -21,6 +21,7 @@ from server.knowledge.domain import marks
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
 _ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
 _LIGHT = re.compile(r"DELETE FROM\s+(\S+)")
+_UPDATED = re.compile(r"WHERE \((.*)\)\s+AND \(\{erasure_mutation_tag", re.S)
 
 
 class _AnyRow(dict[str, Any]):
@@ -136,6 +137,10 @@ class _TraceCH:
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         if m := _ALTER.search(sql):
             entry = (m.group(2), m.group(1))
+            # An update in place (`run_mutation`'s form) is done at the first poll: the rows
+            # its WHERE reads stop matching a later count of the step.
+            if m.group(2) == "UPDATE" and (where := _UPDATED.search(sql)):
+                self.rewritten.add((_STEP.get(), m.group(1), where.group(1)))
         elif m := _LIGHT.search(sql):
             entry = ("LIGHTWEIGHT", m.group(1))
         else:

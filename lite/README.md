@@ -55,8 +55,9 @@ claude mcp add --transport http loom http://127.0.0.1:7777/mcp -s user
 ## Start at login
 
 For a solo coding agent that needs Loom across sessions, install the user service
-on macOS or Linux with `systemd --user`. Stop any foreground Lite on the same
-directory first. Run these commands as your own user, without `sudo`.
+on Windows x86_64, macOS or Linux with `systemd --user`. Stop any foreground Lite
+on the same directory first. Run the commands as your own user. On Windows,
+use a normal PowerShell window.
 
 ```bash
 npx @clickhouse/loom-lite service install
@@ -83,9 +84,13 @@ environment.
 Use `service stop` and `service start` for a temporary stop.
 `service uninstall` stops the service and removes its login entry. Your data,
 settings and key stay in place. Prefix each command with
-`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`, as above. On Windows or
-without a user service manager, run either command in a terminal without
-`service`.
+`npx @clickhouse/loom-lite` or `clickhouse-loom-lite`, as above.
+
+On Windows, install starts Lite immediately and adds a shortcut to your
+Startup folder. It runs without a console at sign-in and writes to
+`logs/lite.log` in the data directory. Keep the Python environment that you
+used to install the service. Run `service install` again after switching
+environments. To run Lite in a terminal, omit `service` altogether.
 
 ## Models
 
