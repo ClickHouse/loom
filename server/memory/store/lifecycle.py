@@ -1046,7 +1046,7 @@ def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
 
 
 async def downgrade_consolidated_dependents(
-    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, source_key: str, *, ch: _CHClient | None = None, strict: bool = False
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either
     goes with it (none of its sources survive) or is downgraded to
@@ -1056,24 +1056,62 @@ async def downgrade_consolidated_dependents(
     judged: a copy since (a lock, a touch) is written over, above it; a summary rebuilt
     from other sources is left. Under Postgres a batch whose head moved since its read (a
     delete of another of its sources, judging it at once) is read and judged again.
-    Returns (tombstoned, downgraded), the rows written. Best effort; the caller never
-    fails on it."""
+    Returns (tombstoned, downgraded), the rows written. Best effort, a failed write logged,
+    unless `strict` (`loom restore-carry`, under the ClickHouse authority, whose next run
+    finishes the delete): it raises, and it retires what an earlier strict call left
+    (`_retire_tombstoned_dependents`)."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
     for _ in range(settings.pg_admission_rounds):
-        gone, flagged, moved = await _judge_dependents(org, namespace, source_key, written, ch=ch)
+        gone, flagged, moved = await _judge_dependents(
+            org, namespace, source_key, written, ch=ch, strict=strict
+        )
         written |= gone | flagged
         tombstoned, downgraded = tombstoned + len(gone), downgraded + len(flagged)
         if not moved:
             break
     else:
         _log.warning("summaries of %s kept changing; some are left as they were", source_key)
+    if strict:
+        await _retire_tombstoned_dependents(org, namespace, source_key, ch=ch)
     return tombstoned, downgraded
 
 
+async def _retire_tombstoned_dependents(
+    org: str, namespace: str, source_key: str, *, ch: _CHClient
+) -> None:
+    """Retire the vectors of each tombstoned summary built from `source_key`, below its
+    tombstone's version: a strict call that raised once a summary's tombstone landed left
+    them, and `consolidated_dependents_of` reads live summaries only. A summary whose
+    vectors are retired already gets no write; a redacted one's are its purge's
+    (`_write_dependents`). Read on ClickHouse, the authority `loom restore-carry` runs
+    under."""
+    rows = await ch.query_all(
+        f"""
+        SELECT org, namespace, agent, user_id, session_id, memory_key, version
+        FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND has(tags, 'consolidated') AND has(tags, {{srctag:String}})
+          AND tombstoned_at IS NOT NULL AND redacted_at IS NULL
+        {_SEQUENTIAL}
+        """,
+        params={"org": org, "ns": namespace, "srctag": f"src:{source_key}"},
+    )
+    if rows:
+        with sequential_reads():
+            retired = [(identity_key(r), int(r["version"])) for r in rows]
+            await retire_vectors_for_keys(retired, ch=ch, bare=True)
+
+
 async def _judge_dependents(
-    org: str, namespace: str, source_key: str, done: set[IdentityKey], *, ch: _CHClient
+    org: str,
+    namespace: str,
+    source_key: str,
+    done: set[IdentityKey],
+    *,
+    ch: _CHClient,
+    strict: bool = False,
 ) -> tuple[set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
     the keys tombstoned, the keys downgraded, and whether a moved head refused a batch.
@@ -1097,6 +1135,7 @@ async def _judge_dependents(
         lambda row: {"tombstoned_at": now, "invalid_at": now},
         skip=rebuilt,
         ch=ch,
+        strict=strict,
     )
     flagged, moved_too = await _write_dependents(
         stale,
@@ -1106,6 +1145,7 @@ async def _judge_dependents(
         },
         skip=rebuilt,
         ch=ch,
+        strict=strict,
     )
     return gone, flagged, moved or moved_too
 
@@ -1116,6 +1156,7 @@ async def _write_dependents(
     *,
     skip: Callable[[MemoryRow], bool],
     ch: _CHClient,
+    strict: bool = False,
 ) -> tuple[set[IdentityKey], bool]:
     """Write `change` over each summary's head, read by its key, and onto its vectors at
     the same version, under Postgres within the commit's lease (none for a redacted head,
@@ -1123,8 +1164,8 @@ async def _write_dependents(
     downgrade copies only those of its head's own hash (none for a head written before
     hashes), so neither carries text a redaction of another version may be purging.
     Under Postgres an embedded downgrade owes its search document until ClickHouse holds
-    it, else a lane sends a stub of it. Best effort: the keys written, and whether the
-    batch was refused because a head moved since its read (Postgres)."""
+    it, else a lane sends a stub of it. Best effort unless `strict`: the keys written, and
+    whether the batch was refused because a head moved since its read (Postgres)."""
     if not keys:
         return set(), False
     written: set[IdentityKey] = set()
@@ -1180,7 +1221,9 @@ async def _write_dependents(
             )
     except pg_memory.AdmissionContendedError:
         return set(), True
-    except Exception as e:  # noqa: BLE001 — a source's delete never fails on its summaries
+    except Exception as e:  # a source's delete never fails on its summaries, unless strict
+        if strict:
+            raise
         if not committed:
             _log.warning("summaries of a deleted source not written: %s", error_summary(e))
             return set(), False

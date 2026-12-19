@@ -38,7 +38,10 @@ MAX_PASS_SECONDS = 900  # not a setting: sized to fit speaker_saga.SPEAKER_RUN_S
 
 @dataclass(frozen=True)
 class RecoveryConfig:
-    # No checkpoint for this long ⇒ stuck. Well past worst-case step duration.
+    # No checkpoint for this long ⇒ stuck. Well past worst-case step duration, and over
+    # three times the ledger's clock bound, so the census of a run this worker resumes is
+    # late enough to close the start of the failed run whose checkpoint it found stale
+    # (`restore_carry._SESSIONS_OPEN`).
     stale_threshold_seconds: int = 300
     max_attempts: int = 5
     # Cap per pass so a backlog doesn't monopolize the CH connection.
@@ -260,7 +263,11 @@ async def _resume_one(
             # out.status == "failed" already wrote its own checkpoint (step
             # reason + census tail); the row keeps getting picked up until
             # max_attempts. "in_progress": another run of the saga holds a step's
-            # claim and is still working, and writes the row itself.
+            # claim and is still working, and writes the row itself; or the receipt or
+            # the completed row of a saga `restore-carry apply` checkpointed was not
+            # written, and the next pass runs from that checkpoint again; or the saga's
+            # latest row is already an apply's completed row, and no pass lists it again
+            # (`saga._record_carried`).
             last_error = out.failure_reason or last_error
             completed_now |= set(out.steps_completed or [])
     except Exception as e:

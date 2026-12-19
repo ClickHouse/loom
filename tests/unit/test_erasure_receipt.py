@@ -279,3 +279,42 @@ async def test_a_step_checkpoint_carries_no_census(monkeypatch: pytest.MonkeyPat
     )
     assert "census" not in rows[0]
     assert json.loads(rows[1]["census"]) == {"loom.memory": 0, REBUILD_COPIES: 0}
+
+
+@pytest.mark.parametrize(("scope_type", "scope_value"), [("user_id", "alice"), ("namespace", "ns")])
+async def test_every_saga_writes_its_receipt_before_its_completed_row(
+    monkeypatch: pytest.MonkeyPatch, scope_type: Any, scope_value: str
+) -> None:
+    """The receipt outlives the ledger's rows of its saga, and `loom restore-carry export`
+    names an erasure requested before the ledger it reads by it alone: written before the
+    completed row, one not written fails the run, which the recovery worker runs again."""
+    from server.core.errors import BackendUnavailableError
+    from tests.unit.erasure_saga_stub import saga_runner
+
+    saga_runner(monkeypatch)
+    written: list[str] = []
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+
+    async def receipt(event_type: str, **kw: Any) -> str:
+        if event_type == "erasure.completed":
+            raise BackendUnavailableError("audit log unavailable")
+        return ""
+
+    monkeypatch.setattr(ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", receipt)
+    input = ErasureRequestInput(
+        org="o", scope_type=scope_type, scope_value=scope_value, requester="ops"
+    )
+    input, row, erasure_id, now = await saga.begin_erasure(input)
+    out = await saga.run_saga(
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        started=True,
+    )
+    assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
+    assert "completed" not in written and written[-1] == "failed"

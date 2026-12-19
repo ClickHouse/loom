@@ -114,6 +114,160 @@ async def test_both_version_tables_scrub_every_text_column() -> None:
         assert (params["v"], params["copies"]) == (17, [])
 
 
+def _recorded_reemits(
+    monkeypatch: pytest.MonkeyPatch, *tags: list[str]
+) -> list[tuple[list[list[str]], dict[str, Any]]]:
+    """The key's search rows `scrub_beside_value` re-emits, by their tags, and with what:
+    the key's live rows hold each of `tags`, one row each. Each re-emitted row is built
+    as the insert would write it, and holds what the overrides set."""
+    from server.memory.store import embeddings
+    from tests.unit.test_embedding_reemit import _LIVE
+
+    calls: list[tuple[list[list[str]], dict[str, Any]]] = []
+    identity = ("org", "namespace", "agent", "user_id", "session_id", "memory_key")
+
+    async def live(ch: Any, **key: Any) -> list[dict[str, Any]]:
+        assert tuple(key[c] for c in identity) == _KEY
+        return [_LIVE | dict(zip(identity, _KEY, strict=True)) | {"tags": list(t)} for t in tags]
+
+    async def reemit(rows: list[dict[str, Any]], overrides: dict[str, Any], *, ch: Any) -> int:
+        for row in rows:
+            copy = embeddings._copy_row(row, overrides)
+            assert copy is not None and copy["version"] == row["version"] + 1
+            assert {c: copy[c] for c in overrides} == overrides
+            assert copy["content_excerpt"] == row["content_excerpt"]
+        calls.append(([r["tags"] for r in rows], overrides))
+        return len(rows)
+
+    monkeypatch.setattr(embeddings, "live_embedding_rows_for_key", live)
+    monkeypatch.setattr(embeddings, "reemit_rows", reemit)
+    return calls
+
+
+@pytest.mark.parametrize(("quotes", "terms"), [(True, True), (True, False), (False, True)])
+async def test_the_beside_value_scrub_clears_the_rest_of_what_the_scrub_clears(
+    monkeypatch: pytest.MonkeyPatch, quotes: bool, terms: bool
+) -> None:
+    """`scrub_beside_value`, for a restored head whose value the store's head serves: the
+    text columns the scrub clears but the value's two, and the set-aside note it drops,
+    its quotes or its terms as asked, on the named version of the key alone, in both
+    version tables, once a count finds it holds some of them. The key's search rows, which
+    copy the head's terms and tags, are re-emitted first: without the terms, every row,
+    when the terms go, and without the note, each row that holds one, when the quotes go.
+    loom.memory, whose head tells a run again it is not done, is rewritten last."""
+    reemits = _recorded_reemits(monkeypatch, _TAGS, _KEPT)
+    ch = _StubCH()
+    assert (
+        await redaction.scrub_beside_value(_KEY, _MID, 17, quotes=quotes, terms=terms, ch=ch) == 2
+    )
+    cleared: dict[str, Any] = {"entities": [], "concepts": []} if terms else {}
+    noted = cleared | ({"tags": _KEPT} if quotes else {})
+    assert reemits == [([_TAGS], noted)] + ([([_KEPT], cleared)] if terms else [])
+    assert [_table(sql) for sql, _ in ch.statements] == ["loom.memory_versions", "loom.memory"]
+    for sql, params in ch.statements:
+        name = _table(sql).removeprefix("loom.")
+        assigned = _assignments(sql)
+        assert set(assigned) == _stored_text_columns(name) - {"value", "value_json"} | {"tags"}
+        for col, expr in assigned.items():
+            flag = "{terms:Bool}" if col in ("entities", "concepts") else "{quotes:Bool}"
+            assert expr.startswith(f"if({flag}, ") and expr.endswith(f", {col})"), expr
+            part = redaction.HOLDS_TERMS if flag == "{terms:Bool}" else redaction.HOLDS_QUOTES
+            assert col in part
+        assert redaction.HOLDS_QUOTES in sql and redaction.HOLDS_TERMS in sql
+        assert "memory_id = {mid:UUID} AND version = {v:UInt64}" in sql
+        assert (params["v"], params["ns"], params["key"]) == (17, "shop", "customer")
+        assert (params["quotes"], params["terms"]) == (quotes, terms)
+
+
+class _FailsOnce:
+    """A client whose first rewrite of `table` fails, as a mutation that times out."""
+
+    def __init__(self, ch: Any, table: str) -> None:
+        self.ch, self.table, self.failed = ch, table, False
+
+    async def execute(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        if not self.failed and sql.startswith(f"ALTER TABLE {self.table} UPDATE"):
+            self.failed = True
+            raise TimeoutError(f"{self.table} mutation timed out")
+        await self.ch.execute(sql, params)
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        return list(await self.ch.query_all(sql, params))
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        return await self.ch.query_one(sql, params)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_beside_value_scrub_keeps_the_value_and_clears_what_it_is_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On clickhouse-local: equal values need not share their evidence. The named version
+    keeps its value and loses its quotes in both version tables, and keeps its terms when
+    they are not asked for; an older version of the key keeps its own. A run that fails
+    on loom.memory, after memory_versions, is finished by the next; a run after that
+    rewrites nothing. With the terms asked for, they go too, and the search rows are
+    re-emitted once."""
+    from tests.unit.clickhouse_local import ddl
+    from tests.unit.test_profile_redaction import _StatefulLocalCH
+
+    org, namespace, agent, user_id, session_id, key = _KEY
+
+    def insert(table: str, version: int, evidence: str) -> str:
+        return (
+            f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_type, value, memory_id, content_sha256, version, evidence, "
+            "rejection_reason, entities, concepts, tags) VALUES "
+            f"('{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{key}', "
+            f"'semantic', '\"approved\"', '{_MID}', '{_TEXT_SHA}', {version}, '{evidence}', "
+            f"'{_REASON}', ['078-05-1120'], ['ssn'], {_TAGS!r})"
+        )
+
+    async def stored(ch: Any, table: str) -> dict[int, Any]:
+        got = await ch.query_all(
+            "SELECT version, value, evidence, rejection_reason, entities, concepts, tags "
+            f"FROM loom.{table} ORDER BY version"
+        )
+        return {int(r["version"]): r for r in got}
+
+    tables = ("memory", "memory_versions")
+    rows = [insert("memory_versions", 1, "an older quote")]
+    rows += [insert(t, 2, f"said: {SECRET}") for t in tables]
+    ch = _StatefulLocalCH(*(ddl(t) for t in tables), *rows)
+    reemits = _recorded_reemits(monkeypatch, _KEPT)
+    quotes = {"quotes": True, "terms": False}
+    with pytest.raises(TimeoutError):
+        await redaction.scrub_beside_value(
+            _KEY, _MID, 2, **quotes, ch=_FailsOnce(ch, "loom.memory")
+        )
+    assert (await stored(ch, "memory_versions"))[2]["evidence"] == ""
+    assert (await stored(ch, "memory"))[2]["evidence"] == f"said: {SECRET}"
+    # The run again rewrites the row the failed one left: loom.memory's.
+    assert await redaction.scrub_beside_value(_KEY, _MID, 2, **quotes, ch=ch) == 1
+    assert await redaction.scrub_beside_value(_KEY, _MID, 2, **quotes, ch=ch) == 0
+    assert reemits == []
+    for table in tables:
+        held = await stored(ch, table)
+        kept = {"entities": ["078-05-1120"], "concepts": ["ssn"]}
+        assert held[2] == {
+            "version": 2,
+            "value": '"approved"',
+            "evidence": "",
+            "rejection_reason": "",
+            **kept,
+            "tags": _KEPT,
+        }, table
+        if table == "memory_versions":
+            assert (held[1]["evidence"], held[1]["rejection_reason"]) == ("an older quote", _REASON)
+            assert held[1]["tags"] == _TAGS
+    terms = {"quotes": False, "terms": True}
+    assert await redaction.scrub_beside_value(_KEY, _MID, 2, **terms, ch=ch) == 2
+    assert await redaction.scrub_beside_value(_KEY, _MID, 2, **terms, ch=ch) == 0
+    assert len(reemits) == 1
+    for table in tables:
+        assert (await stored(ch, table))[2]["entities"] == [], table
+
+
 async def test_a_rollback_to_a_redacted_version_never_revives_the_object() -> None:
     """namespace.rollback reinstates a mirror row through fetch_version_rows
     (hydrate) and build_memory_version_row: the new head must carry no text, and no

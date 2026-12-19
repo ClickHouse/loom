@@ -244,6 +244,8 @@ _MODE_PICKED = [
     ("restore", "_reconcile_org_free", {"dry_run": False}, "write"),
     ("restore", "_restore_cleanup_org_free", {"dry_run": True}, "read"),
     ("restore", "_restore_cleanup_org_free", {"dry_run": False}, "write"),
+    ("restore_carry", "_apply_org_free", {"dry_run": True}, "read"),
+    ("restore_carry", "_apply_org_free", {"dry_run": False}, "write"),
     ("ops", "_sweep_org_free", {"dry_run": True}, "read"),
     ("ops", "_sweep_org_free", {"dry_run": False}, "write"),
     ("ops", "_repair_org_free", {"dry_run": True}, "read"),

@@ -23,6 +23,13 @@ deciding only inside the row's own span. Every other version drops the prefix an
 the trace behind it (`carried_trace`), so a rollback to a correction or a restore of
 one writes an ordinary row.
 
+`loom restore-carry` stamps the tombstone it writes in a restored copy with the record it
+carries and the version of the delete it carries, and for a memory.delete_version the
+version it checked (`restore-carry:<the record's export time>@<version>[:<checked>]`): a
+later apply of the record finishes what the tombstone left, and a later export reads the
+tombstone as that delete whatever value and version it keeps. Every other version drops
+the marker, as it does memory.delete_version's.
+
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
 object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the
 new key when the old key has watched edges or the source is itself a marked move's row.
@@ -51,7 +58,7 @@ reads. Every reader of the whole trace, a wire answer and a trace filter include
 it without the prefix (`trace_body`, `TRACE_BODY_SQL`), and every other version drops it
 (`carried_trace`).
 
-No caller may write any of the six prefixes, nor the move marker anywhere in a trace.
+No caller may write any of the seven prefixes, nor the move marker anywhere in a trace.
 """
 
 from __future__ import annotations
@@ -65,6 +72,7 @@ DELETE_VERSION_TRACE = "memory.delete_version:"
 COPY_RULE_TRACE = "copy_rule:"
 CORRECTION_TRACE = "correction:"
 AMEND_TRACE = "amend:"
+RESTORE_CARRY_TRACE = "restore-carry:"
 CASCADE_TRACE = "decision_cascade:"
 CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
 SET_ASIDE_TRACE = "memory.set_aside:"
@@ -80,6 +88,35 @@ TRACE_BODY_SQL = (
 def delete_version_trace(version: int) -> str:
     """The trace of the tombstone memory.delete_version writes over `version`."""
     return f"{DELETE_VERSION_TRACE}{int(version)}"
+
+
+def delete_version_checked(trace: str | None) -> int | None:
+    """The version a memory.delete_version tombstone removed, the one its call checked;
+    None for any other trace."""
+    trace = trace or ""
+    checked = trace.removeprefix(DELETE_VERSION_TRACE)
+    return int(checked) if trace.startswith(DELETE_VERSION_TRACE) and checked.isdigit() else None
+
+
+def restore_carry_trace(exported_at: str, version: int, checked: int | None = None) -> str:
+    """The trace of the tombstone an apply of the record exported at `exported_at` writes
+    for the delete of `version`, a memory.delete_version of `checked` when given."""
+    carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}"
+
+
+def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
+    """The version of the delete a `loom restore-carry` tombstone carries and, for a
+    memory.delete_version, the version it checked (else None); None for any other trace.
+    An export time holds no `@`."""
+    trace = trace or ""
+    if not trace.startswith(RESTORE_CARRY_TRACE):
+        return None
+    _, sep, carried = trace.rpartition("@")
+    version, colon, checked = carried.partition(":")
+    if not sep or not version.isdigit() or (colon and not checked.isdigit()):
+        return None
+    return int(version), int(checked) if colon else None
 
 
 def cascade_trace(cause: str) -> str:
@@ -194,6 +231,7 @@ def caller_trace(trace: str) -> str:
         COPY_RULE_TRACE,
         CORRECTION_TRACE,
         AMEND_TRACE,
+        RESTORE_CARRY_TRACE,
         CASCADE_TRACE,
         SET_ASIDE_TRACE,
     ):
@@ -206,12 +244,12 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's own tombstone and the decision cascade's on its own
-    tombstone, memory.amend's prefix on its own correction,
-    whose trace behind the prefix is carried, memory.move's marker on the version the
-    move wrote, and memory.set_aside's prefix on the versions it wrote."""
+    memory.delete_version's and `loom restore-carry`'s own tombstones and the decision
+    cascade's on its own tombstone, memory.amend's prefix on its own correction, whose
+    trace behind the prefix is carried, memory.move's marker on the version the move
+    wrote, and memory.set_aside's prefix on the versions it wrote."""
     trace = trace or ""
-    if trace.startswith((DELETE_VERSION_TRACE, CASCADE_TRACE)):
+    if trace.startswith((DELETE_VERSION_TRACE, RESTORE_CARRY_TRACE, CASCADE_TRACE)):
         return ""
     return trace_body(trace.removeprefix(AMEND_TRACE))
 

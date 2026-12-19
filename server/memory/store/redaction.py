@@ -90,6 +90,13 @@ Out of scope, with the reason:
 The version rows are rewritten with ALTER UPDATE (mutations_sync = 2). Each
 derived-row purge has a count twin over the same predicate, so
 a second run finds nothing.
+
+`scrub_beside_value` clears on one version what the scrub clears beside its value and
+keeps the value: `loom restore-carry apply` runs it on a restored copy whose head is a
+version the store redacted while the store's own head serves the same value, as a
+redaction leaves the live head, and only the part, quotes or terms, that differs from what
+the store's head holds. The key's search rows serve that value and keep it; the terms
+they copy from the head are re-emitted empty when the head's are cleared.
 """
 
 from __future__ import annotations
@@ -117,11 +124,12 @@ from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory, pg_records
-from server.memory.store.rows import IdentityKey
+from server.memory.store.rows import MEMORY_PERSISTED_COLS, IdentityKey
 from server.memory.store.sql import _SEQUENTIAL
 
 # The tags a scrub keeps: every one but a set-aside note, free text a person wrote.
-_NOTE_DROPPED = f"tags = arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+_WITHOUT_NOTE = f"arrayFilter(t -> NOT startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+_NOTE_DROPPED = f"tags = {_WITHOUT_NOTE}"
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
@@ -129,6 +137,26 @@ _MEMORY_SCRUB = f"""ALTER TABLE loom.memory UPDATE
 _VERSIONS_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
     value = '"[REDACTED]"', value_json = '{{}}', evidence = '', rejection_reason = '',
     entities = [], concepts = [], {_NOTE_DROPPED}"""
+# What those clear beside the value, for a version whose value stays (`scrub_beside_value`),
+# in two parts: its quotes (the evidence, a reviewer's rejection reason and a set-aside
+# note, which may quote another text than the value) and the terms extracted with it. Each
+# part is cleared when its flag is set, on a row that still holds some of it; with the
+# digest of each part, which equal values need not share.
+_MEMORY_BESIDE_SCRUB = f"""ALTER TABLE loom.memory UPDATE
+    evidence = if({{quotes:Bool}}, '', evidence),
+    rejection_reason = if({{quotes:Bool}}, '', rejection_reason),
+    tags = if({{quotes:Bool}}, {_WITHOUT_NOTE}, tags),
+    entities = if({{terms:Bool}}, [], entities), concepts = if({{terms:Bool}}, [], concepts)"""
+_VERSIONS_BESIDE_SCRUB = f"""ALTER TABLE loom.memory_versions UPDATE
+    evidence = if({{quotes:Bool}}, '', evidence),
+    rejection_reason = if({{quotes:Bool}}, '', rejection_reason),
+    tags = if({{quotes:Bool}}, {_WITHOUT_NOTE}, tags),
+    entities = if({{terms:Bool}}, [], entities), concepts = if({{terms:Bool}}, [], concepts)"""
+_NOTES = f"arrayFilter(t -> startsWith(t, '{SET_ASIDE_NOTE}'), tags)"
+HOLDS_QUOTES = f"(evidence != '' OR rejection_reason != '' OR notEmpty({_NOTES}))"
+HOLDS_TERMS = "(notEmpty(entities) OR notEmpty(concepts))"
+QUOTES_DIGEST = f"lower(hex(SHA256(toJSONString((evidence, rejection_reason, {_NOTES})))))"
+TERMS_DIGEST = "lower(hex(SHA256(toJSONString((entities, concepts)))))"
 # The derived rows that do not serve the live head are deleted, not rewritten:
 # an UPDATE of memory_embeddings leaves patch parts that switch the fact leg's
 # codes-first read off, and the erasure purges delete these tables the same
@@ -302,6 +330,127 @@ async def delete_ask_precedents_by_key(
         {"org": org, "key": memory_key},
         ch=ch,
     )
+
+
+async def scrub_beside_value(
+    key: IdentityKey,
+    memory_id: str,
+    version: int,
+    *,
+    quotes: bool,
+    terms: bool,
+    ch: _CHClient | None = None,
+) -> int:
+    """Clear on the named (memory_id, version) of `key` what a redaction clears beside the
+    value, which stays: with `quotes` its evidence, rejection reason and set-aside note,
+    which may quote another text than the value, and with `terms` the entities and
+    concepts extracted with it. `loom restore-carry apply`, which refuses under the
+    Postgres authority, runs it on a restored copy whose head is a version the store
+    redacted while its own head serves the same value, which a redaction leaves. The key's
+    live search rows copy the head's terms and tags: they are re-emitted without what is
+    cleared first (`_reemit_beside`). loom.memory, whose head tells a run again whether it
+    still holds what is cleared, is rewritten last. Returns the version rows rewritten; a
+    second run finds none."""
+    ch = ch or _default_client()
+    org, namespace, agent, user_id, session_id, memory_key = key
+    where = (
+        "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+        "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+        "AND memory_id = {mid:UUID} AND version = {v:UInt64} "
+        f"AND (({{quotes:Bool}} AND {HOLDS_QUOTES}) OR ({{terms:Bool}} AND {HOLDS_TERMS}))"
+    )
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+        "quotes": quotes,
+        "terms": terms,
+    }
+    scrubs = [
+        Scrub("loom.memory_versions", _VERSIONS_BESIDE_SCRUB, where, params),
+        Scrub("loom.memory", _MEMORY_BESIDE_SCRUB, where, params),
+    ]
+    if not any((await run_scrubs(scrubs, apply=False, ch=ch)).values()):
+        return 0
+    await _reemit_beside(key, quotes=quotes, terms=terms, ch=ch)
+    return sum((await run_scrubs(scrubs, apply=True, ch=ch)).values())
+
+
+# The columns `memory_versions_mv` copies from loom.memory, by name: the persisted ones
+# and the retention days a write stamps (tests/unit/test_restore_carry_cli.py ties them).
+HISTORY_COLUMNS = (*MEMORY_PERSISTED_COLS, "retention_days", "org_retention_days", "warm_days")
+_VERSION_OF_KEY = (
+    "org = {org:String} AND namespace = {ns:String} AND agent = {agent:String} "
+    "AND user_id = {u:String} AND session_id = {sid:String} AND memory_key = {key:String} "
+    "AND memory_id = {mid:UUID} AND version = {v:UInt64}"
+)
+_HISTORY_HELD = f"SELECT count() AS n FROM loom.memory_versions WHERE {_VERSION_OF_KEY}"
+_HISTORY_FROM_HEAD = (
+    f"INSERT INTO loom.memory_versions ({', '.join(HISTORY_COLUMNS)}) "
+    f"SELECT {', '.join(HISTORY_COLUMNS)} FROM loom.memory FINAL "
+    f"WHERE {_VERSION_OF_KEY} AND tombstoned_at IS NULL"
+)
+
+
+async def keep_history_row(
+    key: IdentityKey, memory_id: str, version: int, *, ch: _CHClient | None = None
+) -> None:
+    """Write the history row of `key`'s head `(memory_id, version)` from its loom.memory
+    row, as `memory_versions_mv` copies it, when loom.memory_versions holds none: a backup
+    copies its tables one after another, so a restored copy can hold a head whose history
+    row it lacks. `loom restore-carry apply` writes it for a head it kept with what it
+    cleared beside the value (`scrub_beside_value`), and for a head it scrubbed in place or
+    found marked, which a later export reads from that row, once a later write replaced
+    the head too (`restore_carry._KEPT_HEADS`, `restore_carry._REDACTIONS`), and for a head
+    before its delete's tombstone, which a redaction of the version reaches through it."""
+    ch = ch or _default_client()
+    org, namespace, agent, user_id, session_id, memory_key = key
+    params = {
+        "org": org,
+        "ns": namespace,
+        "agent": agent,
+        "u": user_id,
+        "sid": session_id,
+        "key": memory_key,
+        "mid": memory_id,
+        "v": version,
+    }
+    held = await ch.query_one(_HISTORY_HELD, params)
+    if held is None or not int(held["n"]):
+        await ch.execute(_HISTORY_FROM_HEAD, params)
+
+
+async def _reemit_beside(key: IdentityKey, *, quotes: bool, terms: bool, ch: _CHClient) -> None:
+    """The key's live search rows, which copy the head's terms and tags, re-emitted without
+    what `scrub_beside_value` clears on the head: with `terms` the terms, every row, and
+    with `quotes` the set-aside note, each row that holds one."""
+    from server.memory.store.embeddings import live_embedding_rows_for_key, reemit_rows
+
+    org, namespace, agent, user_id, session_id, memory_key = key
+    rows = await live_embedding_rows_for_key(
+        ch,
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        memory_key=memory_key,
+    )
+    by_tags: dict[tuple[str, ...], list[dict[str, Any]]] = {}
+    for r in rows:
+        by_tags.setdefault(tuple(r.get("tags") or ()), []).append(r)
+    for tags, group in by_tags.items():
+        overrides: dict[str, Any] = {"entities": [], "concepts": []} if terms else {}
+        kept = [t for t in tags if not t.startswith(SET_ASIDE_NOTE)]
+        if quotes and len(kept) < len(tags):
+            overrides["tags"] = kept
+        if overrides:
+            await reemit_rows(group, overrides, ch=ch)
 
 
 async def redact_versions(
@@ -593,6 +742,23 @@ async def profile_keys_built_from(
         {"agent": a, "session_id": s, "memory_key": m, "newest": v}
         for (a, s, m), v in sorted(newest.items())
     ]
+
+
+async def profile_versions_built_from(
+    org: str, namespace: str, user_id: str, memory_id: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, int]]:
+    """The (memory id, version) of each of the user's profile versions built from
+    `memory_id`, redacted or not, in ClickHouse: the ones a redaction of the memory
+    scrubs the derived rows of (`redact_versions`)."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT toString(memory_id) AS mid, version FROM loom.memory_versions
+        WHERE org = {{org:String}} AND {_BUILT_FROM}
+        """,
+        params={"org": org, "ns": namespace, "u": user_id, "mid": memory_id},
+    )
+    return [(str(r["mid"]), int(r["version"])) for r in rows]
 
 
 async def _live_texts(

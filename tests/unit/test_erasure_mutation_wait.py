@@ -258,6 +258,7 @@ async def test_a_mutation_out_of_memory_does_not_hold_the_recovery_pass(
     monkeypatch.setattr(saga, "_saga_namespace", one_step)
     monkeypatch.setattr(saga, "checkpoint", record)
     monkeypatch.setattr(saga.audit, "emit", nothing)
+    monkeypatch.setattr(saga.audit, "emit_strict", nothing)  # the receipt
     monkeypatch.setattr(saga.webhooks, "announce_erasure", nothing)
     monkeypatch.setattr(erasure_census, "residue_census", no_residue)
     monkeypatch.setattr(erasure_census, "table_residue", no_residue)

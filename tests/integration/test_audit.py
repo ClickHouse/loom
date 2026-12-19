@@ -8,6 +8,7 @@ SHA-256 hash.
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,16 @@ async def test_audit_row_carries_subject_and_actor(agent, ch_client) -> None:
     assert actor in {"anonymous", "test-suite"}
     assert "recorded" in subject  # subject is a JSON string containing the memory_key
     assert len(row_hash_s) == 64  # SHA-256 hex
+    # It names the tombstone the call wrote, which `loom restore-carry export` ties it to.
+    shown = json.loads(_s(subject))
+    tombstone = ch_client.query(
+        "SELECT toString(version), agent, session_id FROM loom.memory_versions "
+        "WHERE namespace = {ns:String} AND memory_key = 'recorded' AND tombstoned_at IS NOT NULL "
+        "ORDER BY version DESC LIMIT 1",
+        parameters={"ns": agent.namespace},
+    ).result_rows[0]
+    named = (shown["version"], shown["removed_agent"], shown["removed_session_id"])
+    assert shown["tombstoned"] and named == tuple(tombstone)
 
 
 @pytest.mark.asyncio

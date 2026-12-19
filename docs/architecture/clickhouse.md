@@ -634,7 +634,19 @@ and `chunks` where a patch part turns off the codes-first vector read, it is a t
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
 holds each table's recorded default, run times and fold. `BACKUP` copies no patch part,
-so the patch parts are [folded before a native backup](../operations/backup-and-recovery.md#patch-parts-and-a-native-backup).
+so the patch parts are [folded before a native backup](../operations/backup-and-recovery.md#patch-parts-and-a-native-backup). Before an ALTER that changes
+`loom.audit_log`'s delete retention, the reconcile pass writes an `issued`
+`retention.audit_log_ttl` audit row, and the ALTER waits for the next pass when the row
+fails or the TTL cannot be read. Once a pass sees the TTL carry it, the pass writes a
+`landed` row, and a `seen` row for a TTL no row explains or when no row is left. The rows
+leave with the log's TTL too, and parts merge away in no fixed order, so the record is
+whole only while its newest `landed` or `seen` row is younger than a day, the least time
+a row is kept. A pass writes a `landed` row again every 12 hours; with no proof younger
+than a day the record proves nothing, and the next proof knows nothing before its own
+rows. The store keeps no other
+history of a TTL, and a part keeps the expiry recorded when it was written until a TTL
+merge, or the `MATERIALIZE TTL` of a lowered default, recomputes it: after a longer retention lands, a part written under the shorter
+one may still drop whole at its own expiry (`server/storage/audit_retention.py`).
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.

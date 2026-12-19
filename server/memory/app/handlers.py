@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -1001,6 +1002,23 @@ def note_webhook_shape() -> None:
     note_budget_shape("webhook_kinds" if kinds else "webhook")
 
 
+def delete_audit_subject(input: MemoryDeleteInput, response: Any) -> dict[str, Any]:
+    """What a memory.delete's audit row records: the input as the default subject shapes
+    it, and whether the call tombstoned a row, that tombstone's version, as decimal text,
+    and the agent and session of the row it removed, which `loom restore-carry export`
+    ties the call to (`restore_carry._called`). The input alone when the answer is not
+    one."""
+    from server.observability import audit
+
+    subject = audit.input_subject(input)
+    if isinstance(response, Mapping) and isinstance(response.get("tombstoned"), bool):
+        subject["tombstoned"] = response["tombstoned"]
+        subject["version"] = str(int(response["version"]))
+        subject["removed_agent"] = str(response.get("removed_agent", ""))
+        subject["removed_session_id"] = str(response.get("removed_session_id", ""))
+    return subject
+
+
 def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
     """The governance removal of `row`'s key on `path`, filed under the row's identity; a
     Postgres-held head writes its record in the tombstone's commit."""
@@ -1098,9 +1116,41 @@ async def handle_memory_delete(
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
+        removed_agent=existing.agent,
+        removed_session_id=existing.session_id,
         dependents_tombstoned=tombstoned,
         dependents_downgraded=downgraded,
     )
+
+
+async def carry_tombstone(existing: Any, *, expire_reason: str, trace: str) -> None:
+    """`loom restore-carry`'s tombstone of `existing`, a restored copy's head older than a
+    delete it carries: with the apply's `trace`, and a sweep's marker as `expire_reason`
+    for a sweep's, what was derived from it retired strictly, as the delete retired it
+    (`_carried_retire`), and no announcement: receivers heard of the delete when it was
+    made. The refusal is the apply's to write."""
+    version = version_over(existing)
+    await _write_tombstone_row(existing, version=version, trace=trace, expire_reason=expire_reason)
+    await _carried_retire(existing, version=version, trace=trace)
+
+
+async def retire_tombstoned(tombstone: Any) -> None:
+    """Retire what was derived from the row `tombstone` removed, the tombstone holding its
+    columns, strictly and as its trace's delete retired it (`_carried_retire`): `loom
+    restore-carry` finishes a tombstone an earlier apply wrote and stopped after."""
+    await _carried_retire(tombstone, version=tombstone.version, trace=tombstone.source_trace)
+
+
+async def _carried_retire(row: Any, *, version: int, trace: str | None) -> None:
+    """`_retire_derived` of a delete `loom restore-carry` carries, strict: one whose trace
+    names the version a memory.delete_version checked retires only the chunks of the
+    removed value, as that op does, so another row's value of the key keeps its own."""
+    from server.memory.domain.delete_marks import restore_carry_delete
+
+    carried = restore_carry_delete(trace)
+    checked = carried is not None and carried[1] is not None
+    op = "memory.delete_version" if checked else "memory.delete"
+    await _retire_derived(row, version=version, op=op, only_its_chunks=checked, strict=True)
 
 
 async def handle_memory_delete_version(
@@ -1501,7 +1551,7 @@ async def _head_carries(existing: Any, top: int, row: Any) -> bool:
 
 
 async def _restore_newer_chunks(
-    existing: Any, *, tombstone: int, op: str, scope: ReadFilters
+    existing: Any, *, tombstone: int, op: str, scope: ReadFilters, strict: bool = False
 ) -> None:
     """Put back the chunks the removed row `existing` shares with a value search still
     serves: the key's newest value after it, and every other row of the key `scope` may
@@ -1513,7 +1563,9 @@ async def _restore_newer_chunks(
     first write's row may follow its chunks, so the values are read from the authority's
     heads (`served_key_rows`), the deleter's own newer head included. The values are read
     again after the restore: a delete, or a write the chunks no longer serve, that found
-    them retired and left them has them retired again."""
+    them retired and left them has them retired again. Each failure is logged and passed,
+    unless `strict` (`loom restore-carry`, which fails the entry and finishes the delete on
+    its next run, putting them back then): it raises."""
     from server.memory.app import set_chunks as _set_chunks
 
     removed = _set_chunks.passage_identities(existing.value, existing.memory_type)
@@ -1530,19 +1582,25 @@ async def _restore_newer_chunks(
         shared = removed & await _served_chunks(existing, tombstone=tombstone, scope=scope)
         if not await _set_chunks.restore_set_chunks(identities=shared, ch=ch, **key_chunks):
             return
-    except Exception as e:  # noqa: BLE001 — the newer row stands; its chunks only aid search
+    except Exception as e:  # the newer row stands; its chunks only aid search
+        if strict:
+            raise
         log.warning("%s: shared chunks of %s not restored: %s", op, existing.memory_key, e)
         return
     try:
         stale = shared - await _served_chunks(existing, tombstone=tombstone, scope=scope)
-    except Exception as e:  # noqa: BLE001 — unread, the restored chunks retire again
+    except Exception as e:  # unread, the restored chunks retire again
+        if strict:
+            raise
         log.warning("%s: head of %s unread: %s", op, existing.memory_key, e)
         stale = shared
     if not stale:
         return
     try:
         await _set_chunks.tombstone_set_chunks(only=stale, strong=True, ch=ch, **key_chunks)
-    except Exception as e:  # noqa: BLE001 — the delete stands; the chunks only aid search
+    except Exception as e:  # the delete stands; the chunks only aid search
+        if strict:
+            raise
         log.warning("%s: restored chunks of %s not retired again: %s", op, existing.memory_key, e)
 
 
@@ -1712,10 +1770,12 @@ async def _write_tombstone_row(
     trace: str = "",
     refuse_value: bool = False,
     exact: bool = False,
+    expire_reason: str = "",
     moved_to: str = "",
     owed: dict[str, Any] | None = None,
 ) -> None:
-    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
+    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace,
+    and `expire_reason` in place of the reason the row carries when one is given;
     `moved_to` names the row memory.move wrote in its place (`duplicate_of`). `owed`, given
     under Postgres only: the memory.delete_version check whose job the tombstone's commit
     inserts (`pg_delete_checks.job`)."""
@@ -1732,6 +1792,7 @@ async def _write_tombstone_row(
         tombstoned_at=now,
         source_trace=trace,
         expires_at=None,
+        **({"expire_reason": expire_reason} if expire_reason else {}),
         **({"duplicate_of": moved_to} if moved_to else {}),
     )
     with traced("ch.insert.memory.tombstone", table="loom.memory"):
@@ -1747,11 +1808,13 @@ async def _write_tombstone_row(
 
 
 async def _retire_derived(
-    existing: Any, *, version: int, op: str, only_its_chunks: bool = False
+    existing: Any, *, version: int, op: str, only_its_chunks: bool = False, strict: bool = False
 ) -> tuple[int, int]:
     """Retire what was derived from the row a tombstone at `version` removed: its vectors,
     its chunks, a procedure's run ledger, a decision's record, and the summaries built from
-    it. Returns how many consolidated summaries it tombstoned and downgraded."""
+    it. Returns how many consolidated summaries it tombstoned and downgraded. Each write is
+    best effort, logged and passed, unless `strict` (`loom restore-carry`, which fails the
+    entry and finishes the delete on its next run): the first failure raises."""
     import server.memory.store as memory_repo
 
     ch = get_client()
@@ -1775,7 +1838,9 @@ async def _retire_derived(
             version=version,
             ch=ch,
         )
-    except Exception as e:  # noqa: BLE001 — the memory row tombstone already landed; mirror is best-effort
+    except Exception as e:  # the memory row tombstone already landed; best effort unless strict
+        if strict:
+            raise
         log.warning("memory_embeddings tombstone write failed (non-fatal): %s", error_summary(e))
 
     # The verbatim chunks a long value wrote under this key go with it, or search keeps
@@ -1784,21 +1849,28 @@ async def _retire_derived(
         from server.memory.app import set_chunks as _set_chunks
 
         # A delete held to one version removes that version: a newer value's chunks stay.
-        await _set_chunks.tombstone_row_chunks_fail_open(
-            existing, ch=ch, only_its_own=only_its_chunks
+        retire_chunks = (
+            _set_chunks.tombstone_row_chunks
+            if strict
+            else _set_chunks.tombstone_row_chunks_fail_open
         )
+        await retire_chunks(existing, ch=ch, only_its_own=only_its_chunks)
         if only_its_chunks:
-            await _restore_newer_chunks(existing, tombstone=version, op=op, scope=request_scope())
+            await _restore_newer_chunks(
+                existing, tombstone=version, op=op, scope=request_scope(), strict=strict
+            )
 
     # A procedure's run ledger must not outlive the procedure.
-    # Best-effort: the tombstone above is the erasure of record; a ledger
+    # Best-effort unless strict: the tombstone above is the erasure of record; a ledger
     # failure is logged, not raised, and namespace erasure sweeps it anyway.
     if existing.memory_type == "procedural":
         try:
             await memory_repo.delete_procedure_runs_by_key(
                 existing.org, existing.namespace, existing.memory_key
             )
-        except Exception as e:  # noqa: BLE001 — the tombstone stands
+        except Exception as e:  # the tombstone stands
+            if strict:
+                raise
             log.warning(
                 "%s: procedure_runs cascade failed for %s: %s",
                 op,
@@ -1818,7 +1890,9 @@ async def _retire_derived(
                 version=version,
                 ch=ch,
             )
-        except Exception as e:  # noqa: BLE001 — the tombstone stands
+        except Exception as e:  # the tombstone stands
+            if strict:
+                raise
             log.warning(
                 "%s: %s record not retired for %s: %s",
                 op,
@@ -1829,7 +1903,7 @@ async def _retire_derived(
     # A summary built from this row now says something its evidence no
     # longer supports. If none of its sources survive it goes too; otherwise
     # it is downgraded to `conflicted` (review queue) with a
-    # `stale-source:<key>` tag. Best effort — the delete never fails on it.
+    # `stale-source:<key>` tag. Best effort unless strict — the delete never fails on it.
     dep_tomb = dep_down = 0
     try:
         dep_tomb, dep_down = await memory_repo.downgrade_consolidated_dependents(
@@ -1837,8 +1911,11 @@ async def _retire_derived(
             existing.namespace,
             existing.memory_key,
             ch=ch,
+            strict=strict,
         )
-    except Exception as e:  # noqa: BLE001 — the tombstone stands
+    except Exception as e:  # the tombstone stands
+        if strict:
+            raise
         log.warning(
             "%s: dependent summaries not downgraded for %s: %s",
             op,

@@ -6,6 +6,7 @@ absent: their best-effort retires log, and the row tombstone stands."""
 
 from __future__ import annotations
 
+import functools
 import json
 import time
 from collections.abc import AsyncIterator
@@ -1665,6 +1666,92 @@ async def test_delete_version_retires_only_the_removed_versions_chunks(
         "SELECT content FROM loom.memory_chunks FINAL WHERE tombstoned_at IS NULL"
     )
     assert sorted(r["content"] for r in live) == sorted(r["content"] for r in newer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish", [False, True])
+@pytest.mark.parametrize("checked", [True, False])
+async def test_a_carried_delete_retires_the_chunks_its_delete_retired(
+    ch: KeptCH, finish: bool, checked: bool
+) -> None:
+    # `loom restore-carry` writes a delete again in a restored copy, or finishes the
+    # tombstone an earlier apply wrote, and retires the chunks the delete it carries
+    # retired: a memory.delete_version's those of the version it removed, so another
+    # session's value of the key keeps its own; a memory.delete's every chunk of the key.
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    ch.create("SET enable_quantized_codec = 1", ddl("memory_embeddings"))  # retired strictly
+    head, _removed, newer = await _seed_long_value_with_chunks(ch)
+    existing = await _read_back(ch)
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head if checked else None)
+    if finish:
+        tombstone = existing.model_copy(
+            update={"version": head + 1, "source_trace": trace, "tombstoned_at": datetime.now()}
+        )
+        await hm.retire_tombstoned(tombstone)
+    else:
+        await hm.carry_tombstone(existing, expire_reason="", trace=trace)
+    kept = sorted(r["content"] for r in newer) if checked else []
+    assert await _live_chunk_contents(ch) == kept
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", ["restore", "read after", "retire again"])
+async def test_a_carried_delete_that_cannot_put_a_shared_passage_back_fails_and_its_retry_does(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    # `loom restore-carry` carries a memory.delete_version strictly: the retire takes the
+    # opening passage another session's row of the key still serves, and a failure to put
+    # it back, to read the values it serves after, or to retire again a passage that read
+    # finds no longer served, fails the carry, which the apply's next run finishes,
+    # putting it back.
+    from server.memory.app import set_chunks
+    from server.memory.domain.delete_marks import restore_carry_trace
+
+    ch.create("SET enable_quantized_codec = 1", ddl("memory_chunks"), ddl("memory_embeddings"))
+    head = time.time_ns() - 10_000_000_000
+    removed_value = _OPENING + "\n\n" + " ".join(f"old tail {i} of the note." for i in range(300))
+    other_value = _head_with_opening()
+    await ch.insert("loom.memory", [{**_row(removed_value, head), "memory_type": "semantic"}])
+    other = {**_row(other_value, head + 1_000_000_000), "memory_type": "semantic"}
+    other |= {"memory_id": "00000000-0000-0000-0000-00000000000b", "session_id": "s2"}
+    await ch.insert("loom.memory", [other])
+    kept = _chunk_rows(other_value)
+    await ch.insert("loom.memory_chunks", _chunk_rows(removed_value) + kept)
+    existing = await _read_back(ch)
+    trace = restore_carry_trace("2026-01-02T00:00:00+00:00", head + 1, head)
+    # The nth call of each op the carry's first run makes, and what it does instead.
+    faults = {
+        "restore": {("restore", 1): "raise"},
+        "read after": {("read", 2): "raise"},
+        # The other row goes before the read after the restore: the passage retires again.
+        "retire again": {("read", 2): "none served", ("retire", 2): "raise"},
+    }[fails]
+    counts: dict[str, int] = {}
+
+    async def faulted(op: str, call: Any, *args: Any, **kw: Any) -> Any:
+        counts[op] = counts.get(op, 0) + 1
+        fault = faults.pop((op, counts[op]), None)
+        if fault == "raise":
+            raise RuntimeError("ClickHouse refused the query")
+        return set() if fault == "none served" else await call(*args, **kw)
+
+    for op, module, name in (
+        ("restore", set_chunks, "restore_set_chunks"),
+        ("read", hm, "_served_chunks"),
+        ("retire", set_chunks, "tombstone_set_chunks"),
+    ):
+        monkeypatch.setattr(module, name, functools.partial(faulted, op, getattr(module, name)))
+    with pytest.raises(RuntimeError, match="refused the query"):
+        await hm.carry_tombstone(existing, expire_reason="", trace=trace)
+    if fails == "restore":
+        assert kept[0]["content"] not in await _live_chunk_contents(ch)
+    key = memory_repo.identity_key({**_ID, "memory_key": _KEY})
+    rows = await memory_repo.memory_rows_by_identity_keys([key], ch=ch, include_tombstoned=True)
+    tombstone = rows[key]
+    assert tombstone.tombstoned_at is not None and tombstone.source_trace == trace
+    await hm.retire_tombstoned(tombstone)
+    assert await _live_chunk_contents(ch) == sorted(r["content"] for r in kept)
 
 
 @pytest.mark.asyncio

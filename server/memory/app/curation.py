@@ -844,12 +844,42 @@ async def redact_version(
     redacted_by: str,
     gated: bool = True,
 ) -> MemoryRedactOutput:
+    """`redact_version_with_copies`, its answer alone."""
+    out, _ = await redact_version_with_copies(
+        org,
+        target,
+        version,
+        memory_id=memory_id,
+        reason=reason,
+        redacted_by=redacted_by,
+        gated=gated,
+    )
+    return out
+
+
+async def redact_version_with_copies(
+    org: str,
+    target: HistoryTarget,
+    version: int,
+    *,
+    memory_id: str,
+    reason: str,
+    redacted_by: str,
+    gated: bool = True,
+    scrub_head: bool = False,
+    announce: bool = True,
+) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
     """`memory.redact` of `target`'s `version` once the caller may: the scrub of the
     version, its copies on the key and the profile versions built from it, their derived
     rows, the link and kind suggestions bound to its text, and the caches and precedents
     quoting them. With `gated` False (`loom reconcile` running a recorded redaction again)
     no lock refuses it: the redaction was allowed when it was made. The live head is
-    refused either way."""
+    refused, unless `scrub_head`: `loom restore-carry` in a restored copy whose head is the
+    redacted version again, the write that replaced it lost with the restore, scrubs it in
+    place with its derived rows. With `announce` False (`loom restore-carry` for every
+    redaction it carries) receivers hear of nothing: they heard of the redaction when it
+    was made. Returns the answer and the later versions of the key scrubbed with the named
+    one, which `loom restore-carry` ends with it."""
     import server.memory.store as memory_repo
 
     # All versions of a memory share one memory_id, so "is this the live head"
@@ -872,8 +902,8 @@ async def redact_version(
         strong=True,  # ... and so must its latest version
         scope=WHOLE_NAMESPACE,
     )
-    if head is not None and head.version == version:
-        return MemoryRedactOutput(redacted=False, refused_head=True)
+    if head is not None and head.version == version and not scrub_head:
+        return MemoryRedactOutput(redacted=False, refused_head=True), ()
     if head is not None and gated:
         # Scrubbing a historical version of a locked key is a deletion of its
         # evidence: both lock modes refuse it.
@@ -910,6 +940,7 @@ async def redact_version(
             through=through,
             reason=reason,
             redacted_by=redacted_by,
+            announce=announce,
         )
 
 
@@ -925,8 +956,9 @@ async def _scrub_version(
     through: int,
     reason: str,
     redacted_by: str,
-) -> MemoryRedactOutput:
-    """`redact_version`'s writes, once nothing refuses it."""
+    announce: bool,
+) -> tuple[MemoryRedactOutput, tuple[int, ...]]:
+    """`redact_version_with_copies`'s writes, once nothing refuses it."""
     import server.memory.store as memory_repo
 
     now = naive_utc_now()
@@ -1006,10 +1038,11 @@ async def _scrub_version(
         precedent_rows += await memory_repo.delete_ask_precedents_by_key(org, key)
     # Receivers hear of each version scrubbed, the later copies on the key included,
     # and of the newest one of each profile key built from the memory.
-    await webhooks.announce(
-        [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
-        + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
-    )
+    if announce:
+        await webhooks.announce(
+            [("memory.redacted", memory_change(target, v)) for v in [version, *copies]]
+            + [("memory.redacted", memory_change(p.head, p.newest)) for p in profiles if p.head]
+        )
     # A `loom authority migrate` pre-copy holds the version too: the namespace leaves it,
     # to be copied again, redacted, by the next pass. The profiles and the shared copies
     # share the namespace. After the announcement, as it alone needs the copy's Postgres:
@@ -1018,16 +1051,17 @@ async def _scrub_version(
 
     if (copy := await authority_copy.marker()) is not None:
         await authority_copy.forget(copy, org, [target.namespace])
-    return MemoryRedactOutput(
+    out = MemoryRedactOutput(
         redacted=True,
         redacted_at=now,
         cache_rows_deleted=cache_rows,
         precedent_rows_deleted=precedent_rows,
         records_deleted=records,
     )
+    return out, tuple(copies)
 
 
-def _record_schemas(target: HistoryTarget) -> tuple[str, ...]:
+def record_schemas(target: HistoryTarget) -> tuple[str, ...]:
     """The record schemas a version of `target` may have a copy in: its kind's; a
     decision's for a row tagged one; every kind's for a journal revision whose payload was
     cleared, which names no type; none for any other memory."""
@@ -1049,7 +1083,7 @@ async def _purge_kind_records(
     with a record left."""
     import server.memory.store as memory_repo
 
-    schemas = _record_schemas(target)
+    schemas = record_schemas(target)
     if not schemas:
         return 0
     key = (

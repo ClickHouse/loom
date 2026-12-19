@@ -252,6 +252,16 @@ fn memory_delete() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["removed_agent"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.delete:removed_agent"
+    );
+    assert_eq!(
+        encoded["removed_session_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.delete:removed_session_id"
+    );
+    assert_eq!(
         encoded["found"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "memory.delete:found"

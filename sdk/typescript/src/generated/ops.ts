@@ -13399,6 +13399,8 @@ export interface MemoryDeleteInput {
 export interface MemoryDeleteOutput {
   tombstoned: boolean;
   version: number;
+  removed_agent?: string;
+  removed_session_id?: string;
   found?: boolean;
   next?: string;
   dependents_tombstoned?: number;
