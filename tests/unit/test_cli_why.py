@@ -290,7 +290,7 @@ def test_in_a_checkout_the_origin_path_and_pushed_commit_are_sent(
         f"{pushed[:7]}\n"
     )
     # the checkout's repository named by --repo, with or without its host, is the checkout's,
-    # sent as its canonical remote: never a URL, which can hold a credential
+    # sent as the checkout's remote: never a URL, which can hold a credential
     for named in ("acme/api", "https://user:s3cret@github.com/acme/api.git"):
         _why(capsys, "a.py:1-2", "--repo", named)
         sent = server.sent[-1]

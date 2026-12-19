@@ -528,6 +528,31 @@ def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
     assert reads == [True, False, True, False]
 
 
+@pytest.mark.parametrize(
+    "origin",
+    [
+        # The reduction keeps a `:` or a `.git` in a part.
+        "git@git.example:acme/api:1234",
+        "git@git.example:acme:1234/api",
+        "https://git.example/acme/api.git.git",
+        # A path of two parts, a digit owner, a path of three parts.
+        "https://git.example/acme/api.git",
+        "git@git.example:1234/api.git",
+        "https://git.example/acme/1234/api.git",
+    ],
+)
+def test_a_repo_of_the_origins_url_reads_the_checkout(tmp_path: Path, origin: str) -> None:
+    """Fails when a checkout is named by another text than a `--repo` of its origin's
+    URL sends, or when that `--repo` does not read the checkout: the remote of a
+    checkout is one reduction of its origin, compared by its first three parts as they
+    stand."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == _checkout.repo_reference(origin)
+    assert _checkout.reads_checkout(found, origin, None)
+
+
 def test_the_push_remote_is_the_one_git_pushes_the_branch_to(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

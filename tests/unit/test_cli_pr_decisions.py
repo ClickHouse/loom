@@ -407,6 +407,25 @@ def test_unnumbered_keeps_the_pr_pushed_from_the_push_remote(
     assert _pr(capsys, "--apply")[:2] == (0, f"{_head()}{PR_LINES['current']}\n")
 
 
+def test_unnumbered_reads_the_head_owner_of_a_nested_origin_as_its_first_path_part(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    """Fails when the branch's PR picked in a checkout whose origin's path has more than
+    two parts is one whose head owner is another part of that path than its first, the
+    owner of the origin's `host/owner/name`: with no remote the branch is pushed to,
+    and with the origin as that remote."""
+    work = _checkout(monkeypatch, tmp_path, "feat/x", "https://git.example/acme/1234/api.git")
+    owned = {"headRepositoryOwner": {"login": "1234"}}
+    other = {**LISTED, "number": 57, "url": f"https://{REPO}/pull/57", **owned}
+    gh = _Gh({"pr list": (0, json.dumps([other, LISTED]))})
+    server, _ = _wire(monkeypatch, tmp_path, _Server(_answer()), gh)
+    assert _pr(capsys, "--repo", REPO)[1].startswith(_head())
+    git(work, "config", "branch.feat/x.remote", "origin")
+    git(work, "config", "branch.feat/x.merge", "refs/heads/feat/x")
+    assert _pr(capsys, "--repo", REPO)[1].startswith(_head())
+    assert [body["pr_number"] for body in server.sent] == [42, 42]
+
+
 def test_number_from_another_branch_uses_the_prs_head(monkeypatch, tmp_path, capsys) -> None:
     _checkout(monkeypatch, tmp_path, "main", "https://github.com/acme/shop.git")
     server, _ = _wire(monkeypatch, tmp_path, _Server(_answer()))
@@ -997,6 +1016,28 @@ def test_a_checkout_of_a_nested_repository_is_sent_as_its_host_owner_and_name(
         assert code == 0 and out.splitlines()[-1].startswith("acme/1234 is on git.example: ")
         assert server.sent[-1]["repo"] == "git.example/acme/1234"
     assert gh.calls == [] and "made-up" not in json.dumps(server.sent)
+
+
+@pytest.mark.parametrize(
+    ("url", "repo"),
+    [
+        ("git@git.example:acme/api:1234", "git.example/acme/api:1234"),
+        ("https://git.example/acme/api.git.git", "git.example/acme/api.git"),
+    ],
+)
+def test_a_checkout_is_sent_as_the_host_owner_and_name_a_repo_of_its_origin_names(
+    monkeypatch, tmp_path, capsys, url: str, repo: str
+) -> None:
+    """Fails when the repository sent for a checkout is another text than the
+    `host/owner/name` a `--repo` of the origin's URL names: the first three parts of
+    the checkout's remote as they stand, for an origin whose reduction keeps a `:` or
+    a `.git` in a part."""
+    _checkout(monkeypatch, tmp_path, "feat/x", url)
+    server, gh = _wire(monkeypatch, tmp_path, _Server(_answer(body=None, forge="")))
+    for argv in (["12"], ["12", "--repo", url]):
+        assert _pr(capsys, *argv)[0] == 0
+        assert server.sent[-1]["repo"] == repo
+    assert gh.calls == []
 
 
 # ------------------------------------------------------------------- applying

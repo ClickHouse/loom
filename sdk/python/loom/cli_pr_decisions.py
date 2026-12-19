@@ -252,8 +252,9 @@ def _repository(args: argparse.Namespace, checkout: _checkout.Checkout | None) -
         full = _checkout.canonical_remote(viewed) or _checkout.canonical_remote(
             f"{GITHUB}/{viewed}"
         )
-        # The host/owner/name: a checkout's remote holds every part of its origin's path.
-        repo = full or (_checkout.canonical_remote(checkout.remote) if checkout else "")
+        # The host/owner/name: the first three parts of a checkout's remote, which holds
+        # every part of its origin's path.
+        repo = full or ("/".join(checkout.remote.split("/")[:3]) if checkout else "")
         named = viewed or PR_LINES["this_directory"]
         if not repo and checkout and _checkout.unnamed(_checkout.origin_repo(checkout.root)):
             _fail(ORIGIN_NOT_NAMED)
@@ -292,9 +293,10 @@ def _github_pr(
         # `--head` matches the branch name alone, which a PR from any fork may share: the
         # newest whose head owner owns the remote the branch is pushed to, as gh's own
         # lookup reads it (else origin's owner, else `repo`'s). `_run` refused no number
-        # outside a checkout.
+        # outside a checkout. Each is a host, an owner and a name or more parts: the owner
+        # is the second.
         pushed = checkout and (_checkout.push_remote(checkout.root, branch) or checkout.remote)
-        owner = _checkout.owner_name(pushed or repo).split("/")[0]
+        owner = (pushed or repo).split("/")[1]
         view = next((pr for pr in view if _head_owner(pr) == owner), None)
     if not isinstance(view, Mapping):
         if args.apply:

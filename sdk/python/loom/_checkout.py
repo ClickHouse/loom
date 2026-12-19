@@ -319,7 +319,7 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
         return False
     full = canonical_remote(repo)
     if full:
-        return full == canonical_remote(checkout.remote)
+        return full == "/".join(checkout.remote.split("/")[:3])
     return owner_name(repo) == owner_name(checkout.remote)
 
 
