@@ -55,6 +55,7 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.tenant_pool import TenantPool, current_key, share_reserve
@@ -1364,27 +1365,6 @@ def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
             since,
         )
     return OverloadedError(message, retry_after_s=_POOL_RETRY_AFTER_S)
-
-
-async def acquire_slot(slots: asyncio.Semaphore, what: str, **extra: Any) -> None:
-    """One of `slots`, or 503 OVERLOADED after `ch_pool_wait_ms`. Each caller
-    (ClickHouse streams, the document bucket's streams and transfers, knowledge.grep)
-    passes slots of its own and names them in `what` for the error, which carries
-    `extra` (a `reason`)."""
-    wait_ms = int(settings.ch_pool_wait_ms)
-    if wait_ms <= 0:
-        await slots.acquire()
-        return
-    try:
-        await asyncio.wait_for(slots.acquire(), timeout=wait_ms / 1000.0)
-    except TimeoutError:
-        from server.core.errors import OverloadedError
-
-        raise OverloadedError(
-            f"every {what} of this process is busy; retry shortly",
-            retry_after_s=_POOL_RETRY_AFTER_S,
-            **extra,
-        ) from None
 
 
 # A JSON string stays a string. With these on (ClickHouse's default) text parsed into the

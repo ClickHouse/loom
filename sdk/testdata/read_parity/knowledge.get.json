@@ -13,10 +13,7 @@
     "description": "Slack thread in #ops",
     "content": "# 3 Dec 2026 UTC\n\nMonitor (14:04 UTC): Disk usage high\nHost: db-1\n\nAna Lima (14:09 UTC): on it",
     "line_count": null,
-    "tags": [
-      "source-kind:design_doc",
-      "source:chat"
-    ],
+    "tags": ["source-kind:design_doc", "source:chat"],
     "metadata": {
       "ingested_format": "slack",
       "ingested_from": "C0123ABCD/1796306640.000000",

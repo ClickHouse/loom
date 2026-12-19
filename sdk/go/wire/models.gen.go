@@ -11984,6 +11984,16 @@ type LiveSourceAddInput struct {
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = LiveSourceRowHTTPResponse
 
+// LiveSourceCheckInput is the request to live.source.check.
+type LiveSourceCheckInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+// LiveSourceCheckOutput is the response from live.source.check.
+type LiveSourceCheckOutput = LiveSourceRowHTTPResponse
+
 // LiveSourceListInput is the request to live.source.list.
 type LiveSourceListInput struct {
 	Fields    Optional[[]string] `json:"fields,omitempty"`
@@ -12057,8 +12067,10 @@ type LiveSourceRow struct {
 	CredentialMode  *string                     `json:"credential_mode,omitempty"`
 	Generation      *int64                      `json:"generation,omitempty"`
 	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
 	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
 	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
 	Objects         *[]string                   `json:"objects,omitempty"`
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
@@ -12088,8 +12100,10 @@ type LiveSourceRowHTTPResponse struct {
 	CredentialMode  *string                     `json:"credential_mode,omitempty"`
 	Generation      *int64                      `json:"generation,omitempty"`
 	CheckState      *string                     `json:"check_state,omitempty"`
+	Serving         *string                     `json:"serving,omitempty"`
 	CheckedAt       Optional[string]            `json:"checked_at,omitempty"`
 	CheckOkAt       Optional[string]            `json:"check_ok_at,omitempty"`
+	CheckExpiresAt  Optional[string]            `json:"check_expires_at,omitempty"`
 	Objects         *[]string                   `json:"objects,omitempty"`
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
@@ -24244,16 +24258,17 @@ type WorklistItem struct {
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind struct {
-	Kind          string          `json:"kind"`
-	Total         int64           `json:"total"`
-	Truncated     bool            `json:"truncated"`
-	Reason        string          `json:"reason"`
-	SettleOp      string          `json:"settle_op"`
-	SettleRole    string          `json:"settle_role"`
-	ListingRole   *string         `json:"listing_role,omitempty"`
-	Capped        *bool           `json:"capped,omitempty"`
-	GroupsTotal   Optional[int64] `json:"groups_total,omitempty"`
-	OpenConflicts Optional[int64] `json:"open_conflicts,omitempty"`
+	Kind          string           `json:"kind"`
+	Total         int64            `json:"total"`
+	Truncated     bool             `json:"truncated"`
+	Reason        string           `json:"reason"`
+	SettleOp      string           `json:"settle_op"`
+	SettleRole    string           `json:"settle_role"`
+	ListingRole   *string          `json:"listing_role,omitempty"`
+	Capped        *bool            `json:"capped,omitempty"`
+	GroupsTotal   Optional[int64]  `json:"groups_total,omitempty"`
+	OpenConflicts Optional[int64]  `json:"open_conflicts,omitempty"`
+	PausedReason  Optional[string] `json:"paused_reason,omitempty"`
 }
 
 // WorklistNotListed is a model used by Loom operations.

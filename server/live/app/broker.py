@@ -2,9 +2,10 @@
 budget, span and one audit row each.
 
 `run(legs, deadline, reach)` classifies every leg first (the caller's reach on the leg's
-namespace and the operation's audience, the caller's identity, the registration's state),
-all reads at once, then starts every admitted leg in the same loop turn, so their starts
-differ by less than 50 ms. Each leg then:
+namespace and the operation's audience, the caller's identity, whether the registration
+serves: `registrations.serving_state`, which refuses a registered upstream whose last
+passing check is past its maximum age), all reads at once, then starts every admitted leg
+in the same loop turn, so their starts differ by less than 50 ms. Each leg then:
 
 - answers from this process's cache when its operation has a cache time and an entry of
   the same call, by the same principal set, is younger than the leg's serve bound (the
@@ -72,15 +73,18 @@ from server.core import (
 )
 from server.core.background import TaskSet, retrieve_task
 from server.core.ch import get_client
+from server.core.datetimes import utc_now
 from server.core.diagnostics import codes_only
 from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
+from server.live.app import registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes
 from server.live.domain.model import (
     CANCEL_WAIT_S,
+    SYSTEM_ACTOR,
     Engine,
     EngineAnswer,
     Leg,
@@ -117,8 +121,6 @@ _BREAKERS: TtlCache[tuple[str, str], SourceCircuit] = TtlCache(
 )
 # Breaker transition rows, and the leg rows of every run (shielded when awaited).
 _TASKS = TaskSet()
-# The audit actor of a leg run outside any caller's token.
-_SYSTEM_ACTOR: Final = "system:live"
 
 # Legs one request may run at once in any process, within the org's cap.
 # not a setting: the floor of a request's fan-out, alike on every deployment
@@ -403,7 +405,7 @@ async def _run(
         legs,
         caller_org=reach.org,
         event=event,
-        actor=_SYSTEM_ACTOR if service else writer_actor(_SYSTEM_ACTOR),
+        actor=SYSTEM_ACTOR if service else writer_actor(SYSTEM_ACTOR),
         request_id=request_id_var.get() or "",
         private=codes_only(),
     )
@@ -472,7 +474,12 @@ async def _classify(leg: Leg, reach: LiveReach, started: float) -> LegResult | N
         return _ended(leg, started, "not_found", None)
     if reach.headless and reg.credential_mode in ("connected", "obo"):
         return _ended(leg, started, "skipped", "identity")
-    if reg.state != "ready":
+    # A registered upstream serves only while its last passing check is within its age; a
+    # connected source has no checklist.
+    serving = (
+        reg.state if reg.engine == "native" else registrations.serving_state(reg, utc_now())[0]
+    )
+    if serving != "ready":
         return _ended(leg, started, "unavailable", "registration_refused")
     return None
 
@@ -998,7 +1005,7 @@ def _breaker_changed(reg: Registration, old: str, new: str) -> None:
         "from": old.lower(),
         "to": new.lower(),
     }
-    row = _emit("live.breaker", reg.org, reg.namespace, _SYSTEM_ACTOR, [subject])
+    row = _emit("live.breaker", reg.org, reg.namespace, SYSTEM_ACTOR, [subject])
     _TASKS.spawn(row, name="live.breaker.audit")
 
 

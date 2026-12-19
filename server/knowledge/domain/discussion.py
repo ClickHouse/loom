@@ -133,11 +133,23 @@ class TurnMap:
         """The participants' distinct emails, sorted."""
         return tuple(sorted({p.email for p in self.participants if p.email}))
 
+    def author_of(self, turn: Turn) -> tuple[str | None, bool | None]:
+        """Who wrote `turn`, as an author rule reads it: their store id, and whether no
+        person wrote it (a bot, app, integration, webhook or agent); None for what the map
+        does not say (no store id, a turn written before its author kind was kept)."""
+        ref = turn.speaker_ref
+        who = self.participants[ref] if 0 <= ref < len(self.participants) else None
+        bot: bool | None = turn.author_kind != "person" if turn.author_kind else None
+        if who is not None and who.non_human:
+            bot = True
+        return (who.store_id or None) if who is not None else None, bot
+
 
 @dataclass(frozen=True, slots=True)
 class ItemMeta:
-    """What a store's listing and per-item read say of one meeting or chat item before
-    its text is fetched; the source rules judge an item by it."""
+    """What a store's listing and per-item read say of one item before its text is
+    fetched, and after the fetch what its text adds; the source rules judge an item by
+    it."""
 
     item_id: str
     address: str
@@ -161,6 +173,16 @@ class ItemMeta:
     # True when only item-level rules and retention judge the item as a whole: a chat's
     # channel-day, whose participant and title rules apply per message. Never stored.
     item_rules_only: bool = False
+    # What the field rules read; None where the item does not say. The upstream account
+    # id of who started or wrote it, never stored in a document's metadata.
+    author_id: str | None = None
+    author_non_human: bool | None = None  # a bot, app, integration or webhook wrote it
+    labels: tuple[str, ...] | None = None  # () when known to carry none
+    # The channel, project, space, folder or repository id; a chat item's is its channel_id.
+    container: str | None = None
+    path: str | None = None  # from the container's root
+    chars: int | None = None  # the length of the item's text, once it was read
+    fetched: bool = False  # the text was read: a fetched item, or a stored copy
 
 
 @dataclass(frozen=True, slots=True)

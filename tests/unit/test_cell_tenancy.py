@@ -750,7 +750,7 @@ def test_an_sso_adopt_naming_no_org_checks_each_org_of_its_plan(
     for row in rows:
         row["created_at"] = "2026-01-01 00:00:00"
     monkeypatch.setattr(sso_links, "unlinked_in_domain", AsyncMock(return_value=rows))
-    monkeypatch.setattr(sso_links, "reached_by_sso", AsyncMock(return_value=set()))
+    monkeypatch.setattr(sso_links, "reached_by_sso", AsyncMock(return_value={}))
     adopted = AsyncMock(return_value=2)
     monkeypatch.setattr(account_admin, "adopt", adopted)
     admin = _auth("ops", Role.PLATFORM_ADMIN)

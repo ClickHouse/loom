@@ -225,8 +225,9 @@ export interface PendingChange {
 /** One active exclusion rule, as list and inspect answer a namespace admin. */
 export interface RuleOut {
   rule_id: string;
-  /** title_contains, participant, meeting, occurrence, thread or document; "unreadable" for
-   *  a rule the server could not read; a later server may send another. */
+  /** title_contains, participant, meeting, occurrence, thread, document, author, label,
+   *  container, path_prefix or min_length; "unreadable" for a rule the server could not
+   *  read; a later server may send another. */
   kind: string;
   /** The kind's typed value; {} when unreadable. */
   value: Record<string, string>;
@@ -3347,6 +3348,16 @@ export function ruleLabel(rule: { kind: string; value: Record<string, string>; n
       return v.permalink ? `Thread ${v.permalink}` : `Thread ${v.channel_id ?? ""} ${v.thread_ts ?? ""}`;
     case "document":
       return rule.note || v.address || "One document";
+    case "author":
+      return v.non_human ? "Written by a bot or integration" : `Written by ${v.author_id ?? ""}`;
+    case "label":
+      return `Labelled '${v.label ?? ""}'`;
+    case "container":
+      return `In ${v.container_id ?? ""}`;
+    case "path_prefix":
+      return `Under ${v.path ?? ""}`;
+    case "min_length":
+      return `Shorter than ${v.chars ?? ""} characters`;
   }
   return UNREADABLE_RULE;
 }

@@ -407,6 +407,10 @@ class Rendered:
     # A thread's starter, the writer of its parent message, by display name or a bot's
     # own; '' for a channel-day and for a starter only an id names.
     author: str = ""
+    # The starter as an author rule reads them: their member or bot id (None for a
+    # webhook) and whether no person wrote the parent; None for a channel-day.
+    author_id: str | None = None
+    author_non_human: bool | None = None
 
 
 def ts_key(ts: str) -> tuple[int, int]:
@@ -538,19 +542,26 @@ def _author(message: Mapping[str, Any], people: Mapping[str, Person]) -> str:
     return "" if name == user else name
 
 
+def _writer_id(message: Mapping[str, Any]) -> str:
+    """Who wrote a message by id, whatever a directory knows of them: the member, else the
+    bot; '' for a webhook. An app's message names both, and is its member's."""
+    return str(message.get("user") or message.get("bot_id") or "")
+
+
 def people_label(message: Mapping[str, Any], people: Mapping[str, Person]) -> Person:
-    """Who wrote a message: the member as `people` names them, a bot by its own name, the
-    member id when no name is known, or `bot` for a webhook."""
-    user = str(message.get("user") or "")
+    """Who wrote a message: their id (`_writer_id`, so an author or participant rule reads
+    the same id whether a name was looked up or not), the member as `people` names them, a
+    bot by its own name, the member id when no name is known, or `bot` for a webhook."""
+    user, store_id = str(message.get("user") or ""), _writer_id(message)
     if user in people:
         known = people[user]
         label = _clean_label(known.name) or user
-        return Person(known.store_id, label, known.email, known.non_human)
+        return Person(store_id, label, known.email, known.non_human)
     if bot := _bot_label(message):
-        return Person(str(message.get("bot_id") or ""), bot, non_human=True)
+        return Person(store_id, bot, non_human=True)
     if user:
-        return Person(user, _clean_label(user))
-    return Person(str(message.get("bot_id") or ""), "bot", non_human=True)
+        return Person(store_id, _clean_label(user))
+    return Person(store_id, "bot", non_human=True)
 
 
 def _neutral(line: str) -> str:
@@ -803,7 +814,8 @@ def render(
     map; None when no message is written. Messages `drop` refuses are left out. Each turn
     of a message a bot, app, integration or webhook wrote has author kind `bot`, any
     other `person`. `starter`: a thread's parent message, whether `messages` still hold
-    it or retention cut it, whose writer is the thread's author."""
+    it or retention cut it, whose writer is the thread's author (`Rendered.author`,
+    `author_id`, `author_non_human`)."""
     written = [m for m in _written(messages) if drop is None or not drop(m)]
     if not written:
         return None
@@ -873,6 +885,11 @@ def render(
         (),
         False,
     )
+    starter_id: str | None = None
+    starter_bot: bool | None = None
+    if starter is not None:
+        who = people_label(starter, people)
+        starter_id, starter_bot = who.store_id or None, _machine_authored(starter, who)
     return Rendered(
         text="".join(doc.parts),
         turn_map=turn_map,
@@ -885,6 +902,8 @@ def render(
         rich_messages=rich_messages,
         skipped_block_types=dict(skipped),
         author=_author(starter, people) if starter is not None else "",
+        author_id=starter_id,
+        author_non_human=starter_bot,
     )
 
 
@@ -1021,8 +1040,9 @@ def rendered_meta(
     thread_ts: str,
     reactions: tuple[str, ...] = (),
 ) -> ItemMeta:
-    """The rules' view of a written item: a thread's participants and first line, a
-    channel-day as `day_meta` says."""
+    """The rules' view of a written item: a thread's participants, first line and starter
+    (the writer of its parent, whether retention's cut kept it or not), a channel-day as
+    `day_meta` says."""
     if not thread_ts:
         return day_meta(
             item_id=item_id,
@@ -1049,6 +1069,8 @@ def rendered_meta(
         channel_id=channel_id,
         thread_ts=thread_ts,
         reactions=reactions,
+        author_id=rendered.author_id,
+        author_non_human=rendered.author_non_human,
     )
 
 
@@ -1131,9 +1153,10 @@ def listing_meta(
 ) -> ItemMeta:
     """A thread as its listing says it, before its replies are read: its item time the
     newest reply's, its participants the author and the listed repliers, known only when
-    Slack listed every replier, and the first line of its first message."""
+    Slack listed every replier, the first line of its first message and who wrote that."""
     ts = _ts(parent)
     latest = max(ts, str(parent.get("latest_reply") or ts), key=ts_key)
+    who = people_label(parent, people)
     return ItemMeta(
         item_id=item_id,
         address=address,
@@ -1148,6 +1171,8 @@ def listing_meta(
         channel_id=channel_id,
         thread_ts=ts,
         reactions=reaction_names(parent),
+        author_id=who.store_id or None,
+        author_non_human=_machine_authored(parent, who),
     )
 
 
@@ -1170,8 +1195,8 @@ def message_meta(
     item_time: datetime | None,
 ) -> ItemMeta:
     """One unthreaded message of a channel-day as a thread of its own, as the rules and
-    the reaction judge it: its author the only participant, its first line, its
-    reactions, and the day's item time (retention never splits a day)."""
+    the reaction judge it: its author the only participant and its starter, its first
+    line, its reactions, and the day's item time (retention never splits a day)."""
     ts = _ts(message)
     who = people_label(message, people)
     return ItemMeta(
@@ -1190,6 +1215,8 @@ def message_meta(
         channel_id=channel_id,
         thread_ts=ts,
         reactions=reaction_names(message),
+        author_id=who.store_id or None,
+        author_non_human=_machine_authored(message, who),
     )
 
 
@@ -1236,8 +1263,9 @@ def stored_item_meta(
 ) -> ItemMeta:
     """A stored Slack document as the source rules judge it, from its address, `source_*`
     metadata, text and turn map at its live revision: a channel-day as `day_meta`; a
-    thread with its participants and the first line of its first turn, never a stored
-    key. A thread without a map has no participant data."""
+    thread with its participants, the first line of its first turn and its starter
+    (`_stored_starter`), never a stored key. A thread without a map has no participant
+    data."""
     channel_name = str(metadata.get("source_channel_name") or "")
     channel_id = str(metadata.get("source_channel_id") or "")
     item_id = str(metadata.get("ingested_from") or "")
@@ -1253,6 +1281,8 @@ def stored_item_meta(
     turns = turn_map.turns if turn_map is not None else ()
     people = turn_map.participants if turn_map is not None else ()
     when = turn_map.item_time if turn_map is not None else None
+    thread_ts = str(metadata.get("source_thread_ts") or "")
+    author_id, bot = _stored_starter(turn_map, thread_ts)
     return ItemMeta(
         item_id=item_id,
         address=uri,
@@ -1267,8 +1297,24 @@ def stored_item_meta(
         participants_known=turn_map is not None,
         starts_at=turns[0].said_at if turns else None,
         channel_id=channel_id,
-        thread_ts=str(metadata.get("source_thread_ts") or ""),
+        thread_ts=thread_ts,
+        author_id=author_id,
+        author_non_human=bot,
     )
+
+
+def _stored_starter(turn_map: TurnMap | None, thread_ts: str) -> tuple[str | None, bool | None]:
+    """Who started a stored thread, as an author rule reads it: the writer of its first
+    turn when that turn is the parent message (its permalink's ts is the thread's), else
+    (None, None), since retention's cut or a speaker's suppression left the parent out
+    and its first turn is a reply."""
+    if turn_map is None or not turn_map.turns or not thread_ts:
+        return None, None
+    first = turn_map.turns[0]
+    link = parse_link(first.permalink)
+    if isinstance(link, str) or link.ts != thread_ts:
+        return None, None
+    return turn_map.author_of(first)
 
 
 def stored_part_metas(
@@ -1280,9 +1326,9 @@ def stored_part_metas(
     turn_map: TurnMap | None,
 ) -> tuple[ItemMeta, ...]:
     """One meta per turn of a stored channel-day, as `message_meta` builds it in the
-    turn: its ts read from the turn's permalink, its participant alone, its first line
-    ('' past `content`), the day's item time. () for a thread, a day without a map, or a
-    turn whose permalink does not parse: no part decides nothing."""
+    turn: its ts read from the turn's permalink, its participant alone and its writer,
+    its first line ('' past `content`), the day's item time. () for a thread, a day
+    without a map, or a turn whose permalink does not parse: no part decides nothing."""
     if metadata.get("source_item_type") != "slack_channel_day" or turn_map is None:
         return ()
     team = str(metadata.get("source_team_id") or "")
@@ -1295,6 +1341,7 @@ def stored_part_metas(
         if isinstance(link, str) or not link.ts:
             return ()
         who = _participant(turn_map, turn)
+        author_id, bot = turn_map.author_of(turn)
         parts.append(
             ItemMeta(
                 item_id=f"{channel_id}/{link.ts}",
@@ -1311,6 +1358,8 @@ def stored_part_metas(
                 starts_at=turn.said_at,
                 channel_id=channel_id,
                 thread_ts=link.ts,
+                author_id=author_id,
+                author_non_human=bot,
             )
         )
     return tuple(parts)

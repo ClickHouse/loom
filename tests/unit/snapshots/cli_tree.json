@@ -15243,7 +15243,7 @@
     "worklist": {
      "prog": "loom worklist",
      "usage": null,
-     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes), or `loom call <operation>` on its settling\noperation where no command reads one, to which `--help` adds the operation's fields.\nNothing is listed. One line counts the kinds with nothing waiting, `nothing waiting in\nthe other N kinds`, or, when nothing waits at all, `nothing waiting in the N kinds read\nin <namespace>`; `-v` prints them as the others, each with its reason, and `--kind`\nprints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for\nthe producer a learning names after its reference, and `N` for its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Both are\nprinted as the kind's command is. `--upstream KEY` lists the memories resting on that\none key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
+     "description": "`loom worklist`: what waits for a person's decision in a namespace, by kind.\n\n  loom worklist\n  loom worklist --namespace team -v\n  loom worklist --namespace team --kind conflict --limit 20\n  loom worklist --namespace team --kind proposal --window-days 7\n  loom worklist --namespace team --kind upstream_changed\n  loom worklist --namespace team --upstream runbooks/deploy\n  loom worklist --namespace team --json\n\n`--namespace` defaults to the token's default namespace, as `loom call` reads it, and the\ncommand says so on standard error.\n\nWithout `--kind` the command prints each kind `namespace.worklist` read for you that has\nsomething waiting, in the server's fixed order, on three lines: its name, how many things\nof it wait (`at least N` when the read stopped at a scan cap) and, for `upstream_changed`,\non how many changed upstream keys or, for `conflict`, in how many open conflicts, and the\nrole and the operation that settle it; why its rows wait; and the command to run next.\nThat is the command that reads one row of the kind (for `duplicate`, the listing that\nholds the ids its settling operation takes; for `link_suggestion`, the listing that holds\nthe hash an accept takes), or `loom call <operation>` on its settling operation where no\ncommand reads one, to which `--help` adds the operation's fields. When no new suggestions\nare being made, a fourth line under `link_suggestion` says why: they are off, or their\ncost limit is reached. Nothing is listed. One line counts the kinds with\nnothing waiting, `nothing waiting in the other N kinds`, or, when nothing waits at all,\n`nothing waiting in the N kinds read in <namespace>`; `-v` prints them as the others,\neach with its reason, and `--kind` prints the kind it names either way.\n\nIn a printed command `REF` stands for the first cell of a row as `--kind` lists it,\n`KIND` and `AGENT` for the row's target kind and the agent in its brackets, `SEEDER` for\nthe producer a learning names after its reference, and `N` for its revision.\n\nA kind that was not read is printed under `not listed` with its cause and never with a\nnumber: `not shown to your role` names the role that lists it, and `could not be read`\nnames the error code. Nothing there says whether anything of the kind waits, and no\ncommand is named for it.\n\n`--kind K` also lists that kind: at most `--limit` rows (1 to 100; default: the\noperation's), with how many of the kind's total they are. A memory row prints its key,\nits writer, how often its key was served to agents in the window and how long ago it was\nwritten; then, each when there is one, who verified it, the runs its key was served to in\nthe window with their grades, and its steward with what keeps the steward from acting\nand who acts instead. It never prints a value or an id. A row of `evidence_changed`\nprints after its key whether the document it cites changed (`source_changed`) or is gone\n(`source_gone`). Anything else that waits prints its reference first, which is what the\nkind's command takes; then its label when that says more, its state, what it names with\nthe agent of a memory, for how long it has waited, and its steward.\n\n`--kind upstream_changed` lists the memories resting on an upstream key that changed\nafter they were written or confirmed, under one header per upstream key: the key, how it\nchanged, when and by whom, how many memories rest on it and the key that replaced it.\nEach memory prints its key, the relation of its link, its writer and how many rows of\nother writers at its key the same settle covers. Under it a `settle:` line is the\n`call memory.link` the server sent as the entry's `keep_call`, which keeps the memory\nresting on the upstream, moved to the key that replaced it when one did. Under a memory\nwhose upstream was retired or expired, a `remove:` line is the `call memory.link` that\nremoves the link, for when the memory no longer rests on that upstream. Under a memory set\naside for its premise whose upstream holds again (`reinstated`), the `settle:` line keeps\nit set aside and a `restore:` line is the `call memory.set_aside` that brings it back.\nEach is printed as the kind's command is. `--upstream KEY` lists the memories resting on\nthat one key.\n\n`--window-days` sets the UTC days, today included, the served reads and the runs are\ncounted over (1 to 90; default: the operation's).\n\nAbove the rows one line says when no run number could be printed: `runs are not\nrecorded` on a deployment that keeps no read receipts, `the runs could not be read`\nwhen their read failed. A run number is printed only when the server read it. Under rows\nthat print grades, `grades:` says what a grade covers. `fallback steward:` names the\naccount that acts for a steward who cannot, under rows of memories or documents.\n\nLast, one line counts the join requests of the org that wait for you to decide them\n(`grants.pending_for_me`), with the command that lists them, `loom namespace requests`.\nIt is left out when none waits; when they could not be read, a line on standard error\nsays so.\n\n`--json` prints the operation's answer, and reads no join request. Without it, what the\nanswer says about itself is printed on standard error after the text: the fields the\nserver did not apply and each part of the answer that is missing. With `--json` they are\ninside the answer.\n\nExit 0 when the worklist was printed, also when nothing waits. Exit 1 when the server\ndoes not know the kind `--kind` names (`upstream_changed` with `--upstream`), and when\nthe server refuses the call. Exit 2, before any request, for a `--limit` or a\n`--window-days` outside its bounds.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -19519,7 +19519,7 @@
         "rules": {
          "prog": "loom sources rules",
          "usage": null,
-         "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule, which\nrecords why (--reason, default privacy) and who asked (--requester, default you). A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+         "description": "One source's exclusion rules (knowledge.source.set_rules; add and remove read the source's\nkind with knowledge.source.inspect). A rule stops matching items before Loom fetches them\n(a --min-length rule: once Loom has read them, before it stores them), from the moment it\nis saved, and deletes for good the stored items it matches: one hour after you confirm, or\nat once for a --document rule, which records why (--reason, default privacy) and who asked\n(--requester, default you). A rule that deletes is previewed first: at a terminal without\n--preview-sha256 the command previews, prints the counts and asks for the source's name;\nelsewhere --dry-run prints the counts and the exact command that applies them, with the\nfull hash. Stop a deletion within its hour with `rules cancel --cancel-pending` and the id\nit printed. Needs a namespace admin. Exit 0 when the change was applied, made pending,\ncancelled or previewed; 1 when the server refused it, does not support it yet, or did not\nanswer; 2 for flags that do not go together.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules add --namespace eng --name eng-chat --non-human --dry-run\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -19714,7 +19714,7 @@
             "add": {
              "prog": "loom sources rules add",
              "usage": null,
-             "description": "One source's exclusion rules (knowledge.source.set_rules). A rule stops matching items\nbefore Loom fetches them, from the moment it is saved, and deletes for good the stored\nitems it matches: one hour after you confirm, or at once for a --document rule, which\nrecords why (--reason, default privacy) and who asked (--requester, default you). A rule\nthat deletes is previewed first: at a terminal without --preview-sha256 the command\npreviews, prints the counts and asks for the source's name; elsewhere --dry-run prints the\ncounts and the exact command that applies them, with the full hash. Stop a deletion within\nits hour with `rules cancel --cancel-pending` and the id it printed. Needs a namespace\nadmin. Exit 0 when the change was applied, made pending, cancelled or previewed; 1 when the\nserver refused it, does not support it yet, or did not answer; 2 for flags that do not go\ntogether.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
+             "description": "One source's exclusion rules (knowledge.source.set_rules; add and remove read the source's\nkind with knowledge.source.inspect). A rule stops matching items before Loom fetches them\n(a --min-length rule: once Loom has read them, before it stores them), from the moment it\nis saved, and deletes for good the stored items it matches: one hour after you confirm, or\nat once for a --document rule, which records why (--reason, default privacy) and who asked\n(--requester, default you). A rule that deletes is previewed first: at a terminal without\n--preview-sha256 the command previews, prints the counts and asks for the source's name;\nelsewhere --dry-run prints the counts and the exact command that applies them, with the\nfull hash. Stop a deletion within its hour with `rules cancel --cancel-pending` and the id\nit printed. Needs a namespace admin. Exit 0 when the change was applied, made pending,\ncancelled or previewed; 1 when the server refused it, does not support it yet, or did not\nanswer; 2 for flags that do not go together.\n\n  loom sources rules list --namespace legal --name board-calls\n  loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\\n      --dry-run\n  loom sources rules add --namespace legal --name board-calls \\\n      --document https://drive.google.com/file/d/1AbC/view --reason privacy\n  loom sources rules add --namespace eng --name eng-chat --non-human --dry-run\n  loom sources rules remove --namespace legal --name board-calls --rule r_14 --dry-run\n  loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_31\n",
              "epilog": null,
              "formatter_class": "argparse:RawDescriptionHelpFormatter",
              "add_help": true,
@@ -19745,6 +19745,12 @@
                 "occurrence",
                 "thread",
                 "document",
+                "author",
+                "non_human",
+                "label",
+                "container",
+                "path_prefix",
+                "min_length",
                 "on",
                 "tz",
                 "note",
@@ -19767,7 +19773,13 @@
                 "meeting",
                 "occurrence",
                 "thread",
-                "document"
+                "document",
+                "author",
+                "non_human",
+                "label",
+                "container",
+                "path_prefix",
+                "min_length"
                ]
               }
              ],
@@ -19997,6 +20009,96 @@
                "required": false,
                "help": "one stored document, by its address or its Drive or Slack link: deleted now",
                "metavar": "ADDRESS_OR_LINK"
+              },
+              {
+               "option_strings": [
+                "--author"
+               ],
+               "dest": "author",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items this upstream account id started or wrote, such as U0123ABCD; --slack-user-id (chat) or --email (meetings) matches any item the person took part in",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
+                "--non-human"
+               ],
+               "dest": "non_human",
+               "action": "_StoreConstAction",
+               "default": null,
+               "const": "true",
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "items a bot, app, integration or webhook started or wrote",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--label"
+               ],
+               "dest": "label",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items carrying the label L",
+               "metavar": "L"
+              },
+              {
+               "option_strings": [
+                "--container"
+               ],
+               "dest": "container",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items in this channel, project, space or folder, by its id (a rename keeps the rule)",
+               "metavar": "ID"
+              },
+              {
+               "option_strings": [
+                "--path-prefix"
+               ],
+               "dest": "path_prefix",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items whose path is P or under P",
+               "metavar": "P"
+              },
+              {
+               "option_strings": [
+                "--min-length"
+               ],
+               "dest": "min_length",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "items shorter than N characters, checked once Loom has read them",
+               "metavar": "N"
               },
               {
                "option_strings": [
@@ -21679,7 +21781,7 @@
         "chain": {
          "prog": "loom memory chain",
          "usage": null,
-         "description": "`loom memory chain`: print what a memory rests on, or what rests on it, one sentence per\nedge.\n\n  loom memory chain hyp:ledger-latency\n  loom memory chain dec:ledger-locks --impact --depth 2\n  loom memory chain req:audit-trail --both --namespace team --json\n\nWithout a flag it reads why: what the memory rests on and the evidence for and against it.\n`--impact` reads what rests on it, `--both` reads each. `--depth` is how many edges to\nfollow from the memory, 1 to 4 (default 3).\n\nEach edge prints as one sentence, newest first, each end with its kind and status. Then,\nunder `suggested (not accepted)`, the links and kinds suggested about the memories shown,\nwhich are no part of the chain; then how many rows the chain reached that you cannot read,\ncounted and never named; then `(cut: the chain is longer than this answer)` when the walk\nstopped short. A memory with no links prints `no links`, or `no links you can read` when\nonly rows you cannot read link to it.\n\nExit status: 0 on an answer, 1 when the key holds no memory you can read or the server\nrefused, 2 on bad arguments.\n",
+         "description": "`loom memory chain`: print what a memory rests on, or what rests on it, one sentence per\nedge.\n\n  loom memory chain hyp:ledger-latency\n  loom memory chain dec:ledger-locks --impact --depth 2\n  loom memory chain req:audit-trail --both --namespace team --json\n\nWithout a flag it reads why: what the memory rests on and the evidence for and against it.\n`--impact` reads what rests on it, `--both` reads each. `--depth` is how many edges to\nfollow from the memory, 1 to 4 (default 3).\n\nEach edge prints as one sentence, newest first, each end with its kind and status. Then,\nunder `suggested (not accepted)`, the links and kinds suggested about the memories shown,\nwhich are no part of the chain; then how many linked rows the chain reached that you cannot\nread or that do not exist (deleted, or linked before anyone wrote them), counted and never\nnamed; then `(cut: the chain is longer than this answer)` when the walk stopped short. A\nmemory with no links prints `no links`, or `no links to rows you can read` when every row it\nlinks with is one of those.\n\nExit status: 0 on an answer, 1 when the key holds no memory you can read or the server\nrefused, 2 on bad arguments.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,

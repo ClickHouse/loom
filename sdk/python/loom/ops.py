@@ -329,6 +329,7 @@ OpName = Literal[
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -886,6 +887,7 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
@@ -4517,6 +4519,19 @@ OPS: dict[str, OpSpec] = {
         "live.source.add",
         "LiveSourceAddInput",
         "LiveSourceAddBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        45000,
+        True,
+        False,
+        client_timeout_s=60,
+    ),
+    "live.source.check": OpSpec(
+        "live.source.check",
+        "LiveSourceCheckInput",
+        "LiveSourceCheckBody",
         "LiveSourceRow",
         False,
         "admin",
@@ -15217,7 +15232,9 @@ class SettledNote(TypedDict, total=False):
 
     upstream_key: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     rows: Required[list["SettledRow"]]
 
@@ -21109,7 +21126,19 @@ class RuleInput(TypedDict, total=False):
     "One exclusion rule to add."
 
     kind: Required[
-        Literal["title_contains", "participant", "meeting", "occurrence", "thread", "document"]
+        Literal[
+            "title_contains",
+            "participant",
+            "meeting",
+            "occurrence",
+            "thread",
+            "document",
+            "author",
+            "label",
+            "container",
+            "path_prefix",
+            "min_length",
+        ]
     ]
     value: Required[dict[str, str]]
     note: NotRequired[str]
@@ -23623,7 +23652,7 @@ class LearningsReviewOutput(TypedDict, total=False):
 
 
 class LiveSourceAddInput(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: Required[str]
     namespace: Required[str]
@@ -23659,7 +23688,7 @@ class LiveLimits(TypedDict, total=False):
 
 
 class LiveSourceAddBody(TypedDict, total=False):
-    "Register a ClickHouse database for live reads, or re-add one to change it. Loom"
+    "Register a ClickHouse database for live reads, or re-add one to change it. Loom runs"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -23688,8 +23717,10 @@ class LiveSourceRow(TypedDict, total=False):
     credential_mode: Required[str]
     generation: Required[int]
     check_state: Required[Literal["pending", "ready", "refused"]]
+    serving: Required[Literal["ready", "pending", "refused", "stale"]]
     checked_at: NotRequired[Optional[str]]
     check_ok_at: NotRequired[Optional[str]]
+    check_expires_at: NotRequired[Optional[str]]
     objects: NotRequired[list[str]]
     cluster_reads: NotRequired[bool]
     active_spec: NotRequired[str]
@@ -23717,6 +23748,22 @@ class LiveCheckItem(TypedDict, total=False):
     statement: NotRequired[str]
     operation: NotRequired[str]
     subject: NotRequired[str]
+
+
+class LiveSourceCheckInput(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+
+
+class LiveSourceCheckBody(TypedDict, total=False):
+    "Run a live source's checklist again with its stored credential, and store what it"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
 
 
 class LiveSourceListInput(TypedDict, total=False):
@@ -23768,7 +23815,7 @@ class LiveSourceRemoveOutput(TypedDict, total=False):
 
 
 class LiveSourceRotateInput(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: Required[str]
     namespace: Required[str]
@@ -23778,7 +23825,7 @@ class LiveSourceRotateInput(TypedDict, total=False):
 
 
 class LiveSourceRotateBody(TypedDict, total=False):
-    "Replace a live source's credential. Loom checks the login with the new credential"
+    "Replace a live source's credential. Loom runs the checklist (the host, TLS, the login"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -24467,7 +24514,9 @@ class UpstreamFlag(TypedDict, total=False):
     "The newest upstream change of a search hit."
 
     key: Required[str]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     more: NotRequired[int]
 
@@ -24827,7 +24876,9 @@ class UpstreamChange(TypedDict, total=False):
     user_id: Required[str]
     session_id: Required[str]
     relation: Required[Literal["depends_on", "derived_from"]]
-    change: Required[Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]]
+    change: Required[
+        Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"]
+    ]
     changed_at: Required[str]  # date-time as ISO-8601 text
     changed_by: NotRequired[Optional[str]]
     cause: NotRequired[Optional["UpstreamCause"]]
@@ -31720,6 +31771,7 @@ class WorklistKind(TypedDict, total=False):
     capped: NotRequired[bool]
     groups_total: NotRequired[Optional[int]]
     open_conflicts: NotRequired[Optional[int]]
+    paused_reason: NotRequired[Optional[str]]
 
 
 class WorklistItem(TypedDict, total=False):

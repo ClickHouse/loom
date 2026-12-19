@@ -167,6 +167,24 @@ async def test_a_sign_in_reads_the_heads_in_its_view(postgres: _Postgres) -> Non
     assert reached[0] == ["a@x.io"]  # no row holds text Postgres cannot store
 
 
+async def test_the_adopt_reason_reads_the_orgs_whose_connection_serves_too(
+    postgres: _Postgres,
+) -> None:
+    # Turning a connection off brings its org's rows back into the deployment IdP's view, so
+    # both of the read's branches count them; what a connection made stays out.
+    postgres.answers["FROM loom.sso_links AS l"] = [
+        {"email": "a@x.io", "org": "zeta"},
+        {"email": "b@x.io", "org": "zeta"},
+        {"email": "b@x.io", "org": "acme"},
+    ]
+    reached = await sso_links.reached_by_sso(["a@x.io", "b@x.io"])
+    ((sql, args),) = _sent(postgres, "FROM loom.sso_links AS l")
+    assert "NOT ($2::text = ANY(n.tags))" in sql and "l.issuer = ANY($4::text[])" in sql
+    assert args == (["a@x.io", "b@x.io"], "org-sso", [], ["", ISSUER, ISSUER + "/"])
+    # Only zeta's connection reaches a@ while it serves; the deployment's IdP reaches b@.
+    assert reached == {"a@x.io": False, "b@x.io": True}
+
+
 async def test_the_operators_reads_go_to_postgres(postgres: _Postgres) -> None:
     postgres.answers["FROM loom.sso_links WHERE email = $1"] = [{"org": "acme", "namespace": "a"}]
     assert await sso_links.linked(" A@x.io") == [("acme", "a")]
