@@ -143,6 +143,11 @@ The test fails until the function's `DELETE_SITES` entry maps it to a path whose
 hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
 
+The scan does not follow a loop over a tuple of tables built at import: the authority
+migration's deletes loop over `authority_copy.SCOPE_TABLES`, and
+`tests/unit/test_authority_copy.py` and `tests/unit/test_authority_mover.py` hold the tables
+of their paths, `authority.copy_forget` and `authority.move`, to it.
+
 ## No journal store
 
 `governance_journal_store` names the journal's store: `bucket` (needs

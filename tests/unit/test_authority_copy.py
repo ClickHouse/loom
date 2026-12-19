@@ -19,7 +19,7 @@ from typing import Any
 import asyncpg
 import pytest
 
-from server.core import authority_copy, cell_ch, pg
+from server.core import authority_copy, cell_ch, governance_journal, pg
 from server.core.paths import PG_MIGRATIONS_DIR
 from server.erasure.app import saga_steps
 from server.erasure.store import census, steps_pg
@@ -62,6 +62,8 @@ class _Conn:
         self.lock_s, self.batch_s = lock_s, batch_s
         self.place_waits: list[float | None] = []  # each session's bound on its place
         self.commit_cancelled = False  # the COMMIT raises a cancel and rolls back
+        # The content tables each delete ran inside a journal path for.
+        self.delete_scopes: list[frozenset[str]] = []
 
     def _sent(self, sql: str, args: tuple[Any, ...]) -> None:
         self.statements.append((sql, args))
@@ -76,7 +78,10 @@ class _Conn:
 
     async def execute(self, sql: str, *args: Any) -> str:
         self._sent(sql, args)
-        return "DELETE 2" if sql.startswith("DELETE") else "UPDATE 1"
+        if sql.startswith("DELETE"):
+            self.delete_scopes.append(governance_journal.scope_tables())
+            return "DELETE 2"
+        return "UPDATE 1"
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append((sql, args))
@@ -191,6 +196,10 @@ async def test_a_removal_deletes_the_namespaces_from_every_copied_table_under_th
     deleted = [s.split()[2] for s in sql if s.startswith("DELETE")]
     assert deleted == [f"loom.{t}" for t in authority_copy.SCOPE_TABLES]
     assert all(args == ("o", ["a", "b"]) for s, args in statements if s.startswith("DELETE"))
+    # Each delete runs on the `authority.copy_forget` path, whose tables are those deleted.
+    rule = governance_journal.REMOVAL_PATHS["authority.copy_forget"]
+    assert conn.delete_scopes == [rule.tables] * len(deleted)
+    assert rule.tables == {f"pg:{t}" for t in deleted}
     # An erasure's removal has no time bound of its own: until it ends, its step fails and
     # retries.
     assert not any(s.startswith("SET LOCAL statement_timeout") for s in sql)

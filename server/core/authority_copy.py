@@ -20,7 +20,7 @@ from typing import Any
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.cell_ch import WHOLE_SETTINGS
 from server.core.ch_errors import error_code
 from server.settings import settings
@@ -344,13 +344,16 @@ async def _copy(copy: Marker, org: str) -> AsyncIterator[Any]:
 
 async def _forget(conn: Any, org: str, names: list[str]) -> int:
     removed = 0
-    for table in SCOPE_TABLES:
-        status = await conn.execute(
-            f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = ANY($2::text[])",
-            org,
-            names,
-        )
-        removed += int(status.split()[-1])
+    # The delete scan does not follow a loop over a tuple built at import: a test holds the
+    # path's tables to the ones deleted here.
+    with governance_journal.not_journalled("authority.copy_forget"):
+        for table in SCOPE_TABLES:
+            status = await conn.execute(
+                f"DELETE FROM loom.{table} WHERE org = $1 AND namespace = ANY($2::text[])",
+                org,
+                names,
+            )
+            removed += int(status.split()[-1])
     await conn.execute(
         "UPDATE loom.authority_mover_scopes SET fingerprint = $3, parts = '' "
         "WHERE org = $1 AND namespace = ANY($2::text[])",
