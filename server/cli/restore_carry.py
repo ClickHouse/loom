@@ -3032,14 +3032,15 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     lacks (`_ledger_unproven`). One that holds none runs every step, which finds nothing
     to delete, and writes the apply's receipt, which closes a start of the saga the backup
     copied. Every other saga but a speaker's fences its scope's writes while it runs, and
-    its scope may write again once it completed: in a copy that holds rows of its scope,
-    one that completed before the backup's end and the skew may hold those writes, which
-    the store kept, and no time in every table tells them from the rows it deleted. It is
-    not carried, and no step runs (`_scope_rows`). A speaker's saga fences none, so one
-    requested before then is not carried in such a copy either. Nor is one whose completed
-    row in the copy is an earlier run's, in any copy (`_last_run_in_copy`): its later run
-    ran again the steps the failed row it resumed from lacked, which the copy does not
-    show, and a step may reach rows no census counts."""
+    its scope may write again once it completed: one that completed before the backup's
+    end and the skew may find those writes, which the store kept, in a copy that holds
+    rows of its scope, or in the rows no census counts (a grant, a group membership) that
+    a step left to run changes, and no time in every table tells them from the rows it
+    removed. It is not carried, and no step runs (`_held_since`). A speaker's saga fences
+    none, so one requested before then is not carried in such a copy either. Nor is one
+    whose completed row in the copy is an earlier run's, in any copy (`_last_run_in_copy`):
+    its later run ran again the steps the failed row it resumed from lacked, which the copy
+    does not show, and a step may reach rows no census counts."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -3088,17 +3089,17 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     if completed and e["scope_type"] != "session":
         run.not_carried.add(erasure_id)
         return _scope_not_carried(e, _held_by_earlier_run()) + await _resumed(run, erasure_id)
+    # A session saga runs every step again.
+    done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     # A speaker's saga fences no write (`scopes.may_cover_intake`): from its request on.
     speaker = e["scope_type"] == "speaker"
     if (
         e["scope_type"] != "session"
         and _before_backup_end(run, _at(e["requested_at" if speaker else "at"]))
-        and (rows := await _scope_rows(run, e))
+        and (why := await _held_since(run, e, done))
     ):
         run.not_carried.add(erasure_id)
-        return _scope_not_carried(e, _held_since_backup(e, rows)) + await _resumed(run, erasure_id)
-    # A session saga runs every step again.
-    done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
+        return _scope_not_carried(e, why) + await _resumed(run, erasure_id)
     verified_at = None if unproven else census
     if not run.apply:
         if verified_at is not None:
@@ -3141,6 +3142,29 @@ def _held_by_earlier_run() -> str:
         "later run, which ran again only the steps the failed row it resumed from lacked "
         "and which the copy shows none of, so the copy's rows of its scope, and those no "
         "census counts, may be ones that run deleted or ones the store kept"
+    )
+
+
+async def _held_since(run: _Apply, e: dict[str, Any], done: set[str]) -> str:
+    """Why erasure `e`, which completed before the backup's end and the clocks' skew (a
+    speaker's: was requested), is not carried in the copy, or '' when its run there
+    changes no row written since: the copy holds rows of its scope, or a step it would
+    run changes rows no census counts (`census.STEP_ONLY_TABLES`, such as a grant), the
+    steps `done` in the copy aside, and a table the backup copied after the erasure may
+    hold such rows its scope wrote since."""
+    from server.erasure.app.saga_steps import steps_for
+    from server.erasure.store.census import STEP_ONLY_TABLES
+
+    if rows := await _scope_rows(run, e):
+        return _held_since_backup(e, rows)
+    left = {name for name, _ in steps_for(str(e["scope_type"]))} - done - _not_restored()
+    if not (uncounted := sorted(left & STEP_ONLY_TABLES.keys())):
+        return ""
+    return (
+        "it completed before the backup's end and the clocks' skew after it (--backup-end), "
+        "so a table the backup copied after it ran may hold what its scope wrote since, "
+        f"which the store kept, and its steps {', '.join(uncounted)} change rows no census "
+        "counts, so the copy's may be ones it removed or ones written since"
     )
 
 

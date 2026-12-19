@@ -1180,12 +1180,16 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   the copy holds, those written since too, a speaker's with the selection
   `erasure.speaker_preview` previews again, as below, and so does the recovery worker once
   the deployment runs when the copy holds the saga unfinished. A speaker's saga fences no
-  write, so one requested before that time is not carried in such a copy either. In a copy
-  that holds none it runs again. A completed row of the saga that the copy holds stands
-  for the erasure only when it completed at the file's time for it, both stamped to the
-  second by the same run: the recovery worker can run a saga again that it listed failed
-  before a resume completed it, and that later run ran again the steps the listed row
-  lacked, which deleted what the scope wrote to their tables since the completion. The
+  write, so one requested before that time is not carried in such a copy either. A copy
+  that holds none may still hold rows no census counts that a step changes, such as a
+  grant made since, which `grants.revoke` would remove: the entry is not carried either,
+  and its line names those steps, unless a checkpoint the apply trusts, as above, shows
+  each of them done. Otherwise it runs again. A completed row of the saga that the copy
+  holds stands for the erasure only when it completed at the file's time for it, both
+  stamped to the second by the same run: the recovery worker can run a saga again that it
+  listed failed before a resume completed it, and that later run ran again the steps the
+  listed row lacked, which deleted what the scope wrote to their tables since the
+  completion. The
   copy shows none of that run's steps, and a step may reach rows no census counts, such
   as a grant made since: the entry is not carried in any copy, and no step runs. A
   checkpoint later than `--backup-end`'s whole second and those 5 seconds is in

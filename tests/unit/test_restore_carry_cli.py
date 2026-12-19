@@ -18,7 +18,9 @@ import pytest
 
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
+from server.erasure.app.saga_steps import USER_STEPS
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store.census import STEP_ONLY_TABLES
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.storage.audit_retention import LANDED, SEEN
 from server.storage.retention_state import CLOCK_MARGIN_S
@@ -33,6 +35,9 @@ BEFORE = POINT - timedelta(minutes=5)
 AFTER = POINT + timedelta(minutes=5)
 # The first reconcile pass's proof of the audit log's TTL, long before the tests' points.
 PROVED = NOW - timedelta(days=400)
+# A user erasure's steps that change rows no census counts, a grant's among them: one that
+# completed before the backup's end runs again only past them (`restore_carry._held_since`).
+UNCOUNTED = sorted({name for name, _ in USER_STEPS} & STEP_ONLY_TABLES.keys())
 
 
 def _iso(at: datetime) -> str:
@@ -801,11 +806,13 @@ def test_an_erasure_within_the_write_bound_before_the_point_runs_again(
 ) -> None:
     """An erasure stamps its completion before its ledger row lands, on a clock that may
     lag the backup's: one stamped within the bound and the clocks' skew before the point
-    is checked against the copy, an earlier one is in it."""
+    is checked against the copy, an earlier one is in it. The copy's checkpoint shows the
+    steps no census counts done, so the first runs again past them."""
     first, second = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
     completed = RecordingCH().on(
         "IN {ids:Array(UUID)} AND status = 'completed'", [{"erasure_id": second}]
     )
+    completed.on("AND (last_checkpoint_at < {before:DateTime}", [_ledger("in_progress", UNCOUNTED)])
     copy = _Copy(monkeypatch, _copy(completed))
     bound = restore_carry.margin()
     assert bound == timedelta(seconds=2 * 60)  # the default write limit
@@ -1035,10 +1042,12 @@ def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_
     slow, a saga that completed a second into the backup stamps its completed row 2
     seconds before the point, and the backup may hold its ledger row without its deletes.
     That row is not trusted: the saga runs again past the steps of the latest row checkpointed
-    more than the skew before the point, and runs every step with none."""
+    more than the skew before the point. With none it is not carried: the copy shows no
+    step done of those that change rows no census counts (`_held_since`)."""
+    done = sorted(["memory.tombstone", *UNCOUNTED])
     rows = [
-        (POINT - timedelta(minutes=1), _ledger("in_progress", ["memory.tombstone"])),
-        (POINT - timedelta(seconds=2), _ledger("completed", ["memory.tombstone", "x.y"])),
+        (POINT - timedelta(minutes=1), _ledger("in_progress", done)),
+        (POINT - timedelta(seconds=2), _ledger("completed", [*done, "x.y"])),
     ]
 
     def trusted(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1053,13 +1062,13 @@ def test_a_completion_stamped_within_the_skew_before_the_point_runs_the_erasure_
     path = _record(tmp_path, _erasure(POINT - timedelta(seconds=2)))
     assert _run(path, apply=True, ch=copy.ch) == 0
     ((_, kwargs),) = copy.issued
-    assert kwargs["previously_completed"] == {"memory.tombstone"} | restore_carry._not_restored()
+    assert kwargs["previously_completed"] == set(done) | restore_carry._not_restored()
     assert ": issued, residue 0\n" in capsys.readouterr().out
     rows.pop(0)
     copy.issued.clear()
-    assert _run(path, apply=True, ch=copy.ch) == 0
-    ((_, kwargs),) = copy.issued
-    assert kwargs["previously_completed"] == restore_carry._not_restored()
+    assert _run(path, apply=True, ch=copy.ch) == 3
+    assert copy.issued == []
+    assert "change rows no census counts" in capsys.readouterr().out
 
 
 def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_its_scope(
@@ -1071,12 +1080,15 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
     its user wrote 3 minutes in, which the store kept: run again, its steps would delete
     it, and no time in every table tells it from the rows the saga deleted. One that
     completed before the backup's end and the clocks' skew is not carried in a copy that
-    holds rows of its scope, dry run included, and no step runs. In a copy that holds none
-    every step runs, and so it does for one completed later, after the backup copied every
-    table."""
+    holds rows of its scope, dry run included, and no step runs. Nor in one that holds
+    none while a step left to run changes rows no census counts: a writer grant made
+    after it completed, which `grants.revoke` would remove. Once the copy shows each of
+    those steps done the others run, and every step runs for one completed later, after
+    the backup copied every table."""
     from server.erasure.app import speaker_saga
 
-    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [])
+    trusted: list[dict[str, Any]] = []
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", trusted)
     copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
     end = POINT + timedelta(minutes=4)
 
@@ -1139,9 +1151,18 @@ def test_an_erasure_completed_before_the_backup_s_end_is_not_run_in_a_copy_of_it
         capsys.readouterr().out
     )
     copy.open.clear()
-    # A copy that holds no row of its scope holds no write since: every step runs.
+    # A copy that holds no row its census counts may still hold a grant made since, which
+    # the rerun's `grants.revoke` would remove: not carried, dry run included.
     copy.scopes["u1"] = 0
+    for apply in (False, True):
+        assert applied(during, apply=apply, rc=3) == []
+        out = capsys.readouterr().out
+        assert "change rows no census counts" in out and "grants.revoke" in out, out
+    # The copy's checkpoint before the point shows each such step done: the rest run.
+    trusted.append(_ledger("in_progress", UNCOUNTED))
     assert applied(during) == ["erasure"]
+    ((_, kwargs),) = copy.issued
+    assert set(UNCOUNTED) <= kwargs["previously_completed"]
 
 
 @pytest.mark.parametrize("resumed", [True, False])
