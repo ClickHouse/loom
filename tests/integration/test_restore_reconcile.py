@@ -1077,9 +1077,15 @@ def _versions(ch_sync: Any, org: str, ns: str, *uris: str) -> set[tuple[str, int
     return {(str(doc_id), int(version)) for doc_id, version in rows}
 
 
+def _newest(versions: set[tuple[str, int]]) -> tuple[str, int]:
+    """The newest of `versions`: a merge drops the older ones of an address in its own
+    time."""
+    return max(versions, key=lambda v: v[1])
+
+
 def _newer(now: set[tuple[str, int]], before: set[tuple[str, int]]) -> bool:
     """Whether `now` holds a version above every one of `before`."""
-    return max(v for _, v in now) > max(v for _, v in before)
+    return _newest(now)[1] > _newest(before)[1]
 
 
 async def _evidence(org: str) -> set[str]:
@@ -1206,7 +1212,7 @@ async def test_a_clickhouse_restore_replay_keeps_the_held_documents_and_records_
     assert _waits(ch_client, org) == {(own, "done"), (kept, "done")}
     _release(api, "H-2")
     assert await _leg(org, ns) == 0
-    assert _versions(ch_client, org, ns, later) == written_later
+    assert _newest(_versions(ch_client, org, ns, later)) == _newest(written_later)
 
 
 async def test_a_postgres_restore_replay_keeps_the_head_of_a_held_document(
