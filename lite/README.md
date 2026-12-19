@@ -128,11 +128,11 @@ asks when Ollama is running, no LLM is set and Lite reads that directory's `loom
 (`LOOM_ENV_FILE` unset or naming it); a start from the SDK, the user service or
 the background of a shell never asks, nor does `--local-llm off`.
 Run Ollama with `OLLAMA_CONTEXT_LENGTH=32768`, since extraction prompts are longer than
-its default window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 17 GiB
+its default window. Ask AI keeps `qwen3:8b`, so Ollama loads both models, about 18 GB
 of memory at that window; `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for
-both. With the user service running, run the command once with `--local-llm ollama`,
-then `service restart`; with the service stopped, that command starts Lite in the
-foreground.
+both. With the user service running, run the command once with `--local-llm ollama`
+(and the service's `--path`, if it was installed with one), then `service restart`;
+with the service stopped, that command starts Lite in the foreground.
 [Models and keys](https://github.com/ClickHouse/loom/blob/main/docs/getting-started/models-and-keys.md#on-loom-lite)
 says when Lite writes the preset and how its lines differ from the installer's.
 

@@ -547,14 +547,15 @@ environment wins over `loom.env`, and on a directory Lite has served, a configur
 saved in Models & keys wins over both; Lite says so when it writes the preset.
 
 The user service reads `loom.env` when it starts. With the service running, run Lite
-once more with the `--local-llm ollama` option: it writes the preset and says to restart
-the service with the `service restart` subcommand of the command that runs Lite
-(`loom lite`, `clickhouse-loom-lite` or `npx @clickhouse/loom-lite`). With the service
-stopped, the same command writes it and then starts Lite in the foreground: stop that
-with Ctrl-C before `service start`.
+once more with the `--local-llm ollama` option, and with the `--path` the service was
+installed with, if any (`service status` prints its directory): it writes the preset and
+says to restart the service with the `service restart` subcommand of the command that
+runs Lite (`loom lite`, `clickhouse-loom-lite` or `npx @clickhouse/loom-lite`). With
+the service stopped, the same command writes it and then starts Lite in the foreground:
+stop that with Ctrl-C before `service start`.
 
 Ask AI keeps its own model, `qwen3:8b`, while the model jobs run the default local
-model, so Ollama loads two models: about 17 GiB of memory together at a 32,768-token
+model, so Ollama loads two models: about 18 GB of memory together at a 32,768-token
 window. `LOOM_LLM_MODEL=qwen3:8b` in `loom.env` runs one model for both (see **A larger
 model** above).
 

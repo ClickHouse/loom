@@ -180,7 +180,7 @@ can stop both when it receives Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
   up to 30 seconds for both children to exit, then kills any that remain. A second Ctrl-C while it stops leaves no child running, and `lite.json` is
   removed even when the stop is cut short. A Ctrl-C while it waits for another start on
-  the directory exits with 130.
+  the directory, or at the local-LLM question, exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
 - The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An
   application that embeds Loom does the same: `loom.lite.start(path)` returns the URL of

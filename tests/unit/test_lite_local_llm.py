@@ -252,6 +252,23 @@ def test_the_probes_reach_a_server_on_this_machine_past_a_proxy(
     assert local_llm_preset.served_models(f"{root}/v1") is None
 
 
+def test_a_port_that_answers_with_something_other_than_http_holds_no_model_server() -> None:
+    """Fails without the probes' `http.client.HTTPException` catch: urllib passes a bad
+    status line through unwrapped, so a first start on a terminal would stop with a
+    traceback where another service holds the port."""
+
+    class NotHttp(BaseHTTPRequestHandler):
+        def handle(self) -> None:
+            while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                pass  # the whole request first, so the probe reads the reply
+            self.wfile.write(b"garbage\r\n")
+
+    with _serving(NotHttp) as server:
+        root = f"http://127.0.0.1:{server.server_address[1]}"
+        assert local_llm_preset.ollama_answers(root) is False
+        assert local_llm_preset.served_models(f"{root}/v1") is None
+
+
 def test_the_probe_sends_a_base_urls_credential_as_the_server_does() -> None:
     """Fails when a base URL's `user:password@` goes anywhere but a Basic Authorization
     header, as the server's httpx sends it: the standard library reads it as part of the
