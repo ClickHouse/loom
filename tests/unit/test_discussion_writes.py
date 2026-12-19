@@ -5,6 +5,7 @@ mirrored source."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -411,6 +412,39 @@ async def test_an_ungated_turn_reads_each_sources_suppressor_and_holds_once(
             SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
         )
     assert s.entry_reads == 2 and s.held_sets == ["eng", "eng"]
+
+
+async def test_writes_a_turn_runs_at_once_read_the_suppressor_and_holds_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the writes a turn runs at once (a worker copy turn's visits) each read
+    the keep-out list or the held set while the first read is still in flight."""
+    from server.erasure.app import speaker_entries
+    from server.knowledge.app import legal_holds
+
+    s = Suppressed(monkeypatch)
+    entries, held_set = speaker_entries.active_entries, legal_holds.held_set
+
+    async def slow_entries(org: str, ns: str) -> Any:
+        await asyncio.sleep(0)  # the other writes start while this read is in flight
+        return await entries(org, ns)
+
+    async def slow_held_set(org: str, ns: str) -> Any:
+        await asyncio.sleep(0)
+        return await held_set(org, ns)
+
+    monkeypatch.setattr(speaker_entries, "active_entries", slow_entries)
+    monkeypatch.setattr(legal_holds, "held_set", slow_held_set)
+    with discussion_writes.turn_reads():
+        await asyncio.gather(
+            *(
+                discussion_writes.write_item(
+                    SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+                )
+                for _ in range(3)
+            )
+        )
+    assert s.entry_reads == 1 and s.held_sets == ["eng"] and len(s.stored) == 3
 
 
 async def test_a_gated_write_uses_the_turns_suppressor_and_reads_no_hold_without_one(

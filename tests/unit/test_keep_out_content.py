@@ -1,13 +1,15 @@
 """The keep-out content test: a synced document a person erasure erased whole is not stored
 again while a version of it writes one of the person's forms (an email, a chat mention or
 display name, a login, an account mention, a name of up to five words), its stored copy is
-retired, and a version that writes none is stored."""
+retired with the removal record an upstream deletion writes, or deferred under a legal
+hold, and a version that writes none is stored."""
 
 from __future__ import annotations
 
 import dataclasses
 import threading
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -17,9 +19,18 @@ from server.erasure.app import speaker_entries
 from server.erasure.domain import keep_out
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import person_hash
-from server.knowledge.app import discussion_writes, source_sync, suppression
+from server.knowledge.app import (
+    discussion_writes,
+    document_removals,
+    legal_holds,
+    source_sync,
+    suppression,
+)
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.legal_holds import HeldSet
+from server.knowledge.domain.removals import deferral_id
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, home
 from server.memory.domain.provenance import pipeline_actor
 from tests.unit import test_source_worker_ops as ops
 from tests.unit.source_claims_fake import claims as claims  # the fixture
@@ -194,30 +205,66 @@ def test_a_name_longer_than_a_search_reads_adds_no_hash() -> None:
 # ---- the sync write ----
 
 
+@dataclasses.dataclass
+class Synced:
+    """What write_document did: the upserts, the deletes its retirement sent and every
+    removal record row it inserted. `copy`: whether the source holds a copy at the
+    address; `held`: the namespace's held set."""
+
+    upserts: list[str] = dataclasses.field(default_factory=list)
+    deletes: list[str] = dataclasses.field(default_factory=list)
+    records: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    copy: bool = True
+    held: HeldSet = dataclasses.field(default_factory=lambda: HeldSet({}, {}))
+
+
 @pytest.fixture
-def sync(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
-    """write_document with the address free and the writes recorded: the upserts and the
-    retirements it asked for. The namespace keeps the entry `_entry()` out."""
-    calls: dict[str, list[str]] = {"upserts": [], "retired": []}
+def sync(monkeypatch: pytest.MonkeyPatch) -> Synced:
+    """write_document with the address free, the namespace keeping `_entry()` out, and a
+    retirement that runs `retire_page` and `retire` down to the delete op and the removal
+    records' inserts."""
+    state = Synced()
+    tag = home(_source())[1]
 
     async def free(*_: Any) -> bool:
         return True
 
     async def upsert(request: Any, **_: Any) -> None:
-        calls["upserts"].append(request.content)
-
-    async def retire(src: Any, uri: str, *, decided: Any) -> bool:
-        calls["retired"].append(uri)
-        return True
+        state.upserts.append(request.content)
 
     async def entries(org: str, namespace: str) -> tuple[sm.SuppressionEntry, ...]:
         return (_entry(),)
 
+    async def get_one(org: str, namespace: str, uri: str, **_: Any) -> Any:
+        return SimpleNamespace(actor=SYNC_WORKER_ACTOR, tags=[tag]) if state.copy else None
+
+    async def delete(request: Any, **_: Any) -> Any:
+        state.deletes.append(request.source_uri)
+        return SimpleNamespace(deleted=True)
+
+    async def held_set(org: str, namespace: str) -> HeldSet:
+        return state.held
+
+    async def head_facts(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+        return {}
+
+    async def insert(rows: Any, **_: Any) -> None:
+        state.records.extend(dict(r) for r in rows)
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
     monkeypatch.setattr(source_sync, "_may_write", free)
     monkeypatch.setattr(source_sync.writes, "handle_knowledge_upsert", upsert)
-    monkeypatch.setattr(source_sync, "retire", retire)
     monkeypatch.setattr(speaker_entries, "active_entries", entries)
-    return calls
+    monkeypatch.setattr(source_sync.documents, "get_one", get_one)
+    monkeypatch.setattr(source_sync.writes, "handle_knowledge_delete", delete)
+    monkeypatch.setattr(source_sync.audit, "emit", nothing)
+    monkeypatch.setattr(legal_holds, "held_set", held_set)
+    monkeypatch.setattr(document_removals.document_state, "head_facts", head_facts)
+    monkeypatch.setattr(document_removals.store, "insert", insert)
+    monkeypatch.setattr(document_removals, "audit_removed", nothing)
+    return state
 
 
 async def _write(uri: str, content: str) -> bool:
@@ -228,30 +275,61 @@ async def _write(uri: str, content: str) -> bool:
         )
 
 
+def _decided(row: dict[str, Any]) -> tuple[str, str, str, str]:
+    return row["source_uri"], row["kind"], row["cause"], row["mechanism"]
+
+
+@pytest.mark.retirement_records
 async def test_a_held_version_is_not_written_and_the_stored_copy_is_retired(
-    sync: dict[str, list[str]],
+    sync: Synced,
 ) -> None:
+    """Fails when the held version is stored, or its stored copy is retired without the
+    removal record an upstream deletion writes, here naming the erasure."""
     assert await _write(URI, "Questions go to ana@acme.com") is False
-    assert sync == {"upserts": [], "retired": [URI]}
+    assert sync.upserts == [] and sync.deletes == [URI]
+    recorded, settled = sync.records
+    assert (
+        _decided(recorded) == _decided(settled) == (URI, "restorable", "store_retired", "erasure")
+    )
+    assert (recorded["state"], settled["state"]) == ("candidate", "removed")
 
 
-async def test_a_version_without_the_persons_forms_is_stored(
-    sync: dict[str, list[str]],
-) -> None:
+@pytest.mark.retirement_records
+async def test_a_held_version_under_a_legal_hold_defers_the_retirement(sync: Synced) -> None:
+    """Fails when a legal hold on the stored copy lets it be deleted, or keeps it with no
+    deferral for the release leg to retire it by."""
+    sync.held = HeldSet({}, {URI: (7,)})
+    assert await _write(URI, "Questions go to ana@acme.com") is False
+    assert sync.upserts == [] and sync.deletes == []
+    [deferred] = sync.records
+    assert _decided(deferred) == (URI, "restorable", "store_retired", "erasure")
+    assert (deferred["state"], deferred["hold_ids"]) == ("deferred", [7])
+    assert deferred["removal_id"] == deferral_id("store_retired")
+
+
+@pytest.mark.retirement_records
+async def test_a_held_version_with_no_stored_copy_records_nothing(sync: Synced) -> None:
+    """Fails when a kept-out item, tested again at each fetch, writes removal records
+    where the source holds no copy."""
+    sync.copy = False
+    assert await _write(URI, "Questions go to ana@acme.com") is False
+    assert (sync.upserts, sync.deletes, sync.records) == ([], [], [])
+
+
+@pytest.mark.retirement_records
+async def test_a_version_without_the_persons_forms_is_stored(sync: Synced) -> None:
     assert await _write(URI, "Week one checklist") is True
-    assert sync == {"upserts": ["Week one checklist"], "retired": []}
+    assert (sync.upserts, sync.deletes, sync.records) == (["Week one checklist"], [], [])
 
 
-async def test_another_document_writing_the_persons_forms_is_stored(
-    sync: dict[str, list[str]],
-) -> None:
+async def test_another_document_writing_the_persons_forms_is_stored(sync: Synced) -> None:
     other = "gdrive://acme/f/other"
     assert await _write(other, "Questions go to ana@acme.com") is True
-    assert sync == {"upserts": ["Questions go to ana@acme.com"], "retired": []}
+    assert (sync.upserts, sync.deletes) == (["Questions go to ana@acme.com"], [])
 
 
 async def test_a_failed_keep_out_read_is_kept_for_the_turn(
-    sync: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+    sync: Synced, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an ungated turn reads the namespace's entries again for each write after
     a read that failed, or stores a write past it."""
@@ -266,7 +344,7 @@ async def test_a_failed_keep_out_read_is_kept_for_the_turn(
         for content in ("Week one checklist", "Week two checklist"):
             with pytest.raises(suppression.SuppressionUnreadable):
                 await _write(URI, content)
-    assert len(reads) == 1 and sync["upserts"] == []
+    assert len(reads) == 1 and sync.upserts == []
 
 
 # ---- the source worker's put ----

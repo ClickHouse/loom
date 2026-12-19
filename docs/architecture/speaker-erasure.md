@@ -352,8 +352,9 @@ those entries' ids from the narrow columns first and then reads every column of 
 entries, so each other entry of the namespace costs only its id, state and
 `added_sha256`. The direct write ops apply no keep-out.
 
-A sync turn reads the list once and drops it when the turn ends
-(`discussion_writes.turn_reads`), so a pass holds one list per turn in flight: one turn
+A sync turn reads the list once, the writes it runs at once (a worker copy turn's visits)
+waiting for that read, and drops it when the turn ends (`discussion_writes.turn_reads`),
+so a pass holds one list per turn in flight: one turn
 at a time, apart from Slack lanes (up to 16 at once) and worker copy turns
 (`knowledge_source_worker_turn_concurrency`). Measured against a local ClickHouse with
 `PYTHONPATH=$PWD .venv/bin/python bench/keep_out_memory.py --entries <n>`, one process a
@@ -376,8 +377,9 @@ An entry may hold, besides the speaker request's identifiers, the person's upstr
 the id as stored), the address hashes of the synced documents the erasure deleted whole
 (`added_sha256`), the hashes of the forms a text writes the person by (`form_sha256`),
 and the address hashes of the person's documents in a namespace the erasure did not
-search (`unit_sha256`, with `limited`). This build reads the columns; an entry written
-without them applies as before.
+search (`unit_sha256`, with `limited`). The columns are read and not written: an entry
+without upstream ids or forms matches on the speaker request's emails, chat member ids
+and names alone.
 
 - **Upstream ids.** A turn map's builder sets `Participant.store_kind` for a store id
   that is an upstream author id (the Slack render sets `slack`), and the map keys the
@@ -398,11 +400,13 @@ without them applies as before.
   it hash the form-shaped tokens and word runs of the version's title and text, one at a
   time and once for every such entry, until one is a form an entry holds. That hashing
   runs in a worker thread, since it takes about 1.7 s a megabyte of text. A held version
-  is not written: a sync write retires the stored copy as an upstream deletion retires
-  one, and a put answers `unchanged`, a status every worker already handles, and retires
-  the source's copy (reason `kept_out`), a legal hold keeping either; a move is refused
-  `suppressed` naming the entry, and an upload fails `suppressed`. A version that writes
-  none is stored. An address no entry erased is never read.
+  is not written. A sync write retires the stored copy as an upstream deletion retires
+  one (cause `store_retired`, mechanism `erasure`); a put answers `unchanged`, a status
+  every worker already handles, and retires the source's copy (reason `kept_out`). Under
+  a legal hold either writes a `store_retired` deferral instead, which the release leg
+  runs and a later listing does not cancel. A move is refused `suppressed` naming the
+  entry, and an upload fails `suppressed`. A version that writes none is stored. An
+  address no entry erased is never read.
 - **Change history** (`server/code/app/pr_keep_out.py`). A GitHub entry's change history
   names each author by login. The change-history pass reads the code namespace's entries
   at most once per entry, inside the entry lease, and the merged-change walk at most once
@@ -511,21 +515,19 @@ in the org waits until it abandons the saga, and N-1 applies no suppression entr
 N-1 answers both as an unknown operation; it reads only `state = 'active'` entries, so a
 removal applies on both builds ([rolling upgrades](rolling-upgrades.md), rule 390).
 
-Migration 296 adds the keep-out columns with empty defaults. This build reads them and
-writes none: until a later release writes them, every entry applies on both builds as
-before. Every writer that applies the keep-out reads them here (a sync write of any kind,
-a source worker's put, a move, an upload and the GitHub change-history pass), so a
-rollback from the release that first writes them to this one still keeps a wholly erased
-document out; a held put is answered `unchanged`, which every worker already handles.
-The direct write ops apply no keep-out on either build. A build N-1 reads entries by
-column name and ignores the new ones, and caps a namespace at its own 10,000 entries, so
-`erasure_keep_out_max_entries` above 10,000 is refused at save (409 `fleet_not_ready`)
-until every live replica runs migration 296 (`setting_gates.FLEET_GATED`). A removal
-writes the next version from the row as read, so the new columns are carried by this
-build; an N-1 removal of an entry with keep-out columns set writes them empty, which a
-later release that writes them accounts for. The participant's `store_kind` is a new key
-in `discussion_turns.participants`, which N-1 ignores. Before a rollback below this
-release, every namespace is brought to 10,000 active entries or fewer
-(`erasure.suppressions_remove`): the older build reads a longer list as unreadable,
-which stops that namespace's discussion writes and every gated sync turn there until
-entries are removed.
+Migration 296 adds the keep-out columns with empty defaults. They are read and not
+written, so every entry applies alike on build N-1 and N. Every writer that applies the
+keep-out reads them (a sync write of any kind, a source worker's put, a move, an upload
+and the GitHub change-history pass); a held put is answered `unchanged`, which every
+worker handles. The direct write ops apply no keep-out on either build. A build N-1 reads
+entries by column name and ignores the keep-out columns, and caps a namespace at its own
+10,000 entries, so `erasure_keep_out_max_entries` above 10,000 is refused at save (409
+`fleet_not_ready`) until every live replica runs migration 296
+(`setting_gates.FLEET_GATED`). A removal writes the next version from the row as read,
+carrying every column; an N-1 removal writes the columns it lists, and the keep-out
+columns keep their empty default. A participant's `store_kind` is a key of
+`discussion_turns.participants` that N-1 ignores. Before a rollback to N-1, every
+namespace is brought to 10,000 active entries or fewer (`erasure.suppressions_remove`):
+N-1 reads a longer list as unreadable, which stops that namespace's discussion writes and
+every gated sync turn there until entries are removed
+([rolling upgrades](rolling-upgrades.md), rule 531).

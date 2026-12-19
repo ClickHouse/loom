@@ -10,11 +10,12 @@ document: it is counted `deferred`, and the document reads `section`.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import Iterator, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from server.core.ch import own_write_reads
@@ -41,10 +42,12 @@ log = logging.getLogger(__name__)
 class _TurnReads:
     """What one ungated source turn has read for its source, each once: the suppressor of
     its namespace (a failed read kept as its SuppressionUnreadable) and the held set of
-    where its documents live."""
+    where its documents live. Each first read runs under `lock`, so the writes a turn runs
+    at once (a worker copy turn's visits) wait for it rather than read the list again."""
 
     suppressor: suppression.Suppressor | suppression.SuppressionUnreadable | None = None
     held: HeldSet | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 _TURN_READS: ContextVar[_TurnReads | None] = ContextVar("turn_reads", default=None)
@@ -73,18 +76,27 @@ async def turn_suppressor(src: KnowledgeSource) -> suppression.Suppressor:
         assert gate.suppressor is not None  # open_gate reads it
         return gate.suppressor
     turn = _TURN_READS.get()
-    found = turn.suppressor if turn is not None else None
-    if found is None:
-        try:
-            found = await suppression.suppressor(src.org, src.namespace)
-        except suppression.SuppressionUnreadable as e:
-            found = e
-        if turn is not None:
-            turn.suppressor = found
+    if turn is None:
+        found = await _read_suppressor(src)
+    else:
+        async with turn.lock:
+            if turn.suppressor is None:
+                turn.suppressor = await _read_suppressor(src)
+            found = turn.suppressor
     if isinstance(found, suppression.SuppressionUnreadable):
         # A new exception each time: the kept one holds the failed read's traceback.
         raise suppression.SuppressionUnreadable(src.namespace) from found
     return found
+
+
+async def _read_suppressor(
+    src: KnowledgeSource,
+) -> suppression.Suppressor | suppression.SuppressionUnreadable:
+    """The suppressor of `src.namespace`, or the SuppressionUnreadable its read raised."""
+    try:
+        return await suppression.suppressor(src.org, src.namespace)
+    except suppression.SuppressionUnreadable as e:
+        return e
 
 
 async def _turn_held(src: KnowledgeSource) -> HeldSet:
@@ -93,12 +105,12 @@ async def _turn_held(src: KnowledgeSource) -> HeldSet:
     fails the item's write: nothing is stored without the person's turns while a hold may
     keep them."""
     turn = _TURN_READS.get()
-    if turn is not None and turn.held is not None:
+    if turn is None:
+        return await legal_holds.held_set(src.org, home(src)[0])
+    async with turn.lock:
+        if turn.held is None:
+            turn.held = await legal_holds.held_set(src.org, home(src)[0])
         return turn.held
-    found = await legal_holds.held_set(src.org, home(src)[0])
-    if turn is not None:
-        turn.held = found
-    return found
 
 
 class TurnMapDeferred(Exception):
