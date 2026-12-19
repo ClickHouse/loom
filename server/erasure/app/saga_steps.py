@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
@@ -956,15 +957,18 @@ async def _step_drop_memory_vectors_by_user(
 
 
 async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
-    """`entity_names.prune`, once no graph projection is in flight in the user's
-    namespaces. A projection a `memory.set` left running checks its row once, before
-    `memory.tombstone` may run, and writes the alias map and blocking keys after: landing
-    after the prune's recount, its rows would keep a name only the user's text held. One
-    that begins after the tombstone finds no row and writes nothing. Each wait ends at
-    `STALE_PENDING_S`, past which a projection's record no longer counts."""
+    """`entity_names.prune`, once the graph projections recorded in flight in the user's
+    namespaces have ended. A projection a `memory.set` left running checks its row once,
+    before `memory.tombstone` may run, and writes the alias map and blocking keys after:
+    landing after the prune's recount, its rows would keep a name only the user's text
+    held. One that begins after the tombstone finds no row and writes nothing. The waits
+    end together at `STALE_PENDING_S`, when every projection begun before the step goes
+    stale. A projection with no record is not waited on: one whose begin failed, or one of
+    more than 32 at once in a namespace under the ClickHouse authority (its slots)."""
     ch = _default_client()
+    deadline = time.monotonic() + graph_write_marks.STALE_PENDING_S
     for ns in sorted(await memory_steps.user_namespaces(org, user_id, ch=ch)):
-        await graph_write_marks.last_write(org, ns, wait_s=graph_write_marks.STALE_PENDING_S)
+        await graph_write_marks.wait_projections(org, ns, wait_s=deadline - time.monotonic())
     return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
 
 

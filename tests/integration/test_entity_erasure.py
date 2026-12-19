@@ -190,12 +190,14 @@ async def test_step_check_fails(ch: Any, ch_client: Any, monkeypatch: pytest.Mon
 
 async def test_the_saga_step_waits_out_a_projection_in_flight(ch: Any, ch_client: Any) -> None:
     """A projection alice's write started before the tombstone writes its key and map row
-    after it: the saga's step prunes once it ends, so those rows go with the rest."""
+    after it: the saga's step prunes once it ends, so those rows go with the rest, even
+    after a walk here gave up on it."""
     org = unique_org("eprune")
     await _seed(ch, ch_client, org)
     stale_s = graph_write_marks.STALE_PENDING_S
     token = await graph_projections.begin(org, "ns", stale_s=stale_s)
     assert token is not None
+    assert (await graph_write_marks.last_write(org, "ns", wait_s=0.2)).write_now
 
     async def step() -> int:
         with erasure_mutations.step_scope("entity_names.prune"):
