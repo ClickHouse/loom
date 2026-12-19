@@ -102,7 +102,7 @@ async def test_a_restrictive_record_lands_before_its_write(journal: Any) -> None
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
     with query_tag(tag):
         await grants_repo.insert_row(_grant(org, status="revoked", revoked_at=now))
-    await journal.execute("SYSTEM FLUSH LOGS")
+    await journal.execute("SYSTEM FLUSH LOGS query_log")
     rows = await journal.query_all(
         "SELECT tables, query_start_time_microseconds AS began, "
         "event_time_microseconds AS ended FROM system.query_log "

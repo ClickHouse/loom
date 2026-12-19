@@ -1183,7 +1183,9 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
-    await B.tombstone_pattern(_UUID, _DT, ch=ch)
+    # The row find_active_pattern returns, which the governed write compares.
+    found = {"pattern_id": _UUID, "org": ORG, "namespace": NS, "scope": "namespace"}
+    await B.tombstone_pattern(found, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
     await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)

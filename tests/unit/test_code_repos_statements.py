@@ -8,6 +8,9 @@ authority, where the ClickHouse table is the head's mirror without the sealed to
 - `ch_only`: a ClickHouse statement behind the function's own `pg.enabled()` branch, the
   head standing in for it under Postgres;
 - `orgs`: a read of the mirror under a declared `orgs` scope (the barrier);
+- `journal`: the table a `governance_journal.governed_write` names, whose stored-row read
+  is on the head under Postgres (`governance_fields.TABLE_KEYS`); the write it wraps is a
+  site of its own;
 - `mention`: a table list, no statement on it.
 
 A new site fails until it is listed: under Postgres no ClickHouse statement reads the
@@ -20,6 +23,8 @@ import functools
 import re
 from pathlib import Path
 
+from server.core.governance_fields import TABLE_KEYS
+
 ROOT = Path(__file__).resolve().parents[2]
 _NAMED = re.compile(r"loom\.code_repos(?!\w)")
 
@@ -30,14 +35,25 @@ SITES = {
     # Another table's key in _KEYS.
     "server/cli/secrets.py::_reseal_registry": "mention",
     "server/cli/secrets.py::_reseal_clickhouse": "mention",
+    "server/code/app/index/repo_registry.py::upsert_access": "journal",
     "server/code/app/index/retire.py::code_tables_keyed_by_namespace": "mention",
     "server/code/store/index/code_repos.py::registry_rows": "ch_only",
     "server/code/store/index/code_repos.py::active_code_repo_counts": "ch_only",
     "server/code/store/index/code_repos.py::code_repo_row": "ch_only",
     "server/code/store/index/code_repos.py::is_registered_repository": "ch_only",
     "server/code/store/index/code_repos.py::registered_repository_namespaces": "ch_only",
-    "server/code/store/index/code_repos.py::insert_code_repo_row": "ch_only",
-    "server/code/store/index/code_repos.py::deactivate_code_repo": "ch_only",
+    "server/code/store/index/code_repos.py::insert_code_repo_row": "journal",
+    # insert_code_repo_row's write
+    "server/code/store/index/code_repos.py::write": "ch_only",
+    "server/code/store/index/code_repos.py::deactivate_code_repo": "journal",
+    "server/code/store/index/code_repos.py::_deactivate": "ch_only",
+    # The governance inventories, keyed by table.
+    "server/core/governance_fields.py::_settled": "mention",
+    "server/core/governance_fields.py::_rules": "mention",
+    "server/core/governance_fields.py::unclassified_fields": "mention",
+    "server/core/governance_fields.py::_carried": "mention",
+    "server/core/governance_fields.py::record_key": "mention",
+    "server/core/governance_fields.py::rows_by_key": "mention",
     "server/core/pg_code_repos.py::head_values": "mention",
     "server/core/pg_code_repos.py::registry_rows": "pg",
     "server/core/pg_code_repos.py::active_counts": "pg",
@@ -59,7 +75,7 @@ SITES = {
     "server/identity/store/namespace_census.py::in_use": "orgs",
     "server/insights/store/sql_access.py::restricted": "ch_only",
 }
-KINDS = ("pg", "copy", "ch_only", "orgs", "mention")
+KINDS = ("pg", "copy", "ch_only", "orgs", "journal", "mention")
 
 
 def _docstrings(tree: ast.AST) -> set[int]:
@@ -126,6 +142,8 @@ def test_every_statement_on_the_registry_is_listed() -> None:
 
 
 def test_a_clickhouse_statement_runs_behind_a_mode_branch_or_a_barrier() -> None:
+    # A governed write's stored-row read: the head, not the mirror, which holds no token.
+    assert TABLE_KEYS["loom.code_repos"].in_postgres
     found = _sites()
     for site, kind in SITES.items():
         source = ast.unparse(found[site])
@@ -135,3 +153,5 @@ def test_a_clickhouse_statement_runs_behind_a_mode_branch_or_a_barrier() -> None
             assert "pg_mirrors.reading(pg_mirrors.orgs(" in source, site
         elif kind == "copy":
             assert "pg_mirrors.source_read()" in source, site
+        elif kind == "journal":
+            assert "governance_journal.governed_write(" in source, site
