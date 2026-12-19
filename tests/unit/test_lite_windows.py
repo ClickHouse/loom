@@ -47,6 +47,7 @@ def manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> windows.WindowsS
     python.parent.mkdir()
     python.with_name("pythonw.exe").touch()
     monkeypatch.setattr(sys, "executable", str(python))
+    monkeypatch.setattr(windows, "_created", lambda handle=None: "100.0")
     result = service._manager()
     assert isinstance(result, windows.WindowsService)
     return result
@@ -94,12 +95,12 @@ def test_windows_service_lifecycle(
             assert fd is not None
             locks.append(fd)
         pid = 100 + len(starts)
-        write_private(manager.pid, str(pid))
+        write_private(manager.pid, f"{pid} 100.0")
         write_private(data / "lite.json", json.dumps(dict(pid=pid, server_pid=77, url=url)))
         return Mock(pid=99, poll=lambda: None)
 
     def drain(seconds: float) -> None:
-        assert manager.request.read_text() == manager.pid.read_text()
+        assert manager.request.read_text() == manager.pid.read_text().split()[0]
         assert not (data / "lite.stop").exists()
         manager.pid.unlink()
         manager.request.unlink()
@@ -150,7 +151,7 @@ def test_reinstall_and_uninstall_cannot_race_to_update_the_shortcut(
     config = service._Config(tmp_path / "store", lite._free_port())
     write_private(manager.path, manager.definition(config))
     if running:
-        write_private(manager.pid, "123")
+        write_private(manager.pid, "123 100.0")
     lock = lite._lock(manager.path.parent) if running else None
     attempts: list[int] = []
 
@@ -180,7 +181,7 @@ def test_stale_pid_cannot_stop_foreground_lite(
 ) -> None:
     config = service._Config(tmp_path, 7777)
     write_private(manager.path, manager.definition(config))
-    write_private(manager.pid, "13")
+    write_private(manager.pid, "13 100.0")
     write_private(manager.request, "13")
     write_private(tmp_path / "lite.json", json.dumps(dict(pid=13, server_pid=55, url=config.url)))
     assert manager.state().pid == 0
@@ -204,7 +205,7 @@ def test_start_holds_the_command_lock_until_a_delayed_child_publishes_its_pid(
         lock = lite._lock(manager.path.parent)
         assert lock is not None
         locks.append(lock)
-        write_private(manager.pid, "123")
+        write_private(manager.pid, "123 100.0")
 
     def ready(current: windows.WindowsService, installed: service._Config) -> None:
         with current.changing():
@@ -231,9 +232,9 @@ def test_start_without_a_pid_can_join_a_concurrent_sign_in(
     lock = lite._lock(manager.path.parent)
     assert lock is not None
     try:
-        write_private(manager.pid, "123")
+        write_private(manager.pid, "123 100.0")
         assert manager.state().pid == 123
-        write_private(manager.pid, "456")
+        write_private(manager.pid, "456 100.0")
         with pytest.raises(service.ServiceError, match="replaced"):
             manager.state()
     finally:
@@ -266,7 +267,7 @@ def test_joining_start_fails_promptly_if_sign_in_exits_or_is_replaced(
 ) -> None:
     config = service._Config(tmp_path / "store", lite._free_port())
     write_private(manager.path, manager.definition(config))
-    write_private(manager.pid, "123")
+    write_private(manager.pid, "123 100.0")
     lock = lite._lock(manager.path.parent)
     assert lock is not None
     locks = [lock]
@@ -274,8 +275,10 @@ def test_joining_start_fails_promptly_if_sign_in_exits_or_is_replaced(
     def exit_during_start(seconds: float) -> None:
         assert locks, "readiness waited again after the sign-in supervisor exited"
         if replaced:
-            assert manager.pid.read_text() == "123", "readiness followed a different supervisor"
-            write_private(manager.pid, "456")
+            assert manager.pid.read_text() == "123 100.0", (
+                "readiness followed a different supervisor"
+            )
+            write_private(manager.pid, "456 100.0")
             return
         manager.pid.unlink()
         os.close(locks.pop())
@@ -294,7 +297,7 @@ def test_restart_after_crash_does_not_accept_the_previous_supervisors_pid(
 ) -> None:
     config = service._Config(tmp_path / "store", lite._free_port())
     write_private(manager.path, manager.definition(config))
-    write_private(manager.pid, "123")
+    write_private(manager.pid, "123 100.0")
     lock = lite._lock(manager.path.parent)
     assert lock is not None
     locks = [lock]
@@ -308,13 +311,54 @@ def test_restart_after_crash_does_not_accept_the_previous_supervisors_pid(
             new_lock = lite._lock(manager.path.parent)
             assert new_lock is not None
             locks.append(new_lock)
-            write_private(manager.pid, "456")
+            write_private(manager.pid, "456 100.0")
 
     monkeypatch.setattr(windows.time, "sleep", crash_then_start)
     monkeypatch.setattr(windows, "_spawn", Mock(return_value=Mock(poll=lambda: None)))
     try:
         manager.start(manager.state(), "restart")
         assert manager.state().pid == 456
+    finally:
+        for fd in locks:
+            os.close(fd)
+
+
+@pytest.mark.parametrize("reused", [False, True])
+def test_stop_escalates_only_for_the_same_hung_supervisor(
+    manager: windows.WindowsService,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    reused: bool,
+) -> None:
+    write_private(manager.path, manager.definition(service._Config(tmp_path, 7777)))
+    write_private(manager.pid, "123 100.0")
+    lock = lite._lock(manager.path.parent)
+    assert lock is not None
+    locks = [lock]
+
+    def terminate(handle: int, code: int) -> None:
+        assert handle == 42 and manager.request.read_text() == "123"
+        os.close(locks.pop())
+
+    api = Mock(error=OSError)
+    api.OpenProcess.return_value = 42
+    api.TerminateProcess.side_effect = terminate
+    con = Mock(PROCESS_QUERY_LIMITED_INFORMATION=1, PROCESS_TERMINATE=2, SYNCHRONIZE=4)
+    event = Mock(WAIT_OBJECT_0=0)
+    event.WaitForSingleObject.return_value = 0
+    monkeypatch.setitem(sys.modules, "win32api", api)
+    monkeypatch.setitem(sys.modules, "win32con", con)
+    monkeypatch.setitem(sys.modules, "win32event", event)
+    monkeypatch.setattr(windows, "_created", lambda handle: "101.0" if reused else "100.0")
+    monkeypatch.setattr(windows, "_TIMEOUT", 0)
+    try:
+        assert service.run(_args("stop", tmp_path, 7777)) == int(reused)
+        api.CloseHandle.assert_called_once_with(42)
+        if reused:
+            api.TerminateProcess.assert_not_called()
+        else:
+            api.TerminateProcess.assert_called_once_with(42, 1)
+            assert not manager.pid.exists() and not manager.request.exists()
     finally:
         for fd in locks:
             os.close(fd)
@@ -434,7 +478,7 @@ def test_failed_reinstall_relaunches_the_old_service_after_unlocking(
 ) -> None:
     old = service._Config(tmp_path / "old", lite._free_port())
     write_private(manager.path, manager.definition(old))
-    write_private(manager.pid, "123")
+    write_private(manager.pid, "123 100.0")
     lock = lite._lock(manager.path.parent)
     assert lock is not None
     locks = [lock]

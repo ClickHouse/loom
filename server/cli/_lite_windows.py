@@ -88,6 +88,41 @@ def _spawn(python: Path, launch: str) -> subprocess.Popen[bytes]:
     )
 
 
+def _created(handle: int | None = None) -> str:
+    import win32api
+    import win32process
+
+    if handle is None:
+        handle = win32api.GetCurrentProcess()
+    return str(win32process.GetProcessTimes(handle)["CreationTime"].timestamp())
+
+
+def _terminate_supervisor(state: _State) -> None:
+    """After the grace period, close the supervisor's pipes by ending it."""
+    import win32api
+    import win32con
+    import win32event
+
+    access = (
+        win32con.PROCESS_QUERY_LIMITED_INFORMATION
+        | win32con.PROCESS_TERMINATE
+        | win32con.SYNCHRONIZE
+    )
+    try:
+        handle = win32api.OpenProcess(access, False, state.pid)
+        try:
+            # Compare and terminate through the same handle. Windows reuses PIDs.
+            if _created(handle) != state.created:
+                raise ServiceError("The supervisor PID now belongs to another process")
+            win32api.TerminateProcess(handle, 1)
+            if win32event.WaitForSingleObject(handle, 5000) != win32event.WAIT_OBJECT_0:
+                raise ServiceError("Windows did not finish stopping Loom Lite")
+        finally:
+            win32api.CloseHandle(handle)
+    except win32api.error as exc:
+        raise ServiceError(f"Cannot stop the Windows supervisor: {exc}") from exc
+
+
 class WindowsService:
     def __init__(self) -> None:
         root = Path.home() / ".loom" / "service"
@@ -127,7 +162,8 @@ class WindowsService:
             lock = lite._lock(self.path.parent)
             if lock is None:
                 try:
-                    pid = int(self.pid.read_text())
+                    number, created = self.pid.read_text().split()
+                    pid = int(number)
                 except FileNotFoundError:
                     return _State(loaded)
                 except ValueError as exc:
@@ -139,7 +175,7 @@ class WindowsService:
                     self._expected_pid = pid
                 elif self._expected_pid is not None and pid != self._expected_pid:
                     raise ServiceError("Another supervisor replaced Loom Lite during startup")
-                return _State(loaded, pid)
+                return _State(loaded, pid, created=created)
             try:
                 # Clear crash residue before starting. Otherwise readiness polls
                 # compete with the new supervisor for its lifetime lock.
@@ -240,7 +276,11 @@ class WindowsService:
         deadline = time.monotonic() + _TIMEOUT
         while (lock := lite._lock(self.path.parent)) is None:
             if time.monotonic() >= deadline:
-                raise ServiceError("Windows did not finish stopping Loom Lite")
+                _terminate_supervisor(state)
+                lock = lite._lock(self.path.parent)
+                if lock is None:
+                    raise ServiceError("Another supervisor is starting. Retry the service command.")
+                break
             time.sleep(lite._HEALTH_POLL_S)
         try:
             # A supervisor that crashed on the way out cannot clear its own PID.
@@ -286,7 +326,7 @@ class WindowsService:
             if config is None:
                 return 1
             self.request.unlink(missing_ok=True)
-            write_private(self.pid, str(os.getpid()))
+            write_private(self.pid, f"{os.getpid()} {_created()}")
             lite._prepare_data(config.data)
             lite._check_private(config.data)
             config.log.parent.mkdir(mode=0o700, exist_ok=True)

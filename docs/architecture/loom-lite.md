@@ -208,6 +208,8 @@ to match `lite.json`, the server PID to match `/v1/health` and `/v1/health/ready
 to return 200. `service status` shows the manager state and server health.
 `service logs` prints recent output and `--follow` keeps it open.
 All three managers allow 35 seconds for the supervisor's 30-second shutdown.
+On Windows, if the supervisor hangs, the command checks its process creation time
+before ending it. The server and extractor drain when their pipes close.
 `service stop` leaves the login entry in place. `service uninstall` removes it and
 keeps the data directory, including `loom.env` and `loom.key`.
 

@@ -73,6 +73,7 @@ class _State:
     loaded: bool
     pid: int = 0
     failed: bool = False
+    created: str = ""  # Windows checks the process creation time before a forced stop.
 
 
 def _control(*command: str) -> str:

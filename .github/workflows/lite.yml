@@ -275,6 +275,33 @@ jobs:
           "$lite" service uninstall
           trap - EXIT
           "$lite" service status | grep 'not installed'
+      - name: Check that a forced stop targets only the original process
+        shell: bash
+        run: |
+          python - <<'PY'
+          import subprocess
+          import sys
+          from server.cli._lite_windows import _terminate_supervisor
+          from server.cli.lite_service import ServiceError, _State
+
+          sleeper = "from server.cli._lite_windows import _created; import time; print(_created(), flush=True); time.sleep(90)"
+          with subprocess.Popen([sys.executable, "-c", sleeper], stdout=subprocess.PIPE, text=True) as child:
+              try:
+                  created = child.stdout.readline().strip()
+                  assert created and child.poll() is None
+                  try:
+                      _terminate_supervisor(_State(True, child.pid, created="stale"))
+                  except ServiceError as exc:
+                      assert "another process" in str(exc)
+                  else:
+                      raise AssertionError("a reused PID was accepted")
+                  assert child.poll() is None
+                  _terminate_supervisor(_State(True, child.pid, created=created))
+                  assert child.wait(timeout=5) == 1
+              finally:
+                  if child.poll() is None:
+                      child.kill()
+          PY
 
   smoke:
     name: Install and run (${{ matrix.runner }}, Python ${{ matrix.python }})
