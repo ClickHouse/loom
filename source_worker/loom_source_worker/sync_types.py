@@ -135,7 +135,13 @@ class FollowsMoves(Protocol):
     """A reader whose `fetch` may answer a document under another id than the one it
     was listed at, when `follows_moves` answers True. A listing names where a document
     was, so the id it moved to is known only from its fetch: on a turn that skipped a
-    listed document's fetch, or whose fetch failed, a copy the full listing does not
-    name is reported absent only when `removed` answers it gone."""
+    listed document's fetch, or whose fetch failed where `may_have_moved` answers True
+    for it, a copy the full listing does not name is reported absent only when
+    `removed` answers it gone."""
 
     def follows_moves(self) -> bool: ...
+
+    def may_have_moved(self, document_id: str) -> bool:
+        """Whether this turn's fetch of `document_id` found that the document moved, so
+        that a failure of that fetch hides the id it moved to."""
+        ...

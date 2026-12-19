@@ -271,10 +271,11 @@ class _Turn:
         self._whole: dict[str, _Copy] | None = None
         # The bound reader, when it reports its options and counts.
         self._reports: ReportsOptions | None = None
-        # Whether the bound reader may fetch a listed document under another id, and
-        # whether a listed document went unfetched or its fetch failed: the id it may
-        # have moved to is then unknown, and a copy there must not read as absent.
-        self._moves = self._unvouched = False
+        # The bound reader, when it may fetch a listed document under another id.
+        self._mover: FollowsMoves | None = None
+        # Whether a listed document went unfetched, or its fetch failed after it moved:
+        # the id it moved to is then unknown, and a copy there must not read as absent.
+        self._unvouched = False
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -294,7 +295,8 @@ class _Turn:
         try:
             reader = await self._backend.bind(self._binding)
             self._reports = reader if isinstance(reader, ReportsOptions) else None
-            self._moves = isinstance(reader, FollowsMoves) and reader.follows_moves()
+            if isinstance(reader, FollowsMoves) and reader.follows_moves():
+                self._mover = reader
             listing = await self._sync(reader)
         except ClaimLost:
             return self._report("lost")
@@ -480,9 +482,10 @@ class _Turn:
             return "partial"
         # Absence is evidence only after a full listing that the reader read whole, and
         # that named every document of the scope and at least one. Finding it reads
-        # every copy the source holds, once. When a listed document went unfetched and
-        # may have moved to an id the listing does not name, the reader is asked about
-        # each such copy as well. A turn whose time ends inside either reports none.
+        # every copy the source holds, once. When a listed document's fetch was skipped,
+        # or failed after the document moved, the id it moved to is unknown, and the
+        # reader is asked about each such copy as well. A turn whose time ends inside
+        # either reports none.
         if self._full and complete and self._binding.selection == "listed" and seen:
             try:
                 copies = await self._stored()
@@ -493,7 +496,7 @@ class _Turn:
                     for held in sorted(copies)
                     if held not in seen and held not in self._excluded
                 ]
-                if self._moves and self._unvouched:
+                if self._mover is not None and self._unvouched:
                     unnamed = await self._gone(reader, unnamed)
             except _Spent:
                 return "partial"
@@ -513,7 +516,7 @@ class _Turn:
 
     async def _gone(self, reader: SourceReader, ids: list[str]) -> list[str]:
         """The ids of `ids` the reader answers gone, asked one at a time, or `_Spent` at
-        the turn's deadline. A listed document this turn did not fetch may have moved
+        the turn's deadline. A listed document this turn did not read may have moved
         to any of them, so only the upstream's own answer is evidence."""
         gone = []
         for one in ids:
@@ -523,9 +526,10 @@ class _Turn:
                 gone.append(one)
         return gone
 
-    def _unsent(self, held: _Copy | None) -> bool:
-        """Whether a document whose stored copy is `held` gets no put this turn, which
-        counts it: it has no copy, and the turn sends no new address or no put."""
+    def _count_unsent(self, held: _Copy | None) -> bool:
+        """Count a document whose stored copy is `held` when it gets no put this turn:
+        it has no copy, and the turn sends no new address or no put. The answer says
+        whether it was counted."""
         if held is not None or not (self._over_budget or self._at_cap):
             return False
         self._counts["over_budget" if self._over_budget else "over_cap"] += 1
@@ -541,7 +545,7 @@ class _Turn:
         if held and held.searchable and item.revision and held.revision == item.revision:
             counts["unchanged"] += 1
             return "", ""
-        if self._unsent(held):
+        if self._count_unsent(held):
             # Nothing to compare or retire, and its put would not be sent.
             self._unvouched = True
             return "", ""
@@ -552,7 +556,8 @@ class _Turn:
         except ReaderError as e:
             if e.code not in _ONE_DOCUMENT:
                 raise
-            self._unvouched = True
+            if self._mover is not None and self._mover.may_have_moved(item.id):
+                self._unvouched = True
             if e.code == "too_large":
                 counts["too_large"] += 1
                 return "", ""
@@ -577,7 +582,7 @@ class _Turn:
         at_moved = None
         if 0 < len(document.id) <= _ID_CHARS:
             at_moved = (await self._stored([document.id])).get(document.id)
-        if self._unsent(at_moved):
+        if self._count_unsent(at_moved):
             return "", document.id
         stored = await self._put(document, at_moved)
         return ("gone" if held and stored else ""), document.id

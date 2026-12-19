@@ -42,7 +42,7 @@ _ReaderLeaf = (
     bool | Annotated[int, Field(ge=0, le=10_000_000)] | Annotated[str, Field(max_length=200)]
 )
 _ReaderKeys = Field(max_length=READER_KEYS_MAX, fail_fast=True)
-ReaderOptionValue = _ReaderLeaf | Annotated[dict[_ReaderKey, _ReaderLeaf], _ReaderKeys] | None
+_ReaderOptionValue = _ReaderLeaf | Annotated[dict[_ReaderKey, _ReaderLeaf], _ReaderKeys] | None
 
 
 class KnowledgeSourceWorkerClaimInput(BaseModel):
@@ -237,7 +237,7 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         "than 500; one the source holds no copy of is ignored.",
         fail_fast=True,
     )
-    reader_options: Annotated[dict[_ReaderKey, ReaderOptionValue], _ReaderKeys] | None = Field(
+    reader_options: Annotated[dict[_ReaderKey, _ReaderOptionValue], _ReaderKeys] | None = Field(
         default=None,
         description="With `done`: the reader profile's options as the worker reads them, "
         "shown on the source; at most 16 keys of `[a-z][a-z0-9_]`, up to 40 characters, one "

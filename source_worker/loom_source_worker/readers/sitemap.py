@@ -111,8 +111,8 @@ Resolver = Callable[[str], Awaitable[_Address | None]]
 class _MarkdownAlternate(Strict):
     """Where a page's Markdown source is read: the page's path with `suffix` appended,
     or `root_document` for a path that ends in `/`. `llms_txt` also reads the Markdown
-    index at `index_path` and takes the source it links for a page, which is at that
-    same path: the index changes no path read, and counts links to other origins."""
+    index at `index_path` once a turn, which changes no path read, and counts its links
+    to other origins."""
 
     mode: Literal["suffix", "llms_txt"]
     suffix: Annotated[str, Field(min_length=1, max_length=16, pattern=r"^\.[a-z0-9]+$")] = ".md"
@@ -612,8 +612,10 @@ class SitemapReader:
         # Whether this reader's listing read the sitemap: without it a not-found
         # answer may be a lost origin.
         self._readable = False
-        # The Markdown index's source of each page it lists, once read.
-        self._indexed: dict[str, str] | None = None
+        # Whether this turn read the Markdown index, or found it not to read.
+        self._indexed = False
+        # The listed pages this turn followed a redirect of.
+        self._redirected: set[str] = set()
         self._counts = dict.fromkeys(COUNTERS, 0)
 
     def options(self) -> dict[str, Any]:
@@ -643,6 +645,11 @@ class SitemapReader:
     def follows_moves(self) -> bool:
         """Whether `fetch` may answer a page under the path it redirected to."""
         return self._config.follow_redirects == "same_origin"
+
+    def may_have_moved(self, document_id: str) -> bool:
+        """Whether this turn followed a redirect of the page `document_id`: a fetch of
+        it that failed may have failed at the path it moved to."""
+        return document_id in self._redirected
 
     async def _robots(self, deadline: float) -> list[_Rule]:
         """The origin's rules for this reader, read once a turn. A `robots.txt` that
@@ -782,24 +789,49 @@ class SitemapReader:
         self._counts[name] += 1
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
-        alternate = self._config.markdown_alternate
-        if alternate is not None:
-            if not self._admits(document_id, await self._robots(deadline)):
+        """The page `document_id`. With `follow_redirects: same_origin`, a page that
+        redirects is read at the path the redirect names, its Markdown source first as
+        for a listed page, and keyed there."""
+        path, read = document_id, await self._read(document_id, deadline)
+        if (
+            isinstance(read, _Answer)
+            and read.status in REDIRECT_STATUSES
+            and self._config.follow_redirects == "same_origin"
+        ):
+            path = await self._target(document_id, read, deadline)
+            self._redirected.add(document_id)
+            # The same pinned address as every request of the turn.
+            read = await self._read(path, deadline)
+            if isinstance(read, _Answer) and read.status in REDIRECT_STATUSES:
+                self._count("redirects_refused_second_hop")
                 raise ReaderError("protocol")
-            found = await self._alternate(alternate, document_id, deadline)
-            if found is not None:
-                self._count("markdown_stored")
-                return self._document(document_id, *found)
-            self._count("markdown_fallback")
-        path, answer = await self._followed(document_id, deadline)
-        if answer.cut:
+            self._count("redirects_followed")
+        if isinstance(read, SyncDocument):
+            return read
+        if read.cut:
             raise ReaderError("too_large")
         # A redirect not followed, a not-found answer and a page that is not HTML are
         # no document; `removed` is the call that reports the page gone.
-        if answer.status != 200 or _media_type(answer.headers) != "text/html":
+        if read.status != 200 or _media_type(read.headers) != "text/html":
             raise ReaderError("protocol")
-        title, text = to_markdown(answer.body.decode(_charset(answer.headers), "replace"))
+        title, text = to_markdown(read.body.decode(_charset(read.headers), "replace"))
+        if self._config.markdown_alternate is not None:
+            self._count("markdown_fallback")
         return self._document(path, title, text)
+
+    async def _read(self, path: str, deadline: float) -> SyncDocument | _Answer:
+        """The document of the page at `path` from its Markdown source, with
+        `markdown_alternate` and a source to read, else the page's own answer. The
+        profile and the origin's rules must leave the page to this reader."""
+        alternate = self._config.markdown_alternate
+        if alternate is not None:
+            if not self._admits(path, await self._robots(deadline)):
+                raise ReaderError("protocol")
+            found = await self._alternate(alternate, path, deadline)
+            if found is not None:
+                self._count("markdown_stored")
+                return self._document(path, *found)
+        return await self._page(path, self._config.max_page_bytes, deadline)
 
     def _document(self, path: str, title: str, text: str) -> SyncDocument:
         """The document of the page at `path`, linked to the page itself. Its revision
@@ -831,11 +863,9 @@ class SitemapReader:
         nothing."""
         if "?" in page:
             return None
-        path = None
-        if alternate.mode == "llms_txt":
-            path = (await self._index(alternate, deadline)).get(page)
-        if path is None:
-            path = page + (alternate.root_document if page.endswith("/") else alternate.suffix)
+        if alternate.mode == "llms_txt" and not self._indexed:
+            await self._index(alternate.index_path, deadline)
+        path = page + (alternate.root_document if page.endswith("/") else alternate.suffix)
         if not _is_path(path) or not robots_allows(await self._robots(deadline), path):
             return None
         try:
@@ -862,19 +892,16 @@ class SitemapReader:
             return None
         return _markdown_title(text), text
 
-    async def _index(self, alternate: _MarkdownAlternate, deadline: float) -> dict[str, str]:
-        """The Markdown index's source path of each page it links one for, read once a
-        turn up to MAX_INDEX_BYTES: a link to a path ending in `/` and the root
-        document is the source of that directory's page, and one ending in the suffix
-        the source of the page without it. The first link of a page wins, and
-        `max_pages` pages are kept. An index that is not read, as when it is not
-        found, is compressed or the origin's rules disallow it, links none."""
-        if self._indexed is not None:
-            return self._indexed
-        self._indexed = {}
-        if not robots_allows(await self._robots(deadline), alternate.index_path):
+    async def _index(self, index_path: str, deadline: float) -> None:
+        """Read the Markdown index at `index_path`, up to MAX_INDEX_BYTES, and count its
+        links to another origin. A source the index links on the origin is at the path
+        the suffix rule gives its page, so the index changes no path read. An index that
+        is not found, is compressed or that the origin's rules disallow is counted
+        unread."""
+        self._indexed = True
+        if not robots_allows(await self._robots(deadline), index_path):
             self._count("index_unread")
-            return self._indexed
+            return
         body = bytearray()
 
         def keep(chunk: bytes) -> bool:
@@ -883,7 +910,7 @@ class SitemapReader:
 
         try:
             answer = await self._origin.get(
-                alternate.index_path,
+                index_path,
                 limit=MAX_INDEX_BYTES,
                 deadline=deadline,
                 accept=_MARKDOWN_ACCEPT,
@@ -894,37 +921,20 @@ class SitemapReader:
             if error.code != "protocol":
                 raise
             self._count("index_unread")
-            return self._indexed
+            return
         answer.refuse()
         if answer.status != 200:
             self._count("index_unread")
-            return self._indexed
-        base = self._origin.origin + alternate.index_path
-        root = "/" + alternate.root_document
+            return
+        base = self._origin.origin + index_path
         for target in _LINK_RE.findall(body.decode("utf-8", "replace")):
-            path = self._origin.path_of(urljoin(base, target))
-            if path is None:
+            if self._origin.path_of(urljoin(base, target)) is None:
                 self._count("index_foreign")
-                continue
-            if path.endswith(root):
-                page = path[: -len(alternate.root_document)]
-            elif path.endswith(alternate.suffix):
-                page = path[: -len(alternate.suffix)]
-            else:
-                continue
-            self._indexed.setdefault(page, path)
-            if len(self._indexed) >= self._config.max_pages:
-                break
-        return self._indexed
 
-    async def _followed(self, page: str, deadline: float) -> tuple[str, _Answer]:
-        """The page's path and answer: with `follow_redirects: same_origin`, the path a
-        redirect names and its answer, after one hop. A redirect to another origin, to
-        a page the reader may not read or to a second redirect raises `protocol`."""
-        limit = self._config.max_page_bytes
-        answer = await self._page(page, limit, deadline)
-        if self._config.follow_redirects == "never" or answer.status not in REDIRECT_STATUSES:
-            return page, answer
+    async def _target(self, page: str, answer: _Answer, deadline: float) -> str:
+        """The path the redirect `answer` of `page` names. A redirect without a
+        `Location`, to another origin or to a page the reader may not read raises
+        `protocol`."""
         location = answer.headers.get("location", "")
         if not location:
             raise ReaderError("protocol")
@@ -935,13 +945,7 @@ class SitemapReader:
         if not self._admits(target, await self._robots(deadline)):
             self._count("redirects_refused_excluded")
             raise ReaderError("protocol")
-        # The same pinned address as every request of the turn.
-        second = await self._page(target, limit, deadline)
-        if second.status in REDIRECT_STATUSES:
-            self._count("redirects_refused_second_hop")
-            raise ReaderError("protocol")
-        self._count("redirects_followed")
-        return target, second
+        return target
 
     async def removed(
         self, document_id: str, *, deadline: float

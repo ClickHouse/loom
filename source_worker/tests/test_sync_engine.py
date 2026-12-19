@@ -1532,7 +1532,8 @@ async def test_a_put_a_suite_holds_is_counted_and_the_turn_goes_on() -> None:
 class _Reporting(_Upstream):
     """`_Upstream` that reports its options and counts, and that fetches each document
     `moved` names under the id it moved to, as a reader that follows a redirect.
-    `follows` is what it answers `follows_moves` with."""
+    `follows` is what it answers `follows_moves` with, and a document `moved` names is
+    one it answers `may_have_moved` for."""
 
     def __init__(self, documents: dict[str, str]) -> None:
         super().__init__(documents)
@@ -1550,6 +1551,9 @@ class _Reporting(_Upstream):
 
     def follows_moves(self) -> bool:
         return self.follows
+
+    def may_have_moved(self, document_id: str) -> bool:
+        return document_id in self.moved
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
         document = await super().fetch(document_id, deadline=deadline)
@@ -1617,7 +1621,8 @@ async def test_a_copy_a_listed_document_may_have_moved_to_needs_the_readers_gone
     """Fails when a full listing reports absent the copy at the id a listed document
     moved to while that document's fetch failed or was skipped at the cap, when such a
     turn reports absent a copy the reader does not answer gone or leaves one it does,
-    or when a reader that never moves a document has its copies confirmed one by one."""
+    or when a reader that never moves a document, or a fetch that failed before any
+    move, has the copies confirmed one by one."""
     for skipped in (False, True):
         upstream = _Reporting({"fresh": "text fresh", "old": "text moved"})
         server = _Server()
@@ -1640,13 +1645,14 @@ async def test_a_copy_a_listed_document_may_have_moved_to_needs_the_readers_gone
         assert report.counts["absent"] == 1
         assert (report.listing, report.error) == ("complete", "")
 
-    upstream, server = _Reporting({"old": "text moved"}), _Server()
-    upstream.fails, upstream.follows = {"old": "protocol"}, False
-    server.hold("new", "r-1", "text moved")
+    for follows, moved in ((False, {"old": "new"}), (True, {})):
+        upstream, server = _Reporting({"old": "text moved"}), _Server()
+        upstream.fails, upstream.follows, upstream.moved = {"old": "protocol"}, follows, moved
+        server.hold("new", "r-1", "text moved")
 
-    await _turn(server, upstream)
+        await _turn(server, upstream)
 
-    assert upstream.asked == [] and server.observed() == [("new", "absent")]
+        assert upstream.asked == [] and server.observed() == [("new", "absent")]
 
 
 async def test_a_document_moved_to_an_excluded_id_is_not_uploaded() -> None:

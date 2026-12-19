@@ -77,7 +77,8 @@ def _paragraphs(count: int) -> list[bytes]:
 
 class _Held(Loom):
     """`Loom` that keeps what a turn sent it: each copy's revision, the checkpoint and
-    the copies a commit retired."""
+    the copies a commit retired. `stored` answers the copies a call names, or every
+    copy for a call that names none."""
 
     def __init__(self) -> None:
         super().__init__(reader="sitemap", due=10**6)
@@ -92,9 +93,11 @@ class _Held(Loom):
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("stored", arguments)
+        named = arguments.get("document_ids")
         items = [
             {"document_id": held, "revision": revision, "searchable": True}
             for held, revision in sorted(self.copies.items())
+            if named is None or held in named
         ]
         return {"items": items, "next": ""}
 
@@ -1106,7 +1109,8 @@ async def test_a_pages_markdown_source_is_stored_as_written() -> None:
 
 async def test_a_page_without_a_markdown_source_is_converted_and_counted() -> None:
     """Fails when a page whose source is missing, or answers HTML, is not stored from
-    its HTML page, is not counted as a fallback, is reported gone, or retires a copy."""
+    its HTML page, is not counted as a fallback, is reported gone, or retires a copy, or
+    when a page whose HTML is not read either is counted as a fallback."""
     site = _markdown_site()
     reader = site.reader(_alternates())
     await _pages(reader)
@@ -1119,6 +1123,10 @@ async def test_a_page_without_a_markdown_source_is_converted_and_counted() -> No
     assert _reports(reader).counters() == {"markdown_fallback": 2}
     for path in ("/plain", "/guide"):
         assert await reader.removed(path, deadline=_soon()) == "present"
+    # A page that is not read as HTML either is no fallback.
+    with pytest.raises(ReaderError, match="^protocol$"):
+        await reader.fetch("/missing", deadline=_soon())
+    assert _reports(reader).counters() == {"markdown_fallback": 2}
 
     # Through the engine: the copies stay, and the last commit reports the counts.
     loom = _Held()
@@ -1136,7 +1144,8 @@ async def test_one_redirect_inside_the_origin_is_followed_and_keyed_by_its_targe
     when the document is not keyed and linked by the page it moved to or takes the
     listed path's `<lastmod>`, when a redirect to another origin, to an excluded path,
     to a path `robots.txt` disallows or to a second redirect is followed or not
-    counted, or when anything is followed or counted without the option."""
+    counted, when a page whose redirect was not followed is said to have moved, or when
+    anything is followed or counted without the option."""
     site = Site(
         {
             "/sitemap.xml": urlset(
@@ -1179,6 +1188,15 @@ async def test_one_redirect_inside_the_origin_is_followed_and_keyed_by_its_targe
     }
     assert not {"/private/new", "/blocked", "/c"} & set(site.paths())
     assert all(request.url.host == str(PIN) for request in site.requests)
+    # Only a redirect that was followed can hide where a page moved.
+    assert isinstance(reader, FollowsMoves)
+    assert [reader.may_have_moved(path) for path in ("/old", "/away", "/hidden", "/robot")] == [
+        True,
+        False,
+        False,
+        False,
+    ]
+    assert reader.may_have_moved("/a") and not reader.may_have_moved("/new")
     # A page that redirects is never gone.
     assert await reader.removed("/old", deadline=_soon()) == "unknown"
 
@@ -1207,11 +1225,41 @@ async def test_a_moved_page_retires_the_copy_at_its_listed_path() -> None:
 
     assert (report.error, report.listing) == ("", "complete")
     assert loom.retired == ["/old"] and list(loom.copies) == ["/new"]
-    assert [put["document_id"] for put in loom.sent("put")] == ["/new", "/new"]
-    assert [put["source_link"] for put in loom.sent("put")] == [ORIGIN + "/new"] * 2
+    assert [put["document_id"] for put in loom.sent("put")] == ["/new"]
+    assert [put["source_link"] for put in loom.sent("put")] == [ORIGIN + "/new"]
+    assert (report.counts["uploaded"], report.counts["unchanged"]) == (1, 1)
     observed = [seen for commit in loom.sent("commit") for seen in commit["observations"]]
     assert observed == [{"document_id": "/old", "kind": "gone"}]
     assert report.reader_stats == {"redirects_followed": 2}
+
+
+async def test_a_moved_page_with_a_markdown_source_is_stored_from_it_once() -> None:
+    """Fails when a page reached through a redirect is stored from its HTML although it
+    has a Markdown source, so the copy changes with the path it was read through, or
+    when a turn after the first sends a put for a page that did not change."""
+    site = Site(
+        {
+            "/sitemap.xml": urlset("/old", "/new"),
+            "/new": page("New", "<h1>New</h1><p>Moved here.</p>"),
+            "/new.md": b"# New\n\nMoved here, as written.\n",
+        }
+    )
+    site.redirects = {"/old": "/new"}
+    held = profile(markdown_alternate={"mode": "suffix"}, follow_redirects="same_origin")
+    loom = _Held()
+
+    first = await _turn(loom, site, held)
+
+    assert loom.copies == {"/new": hashlib.sha256(site.files["/new.md"]).hexdigest()}
+    assert {put["payload"] for put in loom.sent("put")} == {site.files["/new.md"].decode()}
+    assert first.reader_stats == {"markdown_stored": 2, "redirects_followed": 1}
+    assert "/new" not in site.paths()
+    puts = len(loom.sent("put"))
+
+    second = await _turn(loom, site, held)
+
+    assert len(loom.sent("put")) == puts and second.counts["unchanged"] == 2
+    assert (second.error, second.listing, loom.retired) == ("", "complete", [])
 
 
 async def test_a_matching_leading_note_is_removed_and_nothing_else() -> None:
@@ -1246,14 +1294,14 @@ async def test_a_matching_leading_note_is_removed_and_nothing_else() -> None:
         assert strip(text, "Note:") == (kept, True)
 
 
-async def test_the_markdown_index_names_each_pages_source() -> None:
-    """Fails when a page the index links a source for is not read from it, when a link
-    to another origin is requested or not counted, when the index is read more than
-    once a turn, when a page the index does not name skips the suffix rule, or when an
-    index that is not found is not counted."""
+async def test_the_markdown_index_is_read_once_and_changes_no_path() -> None:
+    """Fails when a page is read from any source but the one the suffix rule names, the
+    index's links included, when a link to another origin is requested or not counted,
+    when the index is read more than once a turn, or when an index that is not found or
+    that the origin's rules disallow is asked for or not counted."""
     index_text = (
         "# Docs\n\n- [A](/a.md): the first page\n- [B](https://other.example.com/b.md)\n"
-        '- [C](<c/index.md> "Section C")\n- [Home](/)\n'
+        '- [C first](/c/.md)\n- [C](<c/index.md> "Section C")\n- [Home](/)\n'
     )
     files = {
         "/llms.txt": index_text.encode(),
@@ -1328,13 +1376,12 @@ async def test_a_markdown_source_keeps_the_readers_bounds(monkeypatch: pytest.Mo
     site.answers["/short.md"] = [httpx.Response(500)]
     assert (await reader.fetch("/short", deadline=_soon())).text == "s"
 
-    entries = "".join(f"- [{n}](/p{n}.md)\n" for n in range(1, 4))
-    index_site = Site({"/llms.txt": entries.encode(), "/p1.md": b"# 1\n", "/p3.md": b"# 3\n"})
+    entries = "".join(f"- [{n}](https://other.example.com/p{n}.md)\n" for n in range(1, 4))
+    index_site = Site({"/llms.txt": entries.encode(), "/p1.md": b"# 1\n"})
     monkeypatch.setattr(sitemap, "MAX_INDEX_BYTES", len(entries.splitlines(keepends=True)[0]) + 4)
     reader = index_site.reader(profile(markdown_alternate={"mode": "llms_txt"}))
-    await reader.fetch("/p1", deadline=_soon())
-    assert (await reader.fetch("/p3", deadline=_soon())).text == "# 3\n"
-    assert reader._indexed == {"/p1": "/p1.md"}  # type: ignore[attr-defined]
+    assert (await reader.fetch("/p1", deadline=_soon())).text == "# 1\n"
+    assert _reports(reader).counters() == {"markdown_stored": 1, "index_foreign": 1}
 
 
 async def test_a_compressed_markdown_source_or_index_reads_the_page() -> None:
@@ -1383,6 +1430,30 @@ async def test_a_full_listing_keeps_the_copy_a_page_moved_to_when_its_fetch_fail
     for held, moves in ((profile(follow_redirects="same_origin"), True), (profile(), False)):
         reader = site.reader(held)
         assert isinstance(reader, FollowsMoves) and reader.follows_moves() is moves
+
+
+async def test_a_failure_that_hides_no_move_keeps_the_absence_check() -> None:
+    """Fails when a listed page that fails without a redirect, as a PDF or a dead link
+    does, makes a full listing ask the origin about each copy the sitemap does not name,
+    and so keeps the copy of a page that left the sitemap but still answers."""
+    site = Site(
+        {
+            "/sitemap.xml": urlset("/guide", "/manual.pdf", "/dead"),
+            "/guide": page("Guide", "<h1>Guide</h1>"),
+            "/delisted": page("Delisted", "<h1>Delisted</h1>"),
+        }
+    )
+    site.answers["/manual.pdf"] = [
+        httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+    ]
+    loom = _Held()
+    loom.copies = {"/delisted": "2026-01-01"}
+
+    report = await _turn(loom, site, profile(follow_redirects="same_origin"))
+
+    assert (report.error, report.listing) == ("", "complete")
+    assert (report.counts["failed"], report.counts["absent"]) == (2, 1)
+    assert loom.retired == ["/delisted"] and "/delisted" not in site.paths()
 
 
 async def test_a_profile_without_the_options_sends_todays_requests() -> None:

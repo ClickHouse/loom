@@ -278,19 +278,19 @@ file was left unread, and the listing named fewer than `max_pages` pages. A `gon
 is always empty.
 
 **Fetch.** With `markdown_alternate`, the page's Markdown source first: one GET with a
-Markdown `Accept`, of the path the index maps the page to in `llms_txt` mode, else the
-page's path with `root_document` or `suffix` added. A 200 in a Markdown media type
-within `max_page_bytes` is the document, its text as sent and its title the first
-level-one heading outside a fence; every other answer that does not end the turn, a 500,
-a redirect and a compressed answer included, leaves the page to be read. The index is
-read once a turn, and its links map paths only: no page is listed from it, and a path it
-maps is the one the suffix rule gives, so it changes no path read and adds only its
-counts. Then one GET of the page. With `follow_redirects: same_origin`, a 301, 302, 303,
-307 or 308 whose `Location` resolves to a path of the origin that the profile's prefixes
-and `robots.txt` admit is fetched once more, at the same pinned address; the document's
-id and link are that path, and the reader is a `FollowsMoves` whose `follows_moves`
-answers true. A redirect to another origin, to a path not admitted, or to a second
-redirect refuses with `protocol`, as does every redirect under `never`. A status other
+Markdown `Accept`, of the page's path with `root_document` or `suffix` added. A 200 in
+a Markdown media type within `max_page_bytes` is the document, its text as sent and its
+title the first level-one heading outside a fence; every other answer that does not end
+the turn, a 500, a redirect and a compressed answer included, leaves the page to be
+read. In `llms_txt` mode the index is read once a turn for its counts only: no page is
+listed from it and no path read changes. Then one GET of the page. With
+`follow_redirects: same_origin`, a 301, 302, 303, 307 or 308 whose `Location` resolves
+to a path of the origin that the profile's prefixes and `robots.txt` admit is read as a
+listed page is, its Markdown source first, at the same pinned address; the document's id
+and link are that path. The reader is then a `FollowsMoves`: `follows_moves` answers
+true, and `may_have_moved` answers true for a page whose redirect the turn followed. A
+redirect to another origin, to a path not admitted, or to a second redirect refuses with
+`protocol`, as does every redirect under `never`. A status other
 than 200, a 500 included, a body that is not `text/html` and a `Content-Type` character
 set other than UTF-8, US-ASCII, ISO-8859-1 or Windows-1252 refuse with `protocol`; a
 body over `max_page_bytes` refuses with `too_large`. `to_markdown` gives the title and
@@ -510,8 +510,10 @@ The engine reports a removal only for a copy the source holds, and only on evide
 A reader that is a `FollowsMoves`, and whose `follows_moves` answers true, may fetch a
 listed document under an id the listing does not name, and only that fetch tells which.
 When such a turn skipped a listed document's fetch at the cap or the budget, or the
-fetch failed, the engine asks `removed` about each copy the listing did not name, one
-at a time, and reports `absent` only for those it answers `gone`.
+fetch failed and `may_have_moved` answers true for the document, the engine asks
+`removed` about each copy the listing did not name, one at a time, and reports `absent`
+only for those it answers `gone`. A fetch that failed before any move leaves the
+absence check as it is.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a

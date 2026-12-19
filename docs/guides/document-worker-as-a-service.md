@@ -404,18 +404,14 @@ HTML: code blocks, tables and headings as their author wrote them. With
   without the option. A page with a query has no source, and a source `robots.txt`
   disallows is not requested. A 429, a 503 with `Retry-After` or another 5xx ends the
   turn, as for a page.
-- **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes. Each Markdown link
-  to a path on the origin names a source: a path that ends in `/` and `root_document`
-  is the source of that directory's page, and one that ends in `suffix` the source of
-  the page without it. A relative link is read against `index_path`. The first link of
-  a page wins, a link to another origin is not used, and the index maps `max_pages`
-  pages at most. A page the index does not name takes the `suffix` rule. An index that
-  is not found, is compressed or that `robots.txt` disallows maps no page; a 429 or a
-  5xx ends the turn, as for a sitemap file. The index lists no page: the sitemap does.
-- **The index changes no path.** A path the index maps a page to is the one the
-  `suffix` rule gives that page, so each page's source is read from the same path in
-  both modes. What `llms_txt` adds is one request a turn and the counts of index links
-  to another origin and of an index that was not read.
+- **`llms_txt` reads the index once a turn**, up to 1,000,000 bytes, and counts its
+  Markdown links to another origin, a relative link read against `index_path`. An index
+  that is not found, is compressed or that `robots.txt` disallows is counted as not
+  read; a 429 or a 5xx ends the turn, as for a sitemap file.
+- **The index changes no path.** A source the index links on the origin is at the path
+  the `suffix` rule gives its page, so each page's source is read from that path in
+  both modes, and the index lists no page: the sitemap does. What `llms_txt` adds is
+  one request a turn and its two counts.
 - **A copy changes with its page.** A page with a `<lastmod>` is not read again until
   that changes, in a full listing too. On a source that already holds copies, such a
   page keeps its HTML conversion until its next change.
@@ -428,9 +424,11 @@ origin, under an include prefix and no exclude prefix, and left to the reader by
 `robots.txt`, and its answer must not redirect again; any other redirect counts the
 page in `sync.unconverted`, as every redirect does under `never`.
 
-The page is stored under the path it was read at, linked there. Once that copy is
-stored, or was already current, the copy at the listed path is retired, so a search
-finds the page once. When the path the page moved to is on the source's
+The page is stored under the path it was read at, linked there, and read there as a
+listed page is: with `markdown_alternate`, from its Markdown source first. A page
+reached through a redirect and the same page listed itself so give one copy. Once that
+copy is stored, or was already current, the copy at the listed path is retired, so a
+search finds the page once. When the path the page moved to is on the source's
 [exclusion list](../features/knowledge.md#excluding-documents-from-a-source), nothing
 is uploaded and the copy at the listed path is retired all the same. The listed path
 then holds no copy, so each turn requests it, follows the redirect and compares the
@@ -438,10 +436,11 @@ revision with the stored copy. A sitemap that names the new path in place of the
 one saves those requests.
 
 Only a page's fetch tells where it moved. A full listing in which a listed page's fetch
-failed, or was skipped as `over_cap` or `over_budget`, may not know every path the
-source holds a copy for, so it retires a copy at a path the sitemap does not name only
-when that path answers 404 or 410. A listing in which no page's fetch failed or was
-skipped retires each such copy, as without the option.
+was skipped as `over_cap` or `over_budget`, or failed after its redirect was followed,
+may not know every path the source holds a copy for, so it retires a copy at a path the
+sitemap does not name only when that path answers 404 or 410. A page that fails without
+a redirect, such as a PDF or a dead link, moved nowhere: a listing in which no fetch was
+skipped and none failed after a redirect retires each such copy, as without the option.
 
 A page with a `<lastmod>` is not read again until that changes, in a full listing too.
 A copy stored at the listed path before the option was set stays until the page's next
