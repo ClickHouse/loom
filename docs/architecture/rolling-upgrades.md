@@ -11297,12 +11297,15 @@ in ClickHouse as before.
      the id N-1 derives until the document is parsed again, and N resolves the
      reference by the name the code index holds, or to no repository. A `%` is a
      character of a `loom-repo:` reference on N and none on N-1, so the builds read
-     two more values apart: one that N-1 derives no id from and that holds a `%`
+     two more values apart where the code index holds no name for them: one of at
+     most 256 characters that N-1 derives no id from and that holds a `%`
      beside letters, digits, `_`, `.`, `@`, `:`, `/`, `+`, `~` and `-` alone
-     (`acme/api%20team`) is resolved on N in the same way, where N-1 reads it as no
+     (`acme/api%20team`) is a reference on N, which resolves it to no repository,
+     where N-1 reads it as no
      reference and leaves the document to its namespace's default repository; and
-     one that N-1 derives an id from and that holds one of the three escapes and a
-     character outside that set, such as `=`, is no reference on N, which leaves the
+     one that N-1 derives an id from and that holds one of the three escapes and
+     either a character outside that set, such as `=`, or more than 256 characters
+     is no reference on N, which leaves the
      document to that default. A capture by a
      client with the rule, in a checkout whose remote is such a reference, carries
      its `project:` tag and no `repo:` tag, as one captured in a checkout before it
