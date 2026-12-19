@@ -41,13 +41,20 @@ class SingleFlight[K: Hashable, T]:
     ) -> asyncio.Future[T]:
         """The task running for `key`, else `make()` started now as one in `context`; for a
         caller that does not wait for the answer (a refresh behind a cached one)."""
-        loop = asyncio.get_running_loop()
-        running = self._running.get(key)
-        if running is None or running.done() or running.get_loop() is not loop:
-            running = loop.create_task(make(), context=context)
-            self._running[key] = running
-            running.add_done_callback(functools.partial(self._finished, key))
-        return running
+        if self.running(key):
+            return self._running[key]
+        task = asyncio.get_running_loop().create_task(make(), context=context)
+        self._running[key] = task
+        task.add_done_callback(functools.partial(self._finished, key))
+        return task
+
+    def running(self, key: K) -> bool:
+        """Whether a task for `key` runs on this event loop: `start` joins it rather than
+        starting another."""
+        task = self._running.get(key)
+        return (
+            task is not None and not task.done() and task.get_loop() is asyncio.get_running_loop()
+        )
 
     def _finished(self, key: K, task: asyncio.Future[T]) -> None:
         if self._running.get(key) is task:

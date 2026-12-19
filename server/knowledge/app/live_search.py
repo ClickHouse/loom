@@ -68,7 +68,7 @@ class Contribution:
     # The live leg that searched the source.
     leg_id: str = ""
     # Whom the leg drew its upstream budget as, which the renewal of its hits draws as.
-    principal: str = ""
+    principal: str = field(kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -365,7 +365,7 @@ def _connected_runner(
         except ValidationError:  # the account's standing changed during the search
             raise LegFailure("unavailable", None, breaker=False) from None
         hits = tuple(page.hits[: ask.top_k])
-        parts[leg.id] = Contribution(authority, hits, ask.named, leg.id, ctx.principal)
+        parts[leg.id] = Contribution(authority, hits, ask.named, leg.id, principal=ctx.principal)
         return EngineAnswer(
             items=tuple(_item(source, hit) for hit in hits),
             bytes=_hit_bytes(hits),

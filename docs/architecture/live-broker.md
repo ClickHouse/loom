@@ -130,30 +130,36 @@ within the leg's serve bound, the lowest of:
 - the request's `max_age_s`, whose 0 always reads the upstream;
 - `live_cache_ttl_max_s` (300 s; 0 caches nothing).
 
-Only a `searched` result of at most 8 MiB of row JSON is kept. The cache holds at most
-`live_cache_max_entries` (10,000) results and an eighth of the process's memory share,
-counted at 8 bytes per byte of row JSON, between 32 and 256 MiB: the container's memory
-limit over its web processes, or half of it on chDB, whose engine shares the process; 256
-MiB when no limit can be read. The least recently used result leaves first. A leg
-answered from the cache takes no slot, asks no breaker, draws nothing, reads
-`from_cache: true` in its audit row and counts no upstream call.
+The cache holds at most `live_cache_max_entries` (10,000) results and an eighth of the
+process's memory share, counted at 8 bytes per byte of row JSON, between 32 and 256 MiB:
+the container's memory limit over its web processes, or half of it on chDB, whose engine
+shares the process; 256 MiB when no limit can be read. The least recently used result
+leaves first. Only a `searched` result is kept, only when four of it fit that bound (8
+MiB of row JSON at 256 MiB, 1 MiB at 32 MiB), so one result never empties the cache, and
+only for what is left of its serve bound when it lands: a call slower than the bound
+keeps nothing. A leg answered from the cache takes no slot, asks no breaker, draws
+nothing, reads `from_cache: true` in its audit row and counts no upstream call.
 
 ## Shared calls
 
 Legs of the same cache key that miss share one upstream call in this process. The first
 makes it, under its own deadline, and stores its result; a later one waits for it until
 its own cut at most, never cancels it, and answers with its result and no upstream call
-of its own. When the shared call was cut at a deadline shorter than the later leg's, and
-`live_leg_min_ms` is left, the later leg makes its own call.
+of its own. The call runs on to its own deadline when the first leg's run is cancelled.
+When the first leg's cut, not the registration's `max_execution_s`, ended the call, a
+later leg whose cut is at least `live_leg_min_ms` past it runs the call once more, and the
+other later legs share that second call as they did the first.
 
 ## Retry
 
 A runner's failure it marks transient (`LegFailure(transient=True)`), or a dropped
 connection, runs the leg once more while `live_leg_min_ms` is left, with
 `LegContext.attempt` 1 and a new nonce, in the same slot, breaker probe and budget scope;
-the retry draws on the budget again. A second failure, a failure the runner does not mark
-transient, a rate limit and a cut at the deadline are not retried. The breaker judges the
-final outcome only.
+the retry draws on the budget again. A dropped connection is found along the error's
+cause chain, so a client's own error raised from a reset or refused connection counts,
+and a timeout does not. A second failure, a failure the runner does not mark transient, a
+rate limit, even one marked transient, and a cut at the deadline are not retried. The
+breaker judges the final outcome only.
 
 ## Breakers
 

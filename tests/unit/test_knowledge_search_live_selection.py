@@ -113,7 +113,8 @@ def search(monkeypatch):
 
 def _result(*outcomes, hits=()):
     contributions = tuple(
-        Contribution(SimpleNamespace(), (hit,), named=named) for named, hit in hits
+        Contribution(SimpleNamespace(), (hit,), named=named, principal="p-asker")
+        for named, hit in hits
     )
     return LiveResult(contributions, 0.0, tuple(outcomes))
 

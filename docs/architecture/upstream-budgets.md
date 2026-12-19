@@ -179,13 +179,13 @@ upstream, the principal and a deadline. Sources that hold one connection share i
 budgets; two sources that each hold a copy of one credential, such as two chat sources on
 one token, have a budget each.
 
-| Entry point                                                         | Scope                                                                                                                           |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's end (a store check: its slice's)                         |
-| `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, within each probe's bound; `add` draws on the id it gives the source, a dry run on the name it checks       |
-| a live leg and the revalidation of its hits                         | `live`, the caller's principal set, until the leg's deadline (the [live broker](live-broker.md#upstream-budget))                |
-| `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, within `LOOM_KNOWLEDGE_SOURCE_PUSH_PROVIDER_TIMEOUT_S`, a cleanup within its own |
-| `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token                                                          |
+| Entry point                                                         | Scope                                                                                                                                                        |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's end (a store check: its slice's)                                                      |
+| `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, within each probe's bound; `add` draws on the id it gives the source, a dry run on the name it checks                                    |
+| a live leg and the revalidation of its hits                         | `live`, the caller's principal set, a leg until its own deadline and the revalidation until the search's (the [live broker](live-broker.md#upstream-budget)) |
+| `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, within `LOOM_KNOWLEDGE_SOURCE_PUSH_PROVIDER_TIMEOUT_S`, a cleanup within its own                              |
+| `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token                                                                                       |
 
 A draw outside a scope raises `RuntimeError`: an upstream call nobody accounts for fails
 closed. A refusal is waited out while its wait fits the scope's deadline and is at most

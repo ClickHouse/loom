@@ -1,17 +1,23 @@
 """A live leg runs once more after a transient failure, a runner's or a dropped
-connection, while `live_leg_min_ms` is left; it is still one leg with one audit row. A
-permanent failure, a rate limit and a deadline are never run again."""
+connection under whatever error its client raised, while `live_leg_min_ms` is left; it is
+still one leg with one audit row. A permanent failure, a timeout, a rate limit and a
+deadline are never run again."""
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
+from collections.abc import Callable
 from typing import Any
 
+import httpx
 import pytest
 
+from server.clients import _vendor, linear
+from server.knowledge.app import live_provider_search
 from server.live.app import broker
-from server.live.domain.model import EngineAnswer, Leg, LegContext
+from server.live.domain.model import EngineAnswer, Leg, LegContext, LegFailure, Runner
 from server.settings import settings
 from tests.fixtures.live.engine import Answer, Fail, RateLimit, ScriptedEngine
 from tests.fixtures.live.registrations import leg, reach, registration
@@ -66,17 +72,63 @@ async def test_second_transient_not_retried(engine: ScriptedEngine) -> None:
     assert broker._breaker(registration()).consecutive_failures == 1
 
 
-async def test_a_dropped_connection_is_retried(engine: ScriptedEngine) -> None:
+def _raised_from(*errors: BaseException) -> BaseException:
+    """The first of `errors`, each raised from the next, as a client raises its own."""
+    for outer, inner in itertools.pairwise(errors):
+        outer.__cause__ = inner
+    return errors[0]
+
+
+def _failing_once(error: Callable[[], BaseException]) -> tuple[Runner, list[int]]:
+    """A runner whose first attempt raises `error()` and whose second answers, and the
+    attempts it saw."""
     calls: list[int] = []
 
     async def runner(one: Leg, ctx: LegContext) -> EngineAnswer:
         calls.append(ctx.attempt)
         if not ctx.attempt:
-            raise ConnectionResetError("the peer closed the connection")
+            raise error()
         return EngineAnswer()
 
+    return runner, calls
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        lambda: ConnectionResetError("the peer closed the connection"),
+        lambda: _raised_from(_vendor.Unreachable("live search"), httpx.ConnectError("reset")),
+        lambda: _raised_from(
+            live_provider_search.SearchUnavailable("live source is unavailable"),
+            linear.LinearError("search", "unreachable"),
+            httpx.RemoteProtocolError("the server closed the connection"),
+        ),
+    ],
+    ids=["bare", "client", "wrapped-client"],
+)
+async def test_a_dropped_connection_is_retried(error: Callable[[], BaseException]) -> None:
+    runner, calls = _failing_once(error)
     assert (await _run(runner)).state == "searched"
     assert calls == [0, 1]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        lambda: _raised_from(_vendor.Unreachable("live search"), httpx.ReadTimeout("slow")),
+        lambda: LegFailure("rate_limited", None, transient=True, retry_after_s=5),
+        lambda: _raised_from(
+            _vendor.RateLimited("live search", status=429), ConnectionResetError("reset")
+        ),
+    ],
+    ids=["timeout", "transient-rate-limit", "rate-limit-after-reset"],
+)
+async def test_a_timeout_or_rate_limit_is_not_retried(
+    error: Callable[[], BaseException],
+) -> None:
+    runner, calls = _failing_once(error)
+    assert (await _run(runner)).state in ("unavailable", "rate_limited")
+    assert calls == [0]
 
 
 @pytest.mark.parametrize("step", [Fail(cls="other"), Fail(), RateLimit(5)])

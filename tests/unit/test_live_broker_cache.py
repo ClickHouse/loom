@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 
 from server.live.app import broker
-from server.live.domain.model import Operation, Registration
+from server.live.domain.model import EngineAnswer, Leg, LegContext, Operation, Registration
 from server.settings import settings
 from tests.fixtures.live.engine import Answer, Fail, ScriptedEngine
 from tests.fixtures.live.registrations import ScriptedReach, leg, operation, reach, registration
@@ -129,16 +129,46 @@ async def test_generation_bump_misses(engine: ScriptedEngine, clock: ManualClock
     assert engine.calls["live:events"] == 3
 
 
-async def test_entry_over_8mib_not_stored(engine: ScriptedEngine, clock: ManualClock) -> None:
+@pytest.mark.parametrize(("bound_mib", "largest_mib"), [(256, 8), (32, 1)])
+async def test_entry_over_a_quarter_of_the_bound_not_stored(
+    engine: ScriptedEngine, clock: ManualClock, bound_mib: int, largest_mib: int
+) -> None:
+    """Four of the largest result kept fit the cache's bound, so storing one never
+    empties the cache: 8 MiB of row JSON at the 256 MiB ceiling, 1 MiB at the floor."""
+    broker._CACHE.maxweight = bound_mib * MIB
     reg = registration("events")
     op = operation(cache_ttl_s=60)
-    engine.script("live:events", Answer(items=1, bytes=8 * MIB + 1))
+    engine.script("live:events", Answer(items=1, bytes=largest_mib * MIB + 1))
     await _call(engine, reg, op)
     assert len(broker._cache()) == 0
-    engine.script("live:events", Answer(items=1, bytes=8 * MIB))
+    engine.script("live:events", Answer(items=1, bytes=largest_mib * MIB))
     await _call(engine, reg, op)
     assert (await _call(engine, reg, op)).from_cache is True
     assert engine.calls["live:events"] == 2
+
+
+async def test_a_result_slower_than_its_bound_is_not_stored(clock: ManualClock) -> None:
+    """A result that lands past its serve bound could never be served, so it takes no
+    room; one that lands within it is kept for what is left of the bound."""
+    reg = registration("events")
+    op = operation(cache_ttl_s=5)
+    took = [8.0]
+
+    async def slow(one: Leg, ctx: LegContext) -> EngineAnswer:
+        clock.advance(took[0])
+        return EngineAnswer(bytes=10)
+
+    def call() -> Leg:
+        return leg(reg, slow, leg_id="live:events", op=op, params={"service": "api"})
+
+    [late] = await broker.run([call()], time.monotonic() + 2, reach())
+    assert late.state == "searched" and len(broker._cache()) == 0
+    took[0] = 3.0
+    await broker.run([call()], time.monotonic() + 2, reach())
+    assert len(broker._cache()) == 1
+    took[0] = 0.0
+    [cached] = await broker.run([call()], time.monotonic() + 2, reach())
+    assert cached.from_cache is True
 
 
 async def test_lowered_ttl_max_applies_at_once(

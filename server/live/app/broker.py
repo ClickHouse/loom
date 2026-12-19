@@ -10,7 +10,8 @@ differ by less than 50 ms. Each leg then:
   the same call, by the same principal set, is younger than the leg's serve bound (the
   operation's cache time, the registration's permission lag, the request's `max_age_s`
   and `live_cache_ttl_max_s`, the lowest of them); identical legs that miss share one
-  upstream call, whose result is stored for later legs;
+  upstream call, whose result is stored for later legs, and share one second call when
+  the first leg's own cut ended the first;
 - takes a slot of its org's in-flight share and of its registration's `max_in_flight` in
   this process (`org_cap`): a leg over either waits in arrival order and reads
   `skipped: budget` once less than `live_leg_min_ms` would be left;
@@ -23,15 +24,17 @@ differ by less than 50 ms. Each leg then:
   scope of its credential (`budget_scope`), which every call the runner sends draws from:
   a budget that refuses reads `rate_limited` with the wait, a budget store that cannot
   answer reads `unavailable`, and neither sends anything;
-- runs once more after a transient failure while `live_leg_min_ms` is left;
+- runs once more after a transient failure, a runner's or a dropped connection under
+  whatever error its client raised, while `live_leg_min_ms` is left;
 - counts the items its runner placed outside the registration's scope in
   `withheld.unplaceable`.
 
 One rule (`outcomes.breaker_verdict`) judges every final outcome, returned or raised. A
 leg still running at the request's cut reads `cut_off: deadline`, and a cancelled run
-cancels its legs. Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's
-own legs), holding ids, counts and digests, never a value; the rows of a run go in one
-fail-open insert per namespace, awaited through a shield so a late cancel never drops one.
+cancels its legs, but a shared call runs on to its own deadline and stores its result.
+Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs), holding
+ids, counts and digests, never a value; the rows of a run go in one fail-open insert per
+namespace, awaited through a shield so a late cancel never drops one.
 Per-process breakers report their transitions as `live.breaker` audit rows, which
 `leg_states` reads across the deployment. Under private work a leg's metric, span and log
 lines are dropped, as all of that work's are, and its audit row names only its
@@ -49,11 +52,13 @@ import math
 import secrets
 import time
 from collections import deque
-from collections.abc import Coroutine, Iterator, Sequence
+from collections.abc import Callable, Coroutine, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal
+
+import httpx
 
 from server.auth.context import principal_of
 from server.clients import _vendor, github, linear, upstream_draw
@@ -77,6 +82,7 @@ from server.live.domain.model import (
     LegFailure,
     LegResult,
     LegStats,
+    Operation,
     Registration,
 )
 from server.live.store import audit_reads
@@ -113,8 +119,9 @@ _SYSTEM_ACTOR: Final = "system:live"
 ORG_FLOOR: Final = 4
 
 _MIB: Final = 1024 * 1024
-# not a setting: the largest result the cache keeps, in row JSON bytes
-_ENTRY_MAX_BYTES: Final = 8 * _MIB
+# not a setting: the cache's weight bound holds at least this many of the largest results
+# it keeps, so one result never empties it: 8 MiB of row JSON at the 256 MiB ceiling
+_ENTRIES_MIN: Final = 4
 # not a setting: Python tuples of strings and numbers hold about this many times their JSON
 _PY_PER_JSON_BYTE: Final = 8
 # The leg kinds the cache answers: a search or re-read leg is renewed or re-read instead.
@@ -127,6 +134,12 @@ _RATE_LIMITED: Final = (
     linear.RateLimited,
     github.RateLimited,
 )
+# What a dropped connection raises, under the error each client raises from it; a
+# timeout is none of them.
+_DROPPED: Final = (ConnectionError, httpx.NetworkError, httpx.RemoteProtocolError)
+# What a leg never runs again after, even raised from a dropped connection: a rate limit,
+# and a budget store that did not answer, which sent nothing.
+_NOT_RETRIED: Final = (*_RATE_LIMITED, upstream_budget.Unavailable)
 
 
 def org_cap() -> int:
@@ -232,18 +245,33 @@ class _Cached:
     stored_at: float
 
 
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """A leg's upstream call: its result, and the leg's cut when that cut, rather than
+    the registration's `max_execution_s`, bounded the call, so a leg with a later cut
+    could have let it run on."""
+
+    result: LegResult
+    cut: float | None = None
+
+
+def _weight(result: LegResult) -> int:
+    """A result's weight in the cache: its row JSON at `_PY_PER_JSON_BYTE` per byte."""
+    return _PY_PER_JSON_BYTE * max(result.bytes, 1)
+
+
 # The age of a cached result is read on this clock; a test replaces it.
 _cache_clock = time.monotonic
-# Results by call and principal set (`_cache_key`), weighed at `_PY_PER_JSON_BYTE` times
-# their row JSON; the weight bound is set at first use (`_cache`).
+# Results by call and principal set (`_cache_key`); the weight bound is set at first use
+# (`_cache`).
 _CACHE: TtlCache[tuple[Any, ...], _Cached] = TtlCache(
     lambda: settings.live_cache_ttl_max_s,
     name="live.results",
     maxsize=lambda: settings.live_cache_max_entries,
-    weigh=lambda c: _PY_PER_JSON_BYTE * max(c.result.bytes, 1),
+    weigh=lambda c: _weight(c.result),
 )
 # The one upstream call identical legs that missed the cache share, by cache key.
-_FLIGHTS: SingleFlight[tuple[Any, ...], LegResult] = SingleFlight()
+_FLIGHTS: SingleFlight[tuple[Any, ...], _Call] = SingleFlight()
 
 
 def _cache_max_bytes() -> int:
@@ -445,26 +473,26 @@ async def _one(
 ) -> LegResult:
     """One admitted leg: from this process's cache, from the call an identical leg has in
     flight, or from its upstream."""
-    key = _cache_key(leg, reach)
-    if key is None:
-        return await _upstream(index, leg, deadline, reach, started)
+    op = leg.operation
+    if op is None or (key := _cache_key(leg, op, reach)) is None:
+        return (await _upstream(index, leg, deadline, reach, started)).result
+    fresh = _fresh_bound(op, leg.registration)
+    # The request's `max_age_s` only lowers the bound, and its 0 always reads the upstream.
+    bound = fresh if leg.cache_ttl_s is None else min(fresh, leg.cache_ttl_s)
     hit = _cache().get(key)
-    bound = _serve_bound(leg)
     if hit is not None and bound > 0 and _cache_clock() - hit.stored_at <= bound:
         metrics.record_live_cache(outcome="hit")
         return _reused(hit.result, leg, started, from_cache=True)
-    return await _shared(index, leg, deadline, reach, started, key)
+    flight = functools.partial(_flight, index, leg, deadline, reach, started, key, fresh)
+    return await _shared(leg, deadline, started, key, flight)
 
 
-def _cache_key(leg: Leg, reach: LiveReach) -> tuple[Any, ...] | None:
+def _cache_key(leg: Leg, op: Operation, reach: LiveReach) -> tuple[Any, ...] | None:
     """The key of the leg's cached result, or None for a leg the cache never answers: a
     search or re-read leg, an operation with no cache time, and Loom's own legs. It holds
     the registration's generation and spec, so a rotation or a new spec misses, and the
     call's columns and row bound, so a narrower result never answers a wider call."""
-    op = leg.operation
-    if op is None or not op.cache_ttl_s or leg.kind not in _CACHED_KINDS:
-        return None
-    if reach is _SERVICE_REACH:
+    if not op.cache_ttl_s or leg.kind not in _CACHED_KINDS or reach is _SERVICE_REACH:
         return None
     reg = leg.registration
     return (
@@ -480,67 +508,76 @@ def _cache_key(leg: Leg, reach: LiveReach) -> tuple[Any, ...] | None:
     )
 
 
-def _fresh_bound(leg: Leg) -> float:
-    """Seconds a result of the leg's call may be served after it was read: the lowest of
-    the operation's cache time, the registration's permission lag and
+def _fresh_bound(op: Operation, reg: Registration) -> float:
+    """Seconds a result of a call of `op` on `reg` may be served after it was read: the
+    lowest of the operation's cache time, the registration's permission lag and
     `live_cache_ttl_max_s`."""
-    op_ttl = (leg.operation.cache_ttl_s or 0.0) if leg.operation is not None else 0.0
-    return min(op_ttl, leg.registration.limits.permission_lag_s, settings.live_cache_ttl_max_s)
-
-
-def _serve_bound(leg: Leg) -> float:
-    """The age a cached result may have to answer this leg: `_fresh_bound`, lowered by the
-    request's `max_age_s` (`Leg.cache_ttl_s`), whose 0 always reads the upstream."""
-    bound = _fresh_bound(leg)
-    return bound if leg.cache_ttl_s is None else min(bound, leg.cache_ttl_s)
+    return min(op.cache_ttl_s or 0.0, reg.limits.permission_lag_s, settings.live_cache_ttl_max_s)
 
 
 async def _shared(
-    index: int, leg: Leg, deadline: float, reach: LiveReach, started: float, key: tuple[Any, ...]
+    leg: Leg,
+    deadline: float,
+    started: float,
+    key: tuple[Any, ...],
+    flight: Callable[[], Coroutine[Any, Any, _Call]],
 ) -> LegResult:
     """The leg's result from the one upstream call identical legs share in this process.
-    The first leg makes it; a later one waits for it until its own cut at most, never
-    cancelling it, and makes its own call when the shared one ran out of a shorter
-    deadline than its own."""
-    led = False
-
-    def lead() -> Coroutine[Any, Any, LegResult]:
-        nonlocal led
-        led = True
-        return _flight(index, leg, deadline, reach, started, key)
-
-    flight = _FLIGHTS.start(key, lead)
-    if led:
-        metrics.record_live_cache(outcome="miss")
-        return await asyncio.shield(flight)
+    The first leg makes it (`flight`); a later one waits for it until its own cut at most,
+    never cancelling it. When the first leg's cut ended the call, a later leg with time
+    left runs it once more, as a call the other later legs share in turn."""
     cut = deadline - _RESERVE_S
-    try:
-        async with asyncio.timeout_at(cut):
-            shared = await asyncio.shield(flight)
-    except TimeoutError:
-        return _ended(leg, started, "cut_off", "deadline")
-    if (
-        shared.state == "cut_off"
-        and shared.reason == "deadline"
-        and cut - time.monotonic() >= settings.live_leg_min_ms / 1000
-    ):
-        return await _upstream(index, leg, deadline, reach, started)
+    for again in (False, True):
+        led = not _FLIGHTS.running(key)
+        shared = _FLIGHTS.start(key, flight)
+        if led:
+            metrics.record_live_cache(outcome="miss")
+            return (await asyncio.shield(shared)).result
+        try:
+            async with asyncio.timeout_at(cut):
+                call = await asyncio.shield(shared)
+        except TimeoutError:
+            return _ended(leg, started, "cut_off", "deadline")
+        if again or not _runs_on(call, cut):
+            break
     metrics.record_live_cache(outcome="shared")
-    return _reused(shared, leg, started, from_cache=False)
+    return _reused(call.result, leg, started, from_cache=False)
+
+
+def _runs_on(call: _Call, cut: float) -> bool:
+    """Whether a leg whose cut is `cut` would have let the shared `call` run on: its
+    leader's cut ended it, and this leg's leaves `live_leg_min_ms` past that cut and
+    past now."""
+    return (
+        (call.result.state, call.result.reason) == ("cut_off", "deadline")
+        and call.cut is not None
+        and cut - max(call.cut, time.monotonic()) >= settings.live_leg_min_ms / 1000
+    )
 
 
 async def _flight(
-    index: int, leg: Leg, deadline: float, reach: LiveReach, started: float, key: tuple[Any, ...]
-) -> LegResult:
-    """The upstream call identical legs share, its result stored for later legs when it
-    searched, fits the entry bound and may be served at all."""
+    index: int,
+    leg: Leg,
+    deadline: float,
+    reach: LiveReach,
+    started: float,
+    key: tuple[Any, ...],
+    fresh: float,
+) -> _Call:
+    """The upstream call identical legs share. Its result is stored for later legs, for
+    what is left of its `fresh` bound, when it searched, landed with some of that bound
+    left and is light enough that `_ENTRIES_MIN` of it fit the cache's bound."""
     asked_at = _cache_clock()
-    result = await _upstream(index, leg, deadline, reach, started)
-    bound = _fresh_bound(leg)
-    if result.state == "searched" and bound > 0 and result.bytes <= _ENTRY_MAX_BYTES:
-        _cache().put(key, _Cached(result, asked_at), ttl_s=bound)
+    call = await _upstream(index, leg, deadline, reach, started)
+    left = fresh - (_cache_clock() - asked_at)
+    if (
+        call.result.state == "searched"
+        and left > 0
+        and _ENTRIES_MIN * _weight(call.result) <= _cache().maxweight
+    ):
+        _cache().put(key, _Cached(call.result, asked_at), ttl_s=left)
         metrics.record_live_cache(outcome="stored")
-    return result
+    return call
 
 
 def _reused(result: LegResult, leg: Leg, started: float, *, from_cache: bool) -> LegResult:
@@ -556,8 +593,9 @@ def _reused(result: LegResult, leg: Leg, started: float, *, from_cache: bool) ->
 
 async def _upstream(
     index: int, leg: Leg, deadline: float, reach: LiveReach, started: float
-) -> LegResult:
-    """The leg's call to its upstream: its slots, breaker, deadline, span and runner."""
+) -> _Call:
+    """The leg's call to its upstream: its slots, breaker, deadline, span and runner, and
+    the cut that bounded it (`_Call`)."""
     reg = leg.registration
     min_s = settings.live_leg_min_ms / 1000
     cut = deadline - _RESERVE_S
@@ -566,19 +604,22 @@ async def _upstream(
     with request_work.provider_wait():
         taken = await _CAPS.take(reg, until=cut - min_s)
     if not taken:
-        return _ended(leg, started, "skipped", "budget")
+        return _Call(_ended(leg, started, "skipped", "budget"))
     try:
         breaker = _breaker(reg)
         if not breaker.allow():
             cooldown = breaker.retry_after_s()
-            return _ended(leg, started, "unavailable", "breaker_open", retry_after_s=cooldown)
+            return _Call(
+                _ended(leg, started, "unavailable", "breaker_open", retry_after_s=cooldown)
+            )
         now = time.monotonic()
         if cut - now < min_s:
             breaker.release()
-            return _ended(leg, started, "cut_off", "deadline")
+            return _Call(_ended(leg, started, "cut_off", "deadline"), cut)
         # A ClickHouse runner stops its statement this long before the cut, to cancel it.
         window = min(CANCEL_WAIT_S, (cut - now) / 2) if reg.engine == "clickhouse" else 0.0
-        leg_deadline = min(now + reg.limits.max_execution_s, cut - window)
+        limit = now + reg.limits.max_execution_s
+        leg_deadline = min(limit, cut - window)
         request_deadline = min(leg_deadline + window, cut)
         name = f"live {leg.operation.id}" if leg.operation else f"live search {reg.source_name}"
         attrs = {"loom.live.engine": reg.engine, "loom.live.registration": reg.source_id}
@@ -596,7 +637,7 @@ async def _upstream(
             outcome = await _attempt(leg, ctx, breaker)
             if span is not None:
                 span.set_attribute("loom.live.outcome", outcome.state)
-        return _ended(
+        result = _ended(
             leg,
             started,
             outcome.state,
@@ -606,21 +647,23 @@ async def _upstream(
             detail=outcome.detail,
             calls=outcome.calls,
         )
+        return _Call(result, cut if leg_deadline < limit else None)
     finally:
         _CAPS.give(reg)
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class _Outcome:
-    """How a leg's runner ended: what it answered, its state, reason, wait and detail, and
-    the upstream calls its attempts sent."""
+    """How a leg's runner ended: its state and reason, the breaker's verdict on it, the
+    upstream calls its attempts sent, and what it answered, its wait and detail."""
 
+    state: LegState
+    reason: str | None
+    verdict: Literal["fail", "ok", "none"]
+    calls: int
     answer: EngineAnswer | None = None
-    state: LegState = "searched"
-    reason: str | None = None
     retry_after_s: float | None = None
     detail: dict[str, str] | None = None
-    calls: int = 0
 
 
 async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcome:
@@ -628,8 +671,8 @@ async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcom
     once more, with a new `attempt` and nonce, after a transient failure while
     `live_leg_min_ms` is left, and judge the final outcome for the breaker."""
     reg = leg.registration
-    out = _Outcome()
-    verdict: Literal["fail", "ok", "none"] = "none"
+    # The upstream calls of a first attempt that failed and is run again.
+    retried = 0
     # A wait for the budget or on an upstream extends the request's latency budget, as a
     # provider's does.
     with (
@@ -652,78 +695,79 @@ async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcom
                 breaker.release()
                 raise
             except TimeoutError:
-                out.calls += 1
-                out.state, out.reason, verdict = "cut_off", "deadline", "fail"
+                out = _Outcome("cut_off", "deadline", "fail", retried + 1)
             except Exception as e:  # noqa: BLE001 — one leg's failure is its own outcome, never the request's
                 if (
                     attempt == 0
                     and _transient(e)
                     and ctx.remaining_s() >= settings.live_leg_min_ms / 1000
                 ):
-                    out.calls += 1
+                    retried = 1
                     log.debug("live leg %s retried after %s", reg.source_id, type(e).__name__)
                     continue
-                verdict = _failed(leg, e, out, budget)
+                out = _failed(leg, e, retried, budget)
             else:
-                out.answer = answer
-                out.calls += answer.stats.upstream_calls if answer.stats is not None else 1
-                out.state, out.reason, out.detail = answer.state, answer.reason, dict(answer.detail)
-                verdict = outcomes.breaker_verdict(
-                    out.state, out.reason, out.detail.get("class", "")
-                )
+                out = _answered(answer, retried)
             break
-    if verdict == "fail":
-        breaker.record(False)
-    elif verdict == "ok":
-        breaker.record(True)
-    else:
+    if out.verdict == "none":
         breaker.release()
+    else:
+        breaker.record(out.verdict == "ok")
     return out
 
 
 def _transient(e: Exception) -> bool:
-    """A failure the leg may run again: a runner's transient one, or a dropped
-    connection."""
-    return e.transient if isinstance(e, LegFailure) else is_transient_network_error(e)
-
-
-def _failed(
-    leg: Leg, e: Exception, out: _Outcome, budget: upstream_draw.DrawScope
-) -> Literal["fail", "ok", "none"]:
-    """Fill `out` with the final failure `e` of a leg's runner; the breaker's verdict on
-    it. A budget store that did not answer, and a budget that refused, sent nothing; a
-    rate limit, the upstream's or its budget's, waits until the pause the scope recorded
-    ends and says nothing of the upstream's health."""
-    if isinstance(e, upstream_budget.Unavailable):
-        out.state, out.reason = "unavailable", None
-        return "none"
-    out.calls += 0 if upstream_draw.denial(e) is not None else 1
+    """A failure the leg may run again: a runner's transient one, or a dropped connection,
+    under whatever error its client raised; never a rate limit, nor a budget store that
+    did not answer."""
     if isinstance(e, LegFailure):
-        out.state, out.reason, out.detail = e.state, e.reason, dict(e.detail)
-        out.retry_after_s = e.retry_after_s
-        if e.state == "rate_limited" and e.retry_after_s is None:
-            out.retry_after_s = _pause_left(budget)
-        if e.breaker is False:
-            return "none"
-        return outcomes.breaker_verdict(e.state, e.reason, out.detail.get("class", ""))
-    if _rate_limit(e):
-        out.state, out.reason, out.retry_after_s = "rate_limited", None, _pause_left(budget)
-        return "none"
-    out.state, out.reason = "unavailable", "upstream_error"
+        return e.transient and e.state != "rate_limited"
+    if upstream_draw.raised_from(e, _NOT_RETRIED) is not None:
+        return False
+    return is_transient_network_error(e) or upstream_draw.raised_from(e, _DROPPED) is not None
+
+
+def _answered(answer: EngineAnswer, retried: int) -> _Outcome:
+    """The outcome of a runner that answered, after `retried` calls of a failed attempt."""
+    detail = dict(answer.detail)
+    return _Outcome(
+        answer.state,
+        answer.reason,
+        outcomes.breaker_verdict(answer.state, answer.reason, detail.get("class", "")),
+        retried + (answer.stats.upstream_calls if answer.stats is not None else 1),
+        answer=answer,
+        detail=detail,
+    )
+
+
+def _failed(leg: Leg, e: Exception, retried: int, budget: upstream_draw.DrawScope) -> _Outcome:
+    """The outcome of a runner whose last attempt raised `e`, after `retried` calls of a
+    failed attempt. A budget store that did not answer, and a budget that refused, sent
+    nothing; a rate limit, the upstream's or its budget's, waits until the pause the scope
+    recorded ends and says nothing of the upstream's health."""
+    if isinstance(e, upstream_budget.Unavailable):
+        return _Outcome("unavailable", None, "none", retried)
+    calls = retried
+    if upstream_draw.denial(e) is None:
+        calls += 1
+    if isinstance(e, LegFailure):
+        detail = dict(e.detail)
+        retry_after_s = e.retry_after_s
+        if e.state == "rate_limited" and retry_after_s is None:
+            retry_after_s = _pause_left(budget)
+        verdict = outcomes.breaker_verdict(e.state, e.reason, detail.get("class", ""))
+        return _Outcome(
+            e.state,
+            e.reason,
+            "none" if e.breaker is False else verdict,
+            calls,
+            retry_after_s=retry_after_s,
+            detail=detail,
+        )
+    if upstream_draw.raised_from(e, _RATE_LIMITED) is not None:
+        return _Outcome("rate_limited", None, "none", calls, retry_after_s=_pause_left(budget))
     log.warning("live leg %s failed: %s", leg.registration.source_id, type(e).__name__)
-    return "fail"
-
-
-def _rate_limit(e: BaseException) -> bool:
-    """Whether `e`, or an error it was raised from, is a rate limit's refusal."""
-    seen: set[int] = set()
-    cur: BaseException | None = e
-    while cur is not None and id(cur) not in seen:
-        if isinstance(cur, _RATE_LIMITED):
-            return True
-        seen.add(id(cur))
-        cur = cur.__cause__
-    return False
+    return _Outcome("unavailable", "upstream_error", "fail", calls)
 
 
 def _pause_left(budget: upstream_draw.DrawScope) -> float | None:

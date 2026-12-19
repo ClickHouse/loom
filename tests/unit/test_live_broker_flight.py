@@ -1,6 +1,6 @@
 """Identical live legs that miss the cache share one upstream call in a process: a leg that
-joins it never cancels it, and makes its own call when the shared one ran out of a shorter
-deadline than its own."""
+joins it never cancels it, and runs it once more, as a second call the later legs share,
+only when the first leg's own cut, not the registration's bound, ended it."""
 
 from __future__ import annotations
 
@@ -51,6 +51,41 @@ async def test_follower_with_more_time_runs_own_call(engine: ScriptedEngine) -> 
     assert (cut.state, cut.reason) == ("cut_off", "deadline")
     assert (follower.state, follower.rows) == ("searched", 1)
     assert engine.calls == {"short": 1, "long": 1}
+
+
+async def test_later_legs_share_one_second_call(engine: ScriptedEngine) -> None:
+    engine.script("short", Hang())
+    for leg_id in ("long-1", "long-2", "long-3"):
+        engine.script(leg_id, Answer(delay_s=0.1, items=1))
+    began = time.monotonic()
+    leader = asyncio.create_task(broker.run([_leg(engine, "short")], began + 0.6, reach()))
+    await asyncio.sleep(0.05)
+    later = [_leg(engine, f"long-{n}") for n in (1, 2, 3)]
+    results = await broker.run(later, began + 3, reach())
+    [cut] = await leader
+    assert (cut.state, cut.reason) == ("cut_off", "deadline")
+    assert [(r.state, r.rows) for r in results] == [("searched", 1)] * 3
+    assert engine.calls["short"] == 1
+    assert sum(engine.calls.values()) == 2
+
+
+async def test_no_second_call_when_the_registration_bound_ended_it(
+    engine: ScriptedEngine,
+) -> None:
+    """A later leg with more time left would be cut at the same `max_execution_s`."""
+    reg = registration("events", max_execution_s=0.3)
+    engine.script("first", Hang())
+    began = time.monotonic()
+    first = leg(reg, engine, leg_id="first", op=OP, params={"service": "api"})
+    leader = asyncio.create_task(broker.run([first], began + 3, reach()))
+    await asyncio.sleep(0.05)
+    later = leg(reg, engine, leg_id="later", op=OP, params={"service": "api"})
+    [joined] = await broker.run([later], began + 3, reach())
+    [cut] = await leader
+    assert (cut.state, cut.reason) == ("cut_off", "deadline")
+    assert (joined.state, joined.reason) == ("cut_off", "deadline")
+    assert time.monotonic() - began < 1
+    assert engine.calls == {"first": 1}
 
 
 async def test_leaving_waiter_does_not_cancel_leader(engine: ScriptedEngine) -> None:

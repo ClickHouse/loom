@@ -65,7 +65,13 @@ class _Authority:
 
 
 @pytest.fixture
-def seen(monkeypatch: pytest.MonkeyPatch) -> list[Sent]:
+def drops() -> list[httpx.TransportError]:
+    """What the provider's next requests fail with, in order, before it answers."""
+    return []
+
+
+@pytest.fixture
+def seen(monkeypatch: pytest.MonkeyPatch, drops: list[httpx.TransportError]) -> list[Sent]:
     sent: list[Sent] = []
 
     def handle(request: httpx.Request) -> httpx.Response:
@@ -74,6 +80,8 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> list[Sent]:
         sent.append(
             Sent(request.url.path, s.cls, s.deadline, s.credential_id, s.upstream, s.principal)
         )
+        if drops:
+            raise drops.pop(0)
         return httpx.Response(200, json={"results": [], "has_more": False})
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
@@ -123,12 +131,33 @@ async def test_a_denied_draw_leaves_zero_upstream_requests(
     assert seen == [] and parts == {}
 
 
+async def test_a_dropped_connection_runs_the_search_once_more(
+    seen: list[Sent], drops: list[httpx.TransportError]
+) -> None:
+    """The client raises its own error from the dropped connection, and the leg still
+    runs once more, drawing again."""
+    drops.append(httpx.ConnectError("connection reset by peer"))
+    result, parts = await _search(time.monotonic() + 30)
+    assert result.state == "searched" and result.id in parts
+    assert [s.path for s in seen] == ["/v1/search", "/v1/search"]
+    assert result.stats is not None and result.stats.upstream_calls == 2
+
+
+async def test_a_timed_out_search_is_not_run_again(
+    seen: list[Sent], drops: list[httpx.TransportError]
+) -> None:
+    drops.append(httpx.ReadTimeout("no answer"))
+    result, parts = await _search(time.monotonic() + 30)
+    assert (result.state, result.reason) == ("unavailable", "upstream_error")
+    assert len(seen) == 1 and parts == {}
+
+
 async def test_the_renewal_of_a_hit_draws_on_its_legs_budget(seen: list[Sent]) -> None:
     hit = live_provider_search.LiveProviderHit(
         PAGE, "Plan", "https://notion.example.com/plan", "notion"
     )
     authority: Any = _Authority()
-    part = live_search.Contribution(authority, (hit,), None, "live:ns/docs", "p-renewal")
+    part = live_search.Contribution(authority, (hit,), None, "live:ns/docs", principal="p-renewal")
     deadline = time.monotonic() + 30
     result = live_search.LiveResult((part,), deadline)
     # The page is gone from the fake: the renewal answers False, and raised nothing.

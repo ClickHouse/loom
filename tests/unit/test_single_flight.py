@@ -57,8 +57,12 @@ def test_a_started_task_runs_without_its_starter_waiting_and_is_shared() -> None
         return "answer"
 
     async def run() -> str:
+        assert not flights.running("k")
         started = flights.start("k", make)
+        assert flights.running("k")
         assert flights.start("k", make) is started  # running: the same task
-        return await flights.run("k", make)
+        answer = await flights.run("k", make)
+        assert not flights.running("k")
+        return answer
 
     assert asyncio.run(run()) == "answer" and calls == ["x"]
