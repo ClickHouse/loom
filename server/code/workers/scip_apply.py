@@ -628,7 +628,6 @@ async def _apply_held(
                     tier=tier,
                     leased=leased,
                     late=later,
-                    record_dropped=unbuilt.gap,
                 )
                 async with leased():
                     await mark_window_unbuilt(repo, org, ns, tier, unbuilt)

@@ -112,7 +112,14 @@ class _Uploads:
         status = (recorded or ["pending"])[-1]
         producers = self.producers or [self.producer] * len(self.payloads)
         producer = dict(zip(self.payloads, producers, strict=True)).get(batch_id, self.producer)
-        return {"batch_id": batch_id, "status": status, "total_parts": 1, "producer": producer}
+        commit = self.commits.get(batch_id, C)
+        return {
+            "batch_id": batch_id,
+            "status": status,
+            "total_parts": 1,
+            "producer": producer,
+            "commit_sha": commit,
+        }
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return self.applying.get(key, "")

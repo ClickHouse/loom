@@ -70,15 +70,15 @@ CALIBRATION_SOURCE_KEY = "calibration_source"
 SCIP_STALE_PREFIX = "scip_stale:"
 REVISION_MARK = "revision:"
 # A mark an uploaded batch whose base is not its tier's watermark's commit writes for each
-# file of its tier with compiler rows that it does not list, where the window between
-# changes a file the tier's build reads beside its sources: it holds this and that window,
-# `<from>..<to>`, and the batch of that window ends it for each file it does not list
+# file of its tier with compiler rows that it does not list and that a build input the
+# window between changed can reach: it holds this and that window, `<from>..<to>`, and the
+# batch of that window ends it for each file it does not name
 # (`scip_delta.window_unbuilt`, `end_window_marks`).
 WINDOW_MARK = "window:"
-# `<prefix><tier>:<path>` holds the commit of an uploaded batch whose base is not its tier's
-# watermark's commit and that deletes the file with no compiler row to retire: a late batch
-# of an earlier commit reads it as that build's (`scip_delta._written_past`). The
-# whole-namespace reads leave these rows out too.
+# `<prefix><tier>:<path>` holds the commit of the last build, other than a late batch, that
+# deleted the file with no compiler row to retire: a late batch of an earlier commit reads
+# it as that build's (`scip_delta._written_past`). The whole-namespace reads leave these
+# rows out too.
 SCIP_DROPPED_PREFIX = "scip_dropped:"
 # not a setting: a read's buffer of the paths to mark; any page marks the same files
 MARKS_PAGE = 50_000

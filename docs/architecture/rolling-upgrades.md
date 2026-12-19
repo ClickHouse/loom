@@ -10971,18 +10971,23 @@ in ClickHouse as before.
      tier's watermark holds marks stale at its commit the files of its tier whose bytes
      differ between the two and that it does not list, and for TypeScript each file of a
      name one of them has beside it; where that window changes a file the tier's build
-     reads beside its sources (`build_input`), it marks every file of its tier it does not
-     list with `window:` and the window, and the batch of that window ends each such mark
-     of a file it does not name; where N-1 marks none and ends none. Such an N batch also
-     records each file it deletes with no compiler row (`scip_dropped:`), which an N late
-     batch reads as that build's and leaves, where N-1 records none and writes the file. N
-     refuses a batch's parts that are a delta of another commit than its record names,
-     where N-1 applies them as that record's, and leaves a batch whose order it cannot read
-     pending, where N-1 applies it as not late. An N apply leaves pending a batch whose
-     record, read after its parts, names another commit or another tier's producer, and an
-     N `code.scip_ingest` refuses a part of another tier than its batch's, where N-1 takes
-     it and applies the parts as the polled record's tier: while N-1 ingest pods serve,
-     such a part whose record has not landed when an N apply reads it again is applied so.
+     reads beside its sources (`build_input`), it marks each file of its tier it does not
+     list that the change can reach with `window:` and the window, and the batch of that
+     window ends each such mark of a file it does not name; where N-1 marks none and ends
+     none. Each N delta but a late one records each file it deletes with no compiler row
+     (`scip_dropped:`), which an N late batch reads as that build's and leaves, where N-1
+     records none and writes the file; N-1's whole-namespace state reads, which leave out
+     only `scip_stale:` rows, return those rows too, so `code.index_status` on an N-1 pod
+     lists them in its state. N refuses a batch's parts that are a delta of another commit
+     than its record names, where N-1 applies them as that record's, and leaves a batch
+     whose order it cannot read pending, where N-1 applies it as not late. An N apply
+     leaves pending a batch whose record, read after its parts, names another commit or
+     another tier's producer, and an N `code.scip_ingest` refuses a part of another tier
+     than its batch's, where N-1 takes it. While N-1 ingest pods serve, such a part is
+     applied as the polled tier where its record has not landed when an N apply under the
+     ClickHouse authority reads it again, and under the Postgres authority wherever N-1
+     records it while the job runs: N-1 records the part's hash on a running job and
+     leaves its payload's producer, and the run reads the hashes it recorded.
      N's apply of a compiler delta writes, retires and
      marks only the files of the tier that owns them (`path_tier`), where N-1's takes every
      path the delta names, so an N-1 upload whose producer names no tier, applied for the

@@ -98,6 +98,8 @@ async def test_one_apply_marks_and_clears_its_tiers_files_in_one_insert(
             "scip_stale:clang:src/k.cu": "c" * 40,
             "scip_stale:clang:src/a.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            # deleted with no rows: a late delta reads it as this build's
+            "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
 
@@ -154,6 +156,8 @@ async def test_a_skipped_path_that_files_or_deleted_files_name_keeps_its_rows_an
             "scip_stale:clang:src/lost.cpp": "c" * 40,
             "scip_stale:clang:src/b.cpp": "",
             "scip_stale:clang:src/gone.cpp": "",
+            # deleted with no rows: a late delta reads it as this build's
+            "scip_dropped:clang:src/gone.cpp": "c" * 40,
         },
     )
 

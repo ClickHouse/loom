@@ -60,8 +60,8 @@ class FakeApplyRepo:
         recorded = [status for _, b, status in self.upserts if b == batch_id]
         if not polled and not recorded:
             return None
-        total = polled[0]["total_parts"] if polled else 1
-        return {"batch_id": batch_id, "status": (recorded or ["pending"])[-1], "total_parts": total}
+        record = polled[0] if polled else {"batch_id": batch_id, "total_parts": 1}
+        return {**record, "status": (recorded or ["pending"])[-1]}
 
     async def scip_parts_received(self, org, ns, batch_id):
         return next((b["total_parts"] for b in self.batches if b["batch_id"] == batch_id), 0)
