@@ -130,7 +130,7 @@ def resolve_identity(args: argparse.Namespace, token: str, base_url: str) -> tup
         return org, "", f"{route}: {why} — pass --namespace."
     namespace = str(answer.get("namespace") or "") if answered == org else ""
     if not namespace:
-        return org, "", f"this token has no default namespace in org {org} — pass --namespace."
+        return org, "", "no default namespace for this organization — pass --namespace."
     return org, namespace, ""
 
 

@@ -438,7 +438,7 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Statements the analyst user runs at once across every org and replica."
+          "description": "Statements the analyst user runs at once across every org and replica; a replica running that many, or one fewer while its probe waits for a slot, answers another call RATE_LIMITED."
         },
         "ch_analysis_max_concurrent_per_org": {
           "default": 2,
@@ -492,6 +492,11 @@
           "minimum": 5,
           "type": "number",
           "description": "Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval."
+        },
+        "ch_analyst_host": {
+          "default": "",
+          "type": "string",
+          "description": "Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST."
         },
         "ch_backup_interval_minutes": {
           "default": 1440,
@@ -591,6 +596,18 @@
           "default": 8123,
           "type": "integer",
           "description": "ClickHouse HTTP port; 8443 (the Cloud HTTPS port) turns TLS on when `ch_secure` is unset."
+        },
+        "ch_profile_analyst": {
+          "default": "",
+          "pattern": "^[A-Za-z0-9_]{0,64}$",
+          "type": "string",
+          "description": "The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none."
+        },
+        "ch_profile_live": {
+          "default": "",
+          "pattern": "^[A-Za-z0-9_]{0,64}$",
+          "type": "string",
+          "description": "The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none."
         },
         "ch_read_your_writes": {
           "default": true,
@@ -7255,7 +7272,7 @@
           "maximum": 120,
           "minimum": 1,
           "type": "number",
-          "description": "Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the sets of orgs that have an enabled one, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it."
+          "description": "Seconds a process keeps an org's sign-in connection rows and token issuer rows, the sets of orgs that have an enabled one, and the set of orgs that hold a live SCIM token of their own, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it."
         },
         "org_owner_claim_ttl_hours": {
           "default": 72,
@@ -7481,7 +7498,7 @@
           "default": 1,
           "minimum": 1,
           "type": "integer",
-          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait."
+          "description": "Postgres sessions a process opens outside the pool for work the pool's statement timeout would cut short (docs/operations/postgres.md lists them) at once; more wait."
         },
         "pg_dedicated_max_sessions": {
           "default": 4,

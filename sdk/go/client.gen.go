@@ -4181,6 +4181,18 @@ type OrgRetentionInput = wire.OrgRetentionInput
 // OrgRetentionOutput is the response from org.retention.
 type OrgRetentionOutput = wire.OrgRetentionOutput
 
+// OrgScimIssueInput is the request to org.scim.issue.
+type OrgScimIssueInput = wire.OrgScimIssueInput
+
+// OrgScimIssueOutput is the response from org.scim.issue.
+type OrgScimIssueOutput = wire.OrgScimIssueOutput
+
+// OrgScimRevokeInput is the request to org.scim.revoke.
+type OrgScimRevokeInput = wire.OrgScimRevokeInput
+
+// OrgScimRevokeOutput is the response from org.scim.revoke.
+type OrgScimRevokeOutput = wire.OrgScimRevokeOutput
+
 // OrgSetModelCallsInput is the request to org.set_model_calls.
 type OrgSetModelCallsInput = wire.OrgSetModelCallsInput
 
@@ -12193,6 +12205,26 @@ func (s OrgService) Retention(ctx context.Context, opts ...Option[OrgRetentionIn
 	return callOperation[OrgRetentionOutput](s.client, ctx, "org.retention", in)
 }
 
+// ScimIssue calls org.scim.issue.
+// Use WithInput to supply additional request fields.
+func (s OrgService) ScimIssue(ctx context.Context, opts ...Option[OrgScimIssueInput]) (*OrgScimIssueOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgScimIssueOutput](s.client, ctx, "org.scim.issue", in)
+}
+
+// ScimRevoke calls org.scim.revoke.
+// Use WithInput to supply additional request fields.
+func (s OrgService) ScimRevoke(ctx context.Context, opts ...Option[OrgScimRevokeInput]) (*OrgScimRevokeOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgScimRevokeOutput](s.client, ctx, "org.scim.revoke", in)
+}
+
 // SetModelCalls calls org.set_model_calls.
 // Use WithInput to supply additional request fields.
 func (s OrgService) SetModelCalls(ctx context.Context, enabled bool, opts ...Option[OrgSetModelCallsInput]) (*OrgSetModelCallsOutput, error) {
@@ -14225,6 +14257,8 @@ var operationPolicies = map[string]operationPolicy{
 	"org.list":                               {idempotent: true, readOnly: false, replays: true},
 	"org.model_calls":                        {idempotent: true, readOnly: false, replays: true},
 	"org.retention":                          {idempotent: true, readOnly: false, replays: true},
+	"org.scim.issue":                         {idempotent: false, readOnly: false, replays: false},
+	"org.scim.revoke":                        {idempotent: true, readOnly: false, replays: true},
 	"org.set_model_calls":                    {idempotent: true, readOnly: false, replays: true},
 	"org.set_retention":                      {idempotent: true, readOnly: false, replays: true},
 	"org.sso.delete":                         {idempotent: true, readOnly: false, replays: true},

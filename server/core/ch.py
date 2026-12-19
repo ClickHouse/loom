@@ -58,7 +58,7 @@ from server.core.errors import BackendUnavailableError, OverloadedError, Validat
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
-from server.core.tenant_pool import TenantPool, current_key, share_reserve
+from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
 from server.core.traffic_context import traffic_class_var
 from server.settings import settings
 
@@ -749,9 +749,11 @@ class _Waiting:
             self.count -= 1
 
 
-# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline;
+# No pool slot within ch_pool_wait_ms, or no share slot within the class deadline; no slot
+# of the analyst client (`AnalystCHClient`), kept out of the serving pool's gauges;
 # ClickHouse short of the server's or the user's memory.
 _POOL_REFUSALS = _Refusals()
+_ANALYST_REFUSALS = _Refusals()
 _SHORT_OF_MEMORY = _Refusals()
 # Statements waiting for a pool slot, and for a share slot.
 _POOL_WAITING = _Waiting()
@@ -1352,14 +1354,17 @@ def driver_params(params: dict[str, Any] | None) -> dict[str, Any]:
     return sent
 
 
-def _refusal(op_name: str, why: str, message: str) -> OverloadedError:
-    """The 503 for a statement refused before it was sent, counted in `overloaded_total` and
-    on the request, with a log line when one is due."""
-    since = _POOL_REFUSALS.count()
+def _refusal(
+    op_name: str, why: str, message: str, refusals: _Refusals = _POOL_REFUSALS
+) -> OverloadedError:
+    """The 503 for a statement refused before it was sent, counted in `refusals` (the serving
+    pool's `overloaded_total` unless named) and on the request, with a log line when one is
+    due."""
+    since = refusals.count()
     request_work.note_ch_refused()
     if since is not None:
         log.warning(
-            "ch %s: %s; %d refused by the pool or its share since the last line — 503 OVERLOADED",
+            "ch %s: %s; %d refused by this gate since the last line — 503 OVERLOADED",
             op_name,
             why,
             since,
@@ -2604,6 +2609,86 @@ class ExternalCHClient(CHClient):
         self._client = client
 
 
+def _analyst_slots() -> int:
+    """The analyst client's slots and connections: the users' statements, which
+    insights.query holds each process to `ch_analysis_max_concurrent`, and one for the
+    probe's statement."""
+    return int(settings.ch_analysis_max_concurrent) + 1
+
+
+_ANALYST_UNREACHABLE = (
+    "the ClickHouse compute LOOM_CH_ANALYST_HOST names did not answer; retry shortly"
+)
+
+
+class AnalystCHClient(CHClient):
+    """The client of the compute insights.query runs on when LOOM_CH_ANALYST_HOST names
+    one: the deployment's database and access entities on other replicas. Statements run
+    as the analyst (`as_analyst`); the connection's own user only opens the driver."""
+
+    def __init__(self, host: str) -> None:
+        super().__init__()
+        serving = connection_kwargs()
+        # The serving client's name with a suffix: system.query_log tells the two apart.
+        self._analyst_connection = {
+            **serving,
+            "host": host,
+            "client_name": f"{serving['client_name']} analyst",
+        }
+        # No tenant reserve: insights.query holds each org to its own cap before a
+        # statement takes a slot, and the pool holds every statement it admits.
+        self._slots = TenantPool(_analyst_slots, reserve=no_reserve)
+        self._share_slots = None
+        self._failed_connects = 0
+
+    async def connect(self) -> None:
+        # No schema or vector probe: the serving client ran them against the same storage.
+        self._client = await _make_driver(
+            self._analyst_connection, connector_limit=_analyst_slots()
+        )
+        self._connection_config = self._analyst_connection
+        self._disconnecting = False
+
+    async def _acquire_slot(self, op_name: str, key: str, *, retry: bool = False) -> bool:
+        """One of this client's slots, waited for up to `ch_pool_wait_ms` as a serving one
+        is, or 503 OVERLOADED. Its statements run on the other compute, so they stay out
+        of the serving pool's counts: its room (`pool_has_room`), its gauges and its
+        refusals, which `_ANALYST_REFUSALS` counts and logs."""
+        del retry  # no bulk share: the analyst client has none
+        pool = self._slots
+        wait_ms = int(settings.ch_pool_wait_ms)
+        if pool is None or wait_ms <= 0:
+            return False
+        if not await pool.enter(wait_ms / 1000.0, key):
+            raise _refusal(
+                op_name,
+                f"no analyst slot within {wait_ms} ms (limit {pool.size()}, in use {pool.in_use})",
+                f"all {pool.size()} of this process's connections to the analyst compute "
+                "(LOOM_CH_ANALYST_HOST) are busy; retry shortly",
+                _ANALYST_REFUSALS,
+            )
+        return True
+
+    def _release_slot(self, key: str) -> None:
+        if self._slots is not None:
+            self._slots.give(key)
+
+    async def connect_once(self) -> None:
+        """Connect unless connected. A failed connect answers 503, and so does every caller
+        queued behind it, at once, instead of each trying the host again in turn."""
+        failed = self._failed_connects
+        async with self._reconnect_lock:
+            if self.connected:
+                return
+            if self._failed_connects != failed:
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE)
+            try:
+                await self.connect()
+            except Exception as e:
+                self._failed_connects += 1
+                raise BackendUnavailableError(_ANALYST_UNREACHABLE) from e
+
+
 def describe_cache_clear() -> None:
     """Forget every cached column type. A test hook: nothing in the server
     calls it, so a column added under a running process reaches that table's
@@ -2618,3 +2703,26 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+_analyst: AnalystCHClient | None = None
+
+
+async def analyst_client() -> CHClient:
+    """The analyst compute's client, connected on first use; the serving client when
+    LOOM_CH_ANALYST_HOST is empty. A failed connect answers 503: insights.query never
+    falls back to the serving compute, whose load the separate compute keeps off."""
+    global _analyst
+    if not settings.ch_analyst_host:
+        return _ch
+    if _analyst is None:
+        _analyst = AnalystCHClient(settings.ch_analyst_host)
+    if not _analyst.connected:
+        await _analyst.connect_once()
+    return _analyst
+
+
+async def disconnect_analyst_client() -> None:
+    """Close the analyst compute's client at shutdown, when one was connected."""
+    if _analyst is not None and _analyst.connected:
+        await _analyst.disconnect()

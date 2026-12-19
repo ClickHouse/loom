@@ -32,7 +32,7 @@ from server.auth import (
     pg_revocation,
     revocation,
 )
-from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, SCIM_PREFIX
+from server.auth.revocation import CUTOFF_PREFIX, ORG_ADMIN_PREFIX, ORG_SCIM_PREFIX, SCIM_PREFIX
 from server.core import mode_steps, pg
 from server.core.secrets_at_rest import seal
 from server.insights.store import adoption_telemetry, pg_revocations
@@ -255,7 +255,7 @@ async def test_clickhouse_only_reads_and_writes_clickhouse_alone(
     await revocation.record_cutoff(
         "bob", issued_before=datetime.now(UTC), reason="r", revoked_by="cli"
     )
-    await revocation.cutoffs(["bob"])
+    await revocation.cutoffs(["bob"], org="")
     await revocation.list_active(subject="bob")
     store = oauth_store.ClickHouseStore()
     await store.save_client("loom-c", ["http://127.0.0.1/cb"], "c")
@@ -398,15 +398,17 @@ async def test_list_active_reads_a_subjects_org_admin_removals_in_every_org(
 ) -> None:
     postgres.answers["ORDER BY revoked_at DESC"] = [
         _stored(CUTOFF_PREFIX + ORG_ADMIN_PREFIX + "acme/bob"),
+        _stored(ORG_SCIM_PREFIX + "beta/bob"),
         _stored(SCIM_PREFIX + "bob"),
     ]
     rows = await revocation.list_active(subject="bob", limit=5)
     assert [(r["kind"], r["jti"], r.get("org")) for r in rows] == [
         ("org_admin", "bob", "acme"),
+        ("org_scim", "bob", "beta"),
         ("scim", "bob", None),
     ]
     (sql, args), *_ = postgres.sent
-    assert "kind = 'org_admin' AND substr(key, strpos(key, '/') + 1) = $3" in sql
+    assert "kind IN ('org_admin', 'org_scim') AND substr(key, strpos(key, '/') + 1) = $3" in sql
     assert args[2:] == ("bob", 5)
 
 

@@ -82,7 +82,7 @@ def _plan(
     targets: dict[str, TargetOrg] | None = None,
     rules: Any = None,
     signs_in: dict[str, list[tuple[str, str]]] | None = None,
-    revoked: set[str] | None = None,
+    revoked: set[tuple[str, str]] | None = None,
     bundle: str = "b1",
     by_namespace: dict[str, dict[str, dict[str, set[str]]]] | None = None,
 ) -> Any:
@@ -233,9 +233,9 @@ def test_bundle_round_trip_and_tamper(tmp_path: Path) -> None:
             Bundle.open(out)
         assert str(refused.value).startswith(f"the bundle's manifest.json names {quoted(org)}: ")
     for other, says in (
-        # an older build's bundle, which carries no identity decisions
-        ({"version": 1}, "^the bundle is version 1; this build reads 2$"),
-        ({"version": 1, "source": None}, "^the bundle is version 1;"),
+        # an older build's bundle, whose refusals name no org
+        ({"version": 2}, "^the bundle is version 2; this build reads 3$"),
+        ({"version": 2, "source": None}, "^the bundle is version 2;"),
         ({"format": "x"}, "^the bundle is not a loom-instance-bundle$"),
     ):
         (out / "manifest.json").write_text(json.dumps({**shaped, **other}))
@@ -738,7 +738,7 @@ def test_a_subject_the_source_revoked_maps_onto_no_one() -> None:
     the source revoked without saying so: the target does not carry its revocation."""
     from server.cli.instance_plan import revoked_subject
 
-    revoked = {"bob", "acme/user:42"}
+    revoked = {("", "bob"), ("", "acme/user:42")}
     assert revoked_subject(revoked, "acme", "Bob") and revoked_subject(revoked, "acme", "user:42")
     assert not revoked_subject(revoked, "other", "user:42")  # another org's end user
     assert not revoked_subject(revoked, "acme", "user:7")
@@ -765,8 +765,33 @@ def test_a_subject_the_source_revoked_maps_onto_no_one() -> None:
     ]
     # An end user's id may hold an `@`: it is revoked, not an address.
     odd = {"subjects": {"acme/x": "drop", "acme/user:bob@x": "user:98"}}
-    p = _plan(rows, subjects={"x", "user:bob@x"}, rules=odd, revoked={"acme/user:bob@x"})
+    p = _plan(rows, subjects={"x", "user:bob@x"}, rules=odd, revoked={("", "acme/user:bob@x")})
     assert any("the source revoked 'user:bob@x'; mapping" in x for x in p.problems), p.problems
+
+
+def test_an_orgs_own_refusal_holds_in_that_org_alone() -> None:
+    """A refusal by an org's own SCIM token names its org beside its subject: it refuses the
+    subject in that org and nowhere else, and neither it nor a refusal in every org is taken
+    for the other when a subject's name holds an org's and a `/`."""
+    from server.cli.instance_plan import revoked_subject
+
+    scoped = {("acme", "alice")}
+    assert revoked_subject(scoped, "acme", "Alice")
+    assert not revoked_subject(scoped, "beta", "alice")
+    assert not revoked_subject(scoped, "beta", "acme/alice")
+    assert not revoked_subject({("", "acme/alice")}, "acme", "alice")
+    assert revoked_subject({("", "acme/alice")}, "beta", "acme/alice")
+    rows = [_ns("acme", "team", "x"), _ns("beta", "team", "x")]
+    rules = {"subjects": {"acme/x": "drop", "beta/x": "drop", "acme/bob": "rob", "beta/bob": "rob"}}
+    target = TargetOrg({}, frozenset({"rob"}))
+    p = _plan(
+        rows,
+        subjects={"acme": {"x", "bob"}, "beta": {"x", "bob"}},
+        targets={"acme": target, "beta": target},
+        rules=rules,
+        revoked={("acme", "bob")},
+    )
+    assert [x.split(":")[0] for x in p.problems] == ["acme"], p.problems
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -789,15 +814,15 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
     ]
     keys = _revocation_keys(rows, grants, {("acme", "U42"), ("acme", "7")}, {("acme", "Vera")})
     assert keys == [
-        "acme/user:7",
-        "acme/user:u42",
-        "alice",
-        "beta/user:9",
-        "bob",
-        "owner",
-        "team",
-        "vera",
-        "ölaf@x",
+        ("acme", "acme/user:7"),
+        ("acme", "acme/user:u42"),
+        ("acme", "alice"),
+        ("acme", "bob"),
+        ("acme", "owner"),
+        ("acme", "team"),
+        ("acme", "vera"),
+        ("acme", "ölaf@x"),
+        ("beta", "beta/user:9"),
     ]
     setup = [
         ddl("revoked_tokens"),
@@ -807,7 +832,7 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
         "('owner', now() - 3600, 'lapsed'), ('carl', now() + 3600, 'op'), "
         "('\\0scim:Zed', now() + 3600, 'scim')",  # SCIM's key, its prefix stripped
     ]
-    revoked = run(setup, REVOKED, {"lowered": [*keys, "zed"]})
+    revoked = run(setup, REVOKED, {"lowered": [*(k for _, k in keys), "zed"]})
     assert sorted(r["subject"] for r in revoked) == [
         "acme/user:7",
         "beta/user:9",
@@ -852,12 +877,12 @@ async def test_an_email_the_source_refuses_for_a_revocation_or_scim_is_revoked()
         *("b/user:9", "c@x", "dan@x", "eve@x", "fay@x", "notes", "own@x"),
         *("p@x", "q@x", "team@x"),
     ]
-    assert await exp.revocations(Local(), keys) == [
-        {"subject": "notes", "reason": ""},
-        {"subject": "c@x", "reason": "the contact of a revoked row"},
-        {"subject": "eve@x", "reason": "the contact of a revoked row"},
-        {"subject": "p@x", "reason": "deactivated by SCIM"},
-        {"subject": "team@x", "reason": "the contact of a revoked row"},
+    assert await exp.revocations(Local(), [("a", k) for k in keys]) == [
+        {"org": "", "subject": "c@x", "reason": "the contact of a revoked row"},
+        {"org": "", "subject": "eve@x", "reason": "the contact of a revoked row"},
+        {"org": "", "subject": "notes", "reason": ""},
+        {"org": "", "subject": "p@x", "reason": "deactivated by SCIM"},
+        {"org": "", "subject": "team@x", "reason": "the contact of a revoked row"},
     ]
 
 
@@ -904,6 +929,7 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
         return [
             {
                 "subject": first,
+                "reason": "",
                 "id": first,
                 "email": first,
                 "namespace": "",
@@ -921,7 +947,7 @@ async def test_the_lists_a_statement_binds_fit_one_form_field_each(
         ("lowered", many, lambda: exp.revoked_among(ch, many)),
         ("keys", long_keys, lambda: imp._held_keys(ch, "o", "n", long_keys)),
         ("ids", ids, lambda: imp._stored(ch, ids)),
-        ("emails", emails, lambda: exp.revocations(ch, emails)),
+        ("emails", emails, lambda: exp.revocations(ch, [("o", e) for e in emails])),
     ):
         parts.clear()
         got = await read()
@@ -1369,20 +1395,20 @@ def test_an_account_the_source_revoked_lands_with_no_email_to_check() -> None:
     """Its email never lands, so another account signing in with it is no collision; its
     content may still move, but never onto a target account by a mapping."""
     rows = [_account("acme", "carol", "c@x")]
-    p = _plan(rows, signs_in={"c@x": [("acme", "carla")]}, revoked={"carol"})
+    p = _plan(rows, signs_in={"c@x": [("acme", "carla")]}, revoked={("", "carol")})
     assert p.problems == []
     assert [s.note for s in p.subjects] == ["revoked on the source: lands with no way to sign in"]
     mapped = _plan(
         rows,
         target=TargetOrg({}, frozenset({"carla"})),
         rules={"subjects": {"acme/carol": "carla"}},
-        revoked={"carol"},
+        revoked={("", "carol")},
     )
     assert any("the source revoked 'carol'" in s for s in mapped.problems)
     # No one signs in by its contact email on the source; with it not landing, a grant to
     # it would admit whoever proves it on the target. The bundle lists it as revoked
     # (`instance_export.revocations`); any other address is an email grant.
-    gone = {"carol", "c@x"}
+    gone = {("", "carol"), ("", "c@x")}
     p = _plan(rows, subjects={"C@x", "carol@y"}, revoked=gone)
     assert {s.subject: (s.action, s.note) for s in p.subjects if "@" in s.subject} == {
         "C@x": ("drop", "the source refuses sign-in by it"),
@@ -1407,24 +1433,28 @@ def test_an_account_revoked_since_an_earlier_landing_is_revoked_on_the_target_fi
     marks = dict.fromkeys([("carol", f"{SOURCE}/acme/carol")], AT)
     claimable = {"carol": {**LANDED, "password_hash": True}}
     target = TargetOrg(claimable, frozenset({"carol"}), landed=marks)
-    p = _plan(rows, target=target, signs_in={"c@x": [("acme", "carol")]}, revoked={"carol"})
+    p = _plan(rows, target=target, signs_in={"c@x": [("acme", "carol")]}, revoked={("", "carol")})
     assert any("revoke-token --subject carol" in s for s in p.problems), p.problems
     # Dropped now, or claimed under another handle: the earlier landing still signs in.
     for rule in ("drop", {"claim": "carol-2"}):
-        p = _plan(rows, target=target, revoked={"carol"}, rules={"subjects": {"acme/carol": rule}})
+        p = _plan(
+            rows, target=target, revoked={("", "carol")}, rules={"subjects": {"acme/carol": rule}}
+        )
         assert any("still signs in" in s for s in p.problems), (rule, p.problems)
     mapped = TargetOrg(claimable, frozenset({"carol", "carla"}), landed=marks)
-    p = _plan(rows, target=mapped, revoked={"carol"}, rules={"subjects": {"acme/carol": "carla"}})
+    p = _plan(
+        rows, target=mapped, revoked={("", "carol")}, rules={"subjects": {"acme/carol": "carla"}}
+    )
     assert any("still signs in" in s for s in p.problems), p.problems
     # A finished landing the target's owners deleted signs nobody in.
     gone = {"carol": {**LANDED, "password_hash": True, "active": False}}
     deleted = TargetOrg(gone, frozenset({"carol"}), landed=marks, done=frozenset(marks))
-    assert _plan(rows, target=deleted, revoked={"carol"}).problems == []
+    assert _plan(rows, target=deleted, revoked={("", "carol")}).problems == []
     revoked = TargetOrg(claimable, frozenset({"carol"}), landed=marks, revoked=frozenset({"carol"}))
-    assert _plan(rows, target=revoked, revoked={"carol"}).problems == []
+    assert _plan(rows, target=revoked, revoked={("", "carol")}).problems == []
     # A run resumed on a landing of the revoked account: it signs nobody in.
     resumed = TargetOrg({"carol": LANDED}, frozenset({"carol"}), landed=marks)
-    assert _plan(rows, target=resumed, revoked={"carol"}).problems == []
+    assert _plan(rows, target=resumed, revoked={("", "carol")}).problems == []
 
 
 def test_a_merge_refuses_what_the_source_refuses_as_the_guard_does() -> None:
@@ -1545,7 +1575,7 @@ async def test_a_map_names_only_a_live_account_or_owner_of_the_target(
     targets, _ = await imp.load_target(ch, ["t", "u"])
     assert targets["t"].subjects == {"alice", "dave", "eve@x"}
     assert targets["u"].subjects == {"zed", "yan"}
-    assert targets["t"].revoked == targets["u"].revoked == {"cy"}
+    assert targets["t"].revoked == {"cy"} and targets["u"].revoked == frozenset()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
@@ -2025,7 +2055,7 @@ def test_who_verified_locked_or_wrote_settings_is_decided(tmp_path: Path) -> Non
         sink.write(row("old", verified_by="human:nobody", locked_by=""))
         sink.write(row("team", verified_by="human:Carol@x.test", locked_by=""))
     with w.section("revoked") as sink:  # SCIM deactivated her on the source
-        sink.write({"subject": "carol@x.test", "reason": "deactivated by SCIM"})
+        sink.write({"org": "", "subject": "carol@x.test", "reason": "deactivated by SCIM"})
     with w.section("namespace_policies") as sink:
         sink.write(row("team", created_by="human:pol@x.test"))
     with w.section("namespace_guides") as sink:
@@ -2542,7 +2572,7 @@ async def test_a_landed_row_keeps_a_hash_and_email_only_on_an_account_the_source
         subject=lambda o, s: {"alice": "carla"}.get(s),
         actor="process:cli:instance",
         now=now,
-        revoked={"cy"},
+        revoked={("", "cy")},
         ch=SimpleNamespace(insert=insert),
         count=lambda *_: None,
     )
@@ -3646,7 +3676,7 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
     w = BundleWriter(tmp_path / "b")
     with w.section("revoked") as sink:
         for name in ("Carol", "dan"):  # the source revoked them; read case-folded
-            sink.write({"subject": name, "reason": "operator"})
+            sink.write({"org": "", "subject": name, "reason": "operator"})
     _finish(w, {"source": {"deployment_id": SOURCE}})
     names = ("alice", "bob", "carol", "dan")
     p = Plan(
@@ -3666,6 +3696,60 @@ async def test_a_handle_the_target_revoked_is_refused_unless_the_source_revoked_
     assert p.proposals == {
         "subjects": {f"acme/{n}": {"claim": f"{n}-legacy"} for n in "alice bob dan".split()}
     }
+
+
+async def test_a_handle_an_orgs_own_scim_revoked_counts_on_either_side(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a handle the target org's own SCIM token revoked signs
+    nobody in there, so an account created under it is refused; one the source org's own
+    SCIM token revoked lands with no way to sign in, so the target's revocation of its
+    handle is no problem, as for one the source revoked in every org."""
+    from server.auth import pg_revocation, self_signup
+    from server.cli import instance_import as imp
+    from server.cli.instance_plan import Plan
+    from server.core import pg
+
+    async def no_revocations(ch: Any, lowered: list[str]) -> list[dict[str, Any]]:
+        return []
+
+    asked: list[list[tuple[str, str]]] = []
+
+    async def org_scim(pairs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        asked.append(pairs)
+        return [{"org": o, "subject": s, "reason": "scim"} for o, s in pairs if o == "acme"]
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(imp, "revoked_among", no_revocations)
+    monkeypatch.setattr(pg_revocation, "org_scim_outright_among", org_scim)
+    monkeypatch.setattr(self_signup, "refuse_empowered", nothing)
+    _in_use(monkeypatch)
+    w = BundleWriter(tmp_path / "b")
+    with w.section("revoked") as sink:  # acme's own SCIM token revoked ivan on the source
+        sink.write({"org": "acme", "subject": "Ivan", "reason": "scim"})
+    _finish(w, {"source": {"deployment_id": SOURCE}})
+    p = Plan(
+        bundle="b",
+        orgs={"acme": "acme", "beta": "beta"},
+        namespaces=[
+            NsDecision(org, n, org, n, "create", account="claim")
+            for org in ("acme", "beta")
+            for n in ("erin", "ivan")
+        ],
+        subjects=[],
+        problems=[],
+        proposals={},
+    )
+    await imp._name_problems(None, Bundle.open(tmp_path / "b"), p, {"acme": EMPTY, "beta": EMPTY})
+    assert p.problems == [
+        "acme: account 'erin': 'erin' is revoked in the target org by its own SCIM token: no "
+        "token for it would sign in there"
+    ]
+    # Each handle is asked about in its own org alone, ivan of acme not at all.
+    assert asked == [[("acme", "erin"), ("beta", "erin"), ("beta", "ivan")]]
 
 
 async def test_the_dry_run_refuses_a_created_name_in_use_on_the_target(

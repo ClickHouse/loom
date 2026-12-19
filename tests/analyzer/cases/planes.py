@@ -1185,7 +1185,14 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
     # A found row as find_active_pattern returns it; the recording client answers that read
     # with none.
-    found = {"pattern_id": _UUID, "org": ORG, "namespace": NS, "scope": "namespace"}
+    found = {
+        "pattern_id": _UUID,
+        "org": ORG,
+        "namespace": NS,
+        "scope": "namespace",
+        "pattern": "secret",
+        "pattern_type": "substring",
+    }
     await B.tombstone_pattern(found, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)

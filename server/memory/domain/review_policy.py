@@ -651,6 +651,8 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "org.domain.verify",
             "org.issuers.delete",
             "org.issuers.set",
+            "org.scim.issue",
+            "org.scim.revoke",
             "org.set_model_calls",
             "org.set_retention",
             "org.sso.delete",

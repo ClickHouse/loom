@@ -1,15 +1,17 @@
 """SCIM users under the Postgres authority (`server.auth.scim`): `loom.scim_users` holds a
 row per (org, id), updated in place under the user's lease. The cell's SCIM token writes
 under org '' with the id `scim.user_id` makes, so its users reach every org as in
-ClickHouse. Every text value is stored escaped (`pg.escape_text`) and every lookup escapes
-its parameters the same way, so a userName, email or subject holding a NUL or a lone
-surrogate is kept and found: a deactivated row is what keeps an email with no account out.
-`folded` holds the userName lower-cased by Python, then escaped: Postgres's lower() folds
-ASCII letters alone under the C locale, while ClickHouse folds with lowerUTF8. The indexes
-key a text by its first 256 characters (`loom.scim_key`, `loom.scim_keys` for an array), so
-a text of any length is stored as ClickHouse stores it, and each read compares the whole
-value too. A row comes back as the ClickHouse table's, `active` and `deleted` as 0 or 1.
-Copied from ClickHouse by the upgrade's one-time boot step (`scim.copy_step`)."""
+ClickHouse; an org's own SCIM token (`server.auth.org_scim_tokens`) writes under the org,
+with the org's id. A decision for one org reads the cell's rows and that org's. Every text
+value is stored escaped (`pg.escape_text`) and every lookup escapes its parameters the same
+way, so a userName, email or subject holding a NUL or a lone surrogate is kept and found: a
+deactivated row is what keeps an email with no account out. `folded` holds the userName
+lower-cased by Python, then escaped: Postgres's lower() folds ASCII letters alone under the
+C locale, while ClickHouse folds with lowerUTF8. The indexes key a text by its first 256
+characters (`loom.scim_key`, `loom.scim_keys` for an array), so a text of any length is
+stored as ClickHouse stores it, and each read compares the whole value too. A row comes back
+as the ClickHouse table's with its `org`, `active` and `deleted` as 0 or 1. Copied from
+ClickHouse by the upgrade's one-time boot step (`scim.copy_step`)."""
 
 from __future__ import annotations
 
@@ -36,8 +38,9 @@ _COPIED = (
     "folded",
 )
 _SELECT = (
-    "SELECT id, user_name, email, emails, addresses, work_addresses, active::int AS active, "
-    "deleted::int AS deleted, subjects, created_at, updated_at FROM loom.scim_users"
+    "SELECT org, id, user_name, email, emails, addresses, work_addresses, "
+    "active::int AS active, deleted::int AS deleted, subjects, created_at, updated_at "
+    "FROM loom.scim_users"
 )
 
 
@@ -64,33 +67,34 @@ def _row(r: Any) -> dict[str, Any]:
     return row
 
 
-async def get(uid: str) -> dict[str, Any] | None:
-    """The row of `uid`, deleted or not."""
+async def get(uid: str, *, org: str = CELL) -> dict[str, Any] | None:
+    """The row of `org`'s user `uid`, deleted or not."""
     if pg.unstorable(uid):  # an id from a request path; ours are uuids
         return None
-    row = await pg.fetchrow(f"{_SELECT} WHERE org = $1 AND id = $2", CELL, uid)
+    row = await pg.fetchrow(f"{_SELECT} WHERE org = $1 AND id = $2", org, uid)
     return None if row is None else _row(row)
 
 
-async def find(user_name: str) -> dict[str, Any] | None:
-    """The live user whose userName is `user_name` in any case, on its folded index."""
+async def find(user_name: str, *, org: str = CELL) -> dict[str, Any] | None:
+    """The live user of `org` whose userName is `user_name` in any case, on its folded
+    index."""
     row = await pg.fetchrow(
         f"{_SELECT} WHERE org = $1 AND NOT deleted "
         "AND loom.scim_key(folded) = loom.scim_key($2) AND folded = $2 LIMIT 1",
-        CELL,
+        org,
         _folded(user_name),
     )
     return None if row is None else _row(row)
 
 
 async def page(
-    skip: int, count: int, *, address: str | None, work: bool
+    skip: int, count: int, *, address: str | None, work: bool, org: str = CELL
 ) -> tuple[int, list[dict[str, Any]]]:
-    """The live users with `address` among their entries' addresses (their work entries'
-    when `work`) when given, and those past the first `skip` in userName order (its first
-    256 characters, then id), at most `count`."""
+    """The live users of `org` with `address` among their entries' addresses (their work
+    entries' when `work`) when given, and those past the first `skip` in userName order
+    (its first 256 characters, then id), at most `count`."""
     where = "org = $1 AND NOT deleted"
-    args: list[Any] = [CELL]
+    args: list[Any] = [org]
     if address is not None:
         column = "work_addresses" if work else "addresses"
         where += (
@@ -110,37 +114,57 @@ async def page(
     return int(total or 0), [_row(r) for r in rows]
 
 
-async def any_deactivated(ids: Sequence[str]) -> bool:
-    """Whether one of the users `ids` is deactivated, deleted ones included."""
+# The rows of a decision for one org: the cell's users `$1` and the org `$2`'s own `$3`,
+# each scope on the primary key.
+_BOTH = "((org = '' AND id = ANY($1::text[])) OR (org = $2 AND id = ANY($3::text[])))"
+
+
+async def any_deactivated(ids: Sequence[str], org: str = CELL, org_ids: Sequence[str] = ()) -> bool:
+    """Whether one of the cell's users `ids`, or of `org`'s own users `org_ids`, is
+    deactivated, deleted ones included."""
+    if not org:
+        return bool(
+            await pg.fetchval(
+                "SELECT EXISTS (SELECT 1 FROM loom.scim_users "
+                "WHERE org = $1 AND id = ANY($2::text[]) AND NOT active)",
+                CELL,
+                list(ids),
+            )
+        )
     return bool(
         await pg.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.scim_users "
-            "WHERE org = $1 AND id = ANY($2::text[]) AND NOT active)",
-            CELL,
+            f"SELECT EXISTS (SELECT 1 FROM loom.scim_users WHERE {_BOTH} AND NOT active)",
             list(ids),
+            org,
+            list(org_ids),
         )
     )
 
 
-async def deactivated_among(ids: Sequence[str]) -> list[str]:
-    """Those of the users `ids` that are deactivated, deleted ones included."""
+async def deactivated_among(users: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Those of the (org, id) users, org '' for the cell's, that are deactivated, deleted
+    ones included, each read on the primary key."""
     rows = await pg.fetch(
-        "SELECT id FROM loom.scim_users WHERE org = $1 AND id = ANY($2::text[]) AND NOT active",
-        CELL,
-        list(ids),
+        "SELECT u.org, u.id FROM loom.scim_users AS u "
+        "JOIN unnest($1::text[], $2::text[]) AS w(org, id) ON u.org = w.org AND u.id = w.id "
+        "WHERE NOT u.active",
+        [org for org, _ in users],
+        [uid for _, uid in users],
     )
-    return [str(r["id"]) for r in rows]
+    return [(str(r["org"]), str(r["id"])) for r in rows]
 
 
-async def deleted_subjects(subjects: Sequence[str]) -> set[str]:
-    """Those of `subjects` a deleted user's row names, on the subjects index."""
-    wanted = _escaped(subjects)
+async def deleted_subjects(subjects: Sequence[str], org: str = CELL) -> set[str]:
+    """Those of `subjects` a deleted user's row names, the cell's or `org`'s own, on the
+    subjects index."""
+    scopes, args = ("org IN ($1, $3)", [org]) if org else ("org = $1", [])
     rows = await pg.fetch(
         "SELECT DISTINCT s FROM loom.scim_users, unnest(subjects) AS s "
-        "WHERE org = $1 AND deleted AND loom.scim_keys(subjects) && loom.scim_keys($2::text[]) "
+        f"WHERE {scopes} AND deleted AND loom.scim_keys(subjects) && loom.scim_keys($2::text[]) "
         "AND s = ANY($2::text[])",
         CELL,
-        wanted,
+        _escaped(subjects),
+        *args,
     )
     return {pg.unescape_text(r["s"]) for r in rows}
 
@@ -151,23 +175,26 @@ def escaped_sql(column: str) -> str:
     return f"replace({column}, chr(1), chr(1) || chr(1))"
 
 
-async def inactive_reaching(uid: str, subject: str) -> bool:
-    """Whether a deactivated or deleted user other than `uid` has the email of an active
-    account `subject` owns that SSO reaches (no password, or linked to its email), from the
-    registry's, the links' and the users' heads in one statement. The registry's emails are
-    escaped as the users' are (`escaped_sql`)."""
+async def inactive_reaching(uid: str, subject: str, *, org: str = CELL) -> bool:
+    """Whether a deactivated or deleted user of `org` other than `uid` has the email of an
+    active account `subject` owns that SSO reaches (no password, or linked to its email), in
+    any org for the cell's users and in `org` alone for an org's own, from the registry's,
+    the links' and the users' heads in one statement. The registry's emails are escaped as
+    the users' are (`escaped_sql`)."""
     from server.core import pg_grants
 
     if pg.unstorable(subject):
         return False
     email = escaped_sql("n.contact_email")
+    in_org = " AND n.org = $1" if org else ""
     return bool(
         await pg.fetchval(
             "SELECT EXISTS (SELECT 1 FROM loom.namespaces AS n JOIN loom.scim_users AS u"
             f" ON u.org = $1 AND NOT u.active AND u.id <> $2"
             f" AND loom.scim_key(u.email) = loom.scim_key({email}) AND u.email = {email}"
-            f" WHERE {equals('n.owner_email', '$3')} AND n.active AND {pg_grants.VERIFIED_EMAIL})",
-            CELL,
+            f" WHERE {equals('n.owner_email', '$3')} AND n.active AND {pg_grants.VERIFIED_EMAIL}"
+            f"{in_org})",
+            org,
             uid,
             subject,
         )
@@ -184,6 +211,45 @@ async def states(ids: Sequence[str], limit: int) -> list[dict[str, Any]]:
         limit,
     )
     return [dict(r) for r in rows]
+
+
+async def states_in(
+    ids: Sequence[str], org: str, org_ids: Sequence[str], limit: int
+) -> list[dict[str, Any]]:
+    """The org, id, `active` and `deleted` of the cell's users `ids` and of `org`'s own
+    users `org_ids`, at most `limit`."""
+    rows = await pg.fetch(
+        "SELECT org, id, active::int AS active, deleted::int AS deleted FROM loom.scim_users "
+        f"WHERE {_BOTH} LIMIT $4",
+        list(ids),
+        org,
+        list(org_ids),
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def work_addresses_in(
+    ids: Sequence[str],
+    org: str,
+    org_ids: Sequence[str],
+    witnesses: Sequence[str],
+    missing: Sequence[str],
+    limit: int,
+) -> set[str]:
+    """`work_addresses_among` over the cell's live users `ids` and `org`'s own `org_ids`."""
+    rows = await pg.fetch(
+        "SELECT DISTINCT a FROM loom.scim_users, unnest(work_addresses) AS a "
+        f"WHERE {_BOTH} AND active AND NOT deleted "
+        "AND email = ANY($4::text[]) AND a = ANY($5::text[]) LIMIT $6",
+        list(ids),
+        org,
+        list(org_ids),
+        _escaped(witnesses),
+        _escaped(missing),
+        limit,
+    )
+    return {pg.unescape_text(r["a"]) for r in rows}
 
 
 async def work_addresses_among(
@@ -216,7 +282,7 @@ async def upsert(row: dict[str, Any]) -> tuple[datetime, datetime]:
         "addresses = EXCLUDED.addresses, work_addresses = EXCLUDED.work_addresses, "
         "active = EXCLUDED.active, deleted = EXCLUDED.deleted, subjects = EXCLUDED.subjects, "
         "updated_at = clock_timestamp() RETURNING created_at, updated_at",
-        CELL,
+        row.get("org") or CELL,
         row["id"],
         *(pg.escape_text(row[name]) for name in _TEXTS),
         *(_escaped(row[name]) for name in _ARRAYS),

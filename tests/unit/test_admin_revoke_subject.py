@@ -676,9 +676,9 @@ def test_a_cutoff_ends_what_came_before_it_and_lets_a_later_sign_in_live(store: 
             verify_token(token)
     assert [verify_token(token).subject for token in after] == list(spellings)
     # A sign-in mints only once ClickHouse says the subject is not revoked for it.
-    signs_in = revocation.subjects_revoked(list(spellings), issued_at=cut)
+    signs_in = revocation.subjects_revoked(list(spellings), issued_at=cut, org="")
     assert not asyncio.run(signs_in)
-    assert asyncio.run(revocation.subjects_revoked(["u-lee-1a2b"], issued_at=cut - 1))
+    assert asyncio.run(revocation.subjects_revoked(["u-lee-1a2b"], issued_at=cut - 1, org=""))
     heads = store.heads()
     assert heads["old"]["revoked_at"] is not None and heads["new"]["revoked_at"] is None
     recorded = [datetime.fromisoformat(a["subject"]["issued_before"]) for a in store.audits]

@@ -36,7 +36,7 @@ from server.core.shielded import in_thread
 from server.identity.domain.instance_map import org_refusal, quoted
 
 FORMAT = "loom-instance-bundle"
-VERSION = 2
+VERSION = 3
 MANIFEST = "manifest.json"
 ORIGINALS = "originals"
 _CHUNK = 1 << 20

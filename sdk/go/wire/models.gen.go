@@ -17554,6 +17554,38 @@ type OrgRetentionOutput struct {
 	RetentionAppliesBy Optional[string]   `json:"retention_applies_by,omitempty"`
 }
 
+// OrgScimIssueInput is the request to org.scim.issue.
+type OrgScimIssueInput struct {
+	Org string `json:"org"`
+}
+
+// OrgScimIssueOutput is the response from org.scim.issue.
+type OrgScimIssueOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Token       string             `json:"token"`
+	TokenID     string             `json:"token_id"`
+	ScimURL     string             `json:"scim_url"`
+}
+
+// OrgScimRevokeInput is the request to org.scim.revoke.
+type OrgScimRevokeInput struct {
+	Org     string  `json:"org"`
+	TokenID *string `json:"token_id,omitempty"`
+}
+
+// OrgScimRevokeOutput is the response from org.scim.revoke.
+type OrgScimRevokeOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Revoked     int64              `json:"revoked"`
+}
+
 // OrgSetModelCallsInput is the request to org.set_model_calls.
 type OrgSetModelCallsInput struct {
 	Org     string         `json:"org"`

@@ -838,7 +838,12 @@ def _print_revocations(rows: list[dict[str, Any]], *, as_json: bool) -> int:
         f"{'jti / sub':<40} {'revoked_at':<20} {'expires_at':<20} "
         f"{'issued_before':<20} revoked_by  reason"
     )
-    marks = {"cutoff": "cutoff→", "scim": "scim→", "org_admin": "org_admin→"}
+    marks = {
+        "cutoff": "cutoff→",
+        "scim": "scim→",
+        "org_admin": "org_admin→",
+        "org_scim": "org_scim→",
+    }
     for r in rows:
         before = r.get("issued_before")
         org = f"{r['org']}/" if r.get("org") else ""

@@ -389,9 +389,17 @@ async def test_tracker_reader_carries_the_privacy_predicate_and_the_label_rule(
     for rel, table in (("reverts", "github_prs"), ("caused_by", "github_issues")):
         assert (
             f"rel_type IN {{{rel}:Array(String)}} AND from_id IN "
-            f"(SELECT id FROM qa_intelligence.{table} FINAL "
-            "WHERE is_private = 0 AND splitByChar('#', source_id)[1] IN {scope_repos:Array(String)}"
+            f"(SELECT f FROM qa_intelligence.{table} FINAL ARRAY JOIN "
         ) in flat, rel
+    assert (
+        flat.count(
+            "AS f WHERE is_private = 0 AND splitByChar('#', source_id)[1] IN "
+            "{scope_repos:Array(String)}"
+        )
+        == 2
+    )
+    # each label's edges are one `IN` over the PR's two forms
+    assert flat.count("arrayExists(form -> form IN (SELECT to_id FROM") == 2
     assert "FINAL" in sql and "PREWHERE" not in sql and "ORDER BY closed_at" in sql
     assert params == {
         "months": 12,
