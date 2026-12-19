@@ -19,11 +19,14 @@ import pytest
 from pydantic import ValidationError
 
 from server.code.api.models_search import CodeSearchInput
+from server.core import cut_deadline
+from server.core.read_envelope import LegCoverage
 from server.embedding import local_models, local_rerank
 from server.identity.api.models import NamespaceRegisterInput
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import rerank as R
+from server.memory.app.loom_search import sections
 from server.memory.domain.rerank_names import (
     LOCAL_RERANK_TOP,
     check_rerank_name,
@@ -765,6 +768,78 @@ async def test_a_deadline_passed_waiting_for_the_slot_is_busy_not_a_failure(
     finally:
         stub_model.hold.set()
     assert [c.content_excerpt for c in await running] == ["b 2", "a 1"]
+
+
+class _Cut:
+    """A search.query deadline `seconds` from now, as `run_sections` waits on it."""
+
+    def __init__(self, seconds: float) -> None:
+        self.at = time.monotonic() + seconds
+
+    def left(self) -> float:
+        return self.at - time.monotonic()
+
+
+class _RerankingSection:
+    """A search.query `memory` section whose run reranks `cands` with builtin:local under
+    a rerank timeout past the section's deadline, as memory.search's does."""
+
+    name = "memory"
+
+    def __init__(self, cands: list[R.RerankCandidate]) -> None:
+        self.cands = cands
+
+    def applies(self, plan: Any) -> LegCoverage | None:
+        return None
+
+    async def run(self, plan: Any) -> sections.SectionResult:
+        found = await _local(self.cands, timeout_s=5)
+        return sections.SectionResult(
+            self.name, found, LegCoverage(leg=self.name, state="searched")
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_search_query_section_waiting_for_the_slot_answers_busy_before_its_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """search.query cuts a section still running at its deadline, which counts Loom time,
+    and the section then serves none of its hits. The wait for the slot is Loom time, so a
+    section whose rerank waits behind another search's inference stops waiting
+    CUT_RESERVE_S before the cut and answers with its fused order as busy."""
+    await _loaded()
+    cands = _cands("a 1", "b 2")
+    monkeypatch.setattr(sections, "_SECTIONS", {})
+    sections.register_section(_RerankingSection(cands))
+    stub_model.hold = threading.Event()
+    holder = asyncio.create_task(_local(cands, timeout_s=5))  # its notes are its own
+    await _until(lambda: len(stub_model.calls) == 1)
+    degradations.begin()
+    plan: Any = SimpleNamespace(sections=frozenset({"memory"}))
+    deadline = _Cut(local_rerank.CUT_RESERVE_S + 0.3)
+    try:
+        results = await sections.run_sections(plan, deadline)
+        answered = time.monotonic()
+    finally:
+        stub_model.hold.set()
+    assert [(r.leg.leg, r.leg.state) for r in results] == [("memory", "searched")]
+    assert results[0].value is cands and answered < deadline.at
+    assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+    assert len(stub_model.calls) == 1
+    assert local_rerank._turns().waiting == 0
+    assert [c.content_excerpt for c in await holder] == ["b 2", "a 1"]
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_finds_the_slot_free_runs_however_near_its_cut(
+    stub_model: type[_StubCrossEncoder],
+) -> None:
+    """Only a wait for the slot ends before the caller's cut: the inference is a provider
+    wait, which moves a cut that counts Loom time out, so a free slot is taken."""
+    await _loaded()
+    with cut_deadline.cut_by(lambda: 0.0):
+        reranked = await _local(_cands("a 1", "b 2"), timeout_s=5)
+    assert [c.content_excerpt for c in reranked] == ["b 2", "a 1"]
 
 
 @pytest.mark.asyncio

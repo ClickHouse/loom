@@ -145,10 +145,10 @@ async def _rank_units(
         ranked, tiebreak_applied = _user_tiebreak(ranked, user_recent_dirs)
 
     # ---- rerank seam: optional cross-encoder pass over the fused head (the
-    # request's endpoint: the top 50; the deployment's kind-gated default: its
-    # own top) via the rerank service (builtin:openai / builtin:cohere /
-    # builtin:local / operator endpoint). Fail-open: any error keeps the fused order. Under a
-    # request budget it is skipped or cut at what is left (rerank.py). The named
+    # request's endpoint: the top 50, builtin:local's 30; the deployment's kind-gated
+    # default: its own top) via the rerank service (builtin:openai / builtin:cohere /
+    # builtin:local / operator endpoint). Fail-open: any error keeps the fused order.
+    # Under a request budget it is skipped or cut at what is left (rerank.py). The named
     # definitions take their place with it.
     ranked = await _rerank_and_place(rerank_plan, rerank_query, ranked, held, st)
 

@@ -6,14 +6,15 @@ A section never reads the clock. `run_sections` owns the one `Deadline`: what is
 the op's latency budget less a fixed reserve for assembling and rendering the answer, and
 never less than a short window after the request's preparation. A section still running
 then is cancelled, its reads stop in ClickHouse (`ch.stops_when_cut`), and it is reported
-`cut_off` with reason `deadline` while its finished peers are served. A section that
-raised is reported `unavailable` with its error code, and one that its own bound stopped
-is `cut_off` with reason `timeout`. A section that cannot answer the request reports a
-`skipped` leg from `applies` and is not started. A section's last step that waits until
-every section answered runs under the same deadline (`finish_section`), and the sections
-before it under one brought forward by the step's reserve (`Earlier`), so a section that
-runs to the deadline leaves the step its time. The built-in sections are registered by
-`fanout.py`.
+`cut_off` with reason `deadline` while its finished peers are served; a wait in it that
+can fail open, the local reranker's for its slot, ends first (`cut_deadline`). A section
+that raised is reported `unavailable` with its error code, and one that its own bound
+stopped is `cut_off` with reason `timeout`. A section that cannot answer the request
+reports a `skipped` leg from `applies` and is not started. A section's last step that
+waits until every section answered runs under the same deadline (`finish_section`), and
+the sections before it under one brought forward by the step's reserve (`Earlier`), so a
+section that runs to the deadline leaves the step its time. The built-in sections are
+registered by `fanout.py`.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from server.core import ch
+from server.core import ch, cut_deadline
 from server.core.background import retrieve_task
 from server.core.errors import LoomServerError, caller_text
 from server.core.read_envelope import (
@@ -232,8 +233,9 @@ async def run_sections(plan: SearchPlan, deadline: Deadline) -> list[SectionResu
             runs.append(section)
         else:
             results[name] = SectionResult(name, None, skipped)
-    # A cancelled section's reads stop on the server too, not only its wait.
-    with ch.stops_when_cut():
+    # A cancelled section's reads stop on the server too, not only its wait, and a wait in
+    # it that can fail open ends before the cut (`cut_deadline`).
+    with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left):
         tasks = {
             s.name: asyncio.create_task(_timed(s, plan), name=f"search.query.{s.name}")
             for s in runs
@@ -252,7 +254,7 @@ async def finish_section(
     and under the same `deadline`. Cut there, the section is reported `cut_off` with
     reason `deadline`; an error the step raises is `failed`. The step starts at once, so
     one cut before its first wait still unwinds through its own handlers."""
-    with ch.stops_when_cut():
+    with ch.stops_when_cut(), cut_deadline.cut_by(deadline.left):
         task = asyncio.eager_task_factory(
             asyncio.get_running_loop(),
             _settled(result, step),

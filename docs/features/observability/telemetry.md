@@ -342,8 +342,9 @@ The local embedder runs in Loom's own process, so its inference is Loom time. Th
 reranker (`builtin:local`) runs there too, but its inference is a provider wait: a reranker
 is an optional hop the caller or the operator chose, bounded by its own rerank timeout,
 while the embedder sits on every search's path. Its wait for the process's one inference
-slot is Loom time, so contention shows against the budget. An assistant answer's
-provider waits include those of its tool calls, each a request of its own. The
+slot is Loom time, so contention shows against the budget; a `search.query` section ends
+it 500 ms before its deadline, keeping its fused order. An assistant answer's provider
+waits include those of its tool calls, each a request of its own. The
 ledger row carries the wait as `out_provider_wait_ms`, absent when the request waited on no
 provider or live source. A gate's wait that depends on the caller or the namespace rather
 than on the op is added to its budget, so it does not count against the op: the MCP rate

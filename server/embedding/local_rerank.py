@@ -22,7 +22,7 @@ import weakref
 from collections.abc import Iterable
 from typing import Protocol
 
-from server.core import request_work
+from server.core import cut_deadline, request_work
 from server.core.background import detached_task
 from server.core.slots import loop_value
 from server.embedding import local_models
@@ -38,6 +38,10 @@ LOAD_RETRY_S = 60.0
 # pinned 512 tokens anyway, but it is tokenized whole first, once per candidate, so a long
 # query would hold the one inference slot.
 QUERY_CHARS = 2000
+# not a setting: how long before its caller's cut (`cut_deadline`) a search stops waiting
+# for the slot, keeping its order as busy, so it still answers with its hits after the
+# rerank (search.query's memory section reads the request's line after it)
+CUT_RESERVE_S = 0.5
 
 
 class _CrossEncoder(Protocol):
@@ -59,8 +63,9 @@ class Unready(Exception):
 
 class Busy(Exception):
     """An inference runs and another search already waits for the slot, a search's
-    deadline passed while it waited, or the time it has left once it holds the slot would
-    not cover an inference: contention in this process, not a failed call."""
+    deadline passed or its caller's cut came within CUT_RESERVE_S while it waited, or the
+    time it has left once it holds the slot would not cover an inference: contention in
+    this process, not a failed call."""
 
     def __init__(self, alias: str) -> None:
         super().__init__(f"builtin:local:{alias} is busy")
@@ -144,7 +149,8 @@ class LocalReranker:
         `budget_s` for the wait for the slot and the inference together. The query is cut
         to QUERY_CHARS. Raises Unready at once while the model is not loaded; Busy at once
         while an inference runs and another search waits, when the budget ends during the
-        wait for the slot, and when a search that waited has less time left than the
+        wait for the slot or CUT_RESERVE_S before the caller cuts the search
+        (`cut_deadline`), and when a search that waited has less time left than the
         alias's last inference here took for as much text (it starts none, so it holds the
         slot from no one); TimeoutError when the budget ends during the inference. A
         search that finds the slot free starts whatever the estimate, so a model slower
@@ -152,7 +158,8 @@ class LocalReranker:
         the loop's one inference slot until it ends, past the caller's deadline too, and an
         error it ends with then is logged: a caller cut while it waits for the slot never
         starts one. Only the inference is a provider wait; the wait for the slot is Loom
-        time, so contention shows against op budgets."""
+        time, so contention shows against op budgets, and a caller's cut that counts Loom
+        time (search.query's sections) comes after the wait ends."""
         model = self.model()
         query = query[:QUERY_CHARS]
 
@@ -163,12 +170,15 @@ class LocalReranker:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
         turns = _turns()
-        if turns.slot.locked() and turns.waiting:
-            raise Busy(self.alias)
         waited = turns.slot.locked()
+        # Read once: a provider wait meanwhile, which moves a cut that counts Loom time out,
+        # leaves the wait's end where it was.
+        wait_end = min(deadline, loop.time() + cut_deadline.left_s() - CUT_RESERVE_S)
+        if waited and (turns.waiting or wait_end <= loop.time()):
+            raise Busy(self.alias)
         turns.waiting += 1
         try:
-            async with asyncio.timeout_at(deadline):
+            async with asyncio.timeout_at(wait_end if waited else None):
                 await turns.slot.acquire()
         except TimeoutError:
             raise Busy(self.alias) from None
