@@ -104,6 +104,10 @@ export const changeWords = (kind: string) => kind.replaceAll("_", " ");
  *  that was superseded or retired, beside what replaced it when that is readable. */
 export const comparable = (kind: string) => kind === "revised" || kind === "superseded" || kind === "retired";
 
+/** A change of the upstream's state, not its claim: it names no version the rows stood
+ *  behind. */
+export const isStateChange = (kind: string) => kind === "refuted" || kind === "set_aside" || kind === "reinstated";
+
 /** What happened to the upstream, after its key: " was revised on 3 Dec by bob", " stopped
  *  being valid on 3 Dec". An expiry, and a change no writer made, name nobody. */
 export function changePhrase(c: Pick<UpstreamChange, "change" | "changed_at" | "changed_by">): string {
@@ -132,10 +136,14 @@ export function textOf(at: string | null | undefined, by: string | null | undefi
 }
 
 /** A version step's label: "Stood behind the text of 3 Dec by alice · 4 memories". A row
- *  that was not live at the key when it last stood behind it stood behind no text. */
+ *  that was not live at the key when it last stood behind it stood behind no text; a state
+ *  change names no text, so its step says only the count. */
 export function stepLabel(step: Step, withTime: boolean): string {
-  const what = step.at ? textOf(step.at, step.by, withTime) : "no live text at this key";
-  return `Stood behind ${what} · ${memories(step.entries.length)}`;
+  const n = memories(step.entries.length);
+  if (step.at) return `Stood behind ${textOf(step.at, step.by, withTime)} · ${n}`;
+  return step.entries.some((e) => isStateChange(e.upstream.change))
+    ? n
+    : `Stood behind no live text at this key · ${n}`;
 }
 
 /** A revised upstream's two texts, the one the rows stood behind first: "the text of 3 Dec
@@ -592,9 +600,11 @@ export function useSettleMemory(): number {
  *  and on one by two relations). */
 export const entryId = (e: UpstreamEntry) => JSON.stringify([e.ref, e.upstream.key, e.upstream.relation]);
 
-/** The rows that stood behind one upstream version. */
+/** The rows that stood behind one upstream version. A state change names none; a reinstated
+ *  one forms a step apart from a refuted or set-aside one, since other settles answer it. */
 export interface Step {
   versionThen: string | null;
+  reinstated: boolean;
   at: string | null;
   by: string | null;
   entries: UpstreamEntry[];
@@ -623,10 +633,12 @@ export function groupEntries(entries: UpstreamEntry[]): Group[] {
     g.entries.push(e);
     if (timeOf(e.upstream.changed_at) > timeOf(g.head.upstream.changed_at)) g.head = e;
     const then = e.upstream.version_then ?? null;
-    let step = g.steps.find((s) => s.versionThen === then);
+    const reinstated = e.upstream.change === "reinstated";
+    let step = g.steps.find((s) => s.versionThen === then && s.reinstated === reinstated);
     if (!step) {
       step = {
         versionThen: then,
+        reinstated,
         at: e.upstream.version_then_at ?? null,
         by: e.upstream.version_then_by ?? null,
         entries: [],
@@ -638,10 +650,12 @@ export function groupEntries(entries: UpstreamEntry[]): Group[] {
   return [...groups.values()];
 }
 
-/** Whether two steps of a group share a day and a writer, so their labels need the time. */
+/** Whether two steps of a group that name a text share a day and a writer, so their labels
+ *  need the time. */
 export function stepsNeedTime(steps: Step[]): boolean {
   const seen = new Set<string>();
   for (const s of steps) {
+    if (!s.at) continue;
     const id = `${dayOf(s.at)}\u0000${s.by ?? ""}`;
     if (seen.has(id)) return true;
     seen.add(id);

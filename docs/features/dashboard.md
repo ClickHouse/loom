@@ -1126,11 +1126,13 @@ this back?`, under memories set aside for that upstream, naming who ended its re
 Inside a group the memories are split by the text of the upstream they last stood behind,
 and each step has **Compare** (the text they stood behind, beside the text now or what
 replaced it, for a revision, a supersession or a retirement), **Open upstream**, and, with
-two memories or more, its actions for all of them. The tab prints its days in UTC, and a
-time beside a day ("3 Dec 15:30 UTC") wherever two texts of one day would otherwise read
-the same. A revision's **Compare** labels its two versions **Before** and **After**, each
-with its writer and its written time in UTC. Each memory's row has the settles its entry
-offers, **Edit** and **Open**:
+two memories or more, its actions for all of them. A refuted, set-aside or reinstated
+upstream names no text, so its step gives only the count, and the memories under a
+reinstated one form a step of their own, since other settles answer it. The tab prints its
+days in UTC, and a time beside a day ("3 Dec 15:30 UTC") wherever two texts of one day
+would otherwise read the same. A revision's **Compare** labels its two versions **Before**
+and **After**, each with its writer and its written time in UTC. Each memory's row has the
+settles its entry offers, **Edit** and **Open**:
 
 - **Still holds after this change** re-affirms the edge (the entry's `keep_call`).
 - **Rest on {key} instead**, on an upstream replaced at another key, re-points the edge to
@@ -1154,9 +1156,8 @@ the confirm of an edge settle says how many rows it settles and how many of them
 writers wrote. A bulk settle shows its progress, then announces "12 re-affirmed, 1
 refused" (or "3 set aside", "2 restored", "2 kept set aside") and lists each refusal: the
 link was removed, what replaced the upstream changed since the page loaded, or the
-server's reason for a set-aside or a restore. Settled memories leave the
-list at once, focus moves to the next row's **Open**, and the list is read again in the
-background.
+server's reason for a set-aside or a restore. Settled memories leave the list at once,
+focus moves to the next row's **Open**, and the list is read again in the background.
 **Show only this upstream** lists one group's memories,
 `/admin/review_queue?tab=upstream&upstream=<key>`, with **Back to all upstreams**. A server
 a release behind lists nothing: "This list becomes available when every server runs this
@@ -1166,15 +1167,16 @@ release."
 names each changed upstream, with the same notes, **Open upstream**, **Compare** and the
 same settles. After **Set this aside too** it announces the memory's new label, such as
 `decisions/ledger (set aside: a premise changed, "hyp:x", 15 Dec)`, and after **Restore**
-"Restored decisions/ledger"; either way focus moves to the memory's status under Metadata. **Still true** and **Save** on an edit settle every note
-of the row without a question per upstream: Still true's confirm says which notes go, and
-a line above **Save** says what an edit settles (opened with **Edit** from a group of the
-tab, it names the other upstreams the memory rests on). For an upstream replaced at
-another key, a ticked **Rest on {key} instead of {upstream}** re-points the edge first, so
-its next change is watched. When a re-point leaves the edge on the old key because other
-rows replaced it too, the tab and the section offer **Rest on {key} too** for each of
-them. A row whose upstream notes could not be read says "Could not check what this rests
-on." A superseded memory's status names the row that superseded it.
+"Restored decisions/ledger"; either way focus moves to the memory's status under Metadata.
+**Still true** and **Save** on an edit settle every note of the row without a question per
+upstream: Still true's confirm says which notes go, and a line above **Save** says what an
+edit settles (opened with **Edit** from a group of the tab, it names the other upstreams
+the memory rests on). For an upstream replaced at another key, a ticked **Rest on {key}
+instead of {upstream}** re-points the edge first, so its next change is watched. When a
+re-point leaves the edge on the old key because other rows replaced it too, the tab and
+the section offer **Rest on {key} too** for each of them. A row whose upstream notes could
+not be read says "Could not check what this rests on." A superseded memory's status names
+the row that superseded it.
 
 The **Links** section lists what the memory rests on, each link with the day it was last
 confirmed and **No longer rests on {key}**, which asks first. **Rests on…** searches the

@@ -9,7 +9,7 @@ import type { UpstreamChange } from "../api/upstream";
 import { formatValue } from "./format";
 import { sharedTurn } from "./inTurn";
 import { shared } from "./sharedReads";
-import { dayOf, writerName } from "./upstream";
+import { dayOf, isStateChange, writerName } from "./upstream";
 
 export const KINDS: readonly Kind[] = ["requirement", "hypothesis", "experiment", "decision"];
 
@@ -89,8 +89,6 @@ export function kindLabel(state?: KindState | null): string {
 
 // ===== Upstream notes on a refuted, set-aside or reinstated row =====
 
-// The changes whose note line quotes the upstream's text.
-const NOTED = new Set(["refuted", "set_aside", "reinstated"]);
 // The longest excerpt a note line quotes.
 const EXCERPT_CHARS = 80;
 
@@ -110,7 +108,7 @@ const readExcerpt = (org: string, memoryId: string): Promise<string | null> =>
 /** The excerpts of the refuted, set-aside and reinstated upstreams of `changes`, by upstream
  *  `memory_id`; an id still reading is absent. */
 export function useExcerpts(org: string, changes: UpstreamChange[]): Map<string, string | null> {
-  const ids = [...new Set(changes.filter((c) => NOTED.has(c.change)).map((c) => c.memory_id))];
+  const ids = [...new Set(changes.filter((c) => isStateChange(c.change)).map((c) => c.memory_id))];
   const wanted = ids.join("\n");
   // Every answer so far, by `excerptId`, so a new org never shows another's.
   const [read, setRead] = useState<ReadonlyMap<string, string | null>>(new Map());
@@ -131,7 +129,7 @@ export function useExcerpts(org: string, changes: UpstreamChange[]): Map<string,
 
 /** Whether a note line waits for `c`'s excerpt: its change quotes one not read yet. */
 export const excerptPending = (c: UpstreamChange, excerpts: Map<string, string | null>) =>
-  NOTED.has(c.change) && !excerpts.has(c.memory_id);
+  isStateChange(c.change) && !excerpts.has(c.memory_id);
 
 /** The note under a refuted or set-aside upstream, or one that holds again under a row set
  *  aside for it, quoting `excerpt` (the key when it is null); null under every other change. */

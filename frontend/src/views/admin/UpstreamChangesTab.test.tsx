@@ -127,8 +127,11 @@ const settled = (e: UpstreamEntry) => ({
   ],
 });
 
+// A state change names no version the rows stood behind.
+const noText = { version_then: null, version_then_at: null, version_then_by: null };
 // A dependent of one of the four kinds, resting on a refuted hypothesis.
 const refutedUp = {
+  ...noText,
   key: "hyp/ledger-latency",
   memory_id: "u-h",
   change: "refuted",
@@ -169,6 +172,7 @@ const asideName = (row: string) => U.rowNames.setAsideToo(row, "hyp/ledger-laten
 // the version that ended the premise's refutation, and no cause.
 const reinstatedEntry = (key: string): UpstreamEntry => ({
   ...entry(key, {
+    ...noText,
     key: "hyp/ledger-latency",
     memory_id: "u-h",
     change: "reinstated",
@@ -676,6 +680,38 @@ describe("the Upstream changes tab", () => {
     ]);
     expect(screen.getByRole("button", { name: keepName("decisions/ledger") })).toHaveTextContent(U.KEEP_SET_ASIDE);
     expect(screen.getByRole("button", { name: restoreName("decisions/ledger") })).toHaveTextContent(U.RESTORE);
+    // The change names no text the row stood behind: its step gives the count alone.
+    expect(within(group).getByText("1 memory")).toBeInTheDocument();
+    expect(within(group).queryByText(/^Stood behind/)).toBeNull();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a reinstated row and a refuted one share a step: its Keep set aside or Restore
+  // would then answer the refuted row too.
+  it("steps a reinstated row apart from a refuted one on the same upstream, each with its own settles", async () => {
+    vi.mocked(listUpstreamChanges).mockResolvedValue(
+      list([reinstatedEntry("decisions/ledger"), kindEntry("decisions/cache")]),
+    );
+    seed("writer");
+    const { container } = render(<UpstreamChangesPanel />);
+    const group = await screen.findByRole("region", { name: /hyp\/ledger-latency was reinstated/ });
+    expect(within(group).getAllByText("1 memory")).toHaveLength(2);
+    for (const label of [U.KEEP_SET_ASIDE, U.RESTORE, U.STILL_HOLDS, U.SET_ASIDE_TOO])
+      expect(screen.queryByRole("button", { name: U.rowNames.step(label, 2, "hyp/ledger-latency") })).toBeNull();
+    for (const name of [
+      keepName("decisions/ledger"),
+      restoreName("decisions/ledger"),
+      U.rowNames.stillHolds("decisions/cache", "hyp/ledger-latency"),
+      asideName("decisions/cache"),
+    ])
+      expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    for (const name of [
+      U.rowNames.stillHolds("decisions/ledger", "hyp/ledger-latency"),
+      asideName("decisions/ledger"),
+      keepName("decisions/cache"),
+      restoreName("decisions/cache"),
+    ])
+      expect(screen.queryByRole("button", { name })).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
   });
 
@@ -685,13 +721,17 @@ describe("the Upstream changes tab", () => {
       .mockResolvedValueOnce(list(rows))
       .mockResolvedValue(list([rows[1]]));
     vi.mocked(restoreRow).mockResolvedValue(restoreAnswer(rows[0]));
-    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    vi.mocked(confirmAction).mockResolvedValueOnce(false).mockResolvedValueOnce(false);
     seed("writer");
     render(<UpstreamChangesPanel />);
-    const restore = await screen.findByRole("button", { name: restoreName("decisions/ledger") });
-    // A cancel writes nothing.
+    // A cancel writes nothing; the step's confirm counts its rows.
+    await userEvent.click(
+      await screen.findByRole("button", { name: U.rowNames.step(U.RESTORE, 2, "hyp/ledger-latency") }),
+    );
+    expect(confirmAction).toHaveBeenLastCalledWith(restoreConfirm("decisions/ledger", 2));
+    const restore = screen.getByRole("button", { name: restoreName("decisions/ledger") });
     await userEvent.click(restore);
-    expect(confirmAction).toHaveBeenCalledWith(restoreConfirm("decisions/ledger", 1));
+    expect(confirmAction).toHaveBeenLastCalledWith(restoreConfirm("decisions/ledger", 1));
     expect(restoreRow).not.toHaveBeenCalled();
     await userEvent.click(restore);
     expect(restoreRow).toHaveBeenCalledWith(
@@ -740,6 +780,18 @@ describe("the Upstream changes tab", () => {
     expect(confirmAction).toHaveBeenCalledWith(
       expect.objectContaining(U.confirmOf("keepAside", step[0].upstream, 2, { rows: 2, others: 0 })),
     );
+  });
+
+  it("lists a restore refusal in errorLine's words, never as a removed link", async () => {
+    vi.mocked(listUpstreamChanges).mockResolvedValue(list([reinstatedEntry("decisions/ledger")]));
+    const refusal = new ApiError({ status: 404, code: "NOT_FOUND", message: "no live row under 'decisions/ledger'" });
+    vi.mocked(restoreRow).mockRejectedValue(refusal);
+    seed("writer");
+    render(<UpstreamChangesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: restoreName("decisions/ledger") }));
+    expect(await screen.findByText(`decisions/ledger: ${errorLine(refusal)}`)).toBeInTheDocument();
+    expect(screen.queryByText(`decisions/ledger: ${U.GONE_LINK}`)).toBeNull();
+    expect(screen.getByText("0 restored, 1 refused", { exact: false })).toBeInTheDocument();
   });
 
   it("keeps Restore out of a viewer's reach", async () => {

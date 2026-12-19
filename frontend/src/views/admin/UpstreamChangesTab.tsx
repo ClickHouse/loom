@@ -366,7 +366,7 @@ export function UpstreamChangesPanel() {
             )}
             {g.steps.map((step) => (
               <Step
-                key={step.versionThen ?? ""}
+                key={JSON.stringify([step.versionThen, step.reinstated])}
                 step={step}
                 needTime={needTime}
                 org={org}

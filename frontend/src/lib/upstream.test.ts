@@ -140,6 +140,27 @@ describe("upstream words", () => {
     expect(U.revisedSides(change())).toEqual(["the text of 3 Dec by alice", "the text of 12 Dec by bob"]);
   });
 
+  // Fails if a reinstated row shares a step with a refuted one, whose settles differ, or if a
+  // state change's step claims its rows stood behind no live text.
+  it("steps a reinstated change apart, and labels a state change's step by its count alone", () => {
+    const noText = { version_then: null, version_then_at: null, version_then_by: null };
+    const steps = U.groupEntries([
+      entry("m1", { ...noText, change: "reinstated" }),
+      entry("m2", { ...noText, change: "refuted" }),
+      entry("m3", { ...noText, change: "set_aside" }),
+      entry("m4", noText),
+    ])[0].steps;
+    expect(steps.map((s) => [s.reinstated, s.entries.map((e) => e.ref)])).toEqual([
+      [true, ["m1"]],
+      [false, ["m2", "m3", "m4"]],
+    ]);
+    expect(U.stepsNeedTime(steps)).toBe(false);
+    expect(U.stepLabel(steps[0], false)).toBe("1 memory");
+    expect(U.stepLabel(steps[1], false)).toBe("3 memories");
+    const notLive = U.groupEntries([entry("m5", noText)])[0].steps[0];
+    expect(U.stepLabel(notLive, false)).toBe("Stood behind no live text at this key · 1 memory");
+  });
+
   // Fails when two revisions of one day by one writer read the same: each then names its time.
   it("tells a revision's two texts of one day apart by their times", () => {
     const sameDay = change({
