@@ -287,7 +287,7 @@ curl -sX POST "$LOOM/v1/memory.set" \
   `field` name the first such argument in sorted order, never its value: the message
   writes the name quoted and escaped, as
   [a refusal writes a name](errors.md#the-error-envelope-over-http), `field` holds it as
-  sent, and a name that rule writes `(name not shown)` is left out of both. Nothing is
+  sent, and a name the rule writes as `(name not shown)` is left out of both. Nothing is
   written and nothing runs. A write that builds
   a memory value around its arguments, as `procedure.add` does around `metadata`, answers
   422 `VALIDATION_FAILED` when the value it would store nests deeper, and stores nothing.
@@ -412,16 +412,18 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   not apply) and, when one is a near miss for a real field, `did_you_mean`
   (`{"namepsace": "namespace"}`). A `422 VALIDATION_FAILED` carries the same two
   fields in `detail`, and its message names each guess: `memory.get` with `key`
-  is told `did you mean 'memory_key' for 'key'?`. The identity keys (`org`,
-  `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
+  is told `did you mean 'memory_key' for 'key'?`. That clause writes the key
+  quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), or as
+  `(name not shown)`; the two fields hold the key as sent. The identity keys
+  (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
   `traffic_class`, `explain` and the idempotency keys are never reported.
 - An op that **changes state** (role `writer` or higher, or a viewer op that
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
-  write it would have made is not the one asked for. Its message and the
-  `did you mean` clause above write the key quoted and escaped, as
-  [a refusal writes a name](errors.md#the-error-envelope-over-http), or as
-  `(name not shown)`; `ignored_args` and `did_you_mean` hold the key as sent.
+  write it would have made is not the one asked for. Its message writes the key
+  as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
+  hold the key as sent.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of

@@ -6963,7 +6963,9 @@ in ClickHouse as before.
      stated maxima multiply past 20,000. A 422 `VALIDATION_FAILED`, and the MCP tool
      error of the same call, then lists that item's errors. N answers one error of type
      `too_many_keys` for a nested object that takes no unknown key and holds more than
-     20 keys over its fields. N-1 validates every item and names every unknown key,
+     20 keys over its fields. Its `msg` reads `at most 1 key` for an object of one
+     field; a build that reads `at most 1 keys` there answers the same `type`, `loc`
+     and `ctx`. N-1 validates every item and names every unknown key,
      lists the first 20 errors and counts the rest in `errors_more`. The declared body
      of a route that is not an op follows the same rule on N, the body itself included
      when it takes no unknown key, and its 422 lists the errors as `detail`, with no
@@ -7987,10 +7989,9 @@ in ClickHouse as before.
      clause of N's HTTP validation refusal and N's refusal of an argument nested too
      deep write the argument's name by the same rule, or `(name not shown)` where its
      quoted form is past the bound (the nesting refusal then names no argument and has
-     no `field`), where N-1 writes it as `repr` does; `ignored_args`, `did_you_mean`
-     and `field` hold the name as sent on both builds. N's `too_many_keys` error of an
-     object that has one field reads `at most 1 key`, where N-1 reads
-     `at most 1 keys`, with the same `type`, `loc` and `ctx`. N's refusal of a code
+     no `field`; N-1's names it and has the `field`), where N-1 writes it as `repr`
+     does; `ignored_args` and `did_you_mean` hold the name as sent on both builds, as
+     does the `field` of a nesting refusal that shows the name. N's refusal of a code
      operation that checks several namespaces at once gives the count of the refused
      namespaces when they cannot be listed together, where N-1 lists them. N's code or
      tracker index refusal over MCP writes the token's subject quoted, N-1 bare.
@@ -8002,13 +8003,17 @@ in ClickHouse as before.
      `(name not shown)` for one that cannot be listed or whose quoted form is past
      the bound. Codes, statuses and fields are the same on both builds, except for a
      name that cannot be listed: N's index refusal has no `namespace` field and N's
-     `UNKNOWN_BRANCH` has an empty `branch`. A client reads the code and the fields,
+     `UNKNOWN_BRANCH` has an empty `branch`; and except for an argument name that can
+     be listed and whose quoted form is past the bound: N's nesting refusal has no
+     `field`. A client reads the code and the fields,
      never the words. The ledger row's error text is built from the text each build
      answers, within the same 200 characters, so the same refused call can read
      differently on the two builds. No fleet gate, and a rollback leaves nothing
      behind. `tests/unit/test_refusal_scope_names.py` and
-     `tests/unit/test_handler_refusal_names.py` check N's answers. The mixed-version
-     gate does not check this rule.
+     `tests/unit/test_handler_refusal_names.py` check N's answers;
+     `tests/unit/test_arg_feedback.py`, `tests/unit/test_http_validation_guess.py` and
+     `tests/unit/test_argument_nesting_bound.py` check the three texts that name an
+     argument. The mixed-version gate does not check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event

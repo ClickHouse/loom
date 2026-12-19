@@ -37,7 +37,7 @@ def test_a_refused_read_names_the_field_a_key_meant(client: TestClient) -> None:
 @pytest.mark.parametrize(
     ("key", "written"),
     [
-        ("memory_keㅤy", "'memory_ke\\u3164y'"),
+        ("memory_ke\u3164y", "'memory_ke\\u3164y'"),
         ("memory_ke'y", "'memory_ke\\x27y'"),
         ("memory_key_" + "'" * 600, "(name not shown)"),
     ],

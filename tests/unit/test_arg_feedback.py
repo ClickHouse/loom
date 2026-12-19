@@ -1096,11 +1096,17 @@ _SET_CALL = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k"}
 @pytest.mark.parametrize(
     ("key", "written"),
     [
-        ("valuㅤe", "'valu\\u3164e'"),
+        ("valu\u3164e", "'valu\\u3164e'"),
         ("va'lue", "'va\\x27lue'"),
-        ("valueᅟ", "'value\\u115f'"),
+        ('va"lue', "'va\\x22lue'"),
+        ("value\u115f", "'value\\u115f'"),
     ],
-    ids=["a-character-that-renders-as-nothing", "a-quote-mark", "a-filler-at-the-end"],
+    ids=[
+        "a-character-that-renders-as-nothing",
+        "a-quote-mark",
+        "a-double-quote-mark",
+        "a-filler-at-the-end",
+    ],
 )
 def test_an_unknown_argument_is_named_as_a_quoted_name(key: str, written: str) -> None:
     """Fails when the refusal of a write writes an unknown key that holds a quote mark or

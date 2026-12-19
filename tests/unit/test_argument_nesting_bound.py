@@ -164,9 +164,9 @@ def test_the_first_deep_argument_in_sorted_order_is_named(env: dict[str, Any]) -
 @pytest.mark.parametrize(
     ("name", "written"),
     [
-        ("valuㅤe", "'valu\\u3164e'"),
+        ("valu\u3164e", "'valu\\u3164e'"),
         ("va'lue", "'va\\x27lue'"),
-        ("valueᅟ", "'value\\u115f'"),
+        ("value\u115f", "'value\\u115f'"),
     ],
     ids=["a-character-that-renders-as-nothing", "a-quote-mark", "a-filler-at-the-end"],
 )
