@@ -538,6 +538,10 @@ def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
                 "https://ci:made-up@git.example/acme/1234/api.git": True,
                 "git.example/acme/1234/api": True,
                 "1234/api": True,
+                # The same origin in the scp-like form, and with a port, another letter
+                # case and a trailing slash.
+                "git@git.example:acme/1234/api.git": True,
+                "https://GIT.example:8443/Acme/1234/API.git/": True,
                 # A repository beside it under the same first two parts of the path.
                 "https://git.example/acme/1234/web.git": False,
                 "git.example/acme/1234/web": False,

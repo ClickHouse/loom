@@ -89,6 +89,8 @@ LISTED = {
     "namespace": "code-acme",
 }
 EMPTY = {**LISTED, "groups": [], "since_resolved": "default"}
+# An origin whose path has three parts, with user info no request may carry.
+NESTED_ORIGIN = "https://ci:made-up@git.example/acme/1234/api.git"
 
 
 class _Server:
@@ -334,7 +336,7 @@ def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
     two parts leaves a part out, so the server matches its name by other parts than it
     does for a `--repo` of the same URL; or when `--repo` given as the last two parts,
     the checkout's `owner/name`, is not read as the checkout."""
-    git(checkout, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
+    git(checkout, "remote", "set-url", "origin", NESTED_ORIGIN)
     server = _wired(monkeypatch, tmp_path, _Server(LISTED))
     for argv in (["a.py"], ["a.py", "--repo", "1234/api"]):
         code, _, err = _catch_up(capsys, *argv)
@@ -345,9 +347,6 @@ def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
             "repo": "git.example/acme/1234/api",
         }
     assert "made-up" not in json.dumps(server.sent)
-
-
-NESTED_ORIGIN = "https://ci:made-up@git.example/acme/1234/api.git"
 
 
 @pytest.mark.parametrize(
@@ -362,9 +361,8 @@ NESTED_ORIGIN = "https://ci:made-up@git.example/acme/1234/api.git"
             "git.example/acme/1234/api/tree/main",
         ),
         ("https://git.example/acme/1234", "a.py", "git.example/acme/1234"),
-        # The origin's URL and its owner/name are the checkout.
+        # The origin's URL is the checkout.
         (NESTED_ORIGIN, "src/a.py", "git.example/acme/1234/api"),
-        ("1234/api", "src/a.py", "git.example/acme/1234/api"),
     ],
 )
 def test_a_repo_reads_a_nested_checkout_by_the_origins_host_and_every_part_of_its_path(
@@ -372,14 +370,13 @@ def test_a_repo_reads_a_nested_checkout_by_the_origins_host_and_every_part_of_it
 ) -> None:
     """Fails when a `--repo` that names a host is read as the checkout though its host
     and path are not the origin's, part for part and in the same number: such a value
-    is sent as its own host and path with the scope as typed. The origin's URL and its
-    `owner/name` are the checkout."""
+    is sent as its own host and path with the scope as typed. The origin's URL is the
+    checkout."""
     git(checkout, "remote", "set-url", "origin", NESTED_ORIGIN)
     server = _wired(monkeypatch, tmp_path, _Server(LISTED))
     code, _, err = _catch_up(capsys, "a.py", "--repo", named)
     assert (code, err) == (0, "")
     assert server.sent == [{"path": path, "limit": 100, "repo": sent}]
-    assert "made-up" not in json.dumps(server.sent)
 
 
 def test_a_path_outside_the_checkout_exits_2(monkeypatch, tmp_path, checkout, capsys) -> None:

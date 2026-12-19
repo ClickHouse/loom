@@ -421,7 +421,7 @@ def test_a_repo_that_differs_from_a_nested_origin_in_a_part_reads_as_outside_it(
     """Fails when a `--repo` that names a host is read as the checkout though its host
     and path are not the origin's, part for part and in the same number: such a value
     is sent as its own host and path, with the path as typed and no commit."""
-    work, pushed = checkout
+    work, _ = checkout
     git(work, "remote", "set-url", "origin", "https://ci:made-up@git.example/acme/1234/api.git")
     server = _wired(monkeypatch, tmp_path, _Server(FOUND))
     code, _, err = _why(capsys, "lib/x.py:10", "--repo", named)
@@ -429,7 +429,6 @@ def test_a_repo_that_differs_from_a_nested_origin_in_a_part_reads_as_outside_it(
     assert server.sent == [
         {"path": "lib/x.py", "start_line": 10, "end_line": 10, "limit_prs": 3, "repo": sent}
     ]
-    assert "made-up" not in json.dumps(server.sent) and pushed not in json.dumps(server.sent)
 
 
 def test_a_namespace_without_a_repo_reads_as_outside_the_checkout(

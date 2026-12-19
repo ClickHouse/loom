@@ -783,8 +783,9 @@ more than two parts is found by either. `loom why`, `loom catch-up` and `loom ru
 name the origin of a checkout as they name a `--repo`, by its host and every part of
 its path. `loom why` and `loom catch-up` name it so for a `--repo` they read as the
 checkout they run in too: one that gives the origin's host and every part of its path,
-or, given as an `owner/name`, the last two parts of that path. Any other value names
-another repository. A `loom docs` command that looks
+or, given as an `owner/name`, the last two parts of that path. They read any other
+value as outside the checkout: it is sent as any `--repo` is, with the path as given.
+A `loom docs` command that looks
 the repository up before it acts (`check`, `enable`, a path named with `--repo`, a file
 of the checkout, `stale`, `confirm --commit`) asks `code.repos` by the `owner/name` of
 the reference, the last two parts of its reduction, and matches the host the reference
