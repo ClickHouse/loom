@@ -1846,10 +1846,11 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
     re-emitted at the new version with every column kept, as memory.verify confirms. The
     batch's verdicts, projections and webhooks pass it by, as they pass any unchanged
     restatement. A row whose value the blacklist now refuses is not confirmed, as
-    memory.set refuses its restatement. A check of the stored value that fails (a busy
-    matcher) or a refusal of the copy (the head moved since the lookup, the policy moved
-    since the check, the recheck rollout gate) leaves the time where it was: the row stays
-    due, and the answer says `recheck_unconfirmed` among its degradations."""
+    memory.set refuses its restatement. That refusal, a check of the stored value that
+    fails (a busy matcher) or a refusal of the copy (the head moved since the lookup, the
+    policy moved since the batch read it, the recheck rollout gate) leaves the time where
+    it was: the row stays due, and the answer says `recheck_unconfirmed` among its
+    degradations."""
     import server.memory.store as memory_repo
     from server.memory.store.rows import stored_value_text
 
@@ -1866,6 +1867,10 @@ async def _bulk_confirm(ch: Any, input: MemoryBulkSetInput, state: _BulkWriteSta
             )
             if match is None:
                 heads.append(head)
+        if refused := len(state.confirms) - len(heads):
+            degradations.partial(
+                "memory", "recheck_unconfirmed", f"the blacklist refuses {refused} stored value(s)"
+            )
         if not heads:
             return
         now = naive_utc_now()

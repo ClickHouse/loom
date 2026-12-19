@@ -517,6 +517,7 @@ async def test_the_audit_row_lists_a_confirmation_under_the_batchs_trace(monkeyp
 async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(monkeypatch) -> None:
     import server.memory.store as memory_repo
     from server.memory.app import blacklist_guard, bulk_set
+    from server.observability import degradations
 
     value = "Alice lives in Berlin"
     stored = _stored(value, recheck_at=(NOW - timedelta(days=1)).replace(tzinfo=None))
@@ -535,9 +536,12 @@ async def test_a_stored_value_the_blacklist_now_refuses_is_not_confirmed(monkeyp
 
     monkeypatch.setattr(blacklist_guard, "find_match", refused)
     monkeypatch.setattr(memory_repo, "insert_versions_over_heads", insert)
-    await bulk_set._bulk_confirm(None, _input(entry), state)
-    # A refused value is not written again.
+    with degradations.scoped():
+        await bulk_set._bulk_confirm(None, _input(entry), state)
+        noted = degradations.current()
+    # A refused value is not written again, and the answer says the row stays due.
     assert (inserted, state.confirmed_rows) == ([], [])
+    assert noted == ["memory: recheck_unconfirmed (the blacklist refuses 1 stored value(s))"]
 
 
 async def test_a_busy_blacklist_matcher_leaves_the_repeat_due_and_the_batch_answers(

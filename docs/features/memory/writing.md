@@ -608,8 +608,11 @@ served; a redacted row that holds a time waits like any other
 ([rolling upgrades](../../architecture/rolling-upgrades.md)). `recheck_unconfirmed` has
 other causes on any deployment: the row's head moved after the batch read it, the
 blacklist's matcher was too busy to check the stored value, the write policy changed
-after that check (under the Postgres authority), or the confirmation's write failed. The row is then still due, unless the write landed and only its answer was lost:
-read the row back, and send the entry again to confirm it.
+after the batch read it (under the Postgres authority), or the confirmation's write
+failed. The row is then still due, unless the write landed and only its answer was lost:
+read the row back, and send the entry again to confirm it. A stored value the blacklist
+now refuses is not confirmed either, and says so the same way; as with `memory.set`,
+which refuses its restatement, sending it again confirms nothing until the value changes.
 `memory.update` answers that 503 as retryable only when its own revision was refused; one
 a later step of the call raised comes after the revision is in, so read the memory back
 before sending it again.
