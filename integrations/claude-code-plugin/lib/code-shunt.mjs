@@ -120,12 +120,9 @@ const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/
 const REDUCED_SCHEME = new RegExp(`^[${LETTER}+]+://`, "i");
 // The login of `user@host:path`: one run with no `/` before the first `@`.
 const REDUCED_LOGIN = /^[^@/]+@/;
-// A port is a run of decimal digits of any script, as the server's `\d` is. One
-// stands after the host of a URL with a scheme and of a `host:port/path`
-// written with none.
+// A port is a run of decimal digits of any script, as the server's `\d` is.
 const REDUCED_PORT = /:(\p{Nd}+)?\//u;
-// `login@host:path` has no port number: digits after its `:` are a part of the
-// path, and only a `:` right before a `/` is dropped.
+// What is dropped in its place where no port stands: a `:` right before a `/`.
 const REDUCED_NO_PORT = /:\//;
 // `.git`, with the three letters the server's case-insensitive `i` takes, at
 // the end of the value or before a line feed that ends it: the server's `$`
@@ -208,9 +205,10 @@ export function readReference(value) {
 /** The parts of a repository reference that has a repository identity, by the
  *  server's rule (`identity_parts` in server/code/domain/index/remote.py):
  *  the value `readReference` reads, lower-cased, with the scheme, the login
- *  of `user@host:path`, a port and `.git` dropped, split at `/`. A port
- *  stands after the host of a URL with a scheme and of a `host:port/path`
- *  written with none; in `login@host:path` the digits after the `:` are a
+ *  of `login@host:path`, a port and `.git` dropped, split at `/`. A port
+ *  stands after the host of a URL with a scheme, of a `host:port/path`
+ *  written with none, and of a value with no scheme whose text before the
+ *  `@` holds a `:`; in `login@host:path` the digits after the `:` are a
  *  part of the path, as git reads them. In a reduction of three parts or
  *  more the host part is read after its last `@`: a host holds no `@`, so
  *  what stands before it is a login. [] for a reference with no identity:
@@ -228,9 +226,9 @@ export function identityParts(remoteUrl) {
   if (login) u = u.slice(login[0].length);
   // `login@host:path` has no port number. A `:` before the `@` is a user info
   // written without its scheme, where a port can follow the host.
-  const scp = !schemed && login !== null && !login[0].includes(":");
+  const portless = !schemed && login !== null && !login[0].includes(":");
   // host:port/ and host:owner both end the host: the first `:` left is a `/`.
-  u = u.replace(scp ? REDUCED_NO_PORT : REDUCED_PORT, "/").replace(":", "/");
+  u = u.replace(portless ? REDUCED_NO_PORT : REDUCED_PORT, "/").replace(":", "/");
   u = withoutTrailingSlashes(withoutTrailingSlashes(u).replace(REDUCED_SUFFIX, "")).toLowerCase();
   const parts = u.split("/").filter(Boolean);
   if (parts.length >= 3) parts[0] = parts[0].slice(parts[0].lastIndexOf("@") + 1);

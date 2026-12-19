@@ -198,24 +198,25 @@ def commits_ahead(root: str | None, commit: str, ref: str) -> int | None:
 def _identity_parts(reference: str) -> list[str]:
     """The parts of a remote URL or a repository reference that has a repository
     identity: read by `without_user_info`, lowercased, with the scheme, the login of
-    `user@host:path`, a port and `.git` dropped, and split at `/`. A port stands after
-    the host of a URL with a scheme and of a `host:port/path` written with none; in
-    `login@host:path` the digits after the `:` are a part of the path, as git reads
-    them. In a reduction of three parts or more the host part is read after its last
-    `@`: a host holds no `@`, so what stands before it is a login. [] for a reference
-    with no identity: one with an empty host, or with an `@`, a `?` or a `#` in any
-    part, the first three or one past them. The reader cuts a user info only where it
-    knows its end, so the text before an `@` that is left can be a part of one, and a
-    query or a fragment is no part of a repository's name. The server holds the same
-    rule (`identity_parts` in server/code/domain/index/remote.py)."""
+    `login@host:path`, a port and `.git` dropped, and split at `/`. A port stands after
+    the host of a URL with a scheme, of a `host:port/path` written with none, and of a
+    value with no scheme whose text before the `@` holds a `:`; in `login@host:path`
+    the digits after the `:` are a part of the path, as git reads them. In a reduction
+    of three parts or more the host part is read after its last `@`: a host holds no
+    `@`, so what stands before it is a login. [] for a reference with no identity: one
+    with an empty host, or with an `@`, a `?` or a `#` in any part, the first three or
+    one past them. The reader cuts a user info only where it knows its end, so the text
+    before an `@` that is left can be a part of one, and a query or a fragment is no
+    part of a repository's name. The server holds the same rule (`identity_parts` in
+    server/code/domain/index/remote.py)."""
     u, schemes = re.subn(r"^[a-z+]+://", "", without_user_info(reference), flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
     # `login@host:path` has no port number. A `:` before the `@` is a user info written
     # without its scheme, where a port can follow the host.
-    scp = not schemes and login is not None and ":" not in login.group()
-    u = re.sub(r":/" if scp else r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
+    portless = not schemes and login is not None and ":" not in login.group()
+    u = re.sub(r":/" if portless else r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
     parts = [p for p in u.split("/") if p]
     if len(parts) >= 3:

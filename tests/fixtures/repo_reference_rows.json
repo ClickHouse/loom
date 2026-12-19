@@ -87,6 +87,8 @@
     ["git.example:8443/acme/api", "git.example/acme/api"],
     ["ci:made-up@git.example:8443/acme/api", "git.example/acme/api"],
     ["git@git.example:/srv/git/api.git", "git.example/srv/git"],
+    ["+ssh://git@git.example:8443/acme/api", "git.example/acme/api"],
+    ["git@[2001:db8::1]:/srv/api.git", "[2001/db8::1]/srv"],
     ["ci:made/up/more@git.example/acme/api", ""],
     ["ci:made/up@git.example/acme/api", ""],
     ["https://ci:/made/up@git.example/acme/api", ""],

@@ -381,18 +381,19 @@ OptionalRepoReference = Annotated[str | None, READ_REFERENCE]
 
 def remote_parts(remote: str) -> list[str]:
     """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
-    reads it, lower-cased, with the scheme, the login of `user@host:path`, a port and
-    `.git` dropped. A port stands after the host of a URL with a scheme and of a
-    `host:port/path` written with none; in `login@host:path` the digits after the `:`
-    are a part of the path, as git reads them."""
+    reads it, lower-cased, with the scheme, the login of `login@host:path`, a port and
+    `.git` dropped. A port stands after the host of a URL with a scheme, of a
+    `host:port/path` written with none, and of a value with no scheme whose text before
+    the `@` holds a `:`; in `login@host:path` the digits after the `:` are a part of the
+    path, as git reads them."""
     u, schemes = re.subn(r"^[a-z+]+://", "", without_user_info(remote or ""), flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
     # `login@host:path` has no port number. A `:` before the `@` is a user info written
     # without its scheme, where a port can follow the host.
-    scp = not schemes and login is not None and ":" not in login.group()
-    u = re.sub(r":/" if scp else r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
+    portless = not schemes and login is not None and ":" not in login.group()
+    u = re.sub(r":/" if portless else r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
     return [p for p in u.split("/") if p]
 

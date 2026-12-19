@@ -10628,29 +10628,38 @@ in ClickHouse as before.
      `https://host/1234/name.git` does on both builds. N-1, the build before this rule,
      reads the digits and the `/` after that `:` as a port: from a path of two parts it
      derives no `host/owner/name` and no id, and from a longer path the
-     `host/owner/name` and the id of the path without its first part. Every other value
-     reduces alike on both builds: a URL with a scheme, a `host:port/path` with no
-     login, and a value whose text before the `@` holds a `:`. The Python SDK and the
-     coding-agent plugins reduce by N's rule from the release and the plugin version
-     that carry it. The id and the tag of a code registry entry are derived at each
-     read, and no row holds them. An entry whose remote has such a path of two parts
-     has no id on a replica of N-1, which answers a `repo:<id>` or an `X-Loom-Repo`
-     that names it as a repository that server does not index. Its documents follow
-     the id (rule 379): a pass of N writes them, a pass of N-1 retires them and the
-     next pass of N writes them again, until every replica runs N. An entry whose
-     remote has a longer path has the id of its URL on N, and its rows keyed by the id
-     N-1 derives behave as rule 388 says for an entry whose id changes. A client that
-     reduces by N's rule names a checkout of a remote with a path of two parts
-     `<digits>/<name>`, which `code.repos` on both builds matches to the entry
+     `host/owner/name` and the id of the path without its first part. N-1 reads a port
+     the same way at the first `:` after the login that digits, or nothing, and a `/`
+     follow, wherever it stands. Where digits follow it and it is the `:` after a host
+     in brackets, a later `:` of the path or a `:` in a path written `login@host/path`,
+     N-1 derives the `host/owner/name` and the id of the value without the digits and N
+     keeps the digits in a part; rows under an id that N-1 derives and N does not behave
+     as those of a longer path. Every other value reduces alike on both builds: a URL
+     with a scheme, a `host:port/path` with no login, and a value whose text before the
+     `@` holds a `:`. The Python SDK and the coding-agent plugins reduce by N's rule
+     from the release and the plugin version that carry it. The code registry stores an
+     entry's remote, never its id or tag, which are derived at each read. An entry whose
+     remote has such a path of two parts has no id on a replica of N-1, which answers a
+     `repo:<id>` or an `X-Loom-Repo` that names it as a repository that server does not
+     index. Its documents follow the id (rule 379): a pass of N writes them, a pass of
+     N-1 retires them and the next pass of N writes them again, until every replica runs
+     N. An entry whose remote has a longer path has the id of its URL on N. Its
+     documents follow the id too: each build's pass writes them under the id it derives
+     and retires the copies under the other, until every replica runs N. Its other rows
+     keyed by the id N-1 derives behave as rule 388 says for an entry whose id changes.
+     A client that reduces by N's rule names a checkout of a remote with a path of two
+     parts `<digits>/<name>`, which `code.repos` on both builds matches to the entry
      `code.repo.add` stores for that remote; an entry whose `repo` is itself such a
      remote is keyed `host/<name>` on N-1 and `<digits>/<name>` on N. A memory that a
-     hook, `loom ingest-sessions` or `loom import-native-memory` tagged keeps its
-     tags. One captured by a client without the rule in a checkout whose remote has a
-     path of two parts carries its `project:` tag and no `repo:` tag, so a read that
-     filters by the repository tag does not find it, as for a memory captured in a
-     checkout before it had a remote, and every other read finds it. One captured from
-     a longer path carries the id N-1 derives and stays in that id's scope. A capture
-     by a client with the rule carries the id of the repository's URL. A legal hold on
+     hook, `loom ingest-sessions` or `loom import-native-memory` tagged keeps its tags.
+     One captured by a client without the rule in a checkout whose remote has a path of
+     two parts carries its `project:` tag and no `repo:` tag, so a read that filters by
+     the repository tag does not find it, as for a memory captured in a checkout before
+     it had a remote, and every other read finds it. One captured from a longer path
+     carries the id N-1 derives and stays in that id's scope. A capture by a client with
+     the rule carries the id of the repository's URL. An instruction ref keeps the id
+     its sync stored it under: the next sync of a checkout whose remote has a longer
+     path writes its refs under the id of the URL. A legal hold on
      `repository:<remote>` stores the id its build derives: N-1 refuses a remote with a
      path of two parts and N places the hold, and a hold N-1 placed by a remote with a
      longer path keeps the id it stored, so an operator places it again on N by the
