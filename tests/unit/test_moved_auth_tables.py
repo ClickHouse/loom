@@ -407,6 +407,7 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         # Past-time's directory leg, which the Postgres mode does not read.
         "server/memory/store/past_time.py:<module>": "ch_only",
+        "server/core/governance_fields.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },

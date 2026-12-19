@@ -22,7 +22,15 @@ import pytest
 from clickhouse_connect.driver.binding import format_bind_value
 
 from server import boot
-from server.core import boot_copies, ch_params, pg, pg_mirrors, pg_org_retention, pg_registry
+from server.core import (
+    boot_copies,
+    ch_params,
+    governance_journal,
+    pg,
+    pg_mirrors,
+    pg_org_retention,
+    pg_registry,
+)
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import retention_backfill, retention_recalc, retention_restamp
 from server.identity.api.models_org_retention import OrgRetentionInput, OrgSetRetentionInput
@@ -40,6 +48,10 @@ CHANGED = datetime(2026, 3, 4, 5, 6, 7, 123000, tzinfo=UTC)
 NS_CHANGED = datetime(2026, 3, 4, 5, 0, 0, tzinfo=UTC)
 TABLE = "loom.conversations"
 _RETIRED_SQL = "FROM loom.orgs WHERE org = ANY($1::text[]) AND state = ANY($2::text[])"
+# The governance journal's read of the stored rows a write compares.
+_STORED = "SELECT * FROM loom.org_retention WHERE (org::text) IN "
+# The read the unit conftest replaces (`_no_governance_reads`), put back where a test needs it.
+HELD = governance_journal._held
 
 
 class _Refusing:
@@ -112,6 +124,9 @@ class _Postgres:
         if sql.startswith(pg_org_retention._PAGE):
             self.log.append(("page", sql.removeprefix(pg_org_retention._PAGE), args))
             return [{"org": o, **r} for o, r in sorted(self.orgs.items()) if o >= args[0]]
+        if sql.startswith(_STORED):
+            self.log.append(("stored", args[0]))
+            return [{"org": o, **self.orgs[o]} for o in args[0] if o in self.orgs]
         if " FROM loom.org_retention WHERE " in sql:  # `source`
             where = sql.split(" WHERE ", 1)[1].removesuffix(" ORDER BY org")
             self.log.append(("source", where))
@@ -240,6 +255,30 @@ async def test_text_postgres_cannot_store_is_refused_before_any_statement(db: _P
     with pytest.raises(ValidationError):
         await repo.insert_org_row(row)
     assert db.log == []
+
+
+async def test_a_lowered_default_is_journalled_against_the_postgres_row(
+    db: _Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    changes: list[Any] = []
+
+    async def record(found: list[Any], *, pg_conn: Any = None) -> list[str]:
+        changes.extend(found)
+        db.log.append(("record", [c.effect for c in found]))
+        return [c.record_id for c in found]
+
+    monkeypatch.setattr(governance_journal, "record", record)
+    monkeypatch.setattr(governance_journal, "outbox_store", lambda: "postgres")
+    monkeypatch.setattr(governance_journal, "_held", HELD)
+    monkeypatch.setattr(governance_journal, "_actor", lambda: "user:ops")
+    db.orgs["acme"] = _org(90, CHANGED, EPOCH, EPOCH)
+    await repo.insert_org_row({**_org(30, CHANGED, CHANGED, EPOCH), "org": "acme"})
+    # The stored row is Postgres's, and the restriction is recorded before the write.
+    assert db.log == [("stored", ["acme"]), ("record", ["restrictive"]), ("upsert", "acme")]
+    (change,) = changes
+    assert change.kind == "org_retention" and change.org == "acme"
+    (entry,) = change.body["rows"]
+    assert entry["key"] == {"org": "acme"} and set(entry["fields"]) == {"retention_days"}
 
 
 async def test_the_stamper_reads_postgres_alone(db: _Postgres) -> None:
