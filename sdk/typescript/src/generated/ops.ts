@@ -9555,7 +9555,7 @@ export interface KnowledgeSourceAddInput {
   kind_options?: KnowledgeSourceKindOptions | null;
   /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recor */
   members_notified?: boolean;
-  /** slack only: how many days before each channel is added its threads are also read, 0-365; default 30; fixed once the source is added, and used for channels added */
+  /** slack only: how many days before each channel is added its threads are also read, 0-3,650; default 30; used for channels added later, and changed with knowledge */
   backfill_days?: number | null;
   /** Shared credential only: retention in force before the source's first sync pass; default none. */
   retention?: SourceRetentionInput | null;
@@ -9600,6 +9600,9 @@ export interface KnowledgeSourceChannel {
   name?: string;
   status?: string;
   read_from?: string;
+  read_floor?: string;
+  oldest_seen?: string;
+  beyond_api_window?: number;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -10061,6 +10064,7 @@ export interface KnowledgeSourceInspectOutput {
   exclusions?: KnowledgeSourceExclusion[];
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
+  read_floor_days?: number | null;
   notice?: string;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
@@ -10149,6 +10153,7 @@ export interface KnowledgeSourceEntry {
   excluded?: number;
   channels?: KnowledgeSourceChannel[];
   backfill_days?: number | null;
+  read_floor_days?: number | null;
   notice?: string;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
@@ -10591,8 +10596,10 @@ export interface KnowledgeSourceUpdateInput {
   repo?: string | null;
   /** Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the */
   kind_options?: KnowledgeSourceKindOptions | null;
-  /** slack only: true says the caller posted the notice in each channel added or read again; required with add_items, add_links or read_again on a slack source (with */
+  /** slack only: true says the caller posted the notice in each channel added or read again, or in every channel when backfill_days widens the window; required with  */
   members_notified?: boolean | null;
+  /** slack only: a new backfill window, 0-3,650 days, default unchanged; a wider one needs members_notified. */
+  backfill_days?: number | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
   /** slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that */
@@ -10634,6 +10641,8 @@ export interface KnowledgeSourceUpdateOutput {
   /** With `copies` `expiring`: when the paused source's copies are deleted unless it is resumed and verified first, ISO UTC; '' otherwise. */
   copies_delete_at?: string;
   channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  read_floor_days?: number | null;
   notice?: string;
   /** Slack only: the opt-out reaction this call stored, '' when it cleared one; null when the call left the reaction as it was, and for other kinds. */
   optout_reaction?: string | null;
@@ -11811,9 +11820,9 @@ export interface LiveLimits {
   max_points_per_series?: number;
   /** Most series one call may answer; default 500. */
   max_series?: number;
-  /** Calls to the source one server runs at once; default 4. */
+  /** Legs of the source one server process runs at once, never divided among processes; default 4. */
   max_in_flight?: number;
-  /** How long a cached answer may outlive a change of who may read it, in seconds; default 60. */
+  /** How long a cached answer may outlive a change of who may read it, in seconds (0 caches nothing, and each identical read calls the source itself); default 60. */
   permission_lag_s?: number;
 }
 
@@ -22662,7 +22671,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
