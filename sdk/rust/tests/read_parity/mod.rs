@@ -48,6 +48,7 @@ parity! {
     "erasure.list" => erasure_list(ErasureListInput),
     "erasure.status" => erasure_status(ErasureStatusInput),
     "insights.query" => insights_query(InsightsQueryInput),
+    "knowledge.catalog" => knowledge_catalog(KnowledgeCatalogInput),
     "knowledge.citations.check" => knowledge_citations_check(KnowledgeCitationsCheckInput),
     "knowledge.get" => knowledge_get(KnowledgeGetInput),
     "knowledge.list" => knowledge_list(KnowledgeListInput),

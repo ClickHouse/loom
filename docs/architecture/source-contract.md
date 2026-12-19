@@ -9,9 +9,10 @@ kind's listing is proven per person.
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
-contract order. No path stores a qualification report, serves by mode, computes a
-clock's state or opens a deletion incident, so a source reads as its kind and its
-settings decide.
+contract order. No path stores a qualification report or serves by mode, so a source
+reads as its kind and its settings decide. The catalogue shows each source's mode, from
+the words its kind declares with none proven, and its clocks
+([clocks on a card](#clocks-on-a-card)).
 
 ## Capability words
 
@@ -156,6 +157,23 @@ cannot be read.
 `tighter_bounds` keeps, per clock, the smaller of the spec's bound and a positive admin
 value, so an admin may tighten a bound and never loosen it. `clamp_deletion` caps a
 declared deletion bound at the caller's `deletion_max_s`.
+
+### Clocks on a card
+
+The governance worker's catalogue leg computes each source's clocks at every refresh
+(`catalog_stats.clocks_of`), keeps them in the source's clocks row of
+`loom.knowledge_source_stats`, and `knowledge.catalog` answers them on its card
+([catalogue](../features/knowledge.md#catalogue)). The bounds come from the settings:
+content three times `knowledge_source_sync_interval_seconds`, permissions and
+discoverability `knowledge_source_acl_stale_seconds`, and deletion
+`knowledge_source_deletion_lag_max_seconds`, a worker source's
+`knowledge_source_worker_copy_withhold_seconds` clamped to it. Content reads the last
+complete turn, else the last sync; deletion reads the last full listing; a worker
+source's both read its last verified turn. Permissions applies to a mirrored source
+alone, discoverability to none yet. Mirrored and worker copies always withhold on the
+deletion clock. A source shown to every reader of its namespace flags it, and past twice
+its bound, or with no full listing read, is an `ops.incidents` incident of kind
+`source_contract` with reason `deletion_lag`.
 
 ## Native kinds
 
@@ -355,6 +373,8 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
   `PersonObservation`, `Verdict`, `TruthRefused`, `judge`, `PERSONS_MAX`, `IDS_MAX`.
 - `source_worker/qualification/record_person_listing.py`: `record`, `neutralize`,
   `judge_set`, `walk`, `Replay`, `content_digest`.
+- `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
+  `server/knowledge/app/catalog.py`: the card's mode and clocks.
 
 ## Invariants
 

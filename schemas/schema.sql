@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 277 tables + 6 views + 26 materialized views.
+-- Counts: 278 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (277)
+-- Tables (278)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -3709,6 +3709,41 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_rules
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name, rule_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_stats
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_stats
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `home_namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `kind` LowCardinality(String),
+    `computed_at` DateTime64(3, 'UTC'),
+    `item_key` String DEFAULT '',
+    `access_digest` String DEFAULT '',
+    `access_json` String DEFAULT '',
+    `item_name` String DEFAULT '',
+    `item_private` Bool DEFAULT false,
+    `follow_state` LowCardinality(String) DEFAULT '',
+    `confirmation` LowCardinality(String) DEFAULT '',
+    `pending_since` Nullable(DateTime64(3, 'UTC')),
+    `listing_state` LowCardinality(String) DEFAULT '',
+    `content_state` LowCardinality(String) DEFAULT '',
+    `content_at` Nullable(DateTime64(3, 'UTC')),
+    `documents` UInt64 DEFAULT 0,
+    `oldest_at` Nullable(DateTime64(3, 'UTC')),
+    `newest_at` Nullable(DateTime64(3, 'UTC')),
+    `body` String DEFAULT '{}',
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_id, kind, computed_at, item_key, access_digest)
+TTL toDateTime(computed_at) + toIntervalDay(7)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_sources

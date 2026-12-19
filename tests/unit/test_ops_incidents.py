@@ -107,12 +107,15 @@ def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
     return str(request.param)
 
 
-def _ch(monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=()) -> RecordingCH:
+def _ch(
+    monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=(), contract=()
+) -> RecordingCH:
     ch = (
         RecordingCH()
         .on("loom.worker_status", list(workers))
         .on("sli_minute", list(sli))
         .on("loom.code_index_state", list(sources))
+        .on("loom.knowledge_source_stats", contract if callable(contract) else list(contract))
         .on(PING, UP)
     )
     return ch.install(monkeypatch)
@@ -438,7 +441,8 @@ async def test_polls_within_the_ttl_share_one_read_and_a_cached_failure_is_still
         raise server_error("Connection refused", code=210)
 
     ch = RecordingCH().on("loom.worker_status", _down).on("sli_minute", [])
-    ch.on("loom.code_index_state", []).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", []).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     await _incidents()
     degradations.begin()  # the next poll is another request
@@ -806,12 +810,19 @@ async def test_each_read_carries_the_readiness_bound_to_clickhouse(monkeypatch) 
         .on("sli_minute", _at("requests", []))
     )
     ch.on("loom.code_index_state", _at("sources", _FAILING)).on(PING, _at("ping", UP))
+    ch.on("loom.knowledge_source_stats", _at("contract", []))
     ch.install(monkeypatch)
 
     await _incidents()
 
     bound = settings.readiness_check_timeout_s
-    assert seen == {"workers": bound, "requests": bound, "sources": bound, "ping": bound}
+    assert seen == {
+        "workers": bound,
+        "requests": bound,
+        "sources": bound,
+        "contract": bound,
+        "ping": bound,
+    }
 
 
 @pytest.mark.asyncio
@@ -832,7 +843,8 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
         return _FAILING
 
     ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
-    ch.on("loom.code_index_state", _sources).on(PING, UP).install(monkeypatch)
+    ch.on("loom.code_index_state", _sources).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
 
     for step in (0, 6, 50, 11, 6, 53, 1):
         clock.advance(step)

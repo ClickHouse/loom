@@ -430,7 +430,8 @@ For each source, under its turn lease:
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`, with the catalogue leg's `tags_rewritten` and `tags_pending`;
+`sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending` and
+`cards_refreshed`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -537,6 +538,22 @@ more than one full listing interval, and a source that misses turns takes longer
 every reader of its namespace, true while its copies may not all carry the card's tags;
 the gauge `loom.source.tags_pending` counts the owners the last pass left so
 ([telemetry](../features/observability/telemetry.md)).
+
+Before its retags, the leg refreshes the [catalogue](../features/knowledge.md#catalogue)'s
+rows of each source it takes (`server/knowledge/app/catalog_stats.py`): its items, its
+copies counted per item and access list, and its four clocks, one generation of
+`loom.knowledge_source_stats` rows. A source is due when its newest clocks row is missing
+or 15 minutes old; missing rows go first, then the oldest, four at a time, each under its
+sync turn's lease, and none starts past 85% of the pass's deadline, a share no retag can
+take, so a large retag never holds a source's clocks back. A due source left marks the
+pass behind. The clocks row is written at every refresh; the item rows and the count rows
+only when they changed or their newest generation is a day old, so the table's 7-day TTL
+never takes a source's only generation. The copies are counted again only when the source
+wrote since its last count, and a source with more than 20,000 item and access-list groups
+gets no count rows. A mirrored source's rows are refreshed at the end of its sync turn, in
+its mirror, after its retag. Nothing is written until every live replica runs the table's
+migration, so every build that erases a namespace deletes its rows; the pass counts the
+sources it refreshed as `cards_refreshed`.
 
 ### Audit rows and pass ids
 

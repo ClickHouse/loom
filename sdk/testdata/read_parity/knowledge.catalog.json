@@ -1,0 +1,30 @@
+{
+  "op": "knowledge.catalog",
+  "request": {
+    "org": "acme",
+    "namespace": "team"
+  },
+  "answer": {
+    "coverage": {
+      "complete": true,
+      "legs": [
+        {
+          "leg": "catalog",
+          "state": "searched"
+        }
+      ],
+      "sources": [],
+      "withheld": {},
+      "trimmed": {},
+      "summary": "Searched the catalogue. An empty result is not evidence of absence."
+    },
+    "applied": [],
+    "truncated": false,
+    "cut": null,
+    "ignored_args": null,
+    "namespaces_unread_count": null,
+    "set_changed": null,
+    "sources": []
+  },
+  "volatile": []
+}

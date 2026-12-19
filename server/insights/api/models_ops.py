@@ -232,20 +232,23 @@ class OpsIncident(BaseModel):
     # also listed when this server's own `SELECT 1` fails),
     # `provider` (an embedder, model, reranker or other dependency whose last call this
     # server made failed), `worker` (a background loop with failed passes in a row),
-    # `requests` (the org's calls of one SLO class failing on the server's side) or `quota`
-    # (the org holds 80% or more of a limit that holds on this deployment).
-    kind: Literal["readiness", "provider", "worker", "requests", "quota"]
+    # `requests` (the org's calls of one SLO class failing on the server's side), `quota`
+    # (the org holds 80% or more of a limit that holds on this deployment) or
+    # `source_contract` (a document source shown to every reader of its namespace that
+    # breaks its contract: `deletion_lag`, its last complete listing older than twice its
+    # deletion bound; listed to a caller that reads the org whole).
+    kind: Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
-    # `search`, `read`, `write`, `admin`) or the limit's unit (`memories`, `documents`,
-    # `code_repos`).
+    # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
+    # `code_repos`) or `<namespace>/<source>`.
     subject: str
     # `error` when calls fail or answer without the part that failed, or the org is at its
     # limit; `warn` when answers are thinner or staler than normal, or the org nears it.
     severity: Literal["warn", "error"]
     # What is failing, in one line: the readiness check's reason, the provider's error
     # kind, the worker's streak and its last error's kind, the class's failed and total
-    # calls, or the share of the limit the org holds; never a provider's or a worker's
-    # error text, nor the org's count.
+    # calls, the share of the limit the org holds, or the source's reason and its bound;
+    # never a provider's or a worker's error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None

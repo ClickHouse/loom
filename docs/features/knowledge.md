@@ -277,6 +277,10 @@ operation.
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string.
+- `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
+  `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
+  Each card shows a mirrored source's items as its copies' access lists allow
+  ([catalogue](#catalogue)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
@@ -1794,6 +1798,66 @@ operation's name, now catches is left out of the card (`description` is null, an
 description is left out of its map) and named to a namespace admin in `card_lint` until
 the admin rewrites it. A list reads no item map, so it names a caught description alone;
 `inspect` and a card write name caught item descriptions too.
+
+### Catalogue
+
+`knowledge.catalog` answers each active source of the namespaces a caller reads as one
+card: what it holds and how far to rely on it (its [card](#source-cards)), its items, how
+it is read and how current it is. An agent reads it to choose where to search.
+
+- `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
+  and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
+  sources named. `fields` fills only the optional parts it lists (`items`, `mode`,
+  `capabilities`, `clocks`, `data_sets`, `card_lint`, and parts later releases fill), and
+  a part left out is not read. `include_items: false` lists no items. `lint` adds the
+  stored card's findings for a namespace admin; from anyone else it is named in
+  `ignored_args`.
+- Each card names the source, its namespace and kind, its `engine` (`native` or
+  `worker`), what kind of `owner` its copies have (`namespace`, `person` or `worker`,
+  never who), its `state` as a read's coverage names it, the card's `description`,
+  `tags` and `authority`, the copies the caller may read (`documents`), the tag prefixes
+  its copies carry (`facet_prefixes`, which `tags` filters on), `mode` and
+  `quality_tier`, each capability word's state, its data sets, its `clocks` and its
+  items. Nothing of a source's configuration or credential is in it.
+- Items come described first by name, then by documents, then by name. An item answers
+  its key, name, follow state, confirmation, listing state, description and tags, its
+  copies' count and date range, and `content_state` (`behind` past the content bound).
+- An answer carries at most 5,000 items: past that `truncated` is true and `cut` says
+  how many were left out (`reason` `cap`).
+
+An item of a source shown to every reader of its namespace shows in full to each of them.
+An item of a mirrored source shows as its copies' access lists allow:
+
+| Reader                                   | What it sees of the item                                    |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| One a copy's access list admits          | the item, counted from the copies that reader may read      |
+| A platform admin                         | the item, every copy counted                                |
+| A namespace admin the lists do not admit | its name, confirmation, follow state and listing state      |
+| Anyone else                              | nothing: the item is not listed, nor counted in `documents` |
+
+A namespace admin's view by name holds codes of the source's listing, so for a connected
+source, whose codes are its owner's, a namespace admin sees what any reader sees.
+
+| Clock             | Its evidence                                                              | Past its bound                                                                                  |
+| ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `content`         | the last complete turn, else the last sync; a worker's last verified turn | `behind`, after three sync intervals                                                            |
+| `permissions`     | a mirrored source's last complete access listing                          | `withheld`, after `knowledge_source_acl_stale_seconds`: its copies are served to no one         |
+| `discoverability` | none yet                                                                  | `not_applicable`                                                                                |
+| `deletion`        | the last complete listing; a worker's last verified turn                  | `behind`, or `withheld` for mirrored and worker copies, which are held back by their own bounds |
+
+The deletion bound is `knowledge_source_deletion_lag_max_seconds` (3 days by default), or
+a worker source's copy withhold bound when that is lower. A source shown to every reader
+of its namespace whose deletion clock is past twice its bound is an `ops.incidents`
+incident of kind `source_contract` with reason `deletion_lag`. A mirrored source's clocks
+go to its admins as codes, with their times to a platform admin alone; anyone else sees
+its content clock, from the last sync its entry shows.
+
+The counts and clocks come from the governance worker's catalogue leg, which refreshes a
+source shown to every reader of its namespace every 15 minutes, and a mirrored source at
+the end of its sync turn, in its mirror: a read computes none of them. A source whose
+copies fall into more than 20,000 item and access-list groups shows no count. When a
+mirror's access evidence cannot be read, its items are left out and `coverage` names the
+`catalog` leg `partial` with `reach_unverified`.
 
 ### Excluding documents from a source
 

@@ -1,7 +1,9 @@
 """Every statement of `loom.knowledge_source_cards`: an admin's description and tags of a
 document source or a repository document set, with its item descriptions and tags
-(docs/features/knowledge.md, Source cards); and the catalogue leg's reads of the copies its
-tags reach and of the state it keeps per card owner (`catalog_tags`).
+(docs/features/knowledge.md, Source cards); the catalogue leg's reads of the copies its
+tags reach and of the state it keeps per card owner (`catalog_tags`); and
+`loom.knowledge_source_stats`, the items, copy counts and clocks the catalogue shows of
+each source, one generation per refresh (`catalog_stats`).
 
 A source's card is keyed by its name and the source id it was written for, so a source
 re-added under the same name starts with a card of its own; a repository set's by
@@ -16,10 +18,11 @@ import copy
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from server.core import ch_params
 from server.core.datetimes import utc_now
+from server.core.naming import not_reserved_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.versions import next_version
@@ -367,3 +370,239 @@ async def write_owner_state(
     """A new full version of a card owner's state row, whose one writer holds the owner's
     lease (`catalog_tags.Owner.lease`)."""
     await sources.write_backfill_state(org, namespace, key, detail, ch=ch)
+
+
+# --------------------------------------------------------------------------------------
+# loom.knowledge_source_stats: what the catalogue shows of a source that a refresh computes
+# --------------------------------------------------------------------------------------
+
+TABLE_STATS = "loom.knowledge_source_stats"
+STATS_MIGRATION = 297  # the migration that creates the stats table
+STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
+StatKind = Literal["item", "count", "clocks"]
+# Every column a stats row is written with but its key's first five and its version (the
+# column's DEFAULT), with the value of a row that does not set it.
+STAT_DEFAULTS: dict[str, Any] = {
+    "agent": "-",
+    "user_id": "-",
+    "session_id": "-",
+    "item_key": "",
+    "access_digest": "",
+    "access_json": "",
+    "item_name": "",
+    "item_private": False,
+    "follow_state": "",
+    "confirmation": "",
+    "pending_since": None,
+    "listing_state": "",
+    "content_state": "",
+    "content_at": None,
+    "documents": 0,
+    "oldest_at": None,
+    "newest_at": None,
+    "body": "{}",
+}
+STAT_KEY = ("org", "namespace", "source_id", "home_namespace", "source_name", "kind", "computed_at")
+STAT_COLUMNS = (*STAT_KEY, *STAT_DEFAULTS)
+
+
+class StatRow(TypedDict):
+    org: str
+    namespace: str
+    source_id: str
+    home_namespace: str
+    source_name: str
+    kind: str
+    computed_at: datetime
+    agent: str
+    user_id: str
+    session_id: str
+    item_key: str
+    access_digest: str
+    access_json: str
+    item_name: str
+    item_private: bool
+    follow_state: str
+    confirmation: str
+    pending_since: datetime | None
+    listing_state: str
+    content_state: str
+    content_at: datetime | None
+    documents: int
+    oldest_at: datetime | None
+    newest_at: datetime | None
+    body: str
+
+
+def stat_row(
+    org: str,
+    namespace: str,
+    source_id: str,
+    *,
+    home_namespace: str,
+    source_name: str,
+    kind: StatKind,
+    computed_at: datetime,
+    **columns: Any,
+) -> StatRow:
+    """The one row builder of the stats table: every STAT_DEFAULTS column at its default,
+    `columns` over them (a column outside them raises ValueError). The identity tuple's
+    last three are '-': a row derived from copies is no one's."""
+    if unknown := sorted(set(columns) - set(STAT_DEFAULTS)):
+        raise ValueError(f"not a stats column: {', '.join(unknown)}")
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "source_id": source_id,
+        "home_namespace": home_namespace,
+        "source_name": source_name,
+        "kind": kind,
+        "computed_at": computed_at,
+        **STAT_DEFAULTS,
+        **columns,
+    }
+    return cast("StatRow", row)
+
+
+async def count_rows(
+    org: str,
+    namespace: str,
+    *,
+    tags: Sequence[str],
+    actors: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live copies of `namespace` that carry one of the ownership `tags` and that one of
+    `actors` wrote, counted by owner tag, writer, item key and access list, with each group's
+    oldest and newest date: one read of a copy namespace for every owner asked. FINAL: a
+    count is of the newest versions. At most `limit` groups."""
+    return await (ch or _default_client()).query_all(
+        f"SELECT owner_tag, actor, {ITEM_KEY_SQL} AS item_key, access_json,"
+        " count() AS documents, min(dated_at) AS oldest_at, max(dated_at) AS newest_at"
+        " FROM loom.documents FINAL"
+        " ARRAY JOIN arrayFilter(t -> has({tags:Array(String)}, t), tags) AS owner_tag"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL"
+        " AND hasAny(tags, {tags:Array(String)}) AND actor IN {actors:Array(String)}"
+        " GROUP BY owner_tag, actor, item_key, access_json"
+        " ORDER BY owner_tag, actor, item_key, access_json"
+        " LIMIT {n:UInt32}",
+        params={
+            "org": org,
+            "ns": namespace,
+            "tags": sorted(set(tags)),
+            "actors": sorted(set(actors)),
+            "n": int(limit),
+        },
+    )
+
+
+def _stat(row: Mapping[str, Any]) -> StatRow:
+    return cast("StatRow", {c: row[c] for c in STAT_COLUMNS})
+
+
+async def read_stats(
+    org: str,
+    namespaces: Sequence[str],
+    source_ids: Sequence[str],
+    kinds: Sequence[StatKind],
+    *,
+    ch: _CHClient | None = None,
+) -> list[StatRow]:
+    """The rows of the newest generation of each (namespace, source, kind) among those
+    asked: an item and a count generation are written apart, each only when it changed."""
+    if not namespaces or not source_ids or not kinds:
+        return []
+    where = (
+        "org = {org:String} AND namespace IN {nss:Array(String)}"
+        " AND source_id IN {ids:Array(String)} AND kind IN {kinds:Array(String)}"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {', '.join(STAT_COLUMNS)} FROM {TABLE_STATS} FINAL WHERE {where}"
+        " AND (namespace, source_id, kind, computed_at) IN ("
+        f" SELECT namespace, source_id, kind, max(computed_at) FROM {TABLE_STATS}"
+        f" WHERE {where} GROUP BY namespace, source_id, kind)"
+        " ORDER BY namespace, source_id, kind, item_key, access_digest"
+        " LIMIT {limit:UInt32}",
+        params={
+            "org": org,
+            "nss": sorted(set(namespaces)),
+            "ids": sorted(set(source_ids)),
+            "kinds": sorted(set(kinds)),
+            "limit": STATS_READ_MAX,
+        },
+    )
+    return [_stat(r) for r in rows]
+
+
+async def newest_generations(
+    org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
+) -> dict[str, tuple[datetime, str]]:
+    """{kind: (computed_at, digest)} of the source's newest generation of each kind in
+    `namespace`; the digest is an item or count generation's (`body`), '' for clocks. No
+    FINAL: a generation's time and digest are the same in every version of its rows."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT kind, max(computed_at) AS newest,"
+        " JSONExtractString(argMax(body, computed_at), 'digest') AS digest"
+        f" FROM {TABLE_STATS}"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND source_id = {id:String}"
+        " GROUP BY kind LIMIT {limit:UInt32}",
+        params={"org": org, "ns": namespace, "id": source_id, "limit": 16},
+    )
+    return {str(r["kind"]): (r["newest"], str(r["digest"])) for r in rows}
+
+
+async def newest_clocks(
+    org: str, *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], datetime]:
+    """{(namespace, source id): computed_at} of every newest clocks row of the org within
+    the table's TTL: when each source was last refreshed. One statement over the key's
+    prefix."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_id, max(computed_at) AS computed_at"
+        f" FROM {TABLE_STATS} WHERE org = {{org:String}} AND kind = 'clocks'"
+        " GROUP BY namespace, source_id LIMIT {limit:UInt32}",
+        params={"org": org, "limit": CARDS_FLEET_READ},
+    )
+    return {(str(r["namespace"]), str(r["source_id"])): r["computed_at"] for r in rows}
+
+
+async def write_stats(rows: Sequence[StatRow], *, ch: _CHClient | None = None) -> None:
+    """One insert of one generation: every row of one source and one `computed_at`."""
+    if rows:
+        await (ch or _default_client()).insert(TABLE_STATS, [dict(r) for r in rows])
+
+
+# The reasons a source breaks its contract, each read by one arm of `contract_incidents`.
+CONTRACT_REASONS = ("deletion_lag",)
+
+
+async def contract_incidents(
+    org: str,
+    *,
+    scope: str,
+    scope_params: Mapping[str, Any],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` sources of the org, newest first, that break their contract now, each
+    once a reason ({namespace, source_id, source_name, reason, detail, computed_at}):
+    `deletion_lag`, a source shown to every reader of its namespace whose newest clocks row
+    has its last complete listing past twice its bound, the bound in seconds the detail.
+    `scope` is a WHERE fragment on `namespace` with its `scope_params`
+    (`collection_clause`), Loom's text, never a caller's. Whether each source is still
+    active is the caller's to read."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
+        " toString(JSONExtractUInt(body, 'clocks', 'deletion', 'bound_s')) AS detail,"
+        " computed_at FROM ("
+        " SELECT namespace, source_id, source_name, body, computed_at"
+        f" FROM {TABLE_STATS}"
+        " WHERE org = {org:String} AND kind = 'clocks' AND namespace = home_namespace"
+        f" AND {not_reserved_sql()}{scope}"
+        " ORDER BY computed_at DESC LIMIT 1 BY namespace, source_id)"
+        " WHERE JSONExtractBool(body, 'deletion_incident')"
+        " ORDER BY computed_at DESC, namespace, source_name LIMIT {n:UInt32}",
+        params={**scope_params, "org": org, "n": int(limit)},
+    )
+    return [dict(r) for r in rows]
