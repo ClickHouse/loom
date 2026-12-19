@@ -137,7 +137,7 @@ class AgentEvent:
     # The bot the call ran as and the principal its answer reached; '' when unrecorded.
     bot: str = ""
     audience: str = ""
-    # Model calls of a model the price table has no entry for.
+    # Model calls with no price for the call's kind (`cost_accumulator.is_priced_for`).
     unpriced_calls: int = 0
     # Each model's share of the spend (`_Accumulator.breakdown`); [] for no model call.
     cost_by_model: list[ModelCost] = field(default_factory=list)

@@ -53,6 +53,11 @@ class _CH:
             raise RuntimeError("ch down")
         return rows
 
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
+        # The status's count of unpriced ops, which no cap check reads.
+        assert "unpriced_calls > 0" in sql
+        return {"unpriced_ops": 0}
+
 
 @pytest.fixture
 def ch(monkeypatch: pytest.MonkeyPatch) -> _CH:

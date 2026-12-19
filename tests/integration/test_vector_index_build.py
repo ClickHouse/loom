@@ -31,6 +31,7 @@ import pytest
 
 from server.core import instances
 from server.core.ch import get_client
+from server.core.vectors.index import budget
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -47,6 +48,8 @@ pytestmark = pytest.mark.oldest_clickhouse
 
 MODEL = "idx-build-model"
 CHUNKS_PER_DOC = 10
+# The times of a ready row: a build that took a free slot at once was never queued.
+READY_TIMES = frozenset(vi.BUILD_TIMES) - {vi.QUEUED_AT}
 
 # `docs` documents of ten chunks each, at version 1, their vectors pseudo-random and
 # distinct. No index row goes in with them: what a write that had not yet read the
@@ -154,20 +157,21 @@ class _Namespace:
         return await index_state.build_state(DOCUMENT_INDEX, self.org, self.ns)
 
     async def turn(self, *, other_graphs: int = 0) -> str:
-        """One turn of the namespace, as a pass gives it. `other_graphs` is the bytes
-        of the graphs the pass read for the other namespaces' ready indexes."""
+        """One turn of the namespace, as a pass gives it, under the memory budget of
+        this ClickHouse. `other_graphs` is the loaded bytes of the graphs the pass read
+        for another namespace's ready index."""
         below_age_ms, below_live = await instances.read_below(
             get_client(), DOCUMENT_INDEX.migration
         )
+        graphs = {("loom.chunk_vectors", self.org, "another"): other_graphs} if other_graphs else {}
         env = engine.Pass(
             plane=build.DOCUMENTS,
             model=MODEL,
             width=await index_state.declared_width(DOCUMENT_INDEX),
             below_age_ms=below_age_ms,
             below_live=below_live,
-            ready_graphs={("loom.chunk_vectors", self.org, "another"): other_graphs}
-            if other_graphs
-            else {},
+            ready_graphs=graphs,
+            limit=await budget.limit_bytes(),
         )
         return await engine.advance(await self.state(), env)
 
@@ -265,12 +269,12 @@ async def test_a_namespace_of_a_few_thousand_chunks_reaches_ready() -> None:
     assert d["checked_recall"] >= vi.RECALL_FLOOR
     assert d["estimate"] < vi.RESCORING_BOUND_ROWS
     assert "phase" not in d and "cursor" not in d
-    assert set(state.ages_ms) == set(vi.BUILD_TIMES)
+    assert set(state.ages_ms) == READY_TIMES
     # The next turn vouches for the index again and changes nothing in it.
     stamped = await ns.stamp()
     assert await ns.turn() == vi.READY
     assert await ns.stamp() > stamped
-    kept = ("reset", "model", "width", "checked_recall", *vi.BUILD_TIMES)
+    kept = ("reset", "model", "width", "checked_recall", *READY_TIMES)
     assert {k: (await ns.state()).detail[k] for k in kept} == {k: d[k] for k in kept}
     assert await ns.index_is_the_live_chunks() == 297 * CHUNKS_PER_DOC
 
@@ -387,34 +391,34 @@ async def test_a_stale_index_counts_the_rows_its_catch_up_copied() -> None:
     assert await ns.index_is_the_live_chunks() == 60 * CHUNKS_PER_DOC
 
 
-async def test_a_build_failed_for_the_cache_is_ready_once_its_graph_fits() -> None:
-    """The graphs of the other ready indexes leave no room in ClickHouse's index cache:
-    the build fails with both figures, and fails again on its next turn. On the turn
-    that finds the room back it goes on to the recall check, with no reset."""
-    ns = _Namespace("idx-cache")
+async def test_a_build_held_for_the_budget_is_ready_once_its_graph_fits() -> None:
+    """The graph of another ready index fills the memory budget: the build is held,
+    naming the budget and its own loaded bytes, and its next turn writes nothing. On
+    the turn that finds the room back it goes on to the recall check, with no reset."""
+    ns = _Namespace("idx-held")
     await ns.add_documents("a", 30)
     await ns.set_method(vi.HNSW)
-    cache = await engine.index_cache_bytes()
-    assert cache > 0
+    limit = await budget.limit_bytes()
+    assert limit > 0
 
-    outcomes = [await ns.turn(other_graphs=cache)]
+    outcomes = [await ns.turn(other_graphs=limit)]
     while outcomes[-1] == vi.BUILDING and len(outcomes) < 6:
-        outcomes.append(await ns.turn(other_graphs=cache))
-    assert outcomes[-1] == vi.FAILED, outcomes
-    failed = await ns.state()
-    d = failed.detail
-    assert (d["reason"], d["cache_bytes"]) == (vi.CACHE_TOO_SMALL, cache)
-    assert d["graph_bytes"] >= cache and failed.reset == 0
+        outcomes.append(await ns.turn(other_graphs=limit))
+    assert outcomes[-1] == vi.HELD, outcomes
+    held = await ns.state()
+    d = held.detail
+    assert (d["reason"], d[vi.LIMIT]) == (vi.REASON_BUDGET, "vector_index_memory_budget_bytes")
+    assert vi.graph_bytes(d[vi.GRAPH_BYTES]) > 0 and held.reset == 0
     stamped = await ns.stamp()
-    assert await ns.turn(other_graphs=cache) == vi.FAILED
-    assert await ns.stamp() > stamped
+    assert await ns.turn(other_graphs=limit) == vi.HELD
+    assert await ns.stamp() == stamped
     assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
 
     ready = await ns.until_ready()
 
-    assert "reason" not in ready.detail and "cache_bytes" not in ready.detail
+    assert "reason" not in ready.detail and vi.LIMIT not in ready.detail
     assert ready.detail["checked_recall"] >= vi.RECALL_FLOOR and ready.reset == 0
-    assert set(ready.ages_ms) == set(vi.BUILD_TIMES)
+    assert set(ready.ages_ms) == READY_TIMES
     assert await ns.index_is_the_live_chunks() == 30 * CHUNKS_PER_DOC
 
 

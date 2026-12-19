@@ -1,8 +1,8 @@
 """The sync turn of a `slack` source past its channel check: threads and channel-days
 written with turn maps and permalinks, leg 1 and the walk, the two answers a deletion
-needs, moved messages, the purge queues, stopped channels, the reply rounds and the
-errors that end one channel's legs, over a fake Slack (`tests.unit.slack_fake`) and
-recording fakes of the document store."""
+needs, moved messages, the copies an archive import wrote, the purge queues, stopped
+channels, the reply rounds and the errors that end one channel's legs, over a fake Slack
+(`tests.unit.slack_fake`) and recording fakes of the document store."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import asyncio
 import dataclasses
 import inspect
 import json
+import logging
 import time
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime, timedelta
@@ -235,8 +236,18 @@ def _row(uri: str, file_id: str, revision: str, md: Mapping[str, Any]) -> dict[s
         "last_message_ts": md["source_last_message_ts"],
         "first_message_at": md["source_first_message_at"],
         "listing_sha256": md["source_listing_sha256"],
+        "import_job": str(md.get("source_import_job") or ""),
         "searchable": "1",
     }
+
+
+ARCHIVE_JOB = "ai_" + "c" * 24
+
+
+def _archived(docs: _Docs, *uris: str) -> None:
+    """Stored copies as an archive import wrote them."""
+    for uri in uris:
+        docs.rows[uri]["import_job"] = ARCHIVE_JOB
 
 
 @pytest.fixture
@@ -484,6 +495,142 @@ def test_a_day_that_lost_a_message_with_no_thread_in_its_span_is_removed(
     assert reread and reread[0].url.params["oldest"] == _ts(slack_domain.day_start(DAY.date()))
 
 
+# ---- archived copies --------------------------------------------------------------------
+
+
+def test_an_archived_thread_gone_from_the_listing_is_kept_and_never_asked_about(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived copy is removed on the API's absence answer: the API no
+    longer returning old history is no evidence it was deleted."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    world.slack.messages[DESIGN] = []
+    del world.slack.threads[(DESIGN, ts)]
+    world.advance(900)
+    result = _turn(world, src, monkeypatch)
+    assert docs.removals == [] and result.removed == 0 and uri in docs.rows
+    assert not _requests_of(world, "conversations.replies")
+
+
+def test_an_archived_thread_slack_no_longer_returns_is_kept_and_counted(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    # The listing still shows the parent with a new reply; then Slack has neither the thread
+    # nor its parent: the two answers that remove a live copy, both of them absences.
+    parent = world.slack.threads.pop((DESIGN, ts))[0]
+    parent.update(reply_count=2, latest_reply=_ts(DAY + timedelta(hours=2)))
+    listing = {"ok": True, "messages": [parent], "response_metadata": {"next_cursor": ""}}
+    world.slack.queue("conversations.history", httpx.Response(200, json=listing))
+    world.slack.messages[DESIGN] = []
+    world.advance(3601)
+    with caplog.at_level(logging.INFO, logger=source_sync_slack.log.name):
+        _turn(world, src, monkeypatch)
+    assert docs.removals == [] and uri in docs.rows
+    assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]
+    assert "kept 1 archived copies the API no longer returns" in caplog.text
+
+
+def test_an_archived_thread_slack_shows_deleted_is_removed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the guard drops a removal Slack shows: a tombstone says the message was
+    deleted, not only that the API stopped returning it."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    parent = world.slack.threads.pop((DESIGN, ts))[0]
+    parent.update(subtype="tombstone", user="USLACKBOT", text="This message was deleted.")
+    world.advance(900)
+    with caplog.at_level(logging.INFO, logger=source_sync_slack.log.name):
+        _turn(world, src, monkeypatch)
+    assert docs.removals == [("store_deleted", [uri])]
+    assert "archived copies" not in caplog.text
+
+
+def test_an_archived_day_missing_from_the_listing_is_never_read_again_or_removed(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    world.slack.messages[DESIGN] = [_msg(DAY, "lunch?")]
+    _turn(world, src, monkeypatch)
+    day = _day_uri(DESIGN, DAY)
+    _archived(docs, day)
+    world.slack.messages[DESIGN] = []
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [] and docs.retired == [] and len(docs.items) == 1
+    reread = [
+        r for r in _requests_of(world, "conversations.history") if "inclusive" in r.url.params
+    ]
+    assert reread == []
+
+
+def test_an_archived_thread_below_the_floor_moves_no_walk_and_no_reply_round_reads_it(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an archived copy's day lowers the walk's floor or a reply round re-reads
+    it: an import reaches years past what the API answers."""
+    src = _added(world)
+    floor = slack_domain.read_floor(T0.isoformat(), 30)
+    assert floor is not None
+    old = _ts(floor - timedelta(days=400))
+    uri = _thread_uri(DESIGN, old)
+    docs.put(uri, f"{DESIGN}/{old}")
+    _archived(docs, uri)
+    result = _turn(world, src, monkeypatch)
+    oldest = [float(r.url.params["oldest"]) for r in _requests_of(world, "conversations.history")]
+    assert oldest and min(oldest) >= float(_ts(floor))
+    assert not _requests_of(world, "conversations.replies")
+    assert docs.removals == [] and uri in docs.rows and result.status == "ok"
+
+
+def test_a_live_write_takes_an_archived_address_over(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The live listing wins: once live sync rewrites an archived thread, its copy is
+    followed as any other and goes when Slack answers twice that it is gone."""
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    uri = _thread_uri(DESIGN, ts)
+    _archived(docs, uri)
+    reply = _msg(DAY + timedelta(hours=2), "one more", BEN, thread_ts=ts)
+    world.slack.threads[(DESIGN, ts)].append(reply)
+    world.slack.threads[(DESIGN, ts)][0].update(reply_count=2, latest_reply=reply["ts"])
+    world.advance(3601)
+    _turn(world, src, monkeypatch)
+    assert docs.written()[-1] == uri and docs.rows[uri]["import_job"] == ""
+    world.slack.messages[DESIGN] = []
+    del world.slack.threads[(DESIGN, ts)]
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("store_deleted", [uri])]
+
+
+def test_a_channel_made_private_removes_its_archived_copies(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src = _added(world)
+    ts = _thread(world, DESIGN, DAY, [DAY + timedelta(minutes=5)])
+    _turn(world, src, monkeypatch)
+    _archived(docs, _thread_uri(DESIGN, ts))
+    world.slack.channel(DESIGN, "design", private=True)
+    world.advance(900)
+    _turn(world, src, monkeypatch)
+    assert docs.removals == [("channel_change", [_thread_uri(DESIGN, ts)])]
+
+
 # ---- stopped channels and holds ---------------------------------------------------------
 
 
@@ -584,7 +731,8 @@ def test_a_rate_limit_in_a_listing_ends_the_turn_and_records_when_to_ask_again(
     world.slack.queue("conversations.history", httpx.Response(429, headers={"Retry-After": "60"}))
     result = _turn(world, src, monkeypatch)
     assert result.status == "rate_limited"
-    assert result.kind_state["next_due_at"] == (world.now[0] + timedelta(seconds=60)).isoformat()
+    paused = datetime.fromisoformat(result.paused_until).timestamp()
+    assert paused == pytest.approx(time.time() + 60, abs=2)
 
 
 def test_a_thread_past_the_message_bound_is_given_up(
@@ -847,16 +995,119 @@ def test_the_follow_gauge_reads_the_oldest_time_of_each_check(
             _Client.sql = sql
             return type("R", (), {"result_rows": rows[:1]})()
 
+    monkeypatch.setattr(otel_probes, "_probe_client", _Client)
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
-    assert otel_probes._probe_slack_follow(_Client(), now) == [
-        (86400.0, {"check": "walk"}),
-        (3600.0, {"check": "recent_replies"}),
-    ]
+    assert otel_probes._probe_slack_follow(now) == {
+        "slack_follow_lag_s": [
+            (86400.0, {"check": "walk"}),
+            (3600.0, {"check": "recent_replies"}),
+        ]
+    }
     assert "source_kind = 'slack'" in _Client.sql and "active" in _Client.sql
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", False)
     _Client.sql = ""
-    assert otel_probes._probe_slack_follow(_Client(), now) == []
+    assert otel_probes._probe_slack_follow(now) == {"slack_follow_lag_s": []}
     assert _Client.sql == ""
+
+
+def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the gauge reads ClickHouse under the Postgres authority, whose sources and
+    sync state rows there are the first boot's frozen copy; when a pass leaves the reading
+    unread; when the process that ran the pass, holding no workers lease (the workers
+    child), does not export it; or when it exports a reading no pass refreshes."""
+    from datetime import UTC
+
+    from server.core import pg, pg_cursors
+    from server.knowledge.store import pg_sources
+    from server.knowledge.workers import source_sync as sync_worker
+    from server.observability import otel_probes
+
+    now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+
+    def _frozen() -> Any:
+        raise AssertionError("a read of ClickHouse's frozen copy")
+
+    async def _details(consumer: str, *, limit: int) -> list[str]:
+        times = {
+            "slack_changes_reflected_at": "2026-12-14T12:00:00+00:00",
+            "slack_reply_edits_reflected_at": "2026-12-15T11:00:00+00:00",
+        }
+        return [json.dumps(times), "not an object"]
+
+    async def _copied(record: str) -> None:
+        return None
+
+    async def _sync() -> source_sync.PassResult:
+        return source_sync.PassResult()
+
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", True)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_cursors, "require_done", _copied)
+    monkeypatch.setattr(pg_sources, "slack_follow_details", _details)
+    monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    monkeypatch.setattr(otel_probes, "_probe_client", _frozen)
+    monkeypatch.setattr(otel_probes, "_slack_follow", None)
+    # This process holds no workers lease, as the workers child never does.
+    monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: False)
+    probe = otel_probes._state_gauge_probes()["slack_follow_probe"]
+    assert not probe.reads_here() and probe(now) is None
+    assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
+    assert probe.reads_here()
+    assert probe(now) == {
+        "slack_follow_lag_s": [
+            (86400.0, {"check": "walk"}),
+            (3600.0, {"check": "recent_replies"}),
+        ]
+    }
+    # Fresh for twice the longest gap between two passes' ends: the longer of the interval
+    # and the idle interval, plus a whole pass.
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_interval_seconds", 900)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_idle_interval_seconds", 300)
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_max_pass_seconds", 600)
+    held = otel_probes._slack_follow
+    assert held is not None
+    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 - 1)
+    assert probe.reads_here() and probe(now) is not None
+    monkeypatch.setattr(otel_probes.time, "monotonic", lambda: held[1] + 2 * 1500 + 1)
+    assert not probe.reads_here() and probe(now) is None
+
+
+def test_under_clickhouse_alone_the_follow_gauge_is_the_lease_holder_s_census(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, under ClickHouse alone, a process off the workers lease reads the
+    follow times."""
+    from server.core import pg
+    from server.observability import otel_probes
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(otel_probes, "_census_reads_here", lambda: False)
+    probe = otel_probes._state_gauge_probes()["slack_follow_probe"]
+    assert not probe.reads_here() and probe() is None
+
+
+def test_under_postgres_a_failed_follow_read_does_not_fail_the_pass(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed read of the gauge's follow times fails the sync pass."""
+    from server.core import pg, pg_cursors
+    from server.knowledge.workers import source_sync as sync_worker
+    from server.observability import otel_probes
+
+    async def _sync() -> source_sync.PassResult:
+        return source_sync.PassResult()
+
+    async def _away(record: str) -> None:
+        raise RuntimeError("postgres is away")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_cursors, "require_done", _away)
+    monkeypatch.setattr(sync_worker, "run_sync", _sync)
+    monkeypatch.setattr(otel_probes, "_slack_follow", None)
+    assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
+    assert otel_probes._slack_follow is None
 
 
 # ---- the rotation and the walk across turns ---------------------------------------------
@@ -1079,7 +1330,7 @@ def test_a_channel_without_the_app_fails_every_turn_and_runs_no_leg(
     assert docs.written() == [_day_uri(DESIGN, DAY)]
 
 
-def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_sends_nothing_before_its_time(
+def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_holds_replies_back_until_its_time(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     src = _added(world)
@@ -1090,11 +1341,13 @@ def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_sends_nothing_befor
     world.slack.queue("conversations.replies", httpx.Response(429, headers={"Retry-After": "60"}))
     limited = _turn(world, src, monkeypatch)
     assert limited.status == "rate_limited"
-    assert limited.kind_state["next_due_at"] == (world.now[0] + timedelta(seconds=60)).isoformat()
+    paused = datetime.fromisoformat(limited.paused_until).timestamp()
+    assert paused == pytest.approx(time.time() + 60, abs=2)
     assert limited.kind_state[source_sync_slack.OLDER]["after"] == ""
     world.advance(30)
     waiting = _turn(world, src, monkeypatch)
-    assert waiting.status == "rate_limited" and world.slack.requests == []
+    assert waiting.status == "rate_limited"
+    assert not _requests_of(world, "conversations.replies")
     world.advance(31)
     _turn(world, src, monkeypatch)
     assert [r.url.params["ts"] for r in _requests_of(world, "conversations.replies")] == [ts]

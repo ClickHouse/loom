@@ -62,11 +62,11 @@ import {
   slackChannelsOf,
   slackErrorShown,
   slackFollowLine,
-  slackLimitLine,
   slackRowLine,
   outsideBound,
   NO_CONTROLS_REASON,
   PRIVACY_AND_RETENTION,
+  rateLimitLine,
   retentionLine,
   retentionSummary,
   takesControls,
@@ -301,15 +301,15 @@ function SourceRow({
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
-  // A Slack source: the first channel it stopped reading, when its next request goes out
-  // after Slack limited it, and a warning once it follows Slack's deletions and edits
-  // more than 26 hours late. The follow times themselves are in its details.
+  // When a rate-limited source's next request goes out. A Slack source: the first channel
+  // it stopped reading, and a warning once it follows Slack's deletions and edits more
+  // than 26 hours late. The follow times themselves are in its details.
+  const limit = privateSync ? "" : rateLimitLine(s.sync);
   const slack = s.kind === "slack" && !privateSync;
   const stoppedChannels = slack ? slackChannelsOf(s).filter((c) => c.status !== "ok") : [];
   const channelLine = stoppedChannels.length
     ? `${channelStatusWords(stoppedChannels[0].status, channelName(stoppedChannels[0]))}${stoppedChannels.length > 1 ? ` +${stoppedChannels.length - 1} more` : ""}`
     : "";
-  const limit = slack ? slackLimitLine(s.sync) : "";
   const follow = slack ? slackFollowLine(s.sync) : null;
   const errorShown =
     !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));

@@ -107,6 +107,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/background.py::_buffer_drainers": _CODE_KEYED,
     "server/core/background.py::_registered_tasks": _IN_FLIGHT,
     "server/core/ch.py::_COLUMN_TYPES": _CODE_KEYED,
+    "server/core/ch.py::_INACTIVE_WARNED": _CODE_KEYED,
     "server/core/ch.py::_PROJECTION_WARNED": _CODE_KEYED,
     "server/core/ch_schema_guard.py::_SCHEMA_GUARD_WARNED": _CODE_KEYED,
     "server/core/errors.py::_LOOM_CODES": _CODE_KEYED,
@@ -114,6 +115,7 @@ UNBOUNDED: dict[str, str] = {
     "server/core/fail_open.py::_FAIL_OPEN_LAST_LOG": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_SINCE_LOG": _CODE_KEYED,
     "server/core/fail_open.py::_FAIL_OPEN_TOTAL": _CODE_KEYED,
+    "server/core/governance_journal.py::_WARNED": _CODE_KEYED,
     "server/core/grant_cache.py::_generation": "per-org: a change count per (org, kind), never dropped",
     "server/core/grant_cache.py::_marks": "per-org: a watermark mark per (org, kind), never dropped",
     "server/core/grant_cache.py::_running": _IN_FLIGHT,
@@ -235,9 +237,16 @@ UNBOUNDED: dict[str, str] = {
 HAND_WRITTEN_LRU: dict[str, str] = {
     "server/core/ratelimit.py::buckets": "limiter: per-key state of a rate limiter",
     "server/router/limits.py::self._calls": "limiter: per-key state of a rate limiter",
-    "server/clients/slack.py::times": "limiter: per-token pacing of Slack's rate limits",
+    "server/clients/_retry.py::_SHARES": (
+        "limiter: the retry share of each provider a client names, at most _MAX_UPSTREAMS:"
+        " a dropped one counts its window again from empty"
+    ),
     "server/router/app.py::self._placed": "per-org: one placement per org the router routes",
     "server/core/org_quota.py::_hints": "per-org: the orgs seen at a limit; a dropped one is refused at its commit instead",
+    "server/core/gcra.py::kept": (
+        "an upstream budget row's fair shares, rebuilt by each write, at most MAX_SHARES: the"
+        " least recently seen leaves, and its next draw starts a new share"
+    ),
     "server/code/app/anchor_reads.py::self": "a parsed-file map built per follow pass",
     "server/knowledge/app/archive_parts.py::self._cache": (
         "one archive read's window of at most PARTS_CACHED upload parts"

@@ -90,6 +90,7 @@ from bench.agent_loop import (
     spend_cap,
 )
 from bench.goal_records import (
+    JUDGE_FAILURE,
     RUN_FILES,
     CallTrace,
     CohortPlan,
@@ -2251,11 +2252,9 @@ def _judge_failures(
         if labels.get(r.prompt_id, "") is not None:
             marked.append(t)
             continue
-        marked.append(replace(t, record=replace(r, broken="judge_failure")))
+        marked.append(replace(t, record=replace(r, broken=JUDGE_FAILURE)))
         proof = proofs[r.cohort, r.arm]
-        proofs[r.cohort, r.arm] = replace(
-            proof, broken={r.case_id: "judge_failure", **proof.broken}
-        )
+        proofs[r.cohort, r.arm] = replace(proof, broken={r.case_id: JUDGE_FAILURE, **proof.broken})
     return marked
 
 

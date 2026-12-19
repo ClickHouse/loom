@@ -13,7 +13,7 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from functools import partial
 from typing import Any
 
@@ -67,6 +67,12 @@ _code_mirror_lock = threading.Lock()
 _compaction_due = 0.0
 _compaction_due_until = 0.0
 
+# (table, rows queued, seconds the oldest queued row has waited or None) of each table a
+# process batches after a read's answer; `read_batch` registers its reader, which this
+# module may not import.
+QueueLevels = Callable[[], Iterable[tuple[str, int, float | None]]]
+_queue_readers: list[QueueLevels] = []
+
 
 class _TTLCache:
     """Single-value cache so gauge callbacks don't hammer — or wait on — ClickHouse.
@@ -83,15 +89,17 @@ class _TTLCache:
     `MetricsTimeoutError` and a dropped export cycle (all instruments, not just
     the gauges) on every cache expiry.
     `get()` returns the last value immediately (None before the first refresh
-    lands, and while a census producer's process does not hold the lease,
-    `_census_only`; observers must render it as "no observation", not 0) and
+    lands, and while the producer's `reads_here` says this process does not export it:
+    a census off the lease, `_census_only`, or a worker's reading gone stale; observers
+    must render it as "no observation", not 0) and
     kicks off at most one refresh once the TTL has lapsed.
     """
 
     def __init__(self, ttl_s: float, producer: Callable[[], Any]) -> None:
         self._ttl = ttl_s
         self._producer = producer
-        # A census producer's lease check (`otel_probes._census_only`).
+        # Whether this process exports the producer's value: a census's lease check
+        # (`otel_probes._census_only`), or the freshness of a reading a worker holds.
         self._reads_here: Callable[[], bool] | None = getattr(producer, "reads_here", None)
         self._value: Any = None
         self._fetched_at = 0.0
@@ -117,9 +125,9 @@ class _TTLCache:
     def get(self) -> Any:
         start = False
         with self._lock:
-            # A census another process takes is not this one's to export,
-            # whatever it read while it held the lease. In memory, no ClickHouse.
-            # Back on the lease, the first read is never fetched and refreshes at once.
+            # A value this process does not export (a census another process takes, a
+            # stale reading) is dropped, whatever it read before. In memory, no ClickHouse.
+            # Once it exports again, the first read is never fetched and refreshes at once.
             if self._reads_here is not None and not self._reads_here():
                 self._value, self._fetched_at = None, 0.0
                 return None
@@ -147,14 +155,6 @@ CodeSeries = dict[str, list[tuple[float, dict[str, str]]]]
 # (`loom.table`, a closed list in otel_probes.STORAGE_TABLES) or per refreshable view
 # (`loom.view`). Each row names the threshold an operator DROP step waits on.
 _STORAGE_GAUGES: tuple[tuple[str, str, str, str], ...] = (
-    (
-        "loom.knowledge.slack_follow_lag_seconds",
-        "slack_follow_lag_s",
-        "Seconds since the oldest follow-the-store time of the active Slack sources, by "
-        "check (walk: slack_changes_reflected_at; recent_replies: "
-        "slack_reply_edits_reflected_at); nothing while source sync is off",
-        "s",
-    ),
     (
         "loom.ch.table.rows_per_mark",
         "storage_rows_per_mark",
@@ -252,6 +252,22 @@ def _register_storage_gauges(meter: Any, probe: Callable[[], CodeSeries] | None)
             description=description,
             unit=unit,
         )
+
+
+def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
+    """The Slack sources' follow lag. No probe, no gauge. Cached five minutes."""
+    if probe is None:
+        return
+    meter.create_observable_gauge(
+        name="loom.knowledge.slack_follow_lag_seconds",
+        callbacks=[_cached_series(_TTLCache(300.0, probe), "slack_follow_lag_s")],
+        description="Seconds since the oldest follow-the-store time of the active Slack "
+        "sources, by check (walk: slack_changes_reflected_at; recent_replies: "
+        "slack_reply_edits_reflected_at); nothing while source sync is off, nor under the "
+        "Postgres authority outside the process that runs the source sync worker or "
+        "without its fresh reading",
+        unit="s",
+    )
 
 
 def _register_agent_trust_gauges(meter: Any, probe: Callable[[], CodeSeries] | None) -> None:
@@ -689,6 +705,50 @@ def _register_scan_pool_gauges(meter: Any) -> None:
     )
 
 
+def _register_read_batch_gauges(meter: Any) -> None:
+    """The rows waiting in the process's read batch and the wait of the oldest, by table:
+    process memory only, read from each `add_queue_reader` reader."""
+
+    def depth(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(n, {"table": table}) for table, n, _age in _queue_levels()]
+
+    def age(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [
+            Observation(waited, {"table": table})
+            for table, _n, waited in _queue_levels()
+            if waited is not None
+        ]
+
+    meter.create_observable_gauge(
+        name="loom.read_batch.queue_depth",
+        callbacks=[depth],
+        description="Rows waiting in the process's read batch, by table",
+        unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.read_batch.queue_age_s",
+        callbacks=[age],
+        description="Seconds the oldest row waiting in the process's read batch has waited, "
+        "by table; absent for a table with nothing queued",
+        unit="s",
+    )
+
+
+def _queue_levels() -> list[tuple[str, int, float | None]]:
+    """Every registered reader's levels; a reader that fails reports nothing."""
+    out: list[tuple[str, int, float | None]] = []
+    for reader in _queue_readers:
+        try:
+            out.extend(reader())
+        except Exception:  # noqa: BLE001 — telemetry must never fail the export
+            continue
+    return out
+
+
 def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
     """Mutations, patch parts, the audit checkpoint chain and the vector index."""
     meter.create_observable_gauge(
@@ -752,9 +812,86 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         name="loom.vector_index.failed_builds_total",
         callbacks=[_failed_builds_cb],
         description="Vector index builds this process wrote as failed, by index table and "
-        "reason (cumulative): cache_too_small when the ready graphs would fill more than "
-        "their share of ClickHouse's vector index cache, recall_check_failed below the "
-        "recall floor",
+        "reason (cumulative): recall_check_failed below the recall floor",
+        unit="{build}",
+    )
+    _register_vector_budget_gauges(meter)
+
+
+def _latest_level(name: str) -> Any:
+    """The deployment-wide level `name` (`limit` or `used`) as the build pass that read
+    it here last found it, None when none did lately. A pass of an index with no
+    namespace to build reads neither, and leaves them to the other index's pass."""
+    from server.core.vectors.index.budget import levels
+
+    found = [v for v in levels().values() if getattr(v, name) is not None]
+    return getattr(max(found, key=lambda v: v.at), name) if found else None
+
+
+def _register_vector_budget_gauges(meter: Any) -> None:
+    """The vector index memory budget, as this process's build passes last read it: a
+    process that runs no build pass reports none."""
+    from opentelemetry.metrics import Observation
+
+    def _budget_cb(_options: Any) -> Any:
+        limit = _latest_level("limit")
+        return [] if limit is None else [Observation(limit)]
+
+    def _used_cb(_options: Any) -> Any:
+        used = _latest_level("used")
+        return [] if used is None else [Observation(used)]
+
+    def _loaded_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import levels
+
+        return [Observation(v.loaded, attributes={"index": k}) for k, v in levels().items()]
+
+    def _waiting_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import levels
+
+        return [
+            Observation(n, attributes={"index": k, "state": state})
+            for k, v in levels().items()
+            for state, n in (("queued", v.queued), ("held", v.held))
+        ]
+
+    def _disagreed_cb(_options: Any) -> Any:
+        from server.core.vectors.index.budget import disagreed
+
+        return [Observation(n, attributes={"index": k}) for k, n in disagreed().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.budget_bytes",
+        callbacks=[_budget_cb],
+        description="The vector index memory budget: vector_index_memory_budget_bytes, or 80% "
+        "of the replica's vector index cache while it is unset; 0 with every index off",
+        unit="By",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.budget_used_bytes",
+        callbacks=[_used_cb],
+        description="The loaded bytes of every vector index graph a search may load, as the "
+        "builds counted them; above loom.vector_index.budget_bytes new builds are held",
+        unit="By",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.loaded_bytes",
+        callbacks=[_loaded_cb],
+        description="The loaded bytes of one index table's graphs, by index table",
+        unit="By",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.builds_waiting",
+        callbacks=[_waiting_cb],
+        description="Vector index builds waiting after the last pass, by index table and "
+        "state: queued for a build slot, held for room in the memory budget",
+        unit="{build}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.loaded_bytes_disagreed_total",
+        callbacks=[_disagreed_cb],
+        description="Vector index cache growths a build measured outside the band of its "
+        "block model, which kept the model (cumulative), by index table",
         unit="{build}",
     )
 
@@ -1426,6 +1563,7 @@ def register_state_gauges(
     storage_probe: Callable[[], CodeSeries] | None = None,
     agent_trusts_probe: Callable[[], CodeSeries] | None = None,
     index_cache_probe: Callable[[], CodeSeries] | None = None,
+    slack_follow_probe: Callable[[], CodeSeries] | None = None,
 ) -> None:
     """Register observable gauges for system state.
 
@@ -1451,9 +1589,11 @@ def register_state_gauges(
 
         _register_storage_gauges(meter, storage_probe)
         _register_agent_trust_gauges(meter, agent_trusts_probe)
+        _register_slack_follow_gauge(meter, slack_follow_probe)
         _register_index_cache_gauges(meter, index_cache_probe)
         _register_backlog_gauges(meter, reading)
         _register_process_gauges(meter)
+        _register_read_batch_gauges(meter)
         _register_store_gauges(meter, reading)
         meter.create_observable_gauge(
             name="loom.audit.verify_lag_seconds",
@@ -1502,6 +1642,13 @@ def data_disk_reading(path: str = "var") -> tuple[int, int]:
     except Exception:  # noqa: BLE001 — a gauge reading never raises
         return -1, -1
     return int(st.f_bavail * st.f_frsize), int(st.f_blocks * st.f_frsize)
+
+
+def add_queue_reader(reader: QueueLevels) -> None:
+    """Report the levels `reader` returns on `loom.read_batch.queue_depth` and
+    `loom.read_batch.queue_age_s` at each export. Read at export time, so it reads
+    process memory only."""
+    _queue_readers.append(reader)
 
 
 def set_worker_consecutive_failures(name: str, count: int) -> None:

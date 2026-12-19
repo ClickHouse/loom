@@ -42,6 +42,9 @@ vi.mock("../api/reviewWork", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/reviewWork")>()),
   readReviewWork: vi.fn(async () => ({ counts: {}, hidden: [], unknown: [] })),
 }));
+// The Review queue's count of pending suggestions, which the page reads and the badge does
+// not: some wait.
+vi.mock("../api/suggestionCount", () => ({ countSuggestions: vi.fn(async () => 5) }));
 // The probe of whether the namespace holds a watched edge: none.
 vi.mock("../api/upstreamProbe", () => ({
   readUpstreamProbe: vi.fn(async () => ({ flagged: 0, lowerBound: false, edges: false })),
@@ -81,6 +84,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
 import { getBudgetStatus, countNewAgents, listMine } from "../api";
 import { readReviewWork, type ReviewWork } from "../api/reviewWork";
 import { runsNeedingYou } from "../api/runsNeedYou";
+import { countSuggestions } from "../api/suggestionCount";
 import { ApiError } from "../lib/errors";
 
 /** A worklist answer: each kind's decisions and the role that settles them. */
@@ -266,7 +270,35 @@ describe("Sidebar admin drawer", () => {
     useStore.setState({ sidebarCollapsed: true });
     render(<Sidebar />);
     await painted();
-    expect(screen.getByRole("link", { name: "Review queue, 3" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Review queue, 3 items you can decide" })).toBeInTheDocument();
+  });
+
+  // The badge counts the kinds the caller's role settles, where the page's tabs count every
+  // kind: fails when the badge is a bare number, or when only a screen reader is told what
+  // it counts.
+  it("says the badge counts what the caller can decide, in its name and in a tooltip", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ proposal: [1, "writer"], document_draft: [1, "admin"] }));
+    seed(viewer, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    const entry = screen.getByRole("link", { name: /^Review queue/ });
+    expect(within(entry).getByRole("img", { name: "1 item you can decide" })).toHaveTextContent("1");
+    act(() => entry.focus());
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("1 item you can decide");
+  });
+
+  // Fails if the badge counts the pending suggestions: the worklist does not count them,
+  // and reading them on every page would be one more request for every page load.
+  it("leaves the pending suggestions out of the badge", async () => {
+    sessionStorage.clear();
+    vi.mocked(readReviewWork).mockResolvedValueOnce(counted({ proposal: [2, "writer"] }));
+    seed(viewer, [row("team-a", "writer")]);
+    render(<Sidebar />);
+    await painted();
+    const entry = screen.getByRole("link", { name: /^Review queue/ });
+    expect(within(entry).getByRole("img", { name: "2 items you can decide" })).toHaveTextContent("2");
+    expect(countSuggestions).not.toHaveBeenCalled();
   });
 
   it("is shown for an admin grant on the current namespace, and the polls run", async () => {
@@ -783,6 +815,16 @@ describe("the admin list on every width", () => {
 describe("Sidebar collapsed rail", () => {
   afterEach(() => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null, sidebarCollapsed: false });
+  });
+
+  // Fails when the page that says no page is at the address leaves the landing view's entry
+  // marked as the current page.
+  it("marks no entry current on a missing page", () => {
+    seed(viewer, [row("team-a", "viewer")]);
+    useStore.setState({ view: "memories", pageMissing: true });
+    render(<Sidebar />);
+    expect(document.querySelector('[aria-current="page"]')).toBeNull();
+    useStore.setState({ pageMissing: false });
   });
 
   // Fails if a route of the Memories section leaves the rail with no current entry.

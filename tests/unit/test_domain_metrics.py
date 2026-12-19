@@ -318,6 +318,17 @@ def test_assist_flags_reference_keys_the_handler_actually_writes() -> None:
     assert not missing, f"assist counter reads retrieval_work keys nothing writes: {missing}"
 
 
+def test_knowledge_windows_count_by_class_and_nothing_when_none_was_planned(
+    monkeypatch,
+) -> None:
+    rec = _Recorder()
+    monkeypatch.setattr(m, "_knowledge_windows", rec)
+    m.record_knowledge_windows("prose", 3)
+    m.record_knowledge_windows("", 5)  # a recheck that copied its chunks cut none
+    m.record_knowledge_windows("code", 0)
+    assert rec.calls == [(3, {"content_class": "prose"})]
+
+
 def test_non_search_response_is_ignored(instruments) -> None:
     """Duck-typed on the search shape, so non-search ops cost nothing."""
     m.record_search_quality("memory.set", namespace="ns", result={"ok": True})

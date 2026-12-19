@@ -54,6 +54,10 @@ ORG_KEPT: dict[str, str] = {
         "a speaker erasure's write-ahead lists, which a restore's replay of the kept requests "
         "reads; no content; aged out by its TTL."
     ),
+    "loom.governance_outbox": (
+        "the governance records of removals, the org's deletion among them, which a restore "
+        "replays to take the rows out again; no content; no delete reaches the table."
+    ),
 }
 
 # The tables an erasure step reaches, called once per org before the coalesced delete. The
@@ -187,6 +191,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     # quiet time by its lease left, so the ClickHouse delete comes after it can land.
     Batch("loom.mirror_deliveries", (("seq", "bigint"),), leased=True),
     Batch("loom.namespaces", (("namespace", "text"),)),
+    Batch("loom.namespace_grants", (("namespace", "text"), ("subject", "text"))),
+    # A group's member rows before the group.
+    Batch("loom.principal_group_members", (("group_id", "text"), ("member", "text"))),
+    Batch("loom.principal_groups", (("group_id", "text"),)),
+    Batch("loom.collections", (("namespace", "text"),)),
     Batch("loom.mcp_worker_enrollment_challenges", (("nonce", "uuid"),)),
     # Only the accounts no worker can be asked about are left: the job deleted each other
     # one once its worker confirmed the token gone (`org_delete._revoked`).
@@ -386,6 +395,10 @@ PG_ORG_KEPT: dict[str, str] = {
     "loom.code_repos_changes": (
         "the repository registry's last change number per org, no content; kept so a "
         "process that reads after the deletion still drops the org's entries."
+    ),
+    "loom.governance_outbox": (
+        "the governance records of removals, the org's deletion among them, which a restore "
+        "replays to take the rows out again; no content."
     ),
 }
 

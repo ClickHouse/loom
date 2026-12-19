@@ -1365,6 +1365,25 @@ describe("Audit previews and passes", () => {
     expect(screen.getByLabelText("Address or link")).toBeTruthy();
   });
 
+  // Fails when the header names the selected namespace over the org's events, or the org
+  // over the namespace's exposure; or when Check a document sits in the filters'
+  // sideways-scrolling box, which cut it off at a desktop width.
+  it("names what each tab lists, and offers Check a document in the header", async () => {
+    useStore.setState({
+      whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },
+    });
+    const { container } = render(<Audit />);
+    await screen.findByText(/Memory deletes, promotions/);
+    const header = container.querySelector("[data-page-header]") as HTMLElement;
+    expect(within(header).getByText(/organization/)).toHaveTextContent("organization dev");
+    expect(within(header).queryByText(/^namespace/)).toBeNull();
+    expect(within(header).getByRole("button", { name: "Check a document" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: /Exposure/ }));
+    expect(within(header).getByText(/^namespace/)).toHaveTextContent("namespace ns1");
+    expect(within(header).queryByText(/organization/)).toBeNull();
+    expect(within(header).queryByRole("button", { name: "Check a document" })).toBeNull();
+  });
+
   it("starts Check a document afresh in another namespace", async () => {
     useStore.setState({
       whoami: { authenticated: true, subject: "ana@acme.com", org: "dev", roles: ["ORG_ADMIN"], namespaces: ["ns1"] },

@@ -41,8 +41,7 @@ from server.core.hashing import sha256_text
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import convert
-from server.knowledge.domain.sources import KnowledgeSource, home, item_ids, json_object
-from server.knowledge.store import sources as store
+from server.knowledge.domain.sources import KnowledgeSource, item_ids, json_object
 from server.settings import settings
 
 log = logging.getLogger("loom.knowledge.source_sync")
@@ -164,19 +163,16 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         gone = functools.partial(_page_gone, t)
         await sync.retire_absent(src, listed, gone, run, result)
         if result.complete:
-            await _forget_unlisted_without_documents(t)
+            _forget_unlisted_without_documents(t)
     return result
 
 
-async def _forget_unlisted_without_documents(t: _Turn) -> None:
+def _forget_unlisted_without_documents(t: _Turn) -> None:
     """After a complete full turn: forget the known children this turn found not found
-    or trashed that hold no document (never written, or retired), so a child gone for
-    good costs no read each turn."""
-    src = t.src
-    held = {
-        d["file_id"]
-        for d in await store.source_revisions(src.org, *home(src), searchable_only=False)
-    }
+    or trashed that held no document when the turn read its copies (never written, or
+    retired), so a child gone for good costs no read each turn. One the turn's retirement
+    found gone is forgotten there (`_page_gone`)."""
+    held = {d["file_id"] for d in t.result.copies or ()}
     for child_id in list(t.known):
         if child_id in t.absent and child_id not in held:
             t.known.pop(child_id)

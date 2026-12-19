@@ -1261,15 +1261,22 @@ def test_list_says_how_far_a_slack_source_follows_slack(
     assert _list_lines(monkeypatch, capsys, _slack_source(sync, []), other) == [""]
 
 
-def test_list_says_until_when_slack_limited_a_source(
+def test_list_says_until_when_a_source_is_rate_limited(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     due = (datetime.now(UTC) + timedelta(minutes=12)).replace(microsecond=0)
-    sync = {"status": "rate_limited", "next_due_at": due.isoformat()}
+    sync = {"status": "rate_limited", "paused_until": due.isoformat()}
     lines = _list_lines(monkeypatch, capsys, _slack_source(sync, []))
-    assert lines == [f"eng: Slack limited the requests; continues at {due.isoformat()}."]
-    sync["next_due_at"] = "2020-01-01T00:00:00+00:00"  # past: the next pass tries
+    assert lines == [f"eng: rate limited; continues at {due.isoformat()}."]
+    # Every kind says it, not only Slack.
+    other = {"name": "decks", "kind": "gdrive", "sync": dict(sync)}
+    lines = _list_lines(monkeypatch, capsys, other)
+    assert lines == [f"decks: rate limited; continues at {due.isoformat()}."]
+    sync["paused_until"] = "2020-01-01T00:00:00+00:00"  # past: the next pass tries
     assert _list_lines(monkeypatch, capsys, _slack_source(sync, [])) == [""]
+    # An older server's answer names a Slack source's next request time in next_due_at.
+    older = {"status": "rate_limited", "next_due_at": due.isoformat()}
+    assert _list_lines(monkeypatch, capsys, _slack_source(older, [])) == [""]
 
 
 def test_list_names_each_stopped_channel_with_its_command(

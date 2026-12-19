@@ -17,7 +17,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core import org_registry
+from server.core import governance_journal, org_registry
 from server.core.ch_params import chunks
 from server.core.repo_base import _CHClient, _default_client
 
@@ -216,9 +216,10 @@ async def clear_uploads(*, ch: _CHClient | None = None) -> None:
     """Submit the delete of every upload, not waited for: under the Postgres authority no
     path reads the table once the first boot copied the unexpired ones."""
     ch = ch or _default_client()
-    await ch.execute(
-        "ALTER TABLE loom.knowledge_uploads DELETE WHERE 1 SETTINGS mutations_sync = 0"
-    )
+    with governance_journal.not_journalled("store.settled"):
+        await ch.execute(
+            "ALTER TABLE loom.knowledge_uploads DELETE WHERE 1 SETTINGS mutations_sync = 0"
+        )
 
 
 async def insert_cancel(

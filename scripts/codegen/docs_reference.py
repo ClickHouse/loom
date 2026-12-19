@@ -18,6 +18,8 @@ table it carries. A region's name picks its renderer:
 - `schema`: the tables, views and materialized views in `schemas/schema.sql`
 - `status_ops`, `status_switches`: each op group's stable and experimental ops (op
   `maturity`), and every boolean setting in `server/settings/catalog.py` that loads false
+- `journalled_removals`: every delete path on a content table and its class, from
+  `server.core.governance_journal.REMOVAL_PATHS`
 
 It also writes one fully generated page per op group, `docs/reference/operations/<group>.md`,
 with every op's input and output fields (type, default, and the comment written above the
@@ -141,6 +143,12 @@ def _kind(op: Operation) -> str:
     if not op.idempotent:
         return "write"
     return "idempotent" if op.replays else NO_REPLAY_KIND
+
+
+def contract_words(contract: int, maturity: str) -> str:
+    """'contract 2 (stable)' once a number is set; the maturity alone ('experimental') while
+    it is 0, which pins no schema. `loom.cli` holds the same function for its offline help."""
+    return f"contract {contract} ({maturity})" if contract >= 1 else maturity
 
 
 def _op_groups() -> dict[str, list[Operation]]:
@@ -400,8 +408,10 @@ def render_group(group: str, ops: list[Operation]) -> str:
         "its namespace and agent; see "
         "[identities and namespaces](../../concepts/identities-and-namespaces.md). The "
         "[operations index](../operations.md) explains role, kind and the MCP `all` "
-        "listing. Unknown input fields are served and named in `ignored_args`, and a "
-        "response served from a fallback or a partial read names it in `degraded` "
+        "listing; an op's line ends with its maturity, written `contract <n> (<maturity>)` "
+        "once the op's schema is pinned under a contract number. Unknown input fields are "
+        "served and named in `ignored_args`, and a response served from a fallback or a "
+        "partial read names it in `degraded` "
         "([degraded answers](../http-api.md#degraded-answers)).\n",
         "<!-- prettier-ignore-start -->\n",
     ]
@@ -417,7 +427,7 @@ def render_group(group: str, ops: list[Operation]) -> str:
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"
         out.append(
             f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
-            f"{_kind(op)}{audited}{unlisted}\n"
+            f"{_kind(op)}{audited}{unlisted} · {contract_words(op.contract, op.maturity)}\n"
         )
         out.append("| Input field | Type | Default | Meaning |")
         out.append("| --- | --- | --- | --- |")
@@ -724,6 +734,37 @@ def render_schema() -> str:
     return "\n".join(out) + "\n"
 
 
+# --- journalled removals ------------------------------------------------------
+
+
+def render_journalled_removals() -> str:
+    """Every delete path on a content table, from `governance_journal.REMOVAL_PATHS`: its
+    class, what runs it, the kind its record carries, and why a path that records nothing
+    needs none."""
+    from server.core.governance_journal import ALL, REMOVAL_PATHS, PathRule
+
+    def tables(rule: PathRule) -> str:
+        if ALL in rule.tables:
+            return "every content table"
+        return ", ".join(f"`{t}`" for t in sorted(rule.tables))
+
+    rows = []
+    for path, rule in sorted(REMOVAL_PATHS.items(), key=lambda kv: (kv[1].cls, kv[0])):
+        kind = _code(rule.kind) or (f"through `{rule.through}`" if rule.through else "")
+        rows.append(
+            f"| `{path}` | {rule.cls} | {rule.via} | {kind} | {_cell(tables(rule))} "
+            f"| {_cell(rule.reason)} |"
+        )
+    return "\n".join(
+        [
+            f"{len(REMOVAL_PATHS)} delete paths.\n",
+            "| Path | Class | Run by | Record kind | Tables | Why no record |",
+            "| --- | --- | --- | --- | --- | --- |",
+            *rows,
+        ]
+    )
+
+
 RENDERERS: dict[str, Callable[[], str]] = {
     "operations": render_operations,
     "workers": render_workers,
@@ -733,6 +774,7 @@ RENDERERS: dict[str, Callable[[], str]] = {
     "status_switches": render_status_switches,
     "schema": render_schema,
     "admin_routes": render_admin_routes_table,
+    "journalled_removals": render_journalled_removals,
 }
 
 

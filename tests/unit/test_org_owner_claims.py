@@ -409,6 +409,21 @@ def test_the_landing_checks_the_claim_and_writes_nothing(
     assert client.get("/org/claim").status_code == 200
 
 
+# Fails when a server-rendered sign-in page loses the dashboard's mark or dark theme, or when
+# styling it loosens the policy that lets it load nothing but its own inline style.
+def test_a_sign_in_page_wears_the_dashboard_mark_and_theme_inline() -> None:
+    page = _client().get("/org/claim")
+    assert page.status_code == 200
+    head, body = page.text.split("<body>", 1)
+    assert '<svg aria-hidden="true"' in body and "Loom</header>" in body
+    for token in ("background:#151515", "background:#faff69", "font:14px/1.5 Inter"):
+        assert token in head
+    assert page.headers["content-security-policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    )
+    assert "<link" not in page.text and "<img" not in page.text and "<script" not in page.text
+
+
 def test_a_self_service_claim_admits_only_the_email_it_was_made_for(
     directory: _Directory, no_failed_counts: None
 ) -> None:

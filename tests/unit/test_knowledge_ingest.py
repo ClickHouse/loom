@@ -126,6 +126,9 @@ class _Embedder:
     def __init__(self, world: World) -> None:
         self.world = world
 
+    def count_tokens(self, text: str) -> int:
+        return len(text) // 4 + 1
+
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         if self.world.fail_embed is not None:
             raise self.world.fail_embed
@@ -1037,11 +1040,11 @@ def test_a_pending_job_cancels_at_once_and_a_running_one_before_it_publishes(wor
     running = _ingest(world, _upload(world))
     real_vectors = ingest_run._vectors
 
-    async def cancel_while_embedding(job: dict[str, Any], inputs: list[str]) -> Any:
+    async def cancel_while_embedding(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
         await ingest.handle_knowledge_ingest_cancel(
             KnowledgeIngestCancelInput(org="o", namespace="ns", ingestion_id=running)
         )
-        return await real_vectors(job, inputs)
+        return await real_vectors(job, inputs, embedder)
 
     ingest_run._vectors = cancel_while_embedding  # type: ignore[assignment]
     try:
@@ -1612,6 +1615,24 @@ def test_a_publish_whose_retirement_failed_records_its_anchors(
     world.fail_retire_older = RuntimeError("a defect")
     assert _run(world, _ingest(world, _upload(world))) == "ready"
     assert recorded == [("knowledge.ingest", d["version"]) for d in world.documents]
+
+
+def test_each_published_version_counts_its_windows_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The windows of a version whose row is in are counted once, by its class, also
+    when the retirement after its row failed."""
+    from server.observability import metrics
+
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(metrics, "record_knowledge_windows", lambda *a: counted.append(a))
+    first = _ingest(world, _upload(world))
+    assert _run(world, first) == "ready"
+    world.fail_retire_older = RuntimeError("a defect")
+    second = _ingest(world, _upload(world))
+    assert _run(world, second) == "ready"
+    chunks = [world.job(j)["chunks"] for j in (first, second)]  # type: ignore[index]
+    assert counted == [("code", n) for n in chunks] and all(chunks)
 
 
 def test_a_failed_retirement_is_reported_with_its_own_cause_chain(
@@ -2681,7 +2702,7 @@ def test_under_postgres_a_run_that_lost_its_job_retires_nothing_of_the_run_that_
     so that version stays."""
     job_id = _ingest(world, _upload(world))
 
-    async def taken_meanwhile(job: dict[str, Any], inputs: list[str]) -> Any:
+    async def taken_meanwhile(job: dict[str, Any], inputs: list[str], embedder: Any) -> Any:
         taker = world.held[job_id]
         taker["token"] += 1
         taker["row"] = {**taker["row"], "doc_version": 777}  # the taker's chunk version

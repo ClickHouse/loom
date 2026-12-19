@@ -128,6 +128,12 @@ caller's namespaces the search did not read (address one by name to search it), 
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
 with a real LLM provider configured.
 
+Where an `agent.memory` method returns the op's answer as a dict, the dict is typed with
+the op's output `TypedDict` from `loom.ops`: `memory.get` returns `MemoryGetOutput`, or
+None for a missing key; `memory.list` returns `MemoryListOutput`; and `memory.set`
+returns `MemorySetResult`, which is `MemorySetOutput` plus `coalesced`. A type checker
+then refuses a key the op never sends, and reading `got["value"]` works as before.
+
 ## Construction
 
 ```python
@@ -299,7 +305,7 @@ process.
   `cursor=`. With a time field `get` and `get_by_id`
   return the whole answer, never `None`: read `verdict` and `coverage`
   ([past-time reads](../features/memory/past-time-reads.md)). An answer to such a
-  request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
+  request whose `coverage` has no `clock` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
   is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
@@ -346,7 +352,7 @@ its `agent` reads every agent's rows by default), `OpName` (a
 `Required[...]` on the fields the server requires. A `…Body` type is the input
 with the identity keys optional, which is what you write when `call` stamps the
 identity. The SDK stays dict-in, dict-out; the types are for editors and type
-checkers:
+checkers, and `agent.memory` methods return the output types:
 
 ```python
 from loom.ops import OPS, MemorySearchBody

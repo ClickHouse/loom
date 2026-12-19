@@ -15,6 +15,7 @@ import pytest
 from server.memory.api.models_apply import ApplyRow, MemoryApplyOutput
 from server.memory.app.loom_search import answer_first as af
 from server.memory.domain import fact_quality as fq
+from tests.unit._search_plan import held_back_text
 
 # ── junk_class: one labeled row per class ─────────────────────────────────────
 
@@ -512,8 +513,8 @@ def test_answer_first_says_why_weak_hits_left(monkeypatch):
     p = _payload({"memory_key": "weak", "namespace": "z", "similarity": 0.2, "source": "fact"})
     af.answer_first(p, "z")
     assert p["memory"]["results"] == []
-    assert p["withheld"] == {"memory": 1, "reason": "below_precision_floor"}
-    assert af.withheld_note(p) == (
+    assert p[af.HELD_BACK] == {"memory": {"below_precision_floor": 1}}
+    assert held_back_text(p) == (
         " Withheld 1 memory hit(s): too weak to be an answer (explain=true shows them)."
     )
     kept = _payload({"memory_key": "weak", "namespace": "z", "similarity": 0.2})

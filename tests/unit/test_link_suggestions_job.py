@@ -19,7 +19,7 @@ import pytest
 
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.llm.client import LLMResult
-from server.memory.app import link_suggestions
+from server.memory.app import decision_supersede, key_supersession, link_suggestions
 from server.memory.domain import link_suggestions as domain
 from server.memory.domain.search_types import SearchHit, SearchQuery
 from server.memory.store import link_suggestions as store
@@ -136,6 +136,8 @@ class World:
     embeds: list[list[str]] = field(default_factory=list)
     # Whether each read of rows by id was made in sequence.
     strong_reads: list[bool] = field(default_factory=list)
+    # The keys of each read of every live row at some decision keys.
+    key_reads: list[list[str]] = field(default_factory=list)
     llm: _Replies = field(default_factory=lambda: _Replies([]))
 
 
@@ -168,6 +170,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if r.memory_key in keys
             and row_in_read_scope(scope, r.user_id, r.session_id)
             and r.sensitivity != "high"
+        ]
+
+    async def live_rows(org: str, ns: str, keys: list[str], *, scope: ReadFilters, **_: Any):
+        w.key_reads.append(list(keys))
+        return [
+            {"memory_id": r.memory_id, "memory_key": r.memory_key, "memory_type": r.memory_type}
+            for r in w.rows
+            if r.memory_key in keys
+            and r.status in ("active", "duplicate", "conflicted")
+            and row_in_read_scope(scope, r.user_id, r.session_id)
         ]
 
     async def embed_many(texts_in: list[str]) -> list[list[float]]:
@@ -217,6 +229,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
 
     monkeypatch.setattr(reads, "heads_by_ids", heads_by_ids)
     monkeypatch.setattr(reads, "get_many_by_keys", get_many_by_keys)
+    monkeypatch.setattr(key_supersession, "live_rows", live_rows)
+    monkeypatch.setattr(decision_supersede, "get_client", lambda: None)
     monkeypatch.setattr(link_suggestions, "get_embedder", lambda: embedder)
     monkeypatch.setattr(retrieval, "vector_search", vector_search)
     monkeypatch.setattr(store, "pending_kind_rows", pending_kind_rows)
@@ -283,6 +297,26 @@ def test_job_of_only_high_rows_skips_with_no_call(world: World) -> None:
     world.rows = [row("m3", "card", "secret", sensitivity="high")]
     assert run(job("m3")) == link_suggestions.JobOutcome("skipped", "no_rows")
     assert world.llm.calls == []
+
+
+def test_a_decision_row_carries_its_stage() -> None:
+    """Fails when the validator cannot tell a decided decision from an undecided one: only
+    a decided one may replace another."""
+    decided = row(
+        "d1",
+        "decision:1111111111111111",
+        "Build the export from the ledger.",
+        memory_type="decision",
+        tags=["decision", "source:claude-code", "source_role:user"],
+    )
+    # A coding capture's rule the assistant alone said, which no person attests.
+    floated = decided.model_copy(
+        update={"tags": ["decision", "source:claude-code", "source_role:assistant"]}
+    )
+    assert [
+        link_suggestions._prompt_row("N1", r, domain.NEW_ROW_CHARS).stage
+        for r in (decided, floated, N1)
+    ] == ["decided", "undecided", ""]
 
 
 def test_new_rows_read_by_id(world: World) -> None:
@@ -384,6 +418,57 @@ def test_pending_kind_rows_join_candidates(world: World) -> None:
     run(job("m1"))
     assert "(requirement; suggested, not accepted)" in prompt(world)
     assert plain.value in prompt(world)
+
+
+def test_a_decision_whose_key_holds_another_is_not_suggested_replaced(world: World) -> None:
+    """Fails when a new decision is suggested to replace a stored one whose key holds
+    another live decision, one the prompt leaves out included: an accept retires only the
+    decision its card shows and nothing at such a key, so the suggestion could never be
+    accepted. Fails too when the keys are read beside no new decision."""
+    tags = ["decision", "source:claude-code", "source_role:user"]
+    new = row(
+        "m8",
+        "decision:7c1e0f9a2b4d6e83",
+        "Export from the event stream. This replaces the nightly ledger dump and the weekly "
+        "CSV export, which we no longer run.",
+        memory_type="decision",
+        user_id="ana",
+        tags=tags,
+    )
+    dump = row(
+        "d1",
+        "decision:3f9a1c7e5b2d8046",
+        "Export from a nightly dump of the ledger.",
+        memory_type="decision",
+        user_id="ana",
+        tags=tags,
+    )
+    # The team's decision at the same key, which not every reader of ana's rows reads.
+    team = dump.model_copy(update={"memory_id": "d2", "user_id": "-", "value": "Team dump."})
+    csv = row(
+        "d3",
+        "decision:5d2b8e4f1a9c0736",
+        "Send a weekly CSV export to finance.",
+        memory_type="decision",
+        user_id="ana",
+        tags=tags,
+    )
+    world.rows += [new, dump, team, csv]
+    world.near = {new.value: [(dump.memory_key, 0.1), (csv.memory_key, 0.2)]}
+    replaces = {"reason": "The new decision says it is no longer run.", "relation": "supersedes"}
+    links = [
+        {"from": "N1", "to": "S1", "quote": "replaces the nightly ledger dump", **replaces},
+        {"from": "N1", "to": "S2", "quote": "the weekly CSV export, which we no", **replaces},
+    ]
+    world.llm.replies = [(reply(links=links), ""), (reply(), "")]
+    run(job("m8"))
+    assert "Team dump." not in prompt(world)
+    assert [(r["target_memory_id"], r["relation"]) for r in world.written] == [("d3", "supersedes")]
+    assert ("shared_key", 1) in world.drops
+    assert world.key_reads == [[dump.memory_key, csv.memory_key]]
+    world.key_reads.clear()
+    run(job("m1"))
+    assert world.key_reads == []
 
 
 def test_one_search_per_new_row(world: World) -> None:

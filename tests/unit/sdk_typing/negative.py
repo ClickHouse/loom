@@ -21,3 +21,13 @@ not_awaited: dict[str, object] = agent.call("memory.search", {"query": "x"})  # 
 unawaited_set = agent.memory.set("k", "v", on_expire="never")  # expect: arg-type
 unawaited_search = agent.memory.search("q", top_k="3")  # expect: arg-type
 role = spec("memory.get").role  # expect: union-attr
+
+
+async def misspelled_answer_keys() -> None:
+    written = await agent.memory.set("k", "v")
+    _set_typo = written["memory_kye"]  # expect: typeddict-item
+    got = await agent.memory.get("k")
+    if got is not None:
+        _get_typo = got["valeu"]  # expect: typeddict-item
+    listed = await agent.memory.list(prefix="k")
+    _list_typo = listed["entires"]  # expect: typeddict-item

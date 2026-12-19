@@ -61,9 +61,13 @@ from server.settings import settings  # noqa: E402
 from tests import _loop_state  # noqa: E402
 
 if TYPE_CHECKING:
+    from server.clients.upstream_draw import DrawScope
     from tests.unit.clock_fake import ManualClock
+    from tests.unit.upstream_budget_fake import FakeBudgets
 
 _REPO = Path(__file__).resolve().parents[2]
+_BUDGETS: pytest.StashKey[FakeBudgets] = pytest.StashKey()
+_WAITS: pytest.StashKey[list[float]] = pytest.StashKey()
 
 
 @pytest.fixture
@@ -260,6 +264,24 @@ def _no_retention_stamp_reads() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_governance_outbox() -> Iterator[None]:
+    """A removal writes its governance record to the outbox
+    (`server/core/store/governance_outbox.py`) when the deployment has a journal store. The
+    unit fakes hold no outbox, so here a record's write lands nowhere; a test that checks
+    records replaces the two writes itself."""
+    from server.core.store import governance_outbox
+
+    async def _nowhere(rows: list[dict[str, Any]], **_: Any) -> None:
+        return None
+
+    before = (governance_outbox.insert_ch, governance_outbox.insert_pg)
+    governance_outbox.insert_ch = _nowhere  # type: ignore[assignment]
+    governance_outbox.insert_pg = _nowhere  # type: ignore[assignment]
+    yield
+    governance_outbox.insert_ch, governance_outbox.insert_pg = before
+
+
+@pytest.fixture(autouse=True)
 def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterator[None]:
     """Until a table's retention backfill finishes, its TTL names each namespace
     (`server/storage/retention_overrides.py`). The unit fakes hold no backfill markers
@@ -310,6 +332,66 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
         documents.page_documents = _none  # type: ignore[assignment]
     yield
     documents.page_documents = before
+
+
+@pytest.fixture(autouse=True)
+def _upstream_budgets_in_memory(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Every upstream call a client makes draws from its budget (`upstream_draw.draw`):
+    here the budgets live in an in-memory store whose clock starts at the wall clock, and
+    a draw's wait moves that clock, and the monotonic clock a draw reads its deadline on,
+    instead of sleeping. A test reads the store through the `upstream_budgets` fixture and
+    the waits through `budget_waits`; one marked `budget_store` keeps the module's own
+    choice of store. No `monkeypatch`, as `_no_page_documents`."""
+    from server.clients import upstream_draw
+    from server.core import upstream_budget
+    from tests.unit.upstream_budget_fake import FakeBudgets
+
+    store, sleep, clock = upstream_budget._store, upstream_draw._sleep, upstream_draw._monotonic
+    budgets = FakeBudgets(now=time.time())
+    waits: list[float] = []
+    waited = 0.0
+
+    async def wait(seconds: float) -> None:
+        nonlocal waited
+        waits.append(seconds)
+        budgets.advance(seconds)
+        waited += seconds
+
+    if not request.node.get_closest_marker("budget_store"):
+        upstream_budget._store = lambda: budgets  # type: ignore[assignment]
+    upstream_draw._sleep = wait
+    upstream_draw._monotonic = lambda: clock() + waited
+    upstream_draw._reported.clear()
+    request.node.stash[_BUDGETS] = budgets
+    request.node.stash[_WAITS] = waits
+    yield
+    upstream_budget._store = store  # type: ignore[assignment]
+    upstream_draw._sleep, upstream_draw._monotonic = sleep, clock
+    upstream_draw._reported.clear()
+
+
+@pytest.fixture
+def upstream_budgets(request: pytest.FixtureRequest) -> FakeBudgets:
+    """The in-memory upstream budget store this test's draws use."""
+    return request.node.stash[_BUDGETS]
+
+
+@pytest.fixture
+def budget_waits(request: pytest.FixtureRequest) -> list[float]:
+    """Each wait a draw of this test took for the budget, in seconds."""
+    return request.node.stash[_WAITS]
+
+
+@pytest.fixture
+def draw_scope() -> Iterator[DrawScope]:
+    """An upstream draw scope for a test that calls a client module directly: the sync
+    class, no deadline, on a budget no other test shares."""
+    from server.clients import upstream_draw
+
+    with upstream_draw.scope(
+        "acme", "sync", credential_id="source:test", upstream="test", principal="sync"
+    ) as s:
+        yield s
 
 
 @pytest.fixture(autouse=True)
@@ -450,6 +532,9 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _nothing_counted(*_args: Any, **_kwargs: Any) -> Any:
         return governance.Counts(0, 0, 0)
 
+    async def _nothing_planned(*_args: Any, **_kwargs: Any) -> tuple[list[Any], int]:
+        return [], 0
+
     async def _no_namespace_retention(*_args: Any, **_kwargs: Any) -> tuple[int, str]:
         return 0, ""
 
@@ -475,7 +560,7 @@ def _no_source_controls(request: pytest.FixtureRequest) -> Iterator[None]:
             "read_states_across": _no_map,
             "update_state": _no_map,
             "update_states": _no_map,
-            "plan_items": _no_rows,
+            "plan_items": _nothing_planned,
             "plan_threads": _no_rows,
             "retention_page": _no_rows,
             "thread_page": _no_rows,
@@ -1314,13 +1399,15 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     """The namespace gate caps a token's claim at the grant its subject holds
     there (`authz.claim_cap`), read through the grant cache. Unit fakes answer
     statements by shape, so the cache reads no grant rows (every claim stands)
-    unless a test is marked `claim_cap`."""
+    unless a test is marked `claim_cap`, and no tree or group rows unless it is
+    marked `sharing_loads`."""
     from server.auth import sharing
     from server.core import grant_cache
 
     grant_cache.clear()
     before = grant_cache._read
-    before_tree, before_groups = sharing.load_tree, sharing._load_groups
+    loads = ("load_tree", "_load_groups", "_member_groups", "_live_groups")
+    before_loads = {name: getattr(sharing, name) for name in loads}
     if not request.node.get_closest_marker("claim_cap"):
 
         async def _none(org: str, subject: str) -> grant_cache.GrantMap:
@@ -1335,11 +1422,21 @@ def _no_grant_rows(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _no_groups(org: str) -> dict[str, list[str]]:
         return {}
 
-    sharing.load_tree = _no_tree  # type: ignore[assignment]
-    sharing._load_groups = _no_groups  # type: ignore[assignment]
+    async def _no_member_groups(org: str, principal: str) -> list[str]:
+        return []
+
+    async def _no_live_groups(org: str) -> frozenset[str]:
+        return frozenset()
+
+    if not request.node.get_closest_marker("sharing_loads"):
+        sharing.load_tree = _no_tree  # type: ignore[assignment]
+        sharing._load_groups = _no_groups  # type: ignore[assignment]
+        sharing._member_groups = _no_member_groups  # type: ignore[assignment]
+        sharing._live_groups = _no_live_groups  # type: ignore[assignment]
     yield
     grant_cache._read = before  # type: ignore[assignment]
-    sharing.load_tree, sharing._load_groups = before_tree, before_groups  # type: ignore[assignment]
+    for name, load in before_loads.items():
+        setattr(sharing, name, load)
     grant_cache.clear()
 
 
@@ -1893,6 +1990,20 @@ def _request_repo_left_as_found() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _unmapped_person_left_as_found() -> Iterator[None]:
+    """Start every test with no unmapped person and no ignored header, and put back what
+    was there: a sync test that calls `unmapped_person.bind` writes the main thread's
+    context, and every later ledger row and read receipt of a request that binds nothing
+    would name that person."""
+    from server.auth import unmapped_person
+
+    named, ignored = unmapped_person._named.set(""), unmapped_person._ignored.set(False)
+    yield
+    unmapped_person._ignored.reset(ignored)
+    unmapped_person._named.reset(named)
+
+
+@pytest.fixture(autouse=True)
 def _query_tag_left_as_found() -> Iterator[None]:
     """Restore `ch.query_tag_var` after every test.
 
@@ -2290,8 +2401,9 @@ def _clickhouse_preflight_passes() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_revocations_left_behind() -> Iterator[None]:
     """A test's revocations stay in it: the process snapshot, a new Postgres-mode snapshot
-    for each test (a write changes it in place), and the recent local writes a later refresh
-    would lay over its read. `_revocation_snapshot_loaded` puts `_loaded` back."""
+    for each test (a write changes it in place), installed as a full read installs it so the
+    checks read it, and the recent local writes a later refresh would lay over its read.
+    `_revocation_snapshot_loaded` puts `_loaded` back."""
     from server.auth import revocation
 
     saved = (
@@ -2301,7 +2413,7 @@ def _no_revocations_left_behind() -> Iterator[None]:
         revocation._cut_off,
         revocation._pg,
     )
-    revocation._pg = revocation._Snapshot()
+    revocation._install(revocation._Snapshot())
     revocation._recent.clear()
     yield
     (

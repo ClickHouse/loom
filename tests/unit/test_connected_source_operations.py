@@ -47,6 +47,8 @@ from tests.unit.test_connected_source_authority import (
     _World as _AuthorityWorld,
 )
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 _SOURCE_ID = "11111111-2222-4333-8444-555555555555"
 _FILE = "owned-file-0001"
 _ADDED = "added-file-0002"

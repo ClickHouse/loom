@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from server.auth import machines
-from server.core import lease_writes, pg
+from server.core import governance_journal, lease_writes, pg
 from server.core.background import TaskSet
 from server.core.ch import get_client
 from server.core.ttl_cache import TtlCache
@@ -159,7 +159,8 @@ async def _deliver_claimed(
         finally:
             stale = await invalidated(warning)
             if stale:
-                await store.remove_event(row)
+                with governance_journal.not_journalled("erasure.fence"):
+                    await store.remove_event(row)
     except BaseException:
         await _give_back(warning, key)
         raise

@@ -145,7 +145,7 @@ async def test_two_public_key_bots_bootstrap_without_tenancy_and_retire(
     cell_clickhouse_databases, monkeypatch, tmp_path
 ):
     # A database no server has booted: no copy is recorded as ended.
-    async with own_database(threads_copied=False) as dsn:
+    async with own_database(threads_copied=False, saved_copied=False) as dsn:
         await _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn)
 
 

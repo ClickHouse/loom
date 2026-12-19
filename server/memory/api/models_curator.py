@@ -59,7 +59,8 @@ class CuratorProposals(BaseModel):
     oldest_days: int = 0
     # Facts first written as a proposal in the last 7 days, whatever was decided since.
     filed_7d: int = 0
-    # Proposals accepted or rejected in the last 7 days.
+    # Decisions on proposals in the last 7 days that stand: `accepted_7d` plus
+    # `rejected_7d`.
     decided_7d: int = 0
     # True when `pending` is over the most proposals memory.proposals reads for one
     # listing (`memory_proposals_scan_cap`): the listing shows the newest of them, or the
@@ -75,7 +76,8 @@ class CuratorProposals(BaseModel):
     # Why the section could not be computed, or "".
     unavailable: str = ""
     # Proposals accepted, and rejected, in the last 7 days: one for each decision the
-    # audit log holds, whoever made it. `decided_7d` is their sum.
+    # audit log holds, whoever made it, except a rejection that was undone (reopened),
+    # whose proposal waits again and counts in `pending`. `decided_7d` is their sum.
     accepted_7d: int = 0
     rejected_7d: int = 0
     # The same over the last 30 days.
@@ -83,7 +85,8 @@ class CuratorProposals(BaseModel):
     rejected_30d: int = 0
     # Decisions a person made against the model's stored opinion, in the last 30 days
     # or since `overridden_since` when that is later: an acceptance of a proposal the
-    # model said does not fit the guide, or a rejection of one it said fits.
+    # model said does not fit the guide, or a rejection of one it said fits that was not
+    # undone.
     overridden_30d: int = 0
     # How far back the stored opinions behind `overridden_30d` reach, UTC to the
     # millisecond: a decision before it is not counted. Null when no stored opinion

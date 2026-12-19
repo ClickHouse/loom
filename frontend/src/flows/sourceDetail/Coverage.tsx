@@ -6,7 +6,6 @@ import {
   channelStatusWords,
   slackChannelsOf,
   slackFollowLine,
-  slackLimitLine,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type SourceCaller,
@@ -44,7 +43,6 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
   const { busy, expired, headingId, rowRef, onReadAgain, onRemove } = controls;
   const channels = slackChannelsOf(detail);
   const follow = slackFollowLine(detail.sync);
-  const limit = slackLimitLine(detail.sync);
   const old = detail.sync.slack_old_reply_edits_reflected_at;
   return (
     <section className="space-y-2">
@@ -98,7 +96,6 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
           <p>{SLACK_NOT_YET_REREAD}</p>
         )}
         {old && <p>Edits of replies in threads quiet for more than 7 days are reflected up to {listTimeTitle(old)}.</p>}
-        {limit && <p>{limit}</p>}
       </div>
       <SlackNotice
         notice={detail.notice ?? ""}

@@ -16,12 +16,13 @@ from fastapi import HTTPException
 
 from server.auth.context import current_auth
 from server.code.app.member_writes import assert_own_row
-from server.core import pg, request_work, tenant_slots
+from server.core import governance_journal, pg, request_work, tenant_slots
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendUnavailableError,
+    GovernanceOutboxUnavailable,
     PastTimeUnsupportedError,
     ValidationError,
 )
@@ -92,6 +93,7 @@ from server.memory.store.rows import (
     row_field,
     version_over,
 )
+from server.memory.store.shared import fetch_shared
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
@@ -647,6 +649,7 @@ async def handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             "follow": input.follow,
             "if_version": input.if_version is not None,
             "include_recall_breakdown": input.include_recall_breakdown,
+            "include_shared": input.include_shared,
         },
     )
 
@@ -859,6 +862,10 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         **served,
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
+    if input.include_shared:
+        # Keyed as memory.demote keys the copy it removes: the namespace and the key.
+        copy = await fetch_shared(input.org, row.namespace, str(row.memory_key))
+        out.shared = copy is not None and copy["tombstoned_at"] is None
     return out
 
 
@@ -946,6 +953,22 @@ def note_webhook_shape() -> None:
     note_budget_shape("webhook_kinds" if kinds else "webhook")
 
 
+def _removal(path: str, row: Any, body: dict[str, Any]) -> Any:
+    """The governance removal of `row`'s key on `path`, filed under the row's identity; a
+    Postgres-held head writes its record in the tombstone's commit."""
+    return governance_journal.removal(
+        path,
+        org=row.org,
+        namespace=row.namespace,
+        body=body,
+        actor=writer_actor(),
+        agent=row.agent,
+        user_id=row.user_id,
+        session_id=row.session_id,
+        in_pg_commit=pg.enabled(),
+    )
+
+
 async def handle_memory_delete(
     input: MemoryDeleteInput, *, expected_version: int | None = None
 ) -> MemoryDeleteOutput:
@@ -1009,19 +1032,20 @@ async def handle_memory_delete(
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    await _write_tombstone_row(existing, version=version, refuse_value=True)
-    try:
-        tombstoned, downgraded = await _retire_derived(
-            existing,
-            version=version,
-            op="memory.delete",
-            only_its_chunks=expected_version is not None,
-        )
-    finally:
-        # The tombstone is in: a retry finds no live row and returns found=False, so the
-        # event is recorded whatever fails while retiring what was derived from it.
-        if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
-            note_webhook_shape()
+    async with _removal("memory.delete", existing, {"ids": [existing.memory_id]}):
+        await _write_tombstone_row(existing, version=version, refuse_value=True)
+        try:
+            tombstoned, downgraded = await _retire_derived(
+                existing,
+                version=version,
+                op="memory.delete",
+                only_its_chunks=expected_version is not None,
+            )
+        finally:
+            # The tombstone is in: a retry finds no live row and returns found=False, so
+            # the event is recorded whatever fails while retiring what was derived from it.
+            if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
+                note_webhook_shape()
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
@@ -1124,35 +1148,43 @@ async def _delete_version_locked(
         "checked_state_sha256": checked_state_sha256(existing),
     }
     owed = check if pg.enabled() else None
-    try:
-        if owed is None:
-            await memory_repo.record_delete_check(check, done=False)
-        await _write_tombstone_row(
-            existing,
-            version=version,
-            trace=delete_version_trace(input.version),
-            refuse_value=True,
-            owed=owed,
-        )
-    except AdmissionContendedError:
-        # The tombstone was refused before it was sent: reconcile the newer head rather than
-        # treat it as an uncertain insert. Under Postgres the refused commit took the
-        # check's job with it, so a tombstone written now owes one.
+    body = {"ids": [existing.memory_id], "version": int(input.version)}
+    # The recovery and the check run inside the removal too: a tombstone the recovery
+    # writes commits the record, and what the check retires goes as quorum writes.
+    async with _removal("memory.delete_version", existing, body):
         try:
-            answer = await rerun_delete_check(check, owes_job=owed is not None)
-            return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
-        except Exception as e:  # a recorded check must remain owed on an uncertain result
-            raise _check_deferred(e) from e
-    except Exception as e:  # a retry finishes it, or the worker once the check is recorded
-        raise _check_deferred(e) from e
-    try:
-        try:
-            return await finish_delete_check(existing, check)
+            if owed is None:
+                await memory_repo.record_delete_check(check, done=False)
+            await _write_tombstone_row(
+                existing,
+                version=version,
+                trace=delete_version_trace(input.version),
+                refuse_value=True,
+                owed=owed,
+            )
         except AdmissionContendedError:
-            # A write since refused the check's copy-back: the check runs once more.
-            return await finish_delete_check(existing, check)
-    except Exception as e:  # a retry or the worker finishes the recorded check
-        raise _check_deferred(e) from e
+            # The tombstone was refused before it was sent: reconcile the newer head rather
+            # than treat it as an uncertain insert. Under Postgres the refused commit took
+            # the check's job with it, so a tombstone written now owes one.
+            try:
+                answer = await rerun_delete_check(check, owes_job=owed is not None)
+            except Exception as e:  # a recorded check must remain owed on an uncertain result
+                raise _check_deferred(e) from e
+            if answer is None or not answer.tombstoned:
+                governance_journal.removed_nothing()  # the key moved on, or was erased
+            return answer or MemoryDeleteVersionOutput(tombstoned=False, found=False)
+        except GovernanceOutboxUnavailable:  # its record was refused: nothing was written
+            raise
+        except Exception as e:  # a retry finishes it, or the worker once the check is recorded
+            raise _check_deferred(e) from e
+        try:
+            try:
+                return await finish_delete_check(existing, check)
+            except AdmissionContendedError:
+                # A write since refused the check's copy-back: the check runs once more.
+                return await finish_delete_check(existing, check)
+        except Exception as e:  # a retry or the worker finishes the recorded check
+            raise _check_deferred(e) from e
 
 
 async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:
@@ -1807,13 +1839,35 @@ async def handle_memory_clear(input: MemoryClearInput) -> MemoryClearOutput:
 
     # The tombstoned rows are read back only for a namespace with a webhook that takes them.
     subscribed = await webhooks.subscribers(input.org, input.namespace, "memory.tombstoned")
-    counts = await memory_repo.bulk_tombstone_scope(
+    # The record names the filter, not the rows: the clear tombstones what it finds. An
+    # open axis (the session's always) is "*" in the body and the identity columns alike,
+    # never "-", which is the value of a row with no agent, user or session.
+    scope_agent = "*" if agent is None else agent
+    scope_user = "*" if user_id is None else user_id
+    filter_ = {
+        "agent": scope_agent,
+        "user_id": scope_user,
+        "session_id": "*",
+        "before": naive_utc_now().isoformat(),
+    }
+    async with governance_journal.removal(
+        "memory.clear",
         org=input.org,
         namespace=input.namespace,
-        user_id=user_id,
-        agent=agent,
-        on_tombstoned=announce_page if subscribed else None,
-    )
+        body=filter_,
+        actor=writer_actor(),
+        agent=scope_agent,
+        user_id=scope_user,
+        session_id="*",
+        in_pg_commit=pg.enabled(),
+    ):
+        counts = await memory_repo.bulk_tombstone_scope(
+            org=input.org,
+            namespace=input.namespace,
+            user_id=user_id,
+            agent=agent,
+            on_tombstoned=announce_page if subscribed else None,
+        )
     locked_skipped = int(counts.pop("locked_skipped", 0) or 0)
     return MemoryClearOutput(
         cleared_at=naive_utc_now(),

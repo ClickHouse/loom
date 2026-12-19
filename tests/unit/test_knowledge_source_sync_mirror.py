@@ -38,6 +38,8 @@ from tests.unit.test_knowledge_source_sync import (
 )
 from tests.unit.test_knowledge_source_sync import world as world  # the fixture
 
+pytestmark = pytest.mark.usefixtures("draw_scope")
+
 MIRROR = "acl-" + "a" * 24
 READERS = [{"type": "user", "role": "reader", "emailAddress": "Ann@example.com"}]
 

@@ -476,7 +476,7 @@ async def _reconcile(
     if not await repo_registry.read_registry(ch):
         print(f"loom reconcile: refused: {repo_registry.REGISTRY_UNREAD_MESSAGE}", file=sys.stderr)
         return 2
-    await _rebuild_namespaces_mirror(ch, steps)
+    await _access_heads(ch, steps)
     if store == "clickhouse":
         # No rows: a head held both from `after` and as a head behind counts twice.
         with _timed(steps, "hold"):
@@ -553,6 +553,13 @@ async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
             print(f"  org deletion reopened: {org}")
 
 
+async def _access_heads(ch: Any, steps: list[StepTime]) -> None:
+    """The namespace registry's mirror rebuilt from its head, then the grants', groups' and
+    collection tree's heads copied again where the restore undid their copies."""
+    await _rebuild_namespaces_mirror(ch, steps)
+    await _copy_access_heads(ch, steps)
+
+
 async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     """The registry's head is the authority whichever store went back: its mirror is
     rebuilt from it, and the deliveries it owed are met. A Postgres restored to before the
@@ -589,6 +596,7 @@ async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
 async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[StepTime]) -> int:
     """The shared copies' projection made to follow their heads, once the first boot under
     the Postgres authority has copied them there: 0, or 1 when `--allow-live` skips it."""
+    from server.core import governance_journal
     from server.memory.app import restore_reconcile
 
     if not await restore_reconcile.shared_heads_follow():
@@ -597,13 +605,34 @@ async def _shared_heads(ch: Any, store: Restored, *, live: bool, steps: list[Ste
         # A serving deployment changes the heads and loom.shared under the comparison.
         print(SHARED_NOT_FOLLOWED_LIVE, file=sys.stderr)
         return 1
-    with _timed(steps, "shared_heads") as step:
+    with (
+        _timed(steps, "shared_heads") as step,
+        governance_journal.not_journalled("shared.reconcile"),
+    ):
         enqueued, deleted = await restore_reconcile.shared_follow_heads(ch, store)
         step.rows = enqueued + deleted
         print(
             f"  shared copies: {enqueued} heads to publish again, {deleted} projection rows deleted"
         )
     return 0
+
+
+async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
+    """The grants', groups' and collection tree's heads are the authority whichever store
+    went back. A Postgres restored to before a head's copy ended copies again the
+    ClickHouse rows that copy left, frozen; nothing reads those rows but the copy, so a
+    ClickHouse restore leaves them as it finds them."""
+    from server.boot import COPY_COLLECTIONS, COPY_GRANTS, COPY_GROUPS
+    from server.core import mode_steps, pg_grants, pg_groups
+
+    copies = {
+        COPY_GRANTS: pg_grants.copy_step(ch),
+        COPY_GROUPS: pg_groups.groups_copy_step(ch),
+        COPY_COLLECTIONS: pg_groups.collections_copy_step(ch),
+    }
+    with _timed(steps, "access_heads"):
+        for name, step in copies.items():
+            await mode_steps.run_once(name, step)
 
 
 async def _erasures(
@@ -693,14 +722,15 @@ async def _conversation_states(
     """Under the Postgres authority, the conversation message heads and their projection
     brought together once the erasures ran again (`state_restore`): 0, or 1 with its
     failure on one line."""
-    from server.core import pg
+    from server.core import governance_journal, pg
     from server.knowledge.app import state_restore
 
     if not pg.enabled():
         return 0
     with _timed(steps, "conversation_states") as step:
         try:
-            done = await state_restore.reconcile(ch, store, since)
+            with governance_journal.not_journalled("conversation.state_reconcile"):
+                done = await state_restore.reconcile(ch, store, since)
         except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
             print(f"loom reconcile: conversation state reconcile failed: {e}", file=sys.stderr)
             return 1
@@ -713,7 +743,7 @@ async def _context_offloads(ch: Any, store: Restored, *, live: bool, steps: list
     """Under the Postgres authority, the context offload heads whose bytes the restore left
     in no store deleted once the erasures ran again (`offload_restore`): 0, or 1 with its
     failure on one line or when `--allow-live` skips it."""
-    from server.core import pg
+    from server.core import governance_journal, pg
     from server.memory.app import offload_restore
 
     if not pg.enabled():
@@ -725,7 +755,8 @@ async def _context_offloads(ch: Any, store: Restored, *, live: bool, steps: list
         return 1
     with _timed(steps, "context_offloads") as step:
         try:
-            done = await offload_restore.reconcile(store, ch=ch)
+            with governance_journal.not_journalled("context_offload.reconcile"):
+                done = await offload_restore.reconcile(store, ch=ch)
         except Exception as e:  # noqa: BLE001 — a failure is reported on one line, not a traceback
             print(f"loom reconcile: context offload reconcile failed: {e}", file=sys.stderr)
             return 1

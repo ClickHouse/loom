@@ -22,6 +22,7 @@ from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.api.models_legal_holds import HOLD_FIELDS, omit_none
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
+    MAX_ASSIGNED_DOCUMENTS,
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
@@ -584,13 +585,14 @@ class KnowledgeSourceSync(BaseModel):
     requested_at: str = ""
     # When the worker last finished a sync pass on the source, ISO UTC; '' = never.
     last_synced_at: str = ""
-    # How that sync pass ended: ok, failed, rate_limited or credential_invalid, or
-    # blocked while Loom cannot read what governs the source's documents (nothing is
-    # fetched, written or deleted until it can); for a source assigned to a worker subject
-    # ok, importing (the listing goes on in the next sync pass), failed (retried by
-    # itself), needs_reconnect or blocked (a person must act, then ask for a sync) or
-    # revoked (access was withdrawn at the provider: assign the source again); '' = never
-    # run.
+    # How that sync pass ended: ok, failed, rate_limited, credential_invalid,
+    # upstream_budget_unavailable (the budget store did not answer, so nothing was sent;
+    # the next pass retries), or blocked while Loom cannot read what governs the source's
+    # documents (nothing is fetched, written or deleted until it can); for a source
+    # assigned to a worker subject ok, importing (the listing goes on in the next sync
+    # pass), failed (retried by itself), needs_reconnect or blocked (a person must act,
+    # then ask for a sync) or revoked (access was withdrawn at the provider: assign the
+    # source again); '' = never run.
     status: str = ""
     # Why the source is `blocked`: retention_unreadable, exclusion_rules_unreadable,
     # holds_unreadable or suppression_unreadable for a source whose copies live in the
@@ -668,9 +670,13 @@ class KnowledgeSourceSync(BaseModel):
     next_due_at: str = Field(
         default="",
         description="For a source assigned to a worker subject: when its next sync pass is "
-        "due, ISO UTC; empty while it waits for a person or is paused. For a source whose "
-        "last sync pass ended rate_limited (a Slack source): the earliest time its next "
-        "request goes out. Empty for every other source.",
+        "due, ISO UTC; empty while it waits for a person or is paused. Empty for every "
+        "other source.",
+    )
+    paused_until: str = Field(
+        default="",
+        description="When the last sync pass ended rate_limited: when the source's upstream "
+        "budget lets the next request out, ISO UTC. Empty otherwise.",
     )
     slack_changes_reflected_at: str = Field(
         default="",
@@ -2023,7 +2029,7 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
     max_documents: int = Field(
         DEFAULT_MAX_DOCUMENTS,
         description="The documents the source keeps, at most; from 1 to the deployment's "
-        "LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS.",
+        f"LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above {MAX_ASSIGNED_DOCUMENTS:,}.",
     )
     paused: bool = Field(False, description="Keep the assignment and stop its sync.")
 

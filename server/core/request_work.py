@@ -309,9 +309,13 @@ def provider_wait() -> Iterator[None]:
 
 
 def provider_wait_ms() -> int:
-    """The time this request has waited on model providers; 0 outside a request."""
+    """The time this request has waited on model providers, a wait still in flight up to
+    now included; 0 outside a request."""
     bag = _current.get()
-    return int(bag.provider_wait_ms) if bag is not None else 0
+    if bag is None:
+        return 0
+    in_flight = time.perf_counter() - bag.provider_since if bag.provider_calls > 0 else 0.0
+    return int(bag.provider_wait_ms + in_flight * 1000.0)
 
 
 def admitted_scope() -> tuple[str, str] | None:

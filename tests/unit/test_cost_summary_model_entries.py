@@ -49,6 +49,7 @@ def _spent(acc: _Accumulator, **fields: Any) -> dict[str, Any]:
         embedding_tokens=acc.embed_tokens,
         model=acc.dominant_model(),
         llm_calls=acc.llm_calls,
+        unpriced_calls=acc.unpriced_calls,
         cost_by_model=acc.breakdown(),
         **fields,
     )
@@ -165,8 +166,9 @@ def test_marked_spend_needs_include_marked() -> None:
     # A marked row is kept in the private table.
     marked = insert_sql("loom.agent_events_private", [_spent(_escalated(), mirror_marked=True)])
     ch = LocalCH(ddl("agent_events"), ddl("agent_events_private"), marked)
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
     where, params = cost_store.summary_where(
-        "acme", TODAY, TODAY, namespace="team-a", scope_where="", scope_params={}, filters={}
+        "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
     )
 
     def rows(include_marked: bool) -> list[Any]:
@@ -178,6 +180,7 @@ def test_marked_spend_needs_include_marked() -> None:
                 scan=True,
                 include_cache=False,
                 include_marked=include_marked,
+                unpriced_marked=include_marked,
                 ch=ch,
             )
         )
@@ -239,6 +242,7 @@ def test_roll_up_rows_carry_no_response_tokens(monkeypatch: pytest.MonkeyPatch) 
                 "ops": 3,
                 "errors": 0,
                 "lat_q": [1.0, 2.0, 3.0],
+                "unpriced_ops": 0,
             }
         ]
 
@@ -247,3 +251,57 @@ def test_roll_up_rows_carry_no_response_tokens(monkeypatch: pytest.MonkeyPatch) 
     assert [(row.response_tokens, row.response_tokens_basis) for row in out.rows] == [
         (None, "estimated_bytes_by_class")
     ]
+
+
+def _unpriced() -> _Accumulator:
+    # An op that embeds on a priced model and answers on two the table has no price for.
+    acc = _Accumulator()
+    acc.add_embed("text-embedding-3-large", 2000)
+    acc.add_llm("unpriced-model-x", 4000, 300)
+    acc.add_llm("unpriced-model-y", 100, 10)
+    return acc
+
+
+def _scan(ch: LocalCH, *, dims: list[str]) -> list[dict[str, Any]]:
+    scope_where, scope_params = cost_store.namespace_scope("team-a")
+    where, params = cost_store.summary_where(
+        "acme", TODAY, TODAY, scope_where=scope_where, scope_params=scope_params, filters={}
+    )
+    return asyncio.run(
+        cost_store.summary_rows(
+            where,
+            params,
+            dims=dims,
+            scan=True,
+            include_cache=False,
+            include_marked=False,
+            unpriced_marked=False,
+            ch=ch,
+        )
+    )
+
+
+def test_the_operation_scan_counts_the_ops_with_an_unpriced_call() -> None:
+    older = n1_event_row(ts=NOW, operation="memory.search", model="unpriced-model-x", llm_calls=1)
+    ch = _client(_spent(_unpriced()), _spent(_escalated()), older)
+    rows = {r["operation"]: r for r in _scan(ch, dims=["operation"])}
+    assert (rows["memory.ask"]["ops"], rows["memory.ask"]["unpriced_ops"]) == (2, 1)
+    # A row written by a build that does not count unpriced calls reads 0.
+    assert (rows["memory.search"]["ops"], rows["memory.search"]["unpriced_ops"]) == (1, 0)
+
+
+def test_by_model_an_op_counts_unpriced_only_under_its_unpriced_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = _summary(
+        monkeypatch, _client(_spent(_unpriced()), _spent(_escalated())), group_by=["model"]
+    )
+    assert {model: row.unpriced_ops for model, row in _by_model(out).items()} == {
+        "unpriced-model-x": 1,
+        "unpriced-model-y": 1,
+        "text-embedding-3-large": 0,
+        "gpt-4.1": 0,
+        "gpt-4.1-mini": 0,
+    }
+    # The op of two unpriced models is one unpriced op in the totals.
+    assert (out.total_ops, out.total_unpriced_ops) == (2, 1)

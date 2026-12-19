@@ -9211,7 +9211,7 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
     a redacted head both stores hold is. memory.bulk_get answers the authority's heads, a
     rewrite not yet published included and a 'high' head past its window left out."""
     from server.core import pg
-    from server.memory.store import inserts, rows
+    from server.memory.store import inserts, pg_publish, rows
 
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     for key in ("kept", "gone", "redacted", "deleted", "rewritten", "scrubbed"):
@@ -9242,18 +9242,21 @@ async def test_list_and_bulk_get_serve_what_the_authority_holds(
         await pg.close_pool()
     # The lanes publish it to ClickHouse first.
     await _published(pg_conn, org, ns)
+    # Committed under the writer's lease, which no lane takes before it is parked: a plain
+    # commit is due within 50 ms, and a lane could publish it first.
     try:
-        await inserts.insert_memory_versions([rewrite], publish_now=False)
+        await pg_publish.commit([rewrite], follow_ups=True)
     finally:
         await pg.close_pool()
     # Parked, so no barrier publishes it: ClickHouse keeps the older row.
-    await pg_conn.execute(
+    parked = await pg_conn.execute(
         "UPDATE loom.memory_deliveries SET lease_until = 'infinity', fenced_until = now() "
-        "WHERE org = $1 AND namespace = $2 AND seq = (SELECT max(seq) FROM "
+        "WHERE org = $1 AND namespace = $2 AND NOT settled AND seq = (SELECT max(seq) FROM "
         "loom.memory_journal WHERE org = $1 AND namespace = $2 AND memory_key = 'rewritten')",
         org,
         ns,
     )
+    assert parked == "UPDATE 1", parked
     await asyncio.sleep(1.5)  # past the 'high' row's retention window
     for key in ("deleted", "scrubbed"):
         r = await call("memory.delete", {"namespace": ns, "agent": "a", "memory_key": key})
@@ -9576,7 +9579,8 @@ async def test_reports_answer_or_refuse_while_the_authoritys_sessions_are_cut_an
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
     """While the authority's sessions are ended every 100 ms, each of the six reports
-    answers 200 or a 503 that names the authority (never a 500, never another code). A
+    answers 200 or a 503 that names the authority, or the grant map's refusal of grants
+    it could not read there (never a 500, never another code). A
     200 either equals the answer from before the cut or names something it could not
     read that the answer before the cut read, and an audit or a validation that names
     one does not report complete coverage. Once the cut ends, every report answers as

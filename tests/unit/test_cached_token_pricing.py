@@ -86,6 +86,42 @@ def test_a_model_without_a_long_context_tier_keeps_its_base_rate() -> None:
     )
 
 
+@pytest.mark.parametrize("model", sorted(cost._LONG_CONTEXT))
+def test_cache_writes_that_carry_a_request_past_the_threshold_reprice_all_of_it(
+    model: str,
+) -> None:
+    """The whole request picks the tier, cache writes included: with its uncached and cached
+    input under the threshold and its writes taking it over, every share bills at the
+    tier's rates. The accumulator books the call at exactly that price."""
+    threshold, in_mult, out_mult = cost._LONG_CONTEXT[model]
+    base_in, base_out = cost.price_per_1k_tokens(model)
+    fresh, read, output = 1_000, threshold // 4, 2_000
+    write_5m, write_1h = threshold // 2, threshold // 4
+    assert fresh + read < threshold < fresh + read + write_5m + write_1h
+    tier = (
+        fresh * base_in * in_mult
+        + read * cost.cache_read_price_per_1k(model, input_tokens=0) * in_mult
+        + write_5m * base_in * in_mult * cost.CACHE_WRITE_5M_MULT
+        + write_1h * base_in * in_mult * cost.CACHE_WRITE_1H_MULT
+        + output * base_out * out_mult
+    ) / 1000
+    priced = cost.turn_cost_usd(
+        model,
+        input_tokens=fresh,
+        output_tokens=output,
+        cache_read_tokens=read,
+        cache_creation_5m_tokens=write_5m,
+        cache_creation_1h_tokens=write_1h,
+    )
+    assert priced == pytest.approx(tier)
+    acc = cost._Accumulator()
+    acc.add_llm(
+        model, fresh, output, cache_read=read, cache_write_5m=write_5m, cache_write_1h=write_1h
+    )
+    (entry,) = acc.breakdown()
+    assert (entry.cost_usd, entry.unpriced) == (priced, 0)
+
+
 def test_every_long_context_tier_names_a_priced_completion_model() -> None:
     """A tier is looked up by the resolved key, so it must name a table key exactly: an
     alias such as `claude-haiku-5.5` would resolve to a price and never apply."""

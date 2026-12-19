@@ -1,6 +1,6 @@
 """admin.users is an ORG_ADMIN op; the deployment's platform-admin list (operators of every
-org) is answered only to a platform admin, and each listed account says whether it is an org
-admin of the org."""
+org) is answered only to a platform admin, each listed account says whether it is an org
+admin of the org, and the answer counts the org's org admins."""
 
 from __future__ import annotations
 
@@ -91,6 +91,7 @@ async def test_each_account_says_whether_it_is_an_org_admin_of_the_org(monkeypat
     finally:
         set_current_auth(None)
     assert [(u.subject, u.is_org_admin) for u in out.users] == [("ann", False), ("bob", True)]
+    assert out.org_admin_count == 1
     admins.assert_awaited_once_with("o")
 
     # A Postgres deployment with no router keeps no org admins: none is said either way.
@@ -103,6 +104,11 @@ async def test_each_account_says_whether_it_is_an_org_admin_of_the_org(monkeypat
     # The registry head holds no restricted namespace of the org.
     no_restricted = AsyncMock(return_value=frozenset())
     monkeypatch.setattr(namespace_classification, "_restricted_in_head", no_restricted)
+    # The grant and registry heads hold the same two owners.
+    owners = _OneAccount()
+    rows = await owners.query_all("UNION ALL")
+    picked = await owners.query_all("SELECT DISTINCT subject")
+    monkeypatch.setattr(h, "_pg_page", AsyncMock(return_value=(picked, 2, rows)))
     set_current_auth(
         AuthInfo(
             subject="a",
@@ -117,4 +123,5 @@ async def test_each_account_says_whether_it_is_an_org_admin_of_the_org(monkeypat
     finally:
         set_current_auth(None)
     assert [(u.subject, u.is_org_admin) for u in out.users] == [("ann", None), ("bob", None)]
+    assert out.org_admin_count is None
     admins.assert_awaited_once()

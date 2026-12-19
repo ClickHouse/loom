@@ -18,7 +18,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 import server.memory.store as memory_repo
-from server.core import org_quota, pg
+from server.core import governance_journal, org_quota, pg
 from server.core.ch_params import fits
 from server.core.datetimes import to_naive_utc_second
 from server.core.error_summary import error_summary
@@ -1308,9 +1308,10 @@ async def handle_memory_consolidate(
                 merged_keys=merged_keys,
                 cluster_size=len(cluster),
             )
-            retired = await _retire_merged(
-                ch, input, cluster, canonical_key=canonical_key, now_naive=now_naive
-            )
+            with governance_journal.not_journalled("memory.consolidate"):
+                retired = await _retire_merged(
+                    ch, input, cluster, canonical_key=canonical_key, now_naive=now_naive
+                )
             await _record_consolidation_run(
                 ch,
                 input,

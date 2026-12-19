@@ -939,9 +939,8 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Selects the namespaces whose memory vectors get an HNSW index, then builds,
-    # verifies and drops each one's index; one read of the state table when there is
-    # none and the index is turned off.
+    # Builds, verifies and drops the memory vector index of each namespace whose
+    # method is `hnsw`; one read of the state table when there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
@@ -1488,9 +1487,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
-    "memory_vector_index": _picks(
-        ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
-    ),
+    "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
     "code_embed_recovery": _picks(
         "server.code.workers.embed_recovery._run",
@@ -1665,6 +1662,15 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.auth.pg_claims.EXPIRE_SQL": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire_used_clients": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_revocation.expire": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (

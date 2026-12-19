@@ -260,8 +260,9 @@ class SkillListOutput(BaseModel):
     total: int = 0
     # Pass as `cursor` for the next page; empty on the last page and with `count_only`.
     next_cursor: str = ""
-    # The caller's namespaces the fan-out's cap left unread.
-    namespaces_skipped: list[str] = Field(default_factory=list)
+    # What the list read: one `skills` leg, partly searched with the readable namespaces
+    # the fan-out's cap left unread, and one sentence.
+    coverage: Coverage | None = None
     # The namespaces read here whose published skills no context pack lists to the
     # caller: the caller may read them and has not taken them up. `namespace.mark_seen`
     # takes them up. Never the addressed namespace; empty with `kind="builtin"`.

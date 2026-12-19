@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -57,12 +58,13 @@ from server.code.domain.index import repo_documents as docs
 from server.code.domain.index import repos as code_repos
 from server.code.domain.index.remote import repo_key
 from server.code.domain.index.repos import registry_repos
-from server.core import leases, org_quota, pg, pg_registry, write_deadline
+from server.core import governance_journal, leases, org_quota, pg, pg_registry, write_deadline
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    GovernanceOutboxUnavailable,
     GrantBusyError,
     LegalHoldError,
     LoomServerError,
@@ -73,6 +75,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.listed_names import quoted_name
+from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.operations.base import Role
 from server.settings import settings
@@ -645,13 +648,41 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     await _require_retirable(cfg)
     requester = current_caller()[0] or "code.repo.remove"
     tables = await retire.code_tables_keyed_by_namespace(get_client())
-    registry_off, sources_off = await _deactivate_branch(cfg, requester=requester)
-    out = await _finish_retirement(cfg, registry_off, sources_off, purged_tables=len(tables))
-    out.erasure_id = await erase_namespaces_detached(
-        cfg.org, [cfg.namespace], requester=requester, external=False
-    )
-    out.mirror_removed = await _remove_mirror(cfg)
+    async with AsyncExitStack() as recorded:
+        registry_off, sources_off = await _deactivate_branch(
+            cfg,
+            requester=requester,
+            removal=_removal("code.repo.remove", cfg),
+            recorded=recorded,
+        )
+        try:
+            out = await _finish_retirement(
+                cfg, registry_off, sources_off, purged_tables=len(tables)
+            )
+            out.erasure_id = await erase_namespaces_detached(
+                cfg.org, [cfg.namespace], requester=requester, external=False
+            )
+        except GovernanceOutboxUnavailable as e:
+            # Its "nothing changed" is untrue here: the repository is retired, and a retry
+            # would find none to erase.
+            logger.warning("code.repo.remove: %s retired, not erased: %s", cfg.label, e)
+            raise BackendUnavailableError(
+                f"{quoted_name(cfg.namespace)} was {_RETIRED_NOT_ERASED}"
+            ) from e
+        out.mirror_removed = await _remove_mirror(cfg)
     return out
+
+
+def _removal(path: str, cfg: Any) -> AbstractAsyncContextManager[list[str]]:
+    """The governance removal of one branch index; the namespace delete and the erasure
+    that purge it record their own."""
+    return governance_journal.removal(
+        path,
+        org=cfg.org,
+        namespace=cfg.namespace,
+        body={"namespace": cfg.namespace, "repo": cfg.repo},
+        actor=writer_actor(),
+    )
 
 
 def _retired_not_erased(out: CodeRepoRemoveAllOutput) -> bool:
@@ -709,27 +740,36 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
                 message=f"{ns} is not a branch index of {cfg.repo}",
             )
         )
-    tables = await retire.code_tables_keyed_by_namespace(get_client()) if mine else []
-    for branch in mine:
-        try:
-            await _require_retirable(branch)
-            registry_off, sources_off = await _deactivate_branch(branch, requester=requester)
-        except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
-            logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
-            out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
-            continue
-        try:
-            done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
-        except Exception as e:  # noqa: BLE001 — a retired branch must be reported as one
-            logger.warning("code.repo.remove_all: %s retired, not erased: %s", branch.label, e)
-            out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=True))
-            continue
-        out.removed.append(done)
-    if out.removed:
-        await _erase_retired(out, requester=requester)
-    by_namespace = {b.namespace: b for b in mine}
-    for r in out.removed:
-        r.mirror_removed = await _remove_mirror(by_namespace[r.namespace])
+    if not mine:
+        return out
+    tables = await retire.code_tables_keyed_by_namespace(get_client())
+    # Each branch records its own removal once its checks pass: a refused one writes none.
+    async with AsyncExitStack() as recorded:
+        for branch in mine:
+            try:
+                await _require_retirable(branch)
+                registry_off, sources_off = await _deactivate_branch(
+                    branch,
+                    requester=requester,
+                    removal=_removal("code.repo.remove_all", branch),
+                    recorded=recorded,
+                )
+            except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
+                logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
+                out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
+                continue
+            try:
+                done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
+            except Exception as e:  # noqa: BLE001 — a retired branch must be reported as one
+                logger.warning("code.repo.remove_all: %s retired, not erased: %s", branch.label, e)
+                out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=True))
+                continue
+            out.removed.append(done)
+        if out.removed:
+            await _erase_retired(out, requester=requester)
+        by_namespace = {b.namespace: b for b in mine}
+        for r in out.removed:
+            r.mirror_removed = await _remove_mirror(by_namespace[r.namespace])
     return out
 
 
@@ -811,14 +851,21 @@ async def _require_retirable(cfg: Any) -> None:
         )
 
 
-async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[str]]:
-    """Stop listing one entry: its tracker links and sources go, then a page entry's
-    registry row goes inactive and an operator entry gets a removed `page` row for its
-    namespace, which every replica reads as an entry not to list. Answers whether a
-    registry row changed and the sources retired. `requester` is the caller's principal,
-    or the op with none. A failure before the registry write lands leaves the entry
-    listed, to retry; one after it (the change's bound, the claims' release) is logged
-    and the retirement goes on, as a retry would find no entry."""
+async def _deactivate_branch(
+    cfg: Any,
+    *,
+    requester: str,
+    removal: AbstractAsyncContextManager[list[str]],
+    recorded: AsyncExitStack,
+) -> tuple[bool, list[str]]:
+    """Stop listing one entry: its governance `removal` is entered on `recorded`, then its
+    tracker links and sources go, then a page entry's registry row goes inactive and an
+    operator entry gets a removed `page` row for its namespace, which every replica reads
+    as an entry not to list. Answers whether a registry row changed and the sources
+    retired. `requester` is the caller's principal, or the op with none. A failure before
+    the registry write lands leaves the entry listed, to retry; one after it (the change's
+    bound, the claims' release) is logged and the retirement goes on, as a retry would
+    find no entry."""
     from server.code.app.index import retire
     from server.core.ch import get_client
     from server.knowledge.app.legal_holds import assert_namespace_not_held
@@ -857,6 +904,9 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
                 raise RequestDeadlineError(
                     "too close to the request's write deadline to retire the repository; retry it"
                 )
+            # Once neither refuses the branch, before its first write: a refused branch
+            # writes no record, whose replay would erase a namespace the server kept.
+            await recorded.enter_async_context(removal)
             # First, so a failed clear stops the removal while it can be retried.
             await _empty_tracker_links(org, namespace, detail="repository removed")
             # Sources before the registry row, so a failure in between leaves the

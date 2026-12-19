@@ -209,6 +209,12 @@ included, takes three calls:
    alone, cancels it and answers `restored`, a sentence of what stays. A change that only
    shortens threads is a pending change of no documents and records no candidate.
 
+A dry run reads at most 200,000 of the source's documents in scope past the cut-off,
+and at most 200,000 chat threads it shortens; past either it answers 422
+`SCOPE_TOO_LARGE` and changes nothing. Documents with no item time are counted, never
+read, since retention never deletes them. A longer retention puts fewer documents past
+its cut-off, so a source that large sets one first and shortens it in steps.
+
 The hash covers the change's values and the addresses it deletes, as of a 5-minute
 bucket. The confirm recomputes the plan for each bucket of the last hour and accepts the
 one that matches, so a confirm a few minutes after the preview is answered as the person

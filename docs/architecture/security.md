@@ -2339,6 +2339,20 @@ included. An auto-registered row written before first writes checked for use may
 owner of a name that held another identity's data; an operator reviews rows tagged
 `auto-registered` and not `adopted`, with an owner, and re-registers one as its admin.
 
+A new name also takes the rule's alphabet: lowercase letters, digits and hyphens, starting
+with a letter or digit (`naming.fits_rule`). `namespace.register`, `namespace.restore` into
+a fresh target, a first write's auto-registration, a grant (`grants.create`, an accepted
+invitation, an agent share), the target of `memory.copy_to` and `memory.cross_promote`, and
+a saved default (`/v1/me/set-default-namespace`) refuse a name of another alphabet with 422
+`VALIDATION_FAILED` when no registry row holds it and no rows are stored under it: the
+in-use read above, less the rows a read or a run leaves and open erasures, which name a
+namespace and store nothing in it (`namespace_autoregister.refuse_new_name`). A name in use,
+by rows or by a live grant, stays readable, writable and erasable, and a saved default that
+names it stays the default. A name that fits reads nothing more; a registered one is read
+once per process, and a refusal is kept for 30 seconds. A write with auth off or with `LOOM_NAMESPACE_AUTOREGISTER_ENABLED` off, and one
+by an op of a plane `LOOM_NAMESPACE_AUTOREGISTER_SKIP_PREFIXES` names, registers nothing
+and is not judged.
+
 On a free name, the first write's row names a person as owner, or nobody
 (`namespace_autoregister.row_owner`). A trusted caller acting for a subject names that
 subject, and an end user's token from its issuer names that end user (`user:<id>`), unless

@@ -285,8 +285,13 @@ External harnesses with loom plugged in live in their own folders:
   in each repository in the order of their base commits, with one memory namespace a repository;
   the rules and the predictions. `issue_fix_timeline/tasks.json` is the task list, and
   `issue_fix_timeline/preregistration-errata.txt` corrects sentences of the text and states where
-  the run applies a rule more weakly or more narrowly than the text reads, or adds to it. The
-  benchmark has not run yet.
+  the run applies a rule more weakly or more narrowly than the text reads, or adds to it.
+  `issue_fix_timeline/read.py` prints every figure and verdict from
+  `results/issue_fix_timeline_sessions.tsv`; its bytes are the ones whose SHA-256 the errata names.
+  `results/issue_fix_timeline_hook_text.tsv` counts what the plugin's hooks handed each Loom
+  session and when its hand-over was stored. `results/issue_fix_timeline.txt` is the result as the
+  run's own reader printed it, and `results/issue_fix_timeline_settings.txt` the server settings
+  off their defaults as the run printed them before its first session. [Protocol](../docs/benchmarks/issue-fix-timeline.md).
 
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
@@ -333,6 +338,13 @@ External harnesses with loom plugged in live in their own folders:
   ledger rows before any number prints, then labels and rows in a run folder (dry
   unless `--paid`). Synthetic inputs in `fixtures/read_surface/`
   ([method](../docs/benchmarks/methodology.md#read-surface-against-per-system-tools)).
+- **`goal_report.py`** — the measured-goal report from stored records alone: a manifest
+  pins the decomposition, a `read_surface.py` run folder and the held-back window by
+  sha256, and the command writes `report.md` and `report.json` with each measure's paired
+  interval, the cost and time verdicts, the triggers and the lint that withholds a verdict
+  outside the decision rule. `--check` regenerates the report byte for byte and fails on
+  any difference. Synthetic records in `fixtures/goal_report/`
+  ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
 
 ## Workload
 
@@ -754,10 +766,11 @@ corrections call answered with its list (floor `key_share_min`). Against a serve
 
 **Preflight.** Before the first case write, the run checks in order that `LOOM_ENV_FILE`
 is set, that `/v1/health` answers and does not report the fake LLM, that `LOOM_ENV_FILE`
-names the provider and model the server runs, and that the conflict resolver is on. A
-canned capture in a throwaway namespace then checks that the token is accepted and that
-the capture succeeds with no pipeline error and spends LLM tokens. Each failure prints
-one line naming the fix.
+names the provider and model the server runs, that the conflict resolver is on, and that
+the server's price table (`server/observability/cost_accumulator.py`) prices that model. A
+canned capture in a throwaway namespace then checks that the token is accepted, that the
+capture succeeds with no pipeline error and spends LLM tokens, and that the table prices
+the model the extraction ran on. Each failure prints one line naming the fix.
 
 **Exit codes.** 0 pass; 1 a threshold or `must_pass` miss, with the failing items listed
 under their line; 2 a setup or provider error, before the first case write; 3 withheld,
@@ -765,11 +778,11 @@ when a capture failed or the cost cap was reached, with a `withheld` line saying
 no rates.
 
 **Cost.** The fixture holds 90 captures, so the default three repeats post 270 captures
-and the preflight. The fixture's `usd_per_mtok` prices each reply's tokens, and
-`--max-usd` (default 6) stops before the spend passes it, counting the captures in
-flight at the mean cost so far. Captures are posted past the exact-prompt cache, so every
-repeat runs the model again, and inline, so each reply carries its tokens; with
-`--deferred` the run polls each batch and prices it at the mean.
+and the preflight. Each reply's tokens are priced from the server's price table under
+the model the reply names, and `--max-usd` (default 6) stops before the spend passes it,
+counting the captures in flight at the mean cost so far. Captures are posted past the
+exact-prompt cache, so every repeat runs the model again, and inline, so each reply
+carries its tokens; with `--deferred` the run polls each batch and prices it at the mean.
 
 **Before and after a change.** Two runs of one model at temperature are not comparable
 rate by rate: one item's majority flip moves a rate by 6 to 12.5 points. A change is judged

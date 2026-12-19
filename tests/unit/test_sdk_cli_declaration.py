@@ -867,7 +867,7 @@ def test_op_help_a_capsule_withholds_gives_the_installed_table(
     printed = _printed()
     assert printed.splitlines()[:2] == [
         "memory.set",
-        "POST /v1/memory.set (role writer, idempotent)",
+        "POST /v1/memory.set (role writer, idempotent, stable)",
     ]
     assert "WITHHELD" not in printed + stderr.getvalue()
     assert stderr.getvalue() == (

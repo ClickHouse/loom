@@ -35,7 +35,7 @@ from datetime import datetime
 from operator import itemgetter
 from typing import Any
 
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
@@ -43,6 +43,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, ValidationError, caller_text
 from server.core.logging_config import log_value
 from server.memory.app import webhooks
+from server.memory.app.provenance import writer_actor
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
 from server.memory.store.rows import MemoryRow, stored_value_text
 from server.settings import settings
@@ -203,18 +204,38 @@ async def sweep_pattern(
         unseen = sum(row not in found for row in landed)
         return SweepResult(pattern_id, len(rows) + unseen, len(landed), truncated, error)
 
+    if not found and matches is None:  # nothing to tombstone, and nothing recorded
+        return result()
+    # The record names the pattern, which the journal seals: replayed, it tombstones what
+    # the pattern matches. A long one is named by its SHA-256; its row keeps the text.
+    # Under Postgres the parked heads are judged page by page inside it, so a sweep there
+    # that matches nothing is recorded too.
+    removal = governance_journal.removal(
+        "blacklist.sweep",
+        org=org,
+        namespace=namespace,
+        body={
+            "pattern_id": pattern_id,
+            **governance_journal.text_field("pattern", pattern),
+            "pattern_type": pattern_type,
+            "scope": scope,
+        },
+        actor=writer_actor(),
+        filed_on="namespace" if scope == "namespace" else "org",
+    )
     try:
-        await tombstoner.tombstone(found)
-        after: tuple[str, int] | None = None
-        while matches is not None:  # under Postgres
-            page = await pg_memory.parked_heads(org, scoped, after=after, limit=limit)
-            # Judged here, from the text the page read; the cascade judges its own read too.
-            await tombstoner.tombstone(
-                {(h.namespace, h.memory_id) for h in page if matches(h.value_text)} - found
-            )
-            if len(page) < limit:
-                break
-            after = (page[-1].namespace, page[-1].seq)
+        async with removal:
+            await tombstoner.tombstone(found)
+            after: tuple[str, int] | None = None
+            while matches is not None:  # under Postgres
+                page = await pg_memory.parked_heads(org, scoped, after=after, limit=limit)
+                # Judged here, from the text the page read; the cascade judges its own read.
+                await tombstoner.tombstone(
+                    {(h.namespace, h.memory_id) for h in page if matches(h.value_text)} - found
+                )
+                if len(page) < limit:
+                    break
+                after = (page[-1].namespace, page[-1].seq)
     except Exception as e:  # once a row may have landed, the answer names what did
         if not tombstoner.landed and not pg.may_have_committed(e):
             raise
