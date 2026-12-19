@@ -1,11 +1,13 @@
 """A scripted page store that answers each credential as the upstream does, in its
 documented response shapes: search names what the credential's view says, and a page,
 block, database or data source answers 404 unless the view opens it (a block follows the
-page it lives in)."""
+page it lives in). Each synthetic person listing set is the recording of one of the
+workspaces `SYNTHETIC_SETS` builds."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
@@ -19,13 +21,14 @@ def object_id(name: str) -> str:
     return str(uuid5(NAMESPACE_URL, "https://pages.example.test/" + name))
 
 
-def rich_text(content: str) -> list[dict[str, Any]]:
+def rich_text(content: str, link: str | None = None) -> list[dict[str, Any]]:
+    """One text run; a linked run repeats its link's URL in `href`."""
     return [
         {
             "type": "text",
-            "text": {"content": content, "link": None},
+            "text": {"content": content, "link": None if link is None else {"url": link}},
             "plain_text": content,
-            "href": None,
+            "href": link,
         }
     ]
 
@@ -92,7 +95,9 @@ class PageStore:
         # The store's own record of who may open each page, which a ground truth is written
         # from: person -> page ids.
         self.sharing: dict[str, set[str]] = {}
-        self.faults: dict[tuple[str, str], list[int]] = {}  # (method, path) -> statuses first
+        # (method, path) -> what its first requests get: a status, where 200 answers as
+        # usual, or a raised transport error.
+        self.faults: dict[tuple[str, str], list[int | httpx.TransportError]] = {}
         self.requests: list[httpx.Request] = []
 
     def add(self, *pages: dict[str, Any]) -> None:
@@ -117,9 +122,12 @@ class PageStore:
         self.requests.append(request)
         view = self.views[request.headers["Authorization"].removeprefix("Bearer ")]
         method, path = request.method, request.url.path
-        if statuses := self.faults.get((method, path)):
-            status = statuses.pop(0)
-            return httpx.Response(status, headers={"Retry-After": "0"}, json=_error(status))
+        if faults := self.faults.get((method, path)):
+            fault = faults.pop(0)
+            if isinstance(fault, httpx.TransportError):
+                raise fault
+            if fault != 200:
+                return httpx.Response(fault, headers={"Retry-After": "0"}, json=_error(fault))
         body = json.loads(request.content) if request.content else {}
         cursor = body.get("start_cursor") or request.url.params.get("start_cursor")
         match path.removeprefix("/v1/").split("/"):
@@ -205,3 +213,97 @@ def ground_truth(store: PageStore) -> dict[str, Any]:
         "revoked": {"person": "a", "item": object_id("revoked")},
         "invariant": {"item": object_id("shared"), "persons": ["a", "b"]},
     }
+
+
+def meets() -> PageStore:
+    """Every listing within its ground truth: both persons also open a data source and its
+    one row, and once revoked, a's search omits the revoked page and its open answers 404."""
+    store = workspace()
+    database, source, row = object_id("tasks"), object_id("tasks/source"), object_id("tracked")
+    store.add(page(row, "Tracked"))
+    store.put(row, paragraph(object_id("tracked/text"), "A row both persons open."))
+    store.database(database, source, row)
+    for view in store.views.values():
+        view.opens |= {database, source, row}
+        view.search.append(source)
+    for person in ("a", "b"):
+        store.sharing[person].add(row)
+    return store
+
+
+def composed() -> PageStore:
+    """The invariant page embeds a database only a opens, whose row a lists as its own
+    item; the page's own content is the same for both persons."""
+    store = workspace()
+    shared, database = object_id("shared"), object_id("a_tasks")
+    source, row = object_id("a_tasks/source"), object_id("a_task")
+    store.add(page(row, "A Task"))
+    store.put(row, paragraph(object_id("a_task/text"), "A row only a opens."))
+    store.database(database, source, row)
+    store.put(
+        shared,
+        paragraph(object_id("shared/text"), "Notes on shared."),
+        block(database, "child_database", {"title": "A Tasks"}),
+    )
+    for token in ("token-a-e0", "token-a-e1"):
+        store.views[token].opens |= {database, source, row}
+    store.sharing["a"].add(row)
+    return store
+
+
+def exposed() -> PageStore:
+    """a's search returns the page b shared with the integration."""
+    store = workspace()
+    item = object_id("exposed")
+    store.views["token-a-e0"].opens.add(item)
+    store.views["token-a-e0"].search.append(item)
+    return store
+
+
+def denied() -> PageStore:
+    """a's search returns a page only b's ground truth holds."""
+    store = workspace()
+    other = object_id("b_private")
+    store.add(page(other, "B Private"))
+    store.put(other, paragraph(object_id("b_private/text"), "Only b opens this."))
+    for token in ("token-a-e0", "token-b-e0"):
+        store.views[token].opens.add(other)
+        store.views[token].search.append(other)
+    store.sharing["b"].add(other)
+    return store
+
+
+def revoked_listed() -> PageStore:
+    """Once revoked, a's search still returns the revoked page."""
+    store = workspace()
+    store.views["token-a-e1"].search.append(object_id("revoked"))
+    return store
+
+
+def revoked_opened() -> PageStore:
+    """Once revoked, a's open of the revoked page still answers 200."""
+    store = workspace()
+    store.views["token-a-e1"].opens.add(object_id("revoked"))
+    return store
+
+
+def differs() -> PageStore:
+    """The invariant page's relation property lists one more page for b than for a."""
+    store = workspace()
+    shared = object_id("shared")
+    store.views["token-a-e0"].pages[shared] = page(shared, "Shared", Related=relation())
+    related = relation(object_id("exposed"))
+    store.views["token-b-e0"].pages[shared] = page(shared, "Shared", Related=related)
+    return store
+
+
+# Each synthetic set under fixtures/person_listing/notion/ and the workspace it records.
+SYNTHETIC_SETS: dict[str, Callable[[], PageStore]] = {
+    "meets": meets,
+    "composed": composed,
+    "exposed": exposed,
+    "denied": denied,
+    "revoked_listed": revoked_listed,
+    "revoked_opened": revoked_opened,
+    "differs": differs,
+}

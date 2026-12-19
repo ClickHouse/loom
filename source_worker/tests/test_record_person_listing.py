@@ -1,18 +1,28 @@
 """The person listing recorder: every committed set replays to its verdict, the walk reads
 what the server's client reads and never turns a transient or a missing recording into a
 refusal, a run is checked before its first request, and a raw tree is neutralized with
-one map or not written at all."""
+one map or not written at all.
+
+Each synthetic set is the neutralized recording of a workspace `page_store.SYNTHETIC_SETS`
+builds. `LOOM_UPDATE_PERSON_LISTING_SETS=1 python -m pytest
+source_worker/tests/test_record_person_listing.py` records them again; run `make format`
+and read the diff before committing it.
+"""
 
 from __future__ import annotations
 
 import json
+import os
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 import record_person_listing as rpl
 from page_store import (
+    SYNTHETIC_SETS,
     PageStore,
     block,
     ground_truth,
@@ -20,6 +30,7 @@ from page_store import (
     page,
     paragraph,
     relation,
+    rich_text,
     workspace,
 )
 
@@ -27,6 +38,7 @@ SETS = Path(__file__).parent / "fixtures" / "person_listing" / "notion"
 E0 = {"a": "token-a-e0", "b": "token-b-e0"}
 E1 = {"a": "token-a-e1"}
 _KEEP = object()
+_UPDATE = os.environ.get("LOOM_UPDATE_PERSON_LISTING_SETS") == "1"
 
 
 def _record(
@@ -67,6 +79,22 @@ def _files(directory: Path) -> dict[str, str]:
     }
 
 
+def _loaded(directory: Path) -> dict[str, Any]:
+    return {name: json.loads(text) for name, text in _files(directory).items()}
+
+
+def _values(tree: Any, key: str) -> Iterator[Any]:
+    """Every value held under `key` anywhere in a JSON tree."""
+    if isinstance(tree, dict):
+        for name, value in tree.items():
+            if name == key:
+                yield value
+            yield from _values(value, key)
+    elif isinstance(tree, list):
+        for value in tree:
+            yield from _values(value, key)
+
+
 # Committed sets
 
 
@@ -82,18 +110,26 @@ def test_every_committed_set_replays_to_its_verdict(
     assert code == (0 if expected["outcome"] == "proven" else 1)
 
 
+@pytest.mark.parametrize("name", sorted(SYNTHETIC_SETS))
+def test_each_synthetic_set_is_the_recording_of_its_workspace(name: str, tmp_path: Path) -> None:
+    built = tmp_path / "set"
+    raw = _recorded(SYNTHETIC_SETS[name](), tmp_path)
+    assert rpl.main(["neutralize", str(raw), "--out", str(built)]) == 0
+    if _UPDATE:
+        shutil.rmtree(SETS / name, ignore_errors=True)
+        shutil.copytree(built, SETS / name)
+        rpl.main(["judge", str(SETS / name), "--write"])
+    committed = _loaded(SETS / name)
+    del committed["verdict.json"]  # judge's, which the replay above checks
+    assert _loaded(built) == committed, (
+        f"{name} differs; LOOM_UPDATE_PERSON_LISTING_SETS=1 records it again"
+    )
+
+
 def test_the_synthetic_sets_seed_every_outcome() -> None:
     verdicts = {
         name: json.loads((SETS / name / "verdict.json").read_text(encoding="utf-8"))
-        for name in (
-            "meets",
-            "composed",
-            "exposed",
-            "denied",
-            "revoked_listed",
-            "revoked_opened",
-            "differs",
-        )
+        for name in SYNTHETIC_SETS
     }
     reasons = {name: f"{v['probe']}:{v['rule']}" for name, v in verdicts.items()}
     assert reasons == {
@@ -179,6 +215,21 @@ def test_a_refused_child_database_is_recorded_and_skipped_and_its_page_still_wal
     assert answers[f"/v1/blocks/{child}/children"] == 200
 
 
+def test_a_refused_later_page_of_a_listing_stops_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Its first page listed a page; reading the refusal as an empty listing would drop it.
+    store = workspace(page_size=1)
+    database, source = object_id("tasks"), object_id("tasks/source")
+    store.database(database, source, object_id("a_only"), object_id("shared"))
+    store.views["token-a-e0"].opens |= {database, source}
+    store.views["token-a-e0"].search.append(source)
+    query = f"/v1/data_sources/{source}/query"
+    store.faults[("POST", query)] = [200, 404]
+    assert _record(store, tmp_path, "e0", E0) == 2
+    assert f"POST {query} answered 404 after its first page" in capsys.readouterr().err
+
+
 def test_a_synced_original_only_one_person_reads_makes_the_content_differ() -> None:
     store = workspace()
     shared, original = object_id("shared"), object_id("a_only/original")
@@ -247,11 +298,28 @@ def test_a_transient_answer_is_retried_then_stops_naming_its_status(
     assert len(sent) == rpl.RETRIES + 1
 
 
+@pytest.mark.parametrize(
+    ("error", "named"),
+    [(httpx.ReadTimeout, "a timeout"), (httpx.RemoteProtocolError, "a connection error")],
+)
+def test_a_transport_error_is_retried_then_stops(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    error: type[httpx.TransportError],
+    named: str,
+) -> None:
+    store = workspace()
+    store.faults[("POST", "/v1/search")] = [error("scripted") for _ in range(rpl.RETRIES + 1)]
+    assert _record(store, tmp_path, "e0", E0) == 2
+    assert f"POST /v1/search answered {named} {rpl.RETRIES + 1} times" in capsys.readouterr().err
+    assert len(store.requests) == rpl.RETRIES + 1
+
+
 def test_a_transient_answer_then_an_answer_records_only_the_answer(tmp_path: Path) -> None:
     store = workspace()
     path = f"/v1/pages/{object_id('revoked')}"
     assert _record(store, tmp_path, "e0", E0) == 0
-    store.faults[("GET", path)] = [429, 503]
+    store.faults[("GET", path)] = [429, httpx.ReadTimeout("scripted"), 503]
     assert _record(store, tmp_path, "e1", E1) == 0
     recorded = [
         json.loads(text)
@@ -372,6 +440,22 @@ def test_an_e1_run_is_refused_before_its_first_request(
     assert store.requests == []
 
 
+def test_a_stopped_epoch_is_recorded_again_once_its_directory_is_removed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = workspace()
+    assert _record(store, tmp_path, "e0", E0) == 0
+    store.faults[("GET", f"/v1/pages/{object_id('revoked')}")] = [503] * (rpl.RETRIES + 1)
+    assert _record(store, tmp_path, "e1", E1) == 2
+    sent = len(store.requests)
+    assert _record(store, tmp_path, "e1", E1) == 2
+    partial = tmp_path / "raw" / "persons" / "a" / "e1"
+    assert f"{partial} already holds a recording; remove it" in capsys.readouterr().err
+    assert len(store.requests) == sent
+    shutil.rmtree(partial)
+    assert _record(store, tmp_path, "e1", E1) == 0
+
+
 def test_a_raw_recording_inside_the_repository_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -386,13 +470,32 @@ def test_a_raw_recording_inside_the_repository_is_refused(
 _SIGNED = "https://uploads.example.com/doc.pdf?X-Amz-Signature=5f2a&X-Amz-Expires=3600"
 _ADDRESS = "robin.vale@acme.com"
 _EXTERNAL = "https://downloads.acme.com/brief.pdf"
+_LINK = "https://docs.acme.com/brief"
 
 
 def _seeded() -> PageStore:
-    """A workspace whose shared page holds a person, addresses, an external file and signed
-    file URLs in a file block, the page's icon and cover and a files property."""
+    """A workspace whose shared page holds a person, addresses, an external file, signed
+    file URLs in a file block, the page's icon and cover and a files property, a text link,
+    a page mention and a link mention."""
     store = workspace()
-    shared = object_id("shared")
+    shared, a_only = object_id("shared"), object_id("a_only")
+    mentions = [
+        {
+            "type": "mention",
+            "mention": {"type": "page", "page": {"id": a_only}},
+            "plain_text": "A Only",
+            "href": f"https://www.notion.so/{a_only.replace('-', '')}",
+        },
+        {
+            "type": "mention",
+            "mention": {
+                "type": "link_mention",
+                "link_mention": {"href": _LINK, "icon_url": "https://docs.acme.com/icon.png"},
+            },
+            "plain_text": "Brief",
+            "href": _LINK,
+        },
+    ]
     signed = {"url": _SIGNED, "expiry_time": "2026-03-02T10:00:00.000Z"}
     person = {
         "object": "user",
@@ -421,6 +524,11 @@ def _seeded() -> PageStore:
             "file",
             {"caption": [], "type": "external", "external": {"url": _EXTERNAL}},
         ),
+        block(
+            object_id("shared/links"),
+            "paragraph",
+            {"rich_text": [*rich_text("the brief", _LINK), *mentions], "color": "default"},
+        ),
     )
     return store
 
@@ -438,6 +546,12 @@ def test_neutralizing_replaces_every_upstream_value_with_one_map(tmp_path: Path)
         assert value not in text
     assert "user-1@example.test" in text and '"name": "user-1"' in text
     assert "https://files.example.test/" in text
+    # A text link and its `href` take one neutral link, and every `href` is neutral.
+    trees = list(_loaded(tmp_path / "set").values())
+    links = {link["url"] for tree in trees for link in _values(tree, "link") if link}
+    hrefs = {href for tree in trees for href in _values(tree, "href") if href}
+    assert links and links <= hrefs
+    assert all(href.startswith("https://pages.example.test/") for href in hrefs)
     # One raw id is one neutral id in the ground truth and in both persons' files.
     shared = json.loads(written["ground_truth.json"])["invariant"]["item"]
     for person in ("a", "b"):
@@ -466,4 +580,12 @@ def test_a_value_the_map_cannot_replace_writes_nothing(
     raw = _recorded(store, tmp_path)
     assert rpl.main(["neutralize", str(raw), "--out", str(tmp_path / "set")]) == 2
     assert "still holds a signed URL query; nothing was written" in capsys.readouterr().err
+    assert not (tmp_path / "set").exists()
+
+
+def test_neutralizing_a_directory_without_a_recording_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert rpl.main(["neutralize", str(tmp_path / "missing"), "--out", str(tmp_path / "set")]) == 2
+    assert f"{tmp_path / 'missing'} holds no recording" in capsys.readouterr().err
     assert not (tmp_path / "set").exists()

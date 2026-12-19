@@ -264,13 +264,14 @@ sets instead.
      --epoch e1 --person a=a.token --raw-out /tmp/person-listing
    ```
 
-5. Neutralize the tree, judge it, and commit the set with the kind's row in
-   [Results](#results):
+5. Neutralize the tree, judge it, format the written files, and commit the set with the
+   kind's row in [Results](#results):
 
    ```bash
    live=source_worker/tests/fixtures/person_listing/notion/live
    python source_worker/qualification/record_person_listing.py neutralize /tmp/person-listing --out "$live"
    python source_worker/qualification/record_person_listing.py judge "$live" --write
+   make format
    ```
 
 The recording:
@@ -283,22 +284,28 @@ The recording:
 - Writes one file a request, `persons/<name>/<epoch>/<nnnn>.json`: the method, path,
   query and a POST's body, and the answer's status and body. No header is recorded.
 - Sends requests one at a time at the store's documented rate, with the API version the
-  server's client sends, and at most 5,000 a person and epoch. A 429, a 5xx or a timeout
-  is asked again three times after the store's `Retry-After`, then the run stops, so a
-  transient answer never drops an item and is never read as a refusal. A 403 or 404 on a
-  read after search is recorded and the object skipped, and a synced copy whose original
-  answers 403 or 404 is marked unreadable.
+  server's client sends, and at most 5,000 a person and epoch. A 429, a 5xx, a timeout or
+  a dropped connection is asked again three times after the store's `Retry-After`, then
+  the run stops, so a transient answer never drops an item and is never read as a
+  refusal. A 403 or 404 on a read after search is recorded and the object skipped, and a
+  synced copy whose original answers 403 or 404 is marked unreadable. A 403 or 404 on a
+  later page of a listing stops the run, so what the earlier pages listed is never
+  dropped.
+- Leaves a stopped run's partial `persons/<name>/<epoch>/` in place. Remove it before
+  recording that epoch again: the recorder refuses a directory that already holds it.
 - Compares an item's properties, parent and trash flag and its blocks as nested. Cursors
   and request ids do not count; a property's own `has_more`, a cut relation, does. `judge`
   prints the paths at which two persons' content differs, never the values.
 
 `neutralize` rewrites the whole tree, ground truth included, with one map held in memory:
 each id becomes the same neutral id in every file, each address `user-<n>@example.test`
-and each user's name `user-<n>`. Avatars are dropped, page links point at
-`pages.example.test` and external file links at `files.example.test`, and a signed file
-URL, which differs per request, is blanked with its expiry. Text is kept. Nothing is
-written while a value still holds an id the map did not produce, an address outside
-`example.test`, a signed URL query or an expiry.
+and each user's name `user-<n>`. Avatars are dropped. Page links, the `href` of a
+mention or of a text link (which repeats the link's URL, and takes the same neutral link)
+and every other `*_url` point at `pages.example.test`, external file links at
+`files.example.test`, and a signed file URL, which differs per request, is blanked with
+its expiry. Text is kept. Nothing is written while a value still holds an id the map did
+not produce, an address outside `example.test`, a signed URL query or an expiry, or when
+the directory holds no `ground_truth.json`.
 
 `judge` replays each person's epochs through the same walk and fetches. A request with no
 recorded exchange stops it with exit code 2, never an answer of 404. It exits 0 when the
@@ -306,8 +313,12 @@ set is proven and 1 when it failed; `--json` prints the verdict as `verdict.json
 and `--write` writes that file into the set.
 
 The synthetic sets beside `live/` seed each outcome (`meets`, `composed`, `exposed`,
-`denied`, `revoked_listed`, `revoked_opened`, `differs`), and every committed set replays
-to its `verdict.json` in the worker's tests. They prove the probes, never a kind.
+`denied`, `revoked_listed`, `revoked_opened`, `differs`). Each is the neutralized
+recording of a workspace that `source_worker/tests/page_store.py` builds: the worker's
+tests record each workspace again and compare it with its set, and replay every
+committed set to its `verdict.json`. When the walk changes,
+`LOOM_UPDATE_PERSON_LISTING_SETS=1` records the synthetic sets again. They prove the
+probes, never a kind.
 
 ### Results
 

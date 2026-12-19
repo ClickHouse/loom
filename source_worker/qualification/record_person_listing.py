@@ -45,6 +45,7 @@ from loom_source_worker.person_listing import (
     Verdict,
     judge,
 )
+from record_mapped import UUID_RE, write_json
 
 # The API version the request and response shapes follow: the server client's.
 API_VERSION = "2026-03-11"
@@ -88,10 +89,10 @@ class Epoch:
 
 class Upstream:
     """One person's requests in one epoch, one at a time and `pace_s` apart. A transient
-    answer (429, 5xx, a timeout) is asked again `RETRIES` times after the store's
-    Retry-After, then the run stops, so a transient never drops an item and is never read
-    as a refusal. `keep` receives each final exchange, and a repeated GET is answered from
-    the first."""
+    answer (429, 5xx, a timeout, a dropped connection) is asked again `RETRIES` times after
+    the store's Retry-After, then the run stops, so a transient never drops an item and is
+    never read as a refusal. `keep` receives each final exchange, and a repeated GET is
+    answered from the first."""
 
     def __init__(
         self,
@@ -149,8 +150,10 @@ class Upstream:
             wait = _RETRY_S
             try:
                 response = self._client.request(method, path, params=query, json=body)
-            except (httpx.TimeoutException, httpx.NetworkError):
+            except httpx.TimeoutException:
                 transient = "a timeout"
+            except httpx.TransportError:  # a dropped or refused connection
+                transient = "a connection error"
             else:
                 status = response.status_code
                 if 200 <= status < 300 or status in _REFUSED:
@@ -194,7 +197,9 @@ def _listing(
     up: Upstream, method: str, path: str, payload: dict[str, Any] | None = None
 ) -> list[dict[str, Any]] | None:
     """Every result of a paged listing, following its cursors; None when the upstream
-    refuses it (403, 404). A GET takes its cursor in the query, a POST in its body."""
+    refuses its first page (403, 404). A refusal of a later page stops the run, so what the
+    pages before it listed is never dropped. A GET takes its cursor in the query, a POST in
+    its body."""
     results: list[dict[str, Any]] = []
     cursor: dict[str, str] = {}
     while True:
@@ -204,6 +209,8 @@ def _listing(
             body = (payload or {}) | {"page_size": _PAGE_SIZE} | cursor
             status, answer = up.ask(method, path, body=body)
         if status in _REFUSED:
+            if cursor:
+                raise Refused(f"{method} {path} answered {status} after its first page")
             return None
         results.extend(r for r in answer.get("results") or [] if isinstance(r, dict))
         following = answer.get("next_cursor")
@@ -435,13 +442,8 @@ class _Tape:
 
     def __call__(self, exchange: dict[str, Any]) -> None:
         self.count += 1
-        _write(self.directory / f"{self.count:04d}.json", exchange)
+        write_json(self.directory / f"{self.count:04d}.json", exchange)
         print(f"{self.person} {self.epoch}: {self.count} requests", file=sys.stderr)
-
-
-def _write(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def _token(person: str, path: Path) -> str:
@@ -506,8 +508,9 @@ def record(
     raw_out = raw_out.resolve()
     names = [name for name, _ in persons]
     truth = _truth_for(epoch, names, raw_out, ground_truth)
-    if held := [name for name in names if (raw_out / "persons" / name / epoch).exists()]:
-        raise Refused(f"{raw_out} already holds the {epoch} recording of {held[0]}")
+    for directory in (raw_out / "persons" / name / epoch for name in names):
+        if directory.exists():  # a stopped run leaves its epoch's directory behind
+            raise Refused(f"{directory} already holds a recording; remove it to record it again")
     tokens = {name: _token(name, path) for name, path in persons}
     if ground_truth is not None:
         raw_out.mkdir(parents=True, exist_ok=True)
@@ -520,10 +523,6 @@ def record(
             run_epoch(Upstream(client, pace_s=PACE_S, sleep=sleep, keep=tape), truth, name, epoch)
 
 
-_UUID = re.compile(
-    r"(?<![0-9A-Za-z])[0-9a-fA-F]{8}(-?)[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1[0-9a-fA-F]{4}\1"
-    r"[0-9a-fA-F]{12}(?![0-9A-Za-z])"
-)
 # Any run that may spell an id, checked once the map has run: what it finds must be mapped.
 _LOOSE_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-?[0-9a-fA-F]{4}){3}-?[0-9a-fA-F]{12}")
 _ADDRESS = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
@@ -561,7 +560,7 @@ class _Neutral:
         return self._links.setdefault(value, f"https://{host}/{len(self._links) + 1}")
 
     def text(self, value: str) -> str:
-        return _ADDRESS.sub(self._address, _UUID.sub(self._uuid, value))
+        return _ADDRESS.sub(self._address, UUID_RE.sub(self._uuid, value))
 
     def scrub(self, value: Any, under: str = "") -> Any:
         """`value` with every upstream value replaced; `under` is the key that holds it."""
@@ -579,6 +578,9 @@ class _Neutral:
                 continue
             if key in ("url", "public_url") and isinstance(item, str):
                 out[key] = "" if signed and key == "url" else self._url(value, item, under)
+            elif (key == "href" or key.endswith("_url")) and isinstance(item, str):
+                # A link; a text link repeats its `link.url` in `href`, which maps alike.
+                out[key] = self._link(item, "pages.example.test")
             elif key == "name" and value.get("object") == "user" and isinstance(item, str):
                 out[key] = self._users.setdefault(item, f"user-{len(self._users) + 1}")
             else:
@@ -618,6 +620,8 @@ def neutralize(directory: Path, out: Path) -> None:
     so the map is the same on every run. Nothing is written while any value still holds a
     UUID the map did not produce, an address outside example.test, a signed URL query or
     an `expiry_time`."""
+    if not (directory / "ground_truth.json").is_file():
+        raise Refused(f"{directory} holds no recording")
     if out.exists() and any(out.iterdir()):
         raise Refused(f"{out} is not empty")
     files = sorted(
@@ -635,7 +639,7 @@ def neutralize(directory: Path, out: Path) -> None:
         if reason := _held(tree, neutral.produced):
             raise Refused(f"{relative} still holds {reason}; nothing was written")
     for relative, tree in scrubbed.items():
-        _write(out / relative, tree)
+        write_json(out / relative, tree)
 
 
 def _replay(directory: Path, truth: GroundTruth, person: str, epoch: str) -> Epoch:
@@ -672,7 +676,7 @@ def _report(directory: Path, *, as_json: bool, write: bool) -> int:
     verdict, epochs = judge_set(directory)
     shape = asdict(verdict)
     if write:
-        _write(directory / "verdict.json", shape)
+        write_json(directory / "verdict.json", shape)
     if as_json:
         print(json.dumps(shape))
     else:
