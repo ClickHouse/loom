@@ -1038,14 +1038,15 @@ async def window_files_named(
 ) -> list[str] | None:
     """The files named one of `names` that the window from the watermark's commit `held`
     to a batch's `commit` changes, by the entry's mirror, as a Go module's `go.mod`: none
-    while the watermark is unset or holds `commit`, and None, logged, where no mirror here
-    holds both commits or a read of it fails."""
+    while the watermark is unset or holds `commit`, and None where no mirror here holds both
+    commits (logged where the deployment mirrors the entry) or a read of it fails (logged)."""
     from server.code.app.index import gitrepo
 
+    if not held or held == commit:
+        return []
     try:
-        git_dir = await _mirror_here(org, ns, commit)
-        if git_dir and (not held or held == commit):
-            return []
+        if (git_dir := await _mirror_here(org, ns, commit)) is None:
+            return None
         if not git_dir or await gitrepo.missing_commits(git_dir, [held, commit]):
             logger.info(
                 "compiler tier: %s: no mirror here holds %s and %s", ns, held[:12], commit[:12]

@@ -10885,11 +10885,12 @@ in ClickHouse as before.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`, and each such file of a module whose `go.mod` changed, or below a
-     `go.work` that did, in the window from the watermark's commit to the batch's (by the
-     entry's mirror, else by the manifest rows the fast tier wrote past the watermark's
-     time). It takes and gives up the namespace's file-rows fence (rule 529)
-     before that read, then inside the fence reads the rows stamped since and writes the
+     `scip_commit_go`, and each file the batch does not hold, changed or not, of a module
+     whose `go.mod` changed, or below a `go.work` that did (a manifest row the fast tier
+     wrote past the watermark's time, or one the window from the watermark's commit to
+     the batch's changes in the entry's mirror). It takes and gives up the namespace's
+     file-rows fence (rule 529) before its first read, then inside the fence reads the rows
+     stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
      it, so on N a changed file of a module the producer did not upload while N-1 applied
@@ -10978,7 +10979,8 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     528). N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     528), and so does an uploaded Go batch for a file of a module whose `go.mod` changed,
+     and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
      file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), and each N move but a JVM one, which reads no row, takes and gives up that
      fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no

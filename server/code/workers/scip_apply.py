@@ -877,8 +877,8 @@ async def _mark_unlisted(
     before this batch applied. A delta that applies the file ends the mark, and a mark in
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
-    again since is marked too, as is each file of a module whose `go.mod` it wrote again
-    since that the batch does not list (`_mark_unbuilt_modules`). A file whose module the
+    again since is marked too, as is each file the batch does not list of a module whose
+    `go.mod` changed (`_mark_unbuilt_modules`). A file whose module the
     branch removed while its bytes stayed is not in the read: the producer deletes each Go
     file no module holds in a batch of its own, before its modules' batches. With
     `held_to`, the stamp the batch read before its apply, the rows are read from the
@@ -943,11 +943,13 @@ async def _mark_unbuilt_modules(
     not list (`listed`), of a module whose `go.mod` changed, or below a `go.work` that did
     (`_GO_MANIFESTS`): the change can move a callee every file of the module resolves in a
     dependency, their bytes kept, and this batch, another module's, did not build them, as
-    with a module the producer could not build. The changed manifests are those of the
-    window from the watermark's commit to the batch's, by the entry's mirror
-    (`window_files_named`), read by the first of `_mark_unlisted`'s two calls; where no
-    mirror here reads that window, those the fast tier wrote again past the watermark's
-    stamp (`module_files_written_after`), read as `_mark_unlisted` reads its rows. A file's
+    with a module the producer could not build. The changed manifests are those the fast
+    tier wrote again past the watermark's stamp (`module_files_written_after`), read as
+    `_mark_unlisted` reads its rows, and, in the first of its two calls, those of the window
+    from the watermark's commit to the batch's, by the entry's mirror
+    (`window_files_named`): a row the fast tier wrote before the previous move is older
+    than the stamp, and one an earlier batch's move did not read, as its mirror lacked its
+    commit and the fast tier had not written it, is in no later window. A file's
     module is the nearest `go.mod` above it (`scip_go_delta._nearest`), so a nested module
     whose own `go.mod` stayed is not marked. A mark in force stands, but a `REVISION_MARK`,
     which a later move ends once the file's row ties to its commit (`end_tied_marks`), takes
@@ -959,29 +961,27 @@ async def _mark_unbuilt_modules(
     from server.core.ch import own_write_reads
     from server.core.ch_params import chunks
 
-    with own_write_reads():
-        entry = await repo.get_state_entry(org, ns, watermark_key_for("go")) or {}
-    held = sha_text(entry.get("value"))
-    changed = await window_files_named(org, ns, held, delta.commit, _GO_MANIFESTS)
-    if changed is not None and since is not None:
-        return  # the first call read the window: a row that lands later changes no commit
-    if changed is None:  # no mirror read of the window: the rows' age tells
-        changed = []
-        while True:
-            with own_write_reads():
-                page = await repo.module_files_written_after(
-                    org,
-                    ns,
-                    watermark_key_for("go"),
-                    _GO_MANIFESTS,
-                    limit=MARKS_PAGE,
-                    after=changed[-1] if changed else "",
-                    since=since,
-                    held_to=held_to,
-                )
-            changed += page
-            if len(page) < MARKS_PAGE:
-                break
+    changed: list[str] = []
+    while True:
+        with own_write_reads():
+            page = await repo.module_files_written_after(
+                org,
+                ns,
+                watermark_key_for("go"),
+                _GO_MANIFESTS,
+                limit=MARKS_PAGE,
+                after=changed[-1] if changed else "",
+                since=since,
+                held_to=held_to,
+            )
+        changed += page
+        if len(page) < MARKS_PAGE:
+            break
+    if since is None:  # the window is the same for the call in the fence
+        with own_write_reads():
+            entry = await repo.get_state_entry(org, ns, watermark_key_for("go")) or {}
+        held = sha_text(entry.get("value"))
+        changed += await window_files_named(org, ns, held, delta.commit, _GO_MANIFESTS) or []
     if not changed:
         return
     moved = {p.rpartition("/")[0] for p in changed if p.rpartition("/")[2] == "go.mod"}

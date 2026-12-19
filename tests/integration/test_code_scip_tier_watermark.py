@@ -592,6 +592,64 @@ async def test_a_go_mod_change_the_fast_tier_indexed_before_the_last_move_marks_
 
 
 @pytest.mark.asyncio
+async def test_a_go_mod_change_a_batch_without_its_commit_missed_marks_its_module_later(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`2` changes `a/go.mod` and `b/y.go`, and `3` only `b/y.go`; `a` fails to build at
+    both. `b`'s batch of `2` applies on a host whose mirror lacks `2`, before the fast tier
+    indexed it, so it reads no changed manifest. The fast tier then writes `a/go.mod` again,
+    and `b`'s batch of `3`, whose mirror window from `2` holds no manifest, finds that row
+    newer than the watermark's time and marks `a/x.go`."""
+    nested = "a/sub/z.go"
+    root = tmp_path / "mirror"
+    go_mod = "module example.com/a\n\ngo 1.22\n"
+    c = _commits(
+        root,
+        [
+            (
+                "1",
+                {
+                    "a/go.mod": go_mod,
+                    GO_A: "package a\n",
+                    "a/sub/go.mod": "module example.com/a/sub\n",
+                    nested: "package sub\n",
+                    "b/go.mod": "module example.com/b\n",
+                    GO_B: "package b\n",
+                },
+            ),
+            ("2", {"a/go.mod": go_mod + "\nrequire example.com/dep v1.2.0\n", GO_B: "// 2\n"}),
+            ("3", {GO_B: "// 3\n"}),
+        ],
+    )
+    behind = tmp_path / "behind.git"
+    _git(tmp_path, "clone", "-q", "--bare", "--no-local", str(root), str(behind))
+    _git(behind, "update-ref", "refs/heads/main", c["1"])
+    _git(behind, "reflog", "expire", "--expire=now", "--all")
+    _git(behind, "gc", "-q", "--prune=now")
+    org, ns = unique_org("scip-go-mod-missed"), "code-go-mod-missed"
+    _entry(monkeypatch, org, ns, str(behind))
+    repo = await _repo()
+    paths = ["a/go.mod", GO_A, "a/sub/go.mod", nested, "b/go.mod", GO_B]
+    blobs = {p: _git(root, "rev-parse", f"{c['1']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(200), c["1"], blobs)
+    for path in (GO_A, nested, GO_B):
+        await _upload(repo, org, ns, c["1"], path)
+    await _apply_uploads(org, monkeypatch, _ago(180))
+    await _upload(repo, org, ns, c["2"], GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(150))
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["2"]
+    assert GO_A not in await repo.scip_stale_marks(org, ns, "go")
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    at_3 = {p: _git(root, "rev-parse", f"{c['3']}:{p}") for p in ("a/go.mod", GO_B)}
+    _fast_tier_writes(ch_client, org, ns, ["a/go.mod", GO_B], _ago(120), c["3"], at_3)
+    await _upload(repo, org, ns, c["3"], GO_B)
+    await _apply_uploads(org, monkeypatch, _ago(60))
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["3"]
+    assert await repo.scip_stale_marks(org, ns, "go", value=c["3"]) == {GO_A}
+    assert await repo.scip_stale_paths(org, ns, [GO_A, nested]) == {GO_A}
+
+
+@pytest.mark.asyncio
 async def test_a_go_upload_retires_the_files_a_removed_module_leaves_in_no_module(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -318,7 +318,9 @@ async def test_a_go_batch_marks_the_changed_files_with_rows_it_does_not_hold(
     [("a/go.mod", {"a/x.go"}), ("go.work", {"a/x.go", "a/sub/z.go"})],
     ids=["module", "workspace"],
 )
-@pytest.mark.parametrize("standing", ["", "revision:" + "e" * 40], ids=["unmarked", "revision"])
+@pytest.mark.parametrize(
+    "standing", ["", "revision:" + "e" * 40, "f" * 40], ids=["unmarked", "revision", "in-force"]
+)
 async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_changed(
     monkeypatch: pytest.MonkeyPatch, manifest: str, marked: set[str], standing: str
 ) -> None:
@@ -326,17 +328,19 @@ async def test_a_go_batch_marks_the_unlisted_files_of_a_module_whose_go_mod_chan
     sources: `b`'s batch marks the files of `a` it does not list, but those of the nested
     module `a/sub`, whose own `go.mod` stayed, unless the workspace changed. A revision
     mark of `a/x.go`, which a later move could end by the row's bytes alone, gives way to
-    the batch's."""
+    the batch's; any other mark in force stands. No entry mirrors the namespace here, so
+    the manifests are read by their rows' age alone; the integration tests read the
+    mirror's window."""
     repo = _Uploads([_module_b()], rows={"a/x.go", "a/sub/z.go", "b/y.go"}, written=["b/y.go"])
     repo.manifests = [manifest]
     repo.modules = ["a/go.mod", "a/sub/go.mod", "b/go.mod"]
     if standing:
         repo.marks["scip_stale:go:a/x.go"] = repo.replicated["scip_stale:go:a/x.go"] = standing
     assert not (await _run(monkeypatch, repo)).errors
-    assert repo.writes == [
-        ("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)}),
-        ("scip_commit_go", C),
-    ]
+    if standing == "f" * 40:
+        marked = marked - {"a/x.go"}
+    written = [("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)})] if marked else []
+    assert repo.writes == [*written, ("scip_commit_go", C)]
 
 
 @pytest.mark.asyncio

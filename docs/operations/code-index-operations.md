@@ -2987,12 +2987,13 @@ holds compiler rows and is not in the batch, if the fast tier wrote the file's r
 the time the watermark holds to (it changed, or the fast tier indexed it again): a file
 of a module the producer could not build, or of one whose batch has not applied yet.
 Such a file already reads stale, and the mark keeps it so after the batch moves the
-watermark. It also marks each such file of a module whose `go.mod` changed, or below a
-`go.work` that did, whose bytes a manifest change leaves as they were: the changed
-manifests are those of the window from the watermark's commit to the batch's, read in the
-entry's mirror, or, where no mirror here reads that window, those whose row the fast tier
-wrote after the watermark's time. A nested module whose own `go.mod` stayed is not marked,
-and a `revision:` mark such a file holds gives way to the batch's mark.
+watermark. It also marks each file it does not list of a module whose `go.mod` changed,
+or below a `go.work` that did, whose bytes a manifest change leaves as they were: the
+changed manifests are those whose row the fast tier wrote after the time the watermark
+holds to, and those the window from the watermark's commit to the batch's changes, read
+in the entry's mirror where it holds both commits. A nested module whose own `go.mod`
+stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
+mark.
 
 That read misses a file whose module the branch removed while the file stayed as it
 was. Before it builds a module, the producer uploads a batch that deletes each Go file
@@ -3028,9 +3029,9 @@ A Go batch:
 
 So a row the batch's reads miss reads newer than the watermark, while the hosts' clocks
 agree within a second. ClickHouse still scans every file row of the namespace for the
-read in the fence, as no index prunes by `created_at` or suffix, and so does the read of
-the changed manifests where no mirror here reads the window; a batch that finds one reads
-every path of the namespace holding compiler rows and every `go.mod`.
+read in the fence, as no index prunes by `created_at` or suffix, and once more for the
+manifests whose rows it wrote; a batch that finds a changed manifest also reads every path
+of the namespace holding compiler rows and the namespace's `go.mod` files.
 
 The fence admits one holder at a time, so the fast tier's own file-row inserts of a
 namespace take turns too, such as those of the workers of `loom code backfill --workers`.
