@@ -62,6 +62,13 @@ def item_key_of(uri: str) -> str:
     return CHANNEL_ITEM + channel if channel else ""
 
 
+def counted_per_item(key: str) -> bool:
+    """Whether an item's copies are counted under its key: only an item a copy's address
+    names (`item_key_of`), a chat channel. Any other item's copies count toward its source
+    alone, under the key ''."""
+    return key.startswith(CHANNEL_ITEM)
+
+
 LintRule = Literal[
     # refuse
     "too_long",
@@ -400,7 +407,8 @@ def visible_item(item_private: bool, mirrored: bool, admitted: bool, viewer: Vie
     reader its copies' access lists admit (counted from the rows that admit it) and to a
     platform admin (every row counted); name_only to a namespace admin otherwise (its
     name, confirmation, follow state and listing state); hidden to anyone else. A private
-    item with no copies is admitted to no one."""
+    item with no copies, or none counted under it (`counted_per_item`), is admitted to no
+    one."""
     if not mirrored and not item_private:
         return "full"
     if (mirrored and admitted) or viewer.platform_admin:

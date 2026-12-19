@@ -22,12 +22,13 @@ the pass read them, and leaves a source removed or replaced since.
 
 Before the retags, the leg refreshes the catalogue's rows of each source it takes
 (`catalog_stats.refresh`): every one whose newest clocks row is missing or older than
-`catalog_stats.REFRESH_AFTER_S`, missing rows first and then the oldest, under the same
-lease and with the same concurrency, until `refresh_stop_at`. The copies of the due
-sources whose count is due are read in one read per copy namespace, which the first visit
-there runs, so every visit started writes its clocks row. That phase has its own share of
-the pass, so a large retag never holds a source's clocks back, and it writes nothing
-until every live replica runs the stats table's migration.
+`catalog_stats.REFRESH_AFTER_S`, missing rows first and then the oldest, one copy
+namespace at a time in turn, under the same lease and with the same concurrency, until
+`refresh_stop_at`. The copies of the due sources whose count is due are read in one read
+per copy namespace, which the first visit there runs, so every visit started writes its
+clocks row. That phase has its own share of the pass, so a large retag never holds a
+source's clocks back, and it writes nothing until every live replica runs the stats
+table's migration.
 
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
@@ -40,6 +41,7 @@ the rest for its next one.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import math
 import time
 from collections.abc import Sequence
@@ -229,6 +231,16 @@ def _stats_key(owner: Owner) -> StatsKey:
     return owner.org, owner.copies[0], owner.source.source_id
 
 
+def _by_place(due: Sequence[tuple[Owner, StatsKey]]) -> list[tuple[Owner, StatsKey]]:
+    """`due`, oldest first, taken one copy namespace at a time in turn: each namespace's
+    oldest, then each one's next, so the visits running at once start in different
+    namespaces and their count reads run side by side, none waiting behind another's."""
+    places: dict[Place, list[tuple[Owner, StatsKey]]] = {}
+    for d in due:
+        places.setdefault(d[1][:2], []).append(d)
+    return [d for turn in itertools.zip_longest(*places.values()) for d in turn if d is not None]
+
+
 async def _refresh_visit(owner: Owner, counted: catalog_stats.Counted | None) -> bool:
     """One source's catalogue rows refreshed under its lease, in its org's context, on its
     registration read again, with the count the pass read for it (`counted`); whether a
@@ -271,13 +283,14 @@ async def _count_read(
 
 async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally) -> None:
     """The catalogue rows of every source among `found` that is due, missing rows first
-    and then the oldest, CATALOG_CONCURRENCY at once; none starts past `stop_at`, and a
-    due source left marks the tally behind. One clocks read per org, and one count read
-    per copy namespace for the due sources whose count is due there, run by the first
-    visit of the namespace while its others wait for it: a visit that starts writes its
-    source's clocks row however long the count reads take. Nothing is read or written
-    until every live replica runs the stats table's migration. A failed fleet or clocks
-    read is noted and marks the tally behind: the retags run all the same."""
+    and then the oldest, one copy namespace at a time in turn (`_by_place`),
+    CATALOG_CONCURRENCY at once; none starts past `stop_at`, and a due source left marks
+    the tally behind. One clocks read per org, and one count read per copy namespace for
+    the due sources whose count is due there, run by the first visit of the namespace
+    while its others wait for it: a visit that starts writes its source's clocks row
+    however long the count reads take. Nothing is read or written until every live replica
+    runs the stats table's migration. A failed fleet or clocks read is noted and marks the
+    tally behind: the retags run all the same."""
     keyed = [(o, _stats_key(o)) for o in found if o.source is not None]
     if not keyed:
         return
@@ -302,11 +315,13 @@ async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally)
         at = refreshed_at(owner_key[1])
         return as_aware_utc(at).timestamp() if at is not None else float("-inf")
 
-    due = [
-        (o, key)
-        for o, key in sorted(keyed, key=order)
-        if catalog_stats.refresh_due(refreshed_at(key), now)
-    ]
+    due = _by_place(
+        [
+            (o, key)
+            for o, key in sorted(keyed, key=order)
+            if catalog_stats.refresh_due(refreshed_at(key), now)
+        ]
+    )
     places: dict[Place, list[tuple[Owner, catalog_stats.CountRead | None]]] = {}
     for o, key in due:
         last = catalog_stats.standing(newest[key][1]).counts if key in newest else None

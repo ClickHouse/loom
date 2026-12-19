@@ -49,7 +49,12 @@ from server.knowledge.app import catalog_admin, catalog_stats, mirrors
 from server.knowledge.app import source_access as access
 from server.knowledge.app.source_access import AccessSet
 from server.knowledge.domain import card_tags, kinds, modes
-from server.knowledge.domain.catalog_card import ShownVisibility, Viewer, visible_item
+from server.knowledge.domain.catalog_card import (
+    ShownVisibility,
+    Viewer,
+    counted_per_item,
+    visible_item,
+)
 from server.knowledge.domain.coverage_state import source_state
 from server.knowledge.domain.source_contract import (
     NATIVE_WORDS,
@@ -81,11 +86,10 @@ DOCUMENTS_SET = "documents"  # a document source's one data set
 
 
 class CardProvider(Protocol):
-    """Cards of another type (a repository set, a registration) for every answer."""
+    """Cards of another type (a repository set, a registration) for every answer, read for
+    the request's principal (`current_auth`)."""
 
-    async def cards(
-        self, auth: AuthInfo | None, org: str, namespaces: Sequence[str]
-    ) -> list[CatalogCard]: ...
+    async def cards(self, org: str, namespaces: Sequence[str]) -> list[CatalogCard]: ...
 
 
 _providers: list[CardProvider] = []
@@ -358,11 +362,8 @@ def _clocks(
             deletion=_clock(found.deletion),
         )
     at = parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
-    bound = catalog_stats.bounds_for(src).content_s
-    state = modes.clock_state(
-        "content", at, bound, now, applies=True, deletion_action="flag", always_withhold=True
-    )
-    shown = ClocksView(content=ClockView(at=at, bound_s=bound, state=state))
+    content = catalog_stats.content_clock(at, catalog_stats.bounds_for(src).content_s, now)
+    shown = ClocksView(content=_clock(content))
     if viewer.namespace_admin and found is not None:
         shown.permissions, shown.discoverability, shown.deletion = (
             ClockView(bound_s=c.bound_s, state=c.state)
@@ -426,8 +427,10 @@ def _item(
     states: tuple[str, str],
 ) -> CatalogItem:
     """One item: name, states and listing alone when `name_only`; else also its text and
-    the copies of `shown`, the count rows the reader may see. `states` are its listing
-    and content states (`_item_states`)."""
+    the copies of `shown`, the count rows the reader may see, when the source's copies were
+    `counted` under their items (`counted_per_item`): another item's count and dates stay
+    None, never a 0 for copies its key cannot place. `states` are its listing and content
+    states (`_item_states`)."""
     listing, content = states
     item = CatalogItem(
         key=row["item_key"],
@@ -443,7 +446,7 @@ def _item(
     item.description = (summary.item_descriptions or {}).get(key)
     item.tags = list((summary.item_tags or {}).get(key, ()))
     item.content_state = content or None
-    if counted:
+    if counted and counted_per_item(key):
         item.documents = sum(int(r["documents"]) for r in shown)
         # The table's times come back naive; the wire's are UTC.
         oldest = [as_aware_utc(r["oldest_at"]) for r in shown if r["oldest_at"] is not None]
@@ -496,6 +499,8 @@ def _card(
         by_item.setdefault(r["item_key"], []).append(r)
     items: list[CatalogItem] = []
     for row in stats.items if stats and want.items else ():
+        # A mirrored item admits a reader through a count row of its own: one whose copies
+        # no address names (a folder) has none, so it shows to admins alone.
         shown = by_item.get(row["item_key"], [])
         visibility = visible_item(row["item_private"], mirrored, bool(shown), viewer)
         if visibility != "hidden":
@@ -627,18 +632,19 @@ async def _namespace_cards(
 
 
 async def _read(
-    auth: AuthInfo | None,
     org: str,
     namespaces: Sequence[str],
     *,
     sources: Sequence[str] = (),
-    kinds: Sequence[str] = (),
+    source_kinds: Sequence[str] = (),
     include_items: bool = True,
     lint: bool = False,
     parts: frozenset[CatalogField] | None = None,
 ) -> _Read:
     """Each namespace's cards, NAMESPACES_AT_ONCE namespaces read at once, joined in
-    namespace order."""
+    namespace order, for the request's principal: the grant reads and the mirror plan
+    read it too, so every check judges one caller."""
+    auth = current_auth()
     want = _Want(parts, include_items)
     parts_read = await bounded_gather(
         NAMESPACES_AT_ONCE,
@@ -648,7 +654,7 @@ async def _read(
                 org,
                 namespace,
                 sources=sources,
-                source_kinds=kinds,
+                source_kinds=source_kinds,
                 want=want,
                 lint=lint,
             )
@@ -662,25 +668,24 @@ async def _read(
 
 
 async def cards_for(
-    auth: AuthInfo | None,
     org: str,
     namespaces: Sequence[str],
     *,
     sources: Sequence[str] = (),
-    kinds: Sequence[str] = (),
+    source_kinds: Sequence[str] = (),
     include_items: bool = True,
     lint: bool = False,
     parts: frozenset[CatalogField] | None = None,
 ) -> list[CatalogCard]:
-    """The cards of the active sources of `namespaces` the caller reads, per namespace in
-    name order, narrowed to `sources` and `kinds` when given, filling only `parts` (every
-    part with None). The caller checks it may read each namespace."""
+    """The cards of the active sources of `namespaces` as the request's principal reads
+    them, per namespace in name order, narrowed to `sources` and `source_kinds` when given,
+    filling only `parts` (every part with None). The caller checks it may read each
+    namespace."""
     read = await _read(
-        auth,
         org,
         namespaces,
         sources=sources,
-        kinds=kinds,
+        source_kinds=source_kinds,
         include_items=include_items,
         lint=lint,
         parts=parts,
@@ -688,11 +693,10 @@ async def cards_for(
     return read.cards
 
 
-async def full_card(
-    auth: AuthInfo | None, org: str, namespace: str, source: str
-) -> CatalogCard | None:
-    """The one card of `source`, every part filled; None when it is absent."""
-    found = await cards_for(auth, org, [namespace], sources=[source])
+async def full_card(org: str, namespace: str, source: str) -> CatalogCard | None:
+    """The one card of `source` as the request's principal reads it, every part filled;
+    None when it is absent."""
+    found = await cards_for(org, [namespace], sources=[source])
     return found[0] if found else None
 
 
@@ -722,21 +726,19 @@ def _bounded(cards: list[CatalogCard]) -> int:
 
 
 async def _answer(input: KnowledgeCatalogInput) -> KnowledgeCatalogOutput:
-    auth = current_auth()
     namespaces = await _namespaces(input)
     read = await _read(
-        auth,
         input.org,
         namespaces,
         sources=input.sources,
-        kinds=input.kinds,
+        source_kinds=input.kinds,
         include_items=input.include_items,
         lint=input.lint,
         parts=frozenset(input.fields) or None,
     )
     cards = read.cards
     for provider in _providers:
-        cards += await provider.cards(auth, input.org, namespaces)
+        cards += await provider.cards(input.org, namespaces)
     order = {ns: i for i, ns in enumerate(namespaces)}
     cards.sort(key=lambda c: (order.get(c.namespace, len(order)), c.name, c.type))
     dropped = _bounded(cards)

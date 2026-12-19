@@ -58,7 +58,7 @@ class _Phase:
         self.fleet = True
         self.newest: dict[tuple[str, str], datetime] = {}
         self.bodies: dict[tuple[str, str], str] = {}  # clocks bodies other than '{}'
-        self.marks: dict[str, str] = {}  # copy namespace: its mark
+        self.marks: dict[str, str] = {}  # ownership tag: its copies' mark
         self.events: list[str] = []
         self.tags: list[str] = []
         self.only_due: list[bool] = []
@@ -72,6 +72,7 @@ class _Phase:
         self.slow: dict[str, float] = {}  # seconds a source's refresh takes
         self.clock_reads: list[str] = []
         self.count_reads: list[tuple[str, list[str]]] = []
+        self.count_log: list[str] = []  # each count read's start and end, in order
 
         async def require_stats_fleet() -> bool:
             return self.fleet
@@ -80,12 +81,15 @@ class _Phase:
             self.clock_reads.append(org)
             return {k: (at, self.bodies.get(k, "{}")) for k, at in self.newest.items()}
 
-        async def copies_mark(org: str, namespace: str) -> str:
-            return self.marks.get(namespace, "1:1")
+        async def copies_marks(org: str, namespace: str, tags: Any) -> dict[str, str]:
+            return {t: self.marks.get(t, "1:1") for t in tags}
 
         async def count_rows(org: str, namespace: str, **kw: Any) -> list[dict[str, Any]]:
             self.count_reads.append((namespace, sorted(kw["tags"])))
             self.tags.append(current_query_tag())
+            self.count_log.append(f"start:{namespace}")
+            await asyncio.sleep(0)  # a read waits on the database: other visits run
+            self.count_log.append(f"end:{namespace}")
             self.clock.advance(self.count_slow.get(namespace, 0.0))
             if namespace in self.count_failing:
                 raise OverloadedError("the count read failed")
@@ -124,7 +128,7 @@ class _Phase:
         monkeypatch.setattr(catalog_stats, "require_stats_fleet", require_stats_fleet)
         monkeypatch.setattr(catalog_stats, "refresh", refresh)
         monkeypatch.setattr(catalog_store, "newest_clocks", newest_clocks)
-        monkeypatch.setattr(catalog_store, "copies_mark", copies_mark)
+        monkeypatch.setattr(catalog_store, "copies_marks", copies_marks)
         monkeypatch.setattr(catalog_store, "count_rows", count_rows)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
         monkeypatch.setattr(source_store, "get_source", get_source)
@@ -160,9 +164,9 @@ def test_missing_rows_go_first_then_the_oldest_and_a_fresh_one_is_left(phase: _P
 
 
 def test_one_count_read_per_copy_namespace_serves_every_due_visit(phase: _Phase) -> None:
-    """The due sources' copies are counted before their visits, in one read of their
-    namespace; a source counted under the namespace's current mark is not counted again
-    and its visit keeps the count that stands."""
+    """The first visit of a copy namespace counts the copies of every due source there in
+    one read, and each visit is handed its source's count; a source counted under its
+    copies' current mark is not counted again and its visit keeps the count that stands."""
     phase.newest = {(NS, "id-kept"): NOW - timedelta(hours=1)}
     phase.bodies = {(NS, "id-kept"): _counted_at(NOW - timedelta(hours=1))}
     owners = [_owner(n) for n in ("a", "b", "kept")]
@@ -172,14 +176,36 @@ def test_one_count_read_per_copy_namespace_serves_every_due_visit(phase: _Phase)
     assert phase.counted["a"] is not None and phase.counted["a"].groups == []
     assert phase.counted["b"] is not None and phase.counted["kept"] is None
     assert set(phase.tags) == {catalog_stats.ROUTE}
-    assert phase.read_counts == [False] * 3  # the pass read every count before its visits
+    assert phase.read_counts == [False] * 3  # every visit is handed its count, none reads
 
-    # Its namespace moved since: counted again with the others.
-    phase.events.clear()
+    # Another source's copies moved: the kept count still stands.
     phase.count_reads.clear()
-    phase.marks[NS] = "2:2"
+    phase.marks["source:a"] = "2:2"
+    phase.run(owners)
+    assert phase.count_reads == [(NS, ["source:a", "source:b"])]
+
+    # Its own copies moved since: counted again with the others.
+    phase.count_reads.clear()
+    phase.marks["source:kept"] = "2:2"
     phase.run(owners)
     assert phase.count_reads == [(NS, ["source:a", "source:b", "source:kept"])]
+
+
+def test_the_visits_running_at_once_start_in_different_namespaces(
+    phase: _Phase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The due sources are taken one copy namespace at a time in turn, so two visits at
+    once run two namespaces' count reads side by side rather than one waiting on the
+    other's."""
+    owners = [_owner("a1"), _owner("a2"), _owner("b1", namespace="billing")]
+    monkeypatch.setattr(catalog_leg, "CATALOG_CONCURRENCY", 1)
+    phase.run(owners)
+    assert phase.events == ["refresh:a1", "refresh:b1", "refresh:a2"]
+
+    monkeypatch.setattr(catalog_leg, "CATALOG_CONCURRENCY", 2)
+    phase.count_log.clear()
+    phase.run(owners)
+    assert phase.count_log == ["start:support", "start:billing", "end:support", "end:billing"]
 
 
 def test_a_failed_count_read_is_noted_and_its_sources_keep_their_counts(phase: _Phase) -> None:

@@ -4,7 +4,8 @@
 -- and rebuilt by the governance pass's catalogue leg, or for a mirrored source at the end of
 -- its sync turn; a row derived from mirrored copies lives under the mirror, so nothing of a
 -- mirror leaves it. Each refresh writes one generation (`computed_at`); older generations
--- stay for 7 days, so a paginated read can keep one. Written only once every live replica
+-- stay for 7 days, since a source's newest clocks row names the item and count
+-- generations that stand, each for up to six days. Written only once every live replica
 -- runs this migration (catalog_stats.require_stats_fleet), so every build that erases a
 -- namespace deletes its rows. Item names and copied access lists, no memory content.
 CREATE TABLE IF NOT EXISTS loom.knowledge_source_stats
@@ -40,7 +41,7 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_stats
     `documents` UInt64 DEFAULT 0,
     `oldest_at` Nullable(DateTime64(3, 'UTC')),
     `newest_at` Nullable(DateTime64(3, 'UTC')),
-    -- The clocks JSON of a clocks row; an item or count row's generation digest.
+    -- The clocks JSON of a clocks row; '{}' for an item or count row.
     `body` String DEFAULT '{}',
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
 )

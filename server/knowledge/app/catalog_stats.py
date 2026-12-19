@@ -15,12 +15,13 @@ stands for STANDS_MAX_S at most, a day short of the table's TTL: a count kept th
 failed count reads stops standing then, and a read takes no generation older, so the TTL
 never takes the rows of a generation that stands.
 
-The copies are counted again only when their namespace changed since the last count (its
-mark, `catalog_store.copies_mark`: a write or a delete there moves it) or that count is
-older than STATS_REWRITE_S. The governance pass counts the copies of every due source of
-one namespace in one read (`count_owners`); a mirrored source's turn counts its own. A
-source with more than STATS_ROWS_MAX item and access-list groups gets no count rows at all
-(`too_many`), never a partial figure, and is not counted again for STATS_REWRITE_S.
+The copies are counted again only when they changed since the last count (their mark,
+`catalog_store.copies_marks`: a write or a delete of a copy that carries the source's
+ownership tag moves it, and another source's write in the same namespace does not) or that
+count is older than STATS_REWRITE_S. The governance pass counts the copies of every due
+source of one namespace in one read (`count_owners`); a mirrored source's turn counts its
+own. A source with more than STATS_ROWS_MAX item and access-list groups gets no count rows
+at all (`too_many`), never a partial figure, and is not counted again for STATS_REWRITE_S.
 Nothing is written until every live replica runs the table's migration
 (`require_stats_fleet`).
 """
@@ -212,18 +213,16 @@ def judged(src: KnowledgeSource, clocks: modes.Clocks, now: datetime) -> modes.C
     )
 
 
+def content_clock(at: datetime | None, bound_s: int, now: datetime) -> modes.Clock:
+    """A content clock judged at `now`: it applies to every source, and past its bound it
+    reads behind, whoever holds the copies."""
+    return _clock("content", at, bound_s, now, applies=True, withhold=False)
+
+
 def content_state(at: datetime | None, content: modes.Clock, now: datetime) -> modes.ClockState:
     """An item's content state at `now`: its own time (a channel's last recent listing),
     else the source's content clock's, against the content bound."""
-    return modes.clock_state(
-        "content",
-        at or content.at,
-        content.bound_s,
-        now,
-        applies=True,
-        deletion_action="flag",
-        always_withhold=False,
-    )
+    return content_clock(at or content.at, content.bound_s, now).state
 
 
 def listing_state(clocks: modes.Clocks, mirrored: bool) -> str:
@@ -251,8 +250,8 @@ class Generation:
 
 @dataclass(frozen=True, slots=True)
 class CountRead:
-    """A source's last count of its copies: when it ran, its copy namespace's mark then
-    (`catalog_store.copies_mark`), and the count generation it left; None when it found
+    """A source's last count of its copies: when it ran, its copies' mark then
+    (`catalog_store.copies_marks`), and the count generation it left; None when it found
     more than STATS_ROWS_MAX groups (`too_many`), which counts nothing."""
 
     read_at: datetime
@@ -382,8 +381,8 @@ def rewrite_due(standing: Generation | None, d: str, now: datetime) -> bool:
 
 def counts_due(last: CountRead | None, mark: str, now: datetime) -> bool:
     """Whether the copies are counted again: never counted, the last count older than
-    STATS_REWRITE_S, or a write or delete in their namespace since it (another mark). A
-    count that found too many groups waits STATS_REWRITE_S, whatever was written since."""
+    STATS_REWRITE_S, or a write or delete of one of them since it (another mark). A count
+    that found too many groups waits STATS_REWRITE_S, whatever was written since."""
     if last is None or now - last.read_at >= timedelta(seconds=STATS_REWRITE_S):
         return True
     return last.generation is not None and last.mark != mark
@@ -416,8 +415,8 @@ def count_stats(groups: Sequence[Mapping[str, Any]], *, mirrored: bool) -> list[
 
 @dataclass(frozen=True, slots=True)
 class Counted:
-    """One source's copies as a count read found them: when it ran, its copy namespace's
-    mark then, and their groups; None past STATS_ROWS_MAX."""
+    """One source's copies as a count read found them: when it ran, their mark then, and
+    their groups; None past STATS_ROWS_MAX."""
 
     read_at: datetime
     mark: str
@@ -431,15 +430,14 @@ async def count_owners(
     now: datetime,
 ) -> dict[str, Counted]:
     """{source id: its copies} of each source among `owners`, all with copies in
-    `namespace` and each with its last count, whose count is due (`counts_due`): one mark
-    read of the namespace and, when any is due, one count read for all of them, each
-    owner's groups taken by its ownership tag and writer."""
-    mark = await catalog_store.copies_mark(org, namespace)
-    due = [
-        (o.source.source_id, o)
-        for o, last in owners
-        if o.source is not None and counts_due(last, mark, now)
-    ]
+    `namespace` and each with its last count, whose count is due (`counts_due` on its own
+    copies' mark): one mark read of the namespace for all of them and, when any is due, one
+    count read for those, each owner's groups taken by its ownership tag and writer."""
+    sources = [(o.source.source_id, o, last) for o, last in owners if o.source is not None]
+    if not sources:
+        return {}
+    marks = await catalog_store.copies_marks(org, namespace, [o.copies[1] for _, o, _ in sources])
+    due = [(sid, o) for sid, o, last in sources if counts_due(last, marks[o.copies[1]], now)]
     if not due:
         return {}
     rows = await catalog_store.count_rows(
@@ -455,7 +453,7 @@ async def count_owners(
     out: dict[str, Counted] = {}
     for sid, o in due:
         found = groups.get((o.copies[1], o.actor), [])
-        out[sid] = Counted(now, mark, found if len(found) <= STATS_ROWS_MAX else None)
+        out[sid] = Counted(now, marks[o.copies[1]], found if len(found) <= STATS_ROWS_MAX else None)
     return out
 
 

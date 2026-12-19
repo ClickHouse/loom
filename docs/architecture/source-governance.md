@@ -557,16 +557,21 @@ is noted and marks the pass behind, and the retags run all the same.
 Counting the copies is the costly read: a `FINAL` read of the copy namespace's documents.
 The first visit of a copy namespace reads it once for every due source whose count is due
 there, the groups split by ownership tag and writer, at most 20,001 groups a source; the
-namespace's other visits wait for that read. A visit that starts writes its clocks row
-however long the count takes, so a slow count never leaves a pass with nothing refreshed. A count is due when there is none, when it is a day old, or when the namespace
-changed since: a cheap read of the namespace's row count and newest row version (its
-mark) that any write or delete moves, whichever path made it. A sync turn that wrote
-nothing leaves the mark as it was, so it causes no count. A source with more than 20,000
-item and access-list groups gets no count rows and is not counted again for a day. A
-mirrored source's rows are refreshed at the end of its sync turn, in its mirror, after
-its retag, its copies counted there under the same rule. Nothing is written until every
-live replica runs the table's migration, so every build that erases a namespace deletes
-its rows; the pass counts the sources it refreshed as `cards_refreshed`.
+namespace's other visits wait for that read. The due sources are visited one copy
+namespace at a time in turn, so the four visits running at once start in different
+namespaces and their count reads run side by side. A visit that starts writes its clocks
+row however long the count takes, so a slow count never leaves a pass with nothing
+refreshed. A count is due when there is none, when it is a day old, or when the source's
+copies changed since: one cheap read per namespace gives each source's mark, the row count
+and newest row version of the rows that carry its ownership tag, which any write or delete
+of its copies moves, whichever path made it, and another source's write does not. A sync
+turn that wrote nothing leaves the mark as it was, so it causes no count. A source with
+more than 20,000 item and access-list groups gets no count rows and is not counted again
+for a day. A mirrored source's rows are refreshed at the end of its sync turn, in its
+mirror, after its retag, its copies counted there under the same rule, so one mirrored
+source's write recounts that source alone. Nothing is written until every live replica
+runs the table's migration, so every build that erases a namespace deletes its rows; the
+pass counts the sources it refreshed as `cards_refreshed`.
 
 ### Audit rows and pass ids
 

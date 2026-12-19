@@ -277,6 +277,23 @@ async def test_a_copy_page_reads_by_address_with_no_final_and_binds_every_value(
     assert "support" not in read.sql and "decks" not in read.sql
 
 
+async def test_the_copies_marks_are_one_read_with_a_mark_per_ownership_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"owner_tag": "source:a", "n": 3, "newest": 70}
+    ch = RecordingCH().on("FROM loom.documents", [row]).install(monkeypatch)
+    marks = await store.copies_marks("acme", "support", ["source:b", "source:a", "source:a"])
+    assert marks == {"source:a": "3:70", "source:b": "0:0"}  # a tag no row carries
+    (read,) = ch.statements("FROM loom.documents")
+    assert "FINAL" not in read.sql and "GROUP BY owner_tag" in read.sql
+    assert read.params == {
+        "org": "acme",
+        "ns": "support",
+        "tags": ["source:a", "source:b"],
+        "n": 2,
+    }
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 def test_the_item_key_in_sql_is_item_key_of() -> None:
     """The item key a count statement groups copies by is the one a copy's tags follow."""

@@ -63,7 +63,8 @@ class _Stores:
     detail: dict[str, Any] = field(default_factory=dict)
     newest: tuple[datetime, str] | None = None  # the source's newest clocks row
     groups: list[dict[str, Any]] = field(default_factory=list)
-    mark: str = "7:70"  # the copy namespace's mark
+    mark: str = "7:70"  # each source's copies' mark
+    marks: dict[str, str] = field(default_factory=dict)  # ownership tag: another mark
     listed_at: datetime | None = None
     written: list[dict[str, Any]] = field(default_factory=list)
     state_reads: list[tuple[str, dict[str, str]]] = field(default_factory=list)
@@ -80,8 +81,8 @@ class _Stores:
             name = next(iter(sources))
             return {name: {"detail": json.dumps(self.detail)}}
 
-        async def copies_mark(org: str, namespace: str) -> str:
-            return self.mark
+        async def copies_marks(org: str, namespace: str, tags: Any) -> dict[str, str]:
+            return {t: self.marks.get(t, self.mark) for t in tags}
 
         async def count_rows(org: str, namespace: str, **kw: Any) -> Any:
             self.count_reads.append({"namespace": namespace, **kw})
@@ -96,7 +97,7 @@ class _Stores:
 
         store = catalog_stats.catalog_store
         monkeypatch.setattr(store, "newest_clocks_of", newest_clocks_of)
-        monkeypatch.setattr(store, "copies_mark", copies_mark)
+        monkeypatch.setattr(store, "copies_marks", copies_marks)
         monkeypatch.setattr(store, "count_rows", count_rows)
         monkeypatch.setattr(store, "write_stats", write_stats)
         monkeypatch.setattr(catalog_stats.source_store, "read_states", read_states)
@@ -209,8 +210,8 @@ def test_an_unchanged_generation_writes_only_its_clocks_row(stores: _Stores) -> 
     assert first["items"]["at"] == first["counts"]["at"] == NOW.isoformat()
     stores.refreshed(NOW - timedelta(hours=1))
 
-    # The copies' namespace moved (another source wrote there): counted again, and the
-    # same counts write no row; the generations that stand stay named.
+    # Its copies moved (a write or a delete of one): counted again, and the same counts
+    # write no row; the generations that stand stay named.
     stores.mark = "8:80"
     result = _refresh(_source())
     assert [r["kind"] for r in stores.written] == ["clocks"]
@@ -237,6 +238,20 @@ def test_an_unchanged_generation_writes_only_its_clocks_row(stores: _Stores) -> 
     _refresh(_source())
     assert sorted(r["kind"] for r in stores.written) == ["clocks", "count", "item", "item"]
     assert len(stores.count_reads) == 3
+
+
+def test_another_sources_write_in_its_mirror_counts_nothing_again(stores: _Stores) -> None:
+    """Mirrored sources share their namespace's mirror: a write of another source's copies
+    moves that source's mark alone, so this source keeps its count and reads none."""
+    src = _source(access=MIRRORED_ACCESS, mirror=MIRROR)
+    stores.groups = [_group("channel:C1", 3, MEMBER_LIST)]
+    _refresh(src)
+    stores.refreshed(NOW - timedelta(hours=1))
+    stores.marks["source-id:another"] = "8:80"
+    assert _refresh(src).counts == "kept" and len(stores.count_reads) == 1
+    stores.refreshed(NOW - timedelta(minutes=30))
+    stores.marks["source-id:src-chat"] = "8:80"
+    assert _refresh(src).counts == "read" and len(stores.count_reads) == 2
 
 
 def test_a_sync_turn_that_wrote_nothing_counts_nothing_again(stores: _Stores) -> None:

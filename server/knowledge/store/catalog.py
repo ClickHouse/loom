@@ -380,8 +380,8 @@ TABLE_STATS = "loom.knowledge_source_stats"
 STATS_MIGRATION = 297  # the migration that creates the stats table
 STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
 StatKind = Literal["item", "count", "clocks"]
-# Every column a stats row is written with but its key's first five and its version (the
-# column's DEFAULT), with the value of a row that does not set it.
+# Every column a stats row is written with but STAT_IDENTITY and the version (the column's
+# DEFAULT), with the value of a row that does not set it.
 STAT_DEFAULTS: dict[str, Any] = {
     "agent": "-",
     "user_id": "-",
@@ -402,8 +402,17 @@ STAT_DEFAULTS: dict[str, Any] = {
     "newest_at": None,
     "body": "{}",
 }
-STAT_KEY = ("org", "namespace", "source_id", "home_namespace", "source_name", "kind", "computed_at")
-STAT_COLUMNS = (*STAT_KEY, *STAT_DEFAULTS)
+# The columns every stats row names, which `stat_row` takes by position or keyword.
+STAT_IDENTITY = (
+    "org",
+    "namespace",
+    "source_id",
+    "home_namespace",
+    "source_name",
+    "kind",
+    "computed_at",
+)
+STAT_COLUMNS = (*STAT_IDENTITY, *STAT_DEFAULTS)
 
 
 class StatRow(TypedDict):
@@ -500,16 +509,27 @@ async def count_rows(
     )
 
 
-async def copies_mark(org: str, namespace: str, *, ch: _CHClient | None = None) -> str:
-    """The rows `namespace` holds and its newest row version, as one word: a write or a
-    delete in the namespace since moves it, so copies counted under the same mark are
-    counted again only when it moved. No FINAL: one column of the namespace's rows."""
-    row = await (ch or _default_client()).query_one(
-        "SELECT count() AS n, max(version) AS newest FROM loom.documents"
-        " WHERE org = {org:String} AND namespace = {ns:String}",
-        params={"org": org, "ns": namespace},
+async def copies_marks(
+    org: str, namespace: str, tags: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """{ownership tag: its mark} of each of `tags`: how many rows of `namespace` carry the
+    tag and their newest row version, as one word, '0:0' for a tag no row carries. A write
+    or a delete of an owner's copies moves its mark and no other owner's, so copies counted
+    under the same mark are counted again only when their own moved. One read of the
+    namespace, which the tags' skipping index narrows; no FINAL: two columns of its rows."""
+    wanted = sorted(set(tags))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT owner_tag, count() AS n, max(version) AS newest FROM loom.documents"
+        " ARRAY JOIN arrayFilter(t -> has({tags:Array(String)}, t), tags) AS owner_tag"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND hasAny(tags, {tags:Array(String)})"
+        " GROUP BY owner_tag LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "tags": wanted, "n": len(wanted)},
     )
-    return f"{int(row['n'])}:{int(row['newest'])}" if row else "0:0"
+    found = {str(r["owner_tag"]): f"{int(r['n'])}:{int(r['newest'])}" for r in rows}
+    return {tag: found.get(tag, "0:0") for tag in wanted}
 
 
 def _stat(row: Mapping[str, Any]) -> StatRow:
