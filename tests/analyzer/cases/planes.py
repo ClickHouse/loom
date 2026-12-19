@@ -1771,8 +1771,11 @@ async def _question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of a decision key's state: its record history, its decision rows inside a
     read scope (also as a PR block's row facts), the namespaces holding an active record
-    at it; and a namespace's decision keys whose rows or records took a version after a
-    cut cursor and below a bound, and whose live rows lapse after a cut cursor."""
+    at it, the version each of its records was first written at and every version its
+    writer holds (the version reader's); and a namespace's decision keys whose rows or
+    records took a version after a cut cursor and below a bound, and whose live rows lapse
+    after a cut cursor."""
+    from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.domain.upstream import ChangeCursor, LapseCursor
     from server.memory.store import records, upstream_reads
 
@@ -1786,6 +1789,8 @@ async def _decision_target_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await records.decision_rows_in_scope(ORG, NS, keys, scope=scope, ch=ch)
     await records.key_row_facts(ORG, NS, keys, scope=scope, ch=ch)
     await records.namespaces_holding(ORG, keys[0], limit=11, ch=ch)
+    await records.first_versions(ORG, NS, SCHEMA_NAME, keys, ch=ch)
+    await records.writer_versions(ORG, NS, [(AGENT, "-", "-", keys[0])], ch=ch)
     since = 1_700_000_000_000_000_000
     await upstream_reads.decision_changes_since(
         ORG, NS, ChangeCursor(since, keys[0]), limit=2_000, until=since + 10**12, ch=ch
@@ -2395,10 +2400,13 @@ async def _curator_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of the lineage edge store (`server.memory.store.decision_sources`),
-    the document head read the lineage takes (`documents.head_facts`) and the head's
-    labels a decision's quote links from (`documents.head_labels`)."""
+    the document head read the lineage takes (`documents.head_facts`), the head's
+    labels a decision's quote links from (`documents.head_labels`), and the reads of the
+    proposals a source stated (`decision_proposals`): a key's pending ones and a
+    document's."""
     from server.knowledge.store import documents
     from server.memory.domain.lineage import LineageEdge
+    from server.memory.store import decision_proposals
     from server.memory.store import decision_sources as store
 
     key = (NS, "loom-decisions", "-", "-", "k1")
@@ -2433,6 +2441,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
     await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
     await store.rewrite_edges([(edge, 5)], ch=ch)
+    await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, ch=ch)
@@ -2451,6 +2460,32 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
+    await decision_proposals.pending_of(ORG, NS, ["k1"], ch=ch)
+    await decision_proposals.of_document(ORG, NS, ["a.md"], ch=ch)
+
+
+# The edge `edges_of_decisions` reads of the drive's key: its speaker is on the version
+# `stamp_versions` empties, so the stamp's rewrite and read-back render.
+_DECISION_EDGE_ROWS = rows_by_substring(
+    {
+        "PREWHERE (org, namespace, agent, user_id, session_id, memory_key)": [
+            {
+                "namespace": NS,
+                "agent": "loom-decisions",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "doc_namespace": NS,
+                "source_uri": "a.md",
+                "quotes": "[]",
+                "check_flags": "[]",
+                "speaker": "Ana",
+                "speaker_keys": [],
+                "record_ids": [_UUID],
+            }
+        ]
+    }
+)
 
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3605,7 +3640,13 @@ def cases() -> list[Case]:
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
-        Case("decision_sources", "server.memory.store.decision_sources", _decision_sources, {})
+        Case(
+            "decision_sources",
+            "server.memory.store.decision_sources",
+            _decision_sources,
+            {},
+            rows=_DECISION_EDGE_ROWS,
+        )
     )
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})

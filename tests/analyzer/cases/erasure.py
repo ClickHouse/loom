@@ -176,8 +176,9 @@ async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The lineage edge steps: a scrub round's key read, stamp and delete (the stub
-    answers a key every round, so the scrub stops at its round bound), and the namespace
-    delete; with `repair`, re-verify's count and the forms bounded to a census."""
+    answers a key every round, so the scrub stops at its round bound), the namespace
+    delete and the delete of the scope's proposals; with `repair`, re-verify's count and
+    the forms bounded to a census."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_lineage
 
@@ -193,8 +194,11 @@ async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
                 await steps_lineage.scrub_user_edges(ORG, "alice", before=before, ch=ch)
             else:
                 await steps_lineage.scrub_cross_edges(ORG, value, before=before, ch=ch)
-        if c["scope"] != "user_id":
+        if c["scope"] == "user_id":
+            await steps_lineage.delete_proposals_by_user(ORG, "alice", ch=ch)
+        else:
             await steps_lineage.delete_edges_by_namespace(ORG, value, before=before, ch=ch)
+            await steps_lineage.delete_proposals_by_namespace(ORG, value, ch=ch)
 
 
 _LINEAGE_KEY = {
