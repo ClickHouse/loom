@@ -530,7 +530,7 @@ def test_the_postgres_table_has_the_clickhouse_columns() -> None:
     schema = (ROOT / "schemas/schema.sql").read_text()
     clickhouse = schema.split("CREATE TABLE IF NOT EXISTS loom.namespace_types\n(\n", 1)[1]
     names = [line.split("`")[1] for line in clickhouse.split("\n)", 1)[0].splitlines()]
-    migration = (ROOT / "schemas/pg_migrations/120_namespace_types.sql").read_text()
+    migration = (ROOT / "schemas/pg_migrations/121_namespace_types.sql").read_text()
     body = migration.split("CREATE TABLE IF NOT EXISTS loom.namespace_types (", 1)[1]
     lines = body.split("\n);", 1)[0].strip().splitlines()
     columns = [line.split()[0] for line in lines if not line.lstrip().startswith("PRIMARY")]
