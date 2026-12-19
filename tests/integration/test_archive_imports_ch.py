@@ -73,22 +73,28 @@ async def _versions_kept(org: str) -> AsyncIterator[None]:
     await ch.execute(f"SYSTEM STOP MERGES {archive_imports.TABLE}")
 
     async def resume_on_the_delete() -> None:
-        while True:
-            pending = await ch.query_all(
-                "SELECT 1 FROM system.mutations WHERE database || '.' || table = {t:String}"
-                " AND NOT is_done AND position(command, {org:String}) > 0 LIMIT 1",
-                {"t": archive_imports.TABLE, "org": f"'{org}'"},
-            )
-            if pending:
-                break
-            await asyncio.sleep(0.05)
-        await ch.execute(f"SYSTEM START MERGES {archive_imports.TABLE}")
+        # Merges resume however the poll ends, or a failed poll would leave the step
+        # waiting on a mutation the paused table never applies.
+        try:
+            while True:
+                pending = await ch.query_all(
+                    "SELECT 1 FROM system.mutations WHERE database || '.' || table = {t:String}"
+                    " AND NOT is_done AND position(command, {org:String}) > 0 LIMIT 1",
+                    {"t": archive_imports.TABLE, "org": f"'{org}'"},
+                )
+                if pending:
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            await ch.execute(f"SYSTEM START MERGES {archive_imports.TABLE}")
 
     resumer = asyncio.create_task(resume_on_the_delete())
     try:
         yield
     finally:
         resumer.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await resumer  # a poll's own error surfaces here
         await ch.execute(f"SYSTEM START MERGES {archive_imports.TABLE}")
 
 
@@ -360,6 +366,7 @@ async def test_the_part_hold_holds_what_the_state_rule_holds_and_the_sweep_spare
     assert set(swept.shas) == set(shas.values()) - want
 
 
+@pytest.mark.destructive
 async def test_a_namespace_erasure_deletes_its_jobs_and_a_user_erasure_blanks_their_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
