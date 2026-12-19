@@ -207,9 +207,9 @@ async def test_an_unlink_rewrites_the_rows_and_moves_the_generations(
 async def test_a_view_with_closed_orgs_leaves_out_their_links_and_accounts_alike(
     postgres: _Postgres,
 ) -> None:
-    # Each read's two branches leave out the same orgs, so a read of links alone (`reached`)
-    # names no row its accounts leave out.
-    reach = sso_links._own_idp_view(closed=("beta", "zeta"))
+    # `reached` reads links apart from their accounts, so it must leave out the same orgs in
+    # both of its branches; the sign-in reads get the same filter from `where()`.
+    reach = await sso_links.reach("")
     await pg_sso_links.reaching("a@x.io", reach)
     await pg_sso_links.unlinked("a@x.io", reach)
     await pg_sso_links.reached(["a@x.io"], reach)

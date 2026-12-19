@@ -68,7 +68,7 @@ class Reach:
             at += 1
         if self.env:
             rows += f" AND NOT (${at}::text = ANY(n.tags)) AND n.org <> ALL(${at + 1}::text[])"
-            links += f" AND l.issuer = ANY(${at + 2}::text[]) AND l.org <> ALL(${at + 1}::text[])"
+            links += f" AND l.org <> ALL(${at + 1}::text[]) AND l.issuer = ANY(${at + 2}::text[])"
             values += [self.tag, list(self.closed), list(self.issuers)]
         return rows, links, values
 
