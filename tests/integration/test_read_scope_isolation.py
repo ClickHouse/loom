@@ -59,6 +59,8 @@ from tests.integration._eventually import wait_until
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
 U, V, W = "user-u", "user-v", "user-w"
+# The sessions of the two canaries `_seed_user` writes for each user.
+_SESSIONS = ("sess-1", "sess-2")
 _OK = {200, 404}
 
 # Required fields whose name other ops use for another shape: filled only when the
@@ -272,7 +274,7 @@ def _write(base: str, tok: str, op: str, body: dict[str, Any]) -> dict[str, Any]
 def _seed_user(base: str, tok: str, s: _Seed, user: str, nonce: str) -> list[str]:
     """One user's rows; returns the memory ids it wrote."""
     ids: list[str] = []
-    for i, session in enumerate(("sess-1", "sess-2")):
+    for i, session in enumerate(_SESSIONS):
         ident = {"org": s.org, "namespace": s.ns, "agent": "a", "user_id": user}
         own = _write(
             base,
@@ -891,10 +893,11 @@ def test_writes_aimed_at_vs_rows_never_answer_or_change_them(
     rows_before, usage_before = wait_until(_stable, max_wait=30.0, description="V's rows to settle")
     assert set(ids) <= set(rows_before), "V's facts are missing before the walk"
     assert len({rows_before[i][2] for i in ids}) == len(ids), "each fact needs its own nonce"
-    # Each fact's exact coordinates, read once V's rows have settled.
+    # Each fact's exact coordinates, read once V's rows have settled: the seed's sessions,
+    # and none for the shared key.
     shas: list[str] = []
     exact: list[dict[str, Any]] = []
-    for key, session in zip(seed.keys_v, ("sess-1", "sess-2", "-"), strict=True):
+    for key, session in zip(seed.keys_v, (*_SESSIONS, "-"), strict=True):
         got = _write(
             control_plane_url,
             ns_tok,
@@ -1138,7 +1141,7 @@ def test_a_pinned_token_cannot_write_as_another_user(
 def test_a_pinned_token_ends_a_version_of_its_own_row(control_plane_url: str, seed: _Seed) -> None:
     """memory.delete_version serves a pinned token: a body naming no user ends the pinned
     user's own version, which memory.get under the same token then no longer finds. The
-    user is one of its own, so the module's users keep the rows the other tests count."""
+    token is pinned to a fresh user, so U, V and W keep the rows the other tests count."""
     body = {"org": seed.org, "namespace": seed.ns, "agent": "a", "memory_key": "own/fact"}
     tok = _mint(seed.org, seed.ns, read_scope="own_user", read_user_id=f"user-{uuid.uuid4()}")
     _write(control_plane_url, tok, "memory.set", {**body, "value": "mine"})
