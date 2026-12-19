@@ -52,6 +52,11 @@ Reads take no lease: they read `FINAL`.
   `place` refuses one with no document of the namespace (`detail.reason`
   `unknown_repository`).
 
+A refusal that names a target's value (`unknown_source`, `unknown_document`,
+`unknown_target`) writes it as a quoted name, whole between single quotes with its
+escapes or as `(name not shown)`, by
+[the rule for a name in an error text](../reference/errors.md#the-error-envelope-over-http).
+
 Coverage reads the head row of each address (`loom.documents FINAL` in SQL,
 `argMax(tags, version)` in Python), never an older version. `loom.documents` keeps one
 row per address after a merge, so an older version is not lasting evidence: a hold

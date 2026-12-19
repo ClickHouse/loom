@@ -5,7 +5,7 @@ hash of a change that lets something run, release, the erasure mark and get's pa
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any
@@ -46,6 +46,7 @@ from server.knowledge.domain.legal_holds import (
     target_key,
     would_run_sha256,
 )
+from server.observability.event_args import bounded_error
 from server.settings import settings
 from tests.unit.legal_holds_fake import ADMIN, NS, ORG, PLACED, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
@@ -559,6 +560,86 @@ def test_a_remote_that_names_no_repository_is_refused_naming_no_user_info(
             "name one by its remote (host/owner/name) or its repo:<id> tag"
         )
     assert world.statements == [] and world.writes == []
+
+
+# ---- a refusal names a target's value as a quoted name ----
+
+ADDRESS = "https://ci:made-up@git.example/acme/api"
+BOTH_QUOTE_MARKS = "team'\"" + ADDRESS
+LONGEST = "https://ci:made-up@git.example/" + "a" * 2017  # the 2,048 characters a value may hold
+
+
+def _refused(via: str, target: HoldTargetInput) -> BadConfigError:
+    """The refusal of `target` sent as place's `targets`, update's `add_targets` or
+    `remove_targets`, or get's `if_removed`."""
+    with pytest.raises(BadConfigError) as e:
+        if via == "targets":
+            place(target, dry_run=True)
+        elif via == "add_targets":
+            update(add_targets=[target], dry_run=True)
+        elif via == "remove_targets":
+            update(remove_targets=[target])
+        else:
+            _get(if_removed=[target])
+    return e.value
+
+
+@pytest.mark.parametrize("via", ["remove_targets", "if_removed"])
+@pytest.mark.parametrize("target", [_doc(ADDRESS), _src(ADDRESS)], ids=["document", "source"])
+def test_a_target_the_hold_does_not_name_is_refused_as_a_quoted_name(
+    corpus: HoldsWorld, via: str, target: HoldTargetInput
+) -> None:
+    """Fails when the refusal of a target the hold does not name writes the target's value
+    outside the quotes of a quoted name."""
+    corpus.seed(7, ("source", "a"))
+    refusal = _refused(via, target)
+    assert refusal.message == f"{target.kind} '{ADDRESS}' is not a target of H-7"
+    assert refusal.extra["reason"] == "unknown_target"
+    kept = f"{target.kind} '…' is not a target of H-7"
+    assert bounded_error(refusal) == ("BadConfigError", kept)
+    assert corpus.writes == []
+
+
+@pytest.mark.parametrize(
+    ("via", "target", "line"),
+    [
+        ("targets", _src, "no source {} in '…'"),
+        ("targets", _doc, "no document {} in '…'"),
+        ("add_targets", _doc, "no document {} in '…'"),
+        ("remove_targets", _doc, "document {} is not a target of H-7"),
+        ("if_removed", _doc, "document {} is not a target of H-7"),
+    ],
+    ids=["place source", "place document", "add document", "remove document", "if removed"],
+)
+@pytest.mark.parametrize(
+    ("value", "named"),
+    [(ADDRESS, "'…'"), (BOTH_QUOTE_MARKS, "'…'"), (LONGEST, "(name not shown)")],
+    ids=["address", "both quote marks", "longest"],
+)
+def test_the_first_line_of_a_hold_refusal_holds_no_part_of_a_targets_value(
+    corpus: HoldsWorld,
+    via: str,
+    target: Callable[[str], HoldTargetInput],
+    line: str,
+    value: str,
+    named: str,
+) -> None:
+    """Fails when the first line the request ledger keeps of a refusal that names a
+    target's value holds a part of that value: the value stands whole inside one quoted
+    span, or the refusal says `(name not shown)`."""
+    corpus.seed(7, ("source", "a"))
+    refusal = _refused(via, target(value))
+    assert bounded_error(refusal) == ("BadConfigError", line.format(named))
+
+
+def test_a_repository_the_hold_does_not_name_is_refused_by_its_id(corpus: HoldsWorld) -> None:
+    """Fails when the refusal of a repository the hold does not name writes anything but
+    the repository's id as a quoted name."""
+    corpus.seed(7, ("source", "a"))
+    for sent in (REMOTE, f"repo:{RID}"):
+        refusal = _refused("remove_targets", _repo(sent))
+        assert refusal.message == f"repository '{RID}' is not a target of H-7"
+        assert refusal.extra["reason"] == "unknown_target"
 
 
 def test_a_repository_holds_waiting_erasures_are_the_rows_in_its_document_set(
