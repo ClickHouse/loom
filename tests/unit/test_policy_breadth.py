@@ -119,7 +119,8 @@ def test_other_pins_use_the_ledger_identity_columns():
 def test_a_pin_by_agent_user_or_session_takes_the_labels_the_exposure_rows_carry():
     """Fails when a breadth leaf keyed by agent, user or session is bound to another label
     than the context's `exposed_as` where that is set (a read's exposure row is filed
-    under its validated input's labels, its ledger row under the ones the call sent), or
+    under its validated input's labels, a user and a session without the white space
+    around them, its ledger row under the ones the call sent), or
     to another than the context's own three where it is not; or when a leaf keyed by
     actor is bound to another than the token's subject either way."""
     exposed = ("*", "u-read", "s-read")
