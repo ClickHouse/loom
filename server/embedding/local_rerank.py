@@ -56,7 +56,7 @@ _RECHECK_S = 0.25
 # sixteen they score 5 to 7% and 10 to 13% faster than one pair at a time, for about 80 MB
 # more at the peak on dense text, and one dense passage slows only the three pairs beside it.
 ONE_PAIR_MAX_THREADS = 6
-MANY_THREADS_BATCH = 4
+MANY_THREADS_BATCH = 4  # not a setting: measured with the thread bound above it
 # not a setting: the characters a pair's fixed cost in an inference is worth, counted per
 # pair in the rate (`_Turns.rate`), so one short inference's rate does not price a long
 # search that waits too high

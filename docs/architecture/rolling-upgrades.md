@@ -3372,7 +3372,9 @@ in ClickHouse as before.
      both serve, the requests and the model spend that N-1 replicas serve are in no
      meter row. A day is fully metered only when every process that served that day
      ran migration 172 or later, which billing checks by reading every row of
-     `loom.instances` hourly ([billing](../operations/billing.md#rolling-upgrades)).
+     `loom.instances` hourly, ClickHouse's KeeperMap under the ClickHouse authority and
+     the Postgres table under the Postgres authority
+     ([billing](../operations/billing.md#rolling-upgrades)).
      N-1 never reads the table, and its rows are counts with no content. A rollback
      leaves the table and its rows; nothing writes to it until N serves again, and the
      meter's metrics and alerts go silent with N's processes. No gate holds the rollout.
@@ -6650,13 +6652,15 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), and `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
+     487), `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
      `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
-     partition key. A step may be added only by a release whose upgrade is a full stop: a
-     process of the build before it would run sagas while the step copies. N is the first
-     release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N's
-     first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     partition key, and `table_copied:instances`, which copies every process's heartbeat
+     row, stopped and old ones too, before the first beat and keeps the KeeperMap. A step
+     may be added only by a release whose upgrade is a full stop: a process of the build
+     before it would run sagas while the step copies. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
+     ClickHouse authority N runs no step and reads no record. A rollback is the full
+     stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -11262,7 +11266,22 @@ in ClickHouse as before.
      namespace on N-1 leaves its rows until then. `tests/unit/test_catalog_stats.py` and
      `tests/unit/test_catalog_refresh_phase.py` check the gate; the mixed-version gate
      does not check this rule.
-542. **An erasure's audit rows around its ledger rows** (migration
+
+542. **An org other than a token's own decides the token's names by the person's
+     account** (`scim.refuses_auth`, on a cell that requires SCIM provisioning; no
+     migration, no stored form): on N an org other than a token's own decides a name of
+     the token (its subject, creator, parents and bearer, where one is neither an
+     address nor an `sa:` subject) through the account the token's org holds under it
+     and one owner of its own accounts that holds, verified, an address that account
+     holds verified. A call is answered by the build of the replica it reaches, so the
+     rule holds for every call once every replica runs N. A token, a session and a
+     refresh grant are the same on both builds, and the decision is memoized per
+     process and stored nowhere, so a rollback needs no step.
+     `tests/unit/test_scim_people.py` and
+     `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+543. **An erasure's audit rows around its ledger rows** (migration
      `302_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
@@ -11336,7 +11355,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-543. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+544. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

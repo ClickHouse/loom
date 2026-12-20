@@ -991,6 +991,8 @@ def test_inventory_detects_new_literal_and_dynamic_writers(statement, expected):
 
 def test_acceptance_writer_callsites_are_classified():
     # Another caller of a checked writer still needs its own claim and ownership proof.
+    # Matched by name over server/: a callable elsewhere that ends in one of these names
+    # takes another name.
     names = {"_write_rows", "_mode_try", "_mode_transaction", "commit_enforced", "backout"}
     actual = Counter()
     for path in (ROOT / "server").rglob("*.py"):
