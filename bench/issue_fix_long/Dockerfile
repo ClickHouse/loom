@@ -1,10 +1,10 @@
 # The sandbox of bench/issue_fix_long/run.py: one Python, the agent CLI, git and what the
 # repositories' installs compile against. Every session of both arms runs in this image.
-# The images are pinned by digest, the agent CLI by agent-cli/package-lock.json and pip by
-# pip-requirements.txt (pip 25.1 or later reads `--group`, which a task's install uses).
+# A task's install passes `--group`, which needs pip 25.1 or later (pip-requirements.txt).
 FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS cli
-COPY agent-cli/package.json agent-cli/package-lock.json /opt/agent-cli/
-RUN npm ci --prefix /opt/agent-cli --omit=dev --no-audit --no-fund --loglevel=error
+COPY agent-cli/package.json agent-cli/package-lock.json agent-cli/bind-native.cjs /opt/agent-cli/
+RUN npm ci --prefix /opt/agent-cli --ignore-scripts --no-audit --no-fund --loglevel=error
+RUN node /opt/agent-cli/bind-native.cjs /opt/agent-cli claude
 
 FROM python:3.12-bookworm@sha256:1881c05f01b230414fa4b1fc23f0ac4890a34d1ebdfddbf8e06324dc0bf02ff3
 RUN apt-get update \
@@ -17,7 +17,7 @@ RUN ln -s /opt/agent-cli/node_modules/.bin/claude /usr/local/bin/claude \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \
  && mkdir -p /work \
  && python -m venv /opt/venv \
- && /opt/venv/bin/pip install --no-cache-dir --quiet --only-binary=:all: --require-hashes --no-deps \
+ && /opt/venv/bin/pip install --no-cache-dir --quiet --only-binary=:all: --require-hashes \
       -r /opt/pip-requirements.txt \
  && chown -R agent:agent /work /opt/venv
 USER agent
