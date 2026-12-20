@@ -95,7 +95,7 @@ class Evidence(BaseModel):
     # `discovery`: the hit is a passage found by a search, not the whole item.
     evidence: EvidenceLevel = "discovery"
     # How the hit matched, the most exact first (`literal`, `words`, `meaning`, `key`,
-    # `title`); empty for a hit a listing by date found by a literal alone.
+    # `title`); empty for a hit of a listing by date with no query words and no literal.
     matched_by: list[MatchedBy] = Field(default_factory=list)
     # Where the hit's text sits in the text `knowledge.get` serves of its document; null
     # when the chunk records no place (an ingested file's chunk, placed by its locator),
@@ -112,11 +112,15 @@ class Evidence(BaseModel):
 
 
 def clean_time(value: datetime | None) -> datetime | None:
-    """`value` in UTC (a naive one is taken as UTC); None for None and for a time before
-    EPOCH_FLOOR."""
+    """`value` in UTC (a naive one is taken as UTC); None for None, for a time before
+    EPOCH_FLOOR and for one whose offset moves it past the range of `datetime` (a stored
+    value is never trusted on the way out)."""
     if value is None:
         return None
-    at = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    try:
+        at = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    except OverflowError:
+        return None
     return at if at >= EPOCH_FLOOR else None
 
 

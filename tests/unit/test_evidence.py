@@ -89,11 +89,16 @@ def test_match_kinds_are_listed_most_exact_first_once_each() -> None:
         ("", None),
         (0, None),
         (None, None),
+        ("9999-12-31T23:59:59-12:00", None),
+        ("0001-01-01T00:00:00+14:00", None),
+        (datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-12))), None),
     ],
 )
 def test_a_served_time_is_utc_and_never_before_1971(value: object, served: str | None) -> None:
     """Fails when a time is served in another zone, when a stored epoch (an unknown time
-    an upstream wrote as 0) is served as a date, or when anything that is no time is."""
+    an upstream wrote as 0) is served as a date, when anything that is no time is, or when
+    a time whose offset moves it past the range of a date raises instead of reading
+    null."""
     assert clean_iso(value) == served
 
 

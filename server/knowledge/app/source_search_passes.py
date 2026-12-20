@@ -8,8 +8,7 @@ from datetime import datetime
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.diagnostics import private_work
-from server.knowledge.app import search
-from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+from server.knowledge.app.search import ChunkHit, HybridSearchQuery, recent_match
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_ranking import RankedHit, ordinary_families, rank
 from server.knowledge.app.source_search import Hydrated, discover, hydrate, recheck
@@ -112,14 +111,14 @@ class SearchPasses:
         through = None if last is None else parse_iso_dt(last.candidate.get("dated_at"))
         self._passes.append(
             _Pass(
-                ordinary,
-                mirrored,
-                legs,
-                fallback,
-                top_k,
-                lexical_weight,
-                through,
-                search.recent_match(query),
+                ordinary=ordinary,
+                mirrored=mirrored,
+                legs=legs,
+                fallback=fallback,
+                top_k=top_k,
+                lexical_weight=lexical_weight,
+                mirrored_through=through,
+                recent_match=recent_match(query),
             )
         )
 

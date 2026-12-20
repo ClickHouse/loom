@@ -132,6 +132,17 @@ async def test_every_evidence_field_is_served_on_every_hit(
     assert created == {"docs/a.md": "2031-01-02T03:04:05+00:00", "docs/b.md": None}
 
 
+@pytest.mark.parametrize("stored", ["9999-12-31T23:59:59-12:00", "0001-01-01T00:00:00+14:00"])
+async def test_a_stored_time_past_the_range_of_a_date_reads_null(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when a creation time a writer stored, whose offset moves it past the range of
+    a date, fails the search instead of serving the hit with `created_at` null."""
+    rows = [_row("docs/a.md", {"source_created_at": stored})]
+    out = await _search(monkeypatch, rows, [_chunk("docs/a.md")])
+    assert [(h.source_uri, h.created_at) for h in out.results] == [("docs/a.md", None)]
+
+
 async def test_a_hit_s_text_range_is_where_its_chunk_sits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a hit's range is not its chunk's place in the served text, when a chunk
     that records no place gets one, or when a hidden passage the read leaves out before
