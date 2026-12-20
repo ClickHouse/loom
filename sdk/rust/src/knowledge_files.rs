@@ -370,6 +370,7 @@ impl Client {
         }
         let (org, namespace) = self.file_scope()?;
         let result = answered_2xx(
+            "/v1/knowledge.download",
             self.request_with_options(
                 RouteRequest::get("/v1/knowledge.download")
                     .query("org", org)

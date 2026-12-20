@@ -341,7 +341,7 @@ async fn a_redirect_is_a_response_and_the_base_path_is_preserved() {
 }
 
 /// The message of the `Error::Api` a call makes of a redirect.
-pub(super) const REDIRECT_SENTENCE: &str =
+const REDIRECT_SENTENCE: &str =
     "the server answered a redirect, which the client does not follow: \
      set base_url to the address it redirects to";
 
@@ -402,7 +402,16 @@ async fn request_json_answers_a_redirect_with_the_fixed_error() {
                 status,
                 &["word-a", "RATE_LIMITED", "elsewhere", "127.0.0.1"],
             );
-            assert_eq!(server.request().await.line, "GET /v1/whoami HTTP/1.1");
+            let sent = server.request().await;
+            assert_eq!(sent.line, "GET /v1/whoami HTTP/1.1");
+            // The answer echoes no request id, so the error holds the sent one.
+            let Error::Api(api) = &error else {
+                unreachable!()
+            };
+            assert_eq!(
+                api.request_id.as_deref(),
+                Some(sent.headers["x-request-id"].as_str())
+            );
             assert!(
                 tokio::time::timeout(Duration::from_millis(100), server.request())
                     .await
@@ -422,6 +431,10 @@ async fn request_json_answers_a_redirect_with_the_fixed_error() {
         .await
         .unwrap_err();
     assert_fixed_redirect_error(&failure.error, 307, &[]);
+    let Error::Api(api) = &failure.error else {
+        unreachable!()
+    };
+    assert_eq!(api.request_id.as_deref(), Some("echoed"));
     let metadata = failure.metadata.unwrap();
     assert_eq!(metadata.status, Some(307));
     assert_eq!(metadata.sent_request_id, "route-3");

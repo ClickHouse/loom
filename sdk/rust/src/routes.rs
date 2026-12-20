@@ -494,7 +494,7 @@ impl Client {
             .unwrap_or_default()
             .to_owned();
         let CallResult { data, metadata } =
-            answered_2xx(client.route_response(request, options, true).await?)?;
+            answered_2xx(&route, client.route_response(request, options, true).await?)?;
         let source = if data.bytes.is_empty() {
             &b"{}"[..]
         } else {
@@ -518,19 +518,23 @@ impl Client {
 
 /// A route's answer when its status is 2xx. Any other status is the `Error::Api`
 /// an op call makes of it, which for a redirect holds the fixed message, and the
-/// failure keeps the answer's metadata.
+/// failure keeps the answer's metadata. The error holds the request id the answer
+/// echoed, else the sent one, and the failure is logged under `route`.
 pub(crate) fn answered_2xx(
+    route: &str,
     result: CallResult<RouteResponse>,
 ) -> Result<CallResult<RouteResponse>, CallFailure> {
     if (200..300).contains(&result.data.status) {
         return Ok(result);
     }
+    log::error!(target: "clickhouse_loom", "{route} failed status={} attempts={} rid={}", result.data.status, result.metadata.attempts, result.metadata.request_id);
+    let mut error =
+        ApiError::from_response(result.data.status, &result.data.headers, &result.data.bytes);
+    error
+        .request_id
+        .get_or_insert_with(|| result.metadata.sent_request_id.clone());
     Err(CallFailure {
-        error: Error::Api(Box::new(ApiError::from_response(
-            result.data.status,
-            &result.data.headers,
-            &result.data.bytes,
-        ))),
+        error: Error::Api(Box::new(error)),
         metadata: Some(Box::new(result.metadata)),
     })
 }
