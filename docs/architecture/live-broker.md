@@ -408,13 +408,15 @@ A registration's named operations are its spec (`server/live/domain/spec.py`).
 what no shape states (one body, one `SELECT` or `WITH` statement with no `SETTINGS` or
 `FORMAT` clause, each placeholder a declared parameter of a type it binds and `Nullable`
 for an optional one, bounds within the registration's limits, golden parameters that
-bind), each refusal a field path and a fixed rule, never a value. The card text goes
-through the catalog card lint. The canonical form, card texts by table and operations by
+bind), each refusal a field path, the operation's id and a fixed rule, never a value. The
+card text goes through the catalog card lint. The canonical form, card texts by table and operations by
 id, is what the digest (`digests.spec_digest`), the stored rows and the diff an admin
 reads all take. A pending spec is one header row (`operation = ''`, the card texts and the
 operation ids) and one row per operation, each holding its canonical definition;
 `registrations.write_next` stamps them with the version of the registration row written
-beside them, so a spec row always replaces the one its key held.
+beside them, so a spec row always replaces the one its key held. The approved spec sent
+again keeps its rows active and withdraws another pending spec; it is the pending one
+itself only where its golden item does not stand, after a move to another target.
 
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
@@ -432,7 +434,9 @@ golden item into the stored items. It keeps `checked_at` and `check_ok_at`: appr
 no other item, so it never extends serving past the check age. `live.source.approve` is
 kept off MCP, since a person approves a spec. `live.source.list` reads the listed
 registrations' active operations in one statement, each row counted only under the digest
-its key asked for, and shows a caller the operations whose `audience` admits it.
+its key asked for, and shows a caller the operations whose `audience` admits it; the
+answer to an add, rotate, check or approval, which only a namespace admin reads, lists
+every one.
 
 ### Checks and their age
 

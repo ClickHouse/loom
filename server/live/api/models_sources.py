@@ -252,7 +252,7 @@ class LiveSourceRow(ProjectedRow):
     source_id: str
     engine: str
     credential_mode: str
-    # Raised by every re-add and rotate.
+    # Raised by every re-add, rotate and spec approval.
     generation: int
     check_state: CheckState
     # Whether the source answers live calls now: its check state, or stale once its last
@@ -269,7 +269,8 @@ class LiveSourceRow(ProjectedRow):
     # The approved spec's digest, and one waiting for approval; "" with none.
     active_spec: str = ""
     pending_spec: str = ""
-    # The approved spec's operations the caller may call.
+    # The approved spec's operations: in a list, those the caller may call; in the
+    # answer to an add, rotate, check or approval, every one.
     operations: list[LiveOperationCard] = Field(default_factory=list)
     # The rest is shown to namespace admins only, and null for every other reader.
     checks: list[LiveCheckItem] | None = None

@@ -41,7 +41,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
 | `credential_mode` | `str` |  |
-| `generation` | `int` | Raised by every re-add and rotate. |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
 | `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
@@ -51,7 +51,7 @@ Register a ClickHouse database for live reads, or re-add one to change it.
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
-| `operations` | `list[LiveOperationCard]` | The approved spec's operations the caller may call. |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -83,7 +83,7 @@ Approve a live source's pending spec by its digest.
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
 | `credential_mode` | `str` |  |
-| `generation` | `int` | Raised by every re-add and rotate. |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
 | `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
@@ -93,7 +93,7 @@ Approve a live source's pending spec by its digest.
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
-| `operations` | `list[LiveOperationCard]` | The approved spec's operations the caller may call. |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -124,7 +124,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
 | `credential_mode` | `str` |  |
-| `generation` | `int` | Raised by every re-add and rotate. |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
 | `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
@@ -134,7 +134,7 @@ Run a live source's checklist again with its stored credential, and store what i
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
-| `operations` | `list[LiveOperationCard]` | The approved spec's operations the caller may call. |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |
@@ -205,7 +205,7 @@ Replace a live source's credential.
 | `source_id` | `str` |  |
 | `engine` | `str` |  |
 | `credential_mode` | `str` |  |
-| `generation` | `int` | Raised by every re-add and rotate. |
+| `generation` | `int` | Raised by every re-add, rotate and spec approval. |
 | `check_state` | `Literal['pending', 'ready', 'refused']` |  |
 | `serving` | `Literal['ready', 'pending', 'refused', 'stale']` | Whether the source answers live calls now: its check state, or stale once its last passing check is older than live_registration_check_max_age_s. |
 | `checked_at` | `datetime \| None` |  |
@@ -215,7 +215,7 @@ Replace a live source's credential.
 | `cluster_reads` | `bool` |  |
 | `active_spec` | `str` | The approved spec's digest, and one waiting for approval; "" with none. |
 | `pending_spec` | `str` |  |
-| `operations` | `list[LiveOperationCard]` | The approved spec's operations the caller may call. |
+| `operations` | `list[LiveOperationCard]` | The approved spec's operations: in a list, those the caller may call; in the answer to an add, rotate, check or approval, every one. |
 | `checks` | `list[LiveCheckItem] \| None` | The rest is shown to namespace admins only, and null for every other reader. |
 | `host` | `str \| None` |  |
 | `login` | `str \| None` |  |

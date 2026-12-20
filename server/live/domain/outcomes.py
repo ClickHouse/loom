@@ -65,7 +65,9 @@ UpstreamClass = Literal[
     "unknown_identifier", "access_denied", "timeout", "limit", "columns_mismatch", "other"
 ]
 
-# ClickHouse's error codes, by their names there.
+# ClickHouse's error codes, by their names there. Domain code reads no `server.core.ch*`
+# module (the package contract), so the ones `server.core.ch_errors` names as `*_CODE`
+# are named here again, and a unit test holds the two equal.
 NO_SUCH_COLUMN_IN_TABLE: Final = 16
 UNKNOWN_FUNCTION: Final = 46
 UNKNOWN_IDENTIFIER: Final = 47

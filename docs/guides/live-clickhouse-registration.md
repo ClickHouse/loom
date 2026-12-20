@@ -226,7 +226,7 @@ Each operation has:
   parameter's `description`, as it lints a catalog card: a text that names an operation,
   tells an agent what to do or links anywhere is refused with `description_lint`.
 - One body. `sql` is one `SELECT` or `WITH` statement with no `SETTINGS` or `FORMAT`
-  clause. `view` names a parameterized view, `<db>.<view>`, which Loom calls with each
+  clause and no comment after a closing `;`. `view` names a parameterized view, `<db>.<view>`, which Loom calls with each
   parameter in declared order: `SELECT * FROM <db>.<view>(start = {start:DateTime64(3)})`.
   An `endpoint` operation is not served and is refused.
 - `params`, each with a `type`: `string`, `int`, `float`, `bool`, `datetime`, `duration`,
@@ -254,8 +254,8 @@ A placeholder is `{name:Type}`:
   leaves the parameter out. An optional array is never `Nullable` and is bound to `[]`.
 - A call's values keep their JSON types: the string `"5"` is not an int. A datetime is
   `now`, `now-1h` or `now+2d` (units `s`, `m`, `h`, `d`, `w`), or an ISO 8601 time with
-  `Z` or an offset; one without a zone is refused. A duration is a number of seconds or
-  `30m`.
+  `Z` or an offset; one without a zone is refused. A duration is a whole number of
+  seconds or `30m`, bound as an integer.
 
 Copy the column types from the target, as the registered user, with the golden values:
 
@@ -278,11 +278,13 @@ jq -n --slurpfile spec spec.json '{name: "events", spec: $spec[0]}' \
 
 Loom checks the spec and stores it pending under its `digest`. A refused spec answers 422
 with `reason` `spec_invalid` and `findings`, each naming a field path such as
-`operations[0].params[1].pair` and a fixed sentence, and stores nothing. The answer lists
-the operations approval would add, change and remove, and in `changes` the fields that
-differ with their approved and new values, the audience first; `widens_audience` marks a
-changed operation that may admit someone the approved one did not. A spec whose digest is
-already approved reads `state: unchanged`. A newer spec replaces a pending one.
+`operations[0].params[1].pair`, the `operation` id it is in and a fixed sentence, and
+stores nothing. The answer lists the operations approval would add, change and remove, and
+in `changes` the fields that differ with their approved and new values, the audience
+first; `widens_audience` marks a changed operation that may admit someone the approved one
+did not. A newer spec replaces a pending one. The approved spec sent again reads `state:
+unchanged` and withdraws a pending one; where its golden check does not stand, after a
+move to another target, it reads `state: pending` and waits for approval there.
 
 ```bash
 loom call live.source.approve --namespace analytics \
@@ -290,7 +292,9 @@ loom call live.source.approve --namespace analytics \
 ```
 
 Approval takes the digest, never the text. It reads the pending spec back, checks it
-against the source's limits as they are now, and runs item 12:
+against the source's limits as they are now, and runs item 12. A spec those limits refuse
+answers `spec_invalid`, whose paths count the operations in id order, as the stored spec
+holds them; each finding's `operation` names the one refused.
 
 - Each operation's statement, bound to its golden parameters, runs as
   `SELECT * FROM (<statement>) LIMIT 0` as the registered user, at most
@@ -305,14 +309,16 @@ target reports DateTime64(3, 'UTC'), the spec declares DateTime64(3)"). Nothing 
 and the approved spec keeps serving. A digest other than the pending one answers
 `digest_mismatch`.
 
-A passing check activates the spec and raises the source's `generation`. The source is
-ready once items 1 to 11 and item 12 pass; approval leaves when the checklist last ran as
-it was. A re-add or rotate that moves the source to another target makes the approved
-digest pending again: approve it again to run item 12 there.
+A passing check activates the spec, raises the source's `generation` and answers the
+source with every operation of the spec. The source is ready once items 1 to 11 and item
+12 pass; approval leaves when the checklist last ran as it was. A re-add or rotate that
+moves the source to another target makes the approved digest pending again, unless
+another spec is pending, which stays pending: approve the pending digest to run item 12
+there, or set the approved spec again to make its digest the pending one.
 
 `live.source.list` shows each source's approved `operations` that the caller's audience
 admits, each with its `address` (`<namespace>/<source>/<operation>`), card text,
-parameters and columns.
+parameters and columns. The answer to an add, rotate, check or approval lists every one.
 
 ## Where to use it
 

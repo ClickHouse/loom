@@ -168,10 +168,10 @@ async def rows(
 
 def spec_of(stored: Sequence[Mapping[str, Any]], *, namespace: str, name: str) -> Spec | None:
     """The spec its stored rows hold, its digest recomputed from them; None without a
-    header, with an operation the header names missing, or with rows that no longer hold
-    a spec's shape."""
+    header of `HEADER_FORMAT`, with an operation the header names missing, or with rows
+    that no longer hold a spec's shape."""
     header = next((json.loads(r["definition"]) for r in stored if r["operation"] == ""), None)
-    if header is None:
+    if header is None or header.get("format") != HEADER_FORMAT:
         return None
     defined = {r["operation"]: json.loads(r["definition"]) for r in stored if r["operation"]}
     if any(op_id not in defined for op_id in header["operations"]):

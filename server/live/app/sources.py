@@ -27,7 +27,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, replace
 from typing import Any, Final
@@ -94,12 +94,12 @@ _CHANGED = "the source changed while it was checked; nothing was stored; send it
 _CHANGED_UNDER_CHECK = "the source changed while it was checked; nothing was stored; check it again"
 
 
-def audit_subject(input: Any, response: Any) -> dict[str, Any]:
+def audit_subject(input: Any, response: Mapping[str, Any]) -> dict[str, Any]:
     """What an audit row of a registration change records: never the credential or the
-    login."""
+    login. `response` is the answer as the transport dumped it."""
     out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
     for f in ("source_id", "engine", "generation", "check_state"):
-        if (value := getattr(response, f, None)) is not None:
+        if (value := response.get(f)) is not None:
             out[f] = value
     return out
 
@@ -130,9 +130,8 @@ def input_of(head: SourceRow, a: EngineAdapter) -> dict[str, Any]:
 def view(
     row: SourceRow, *, admin: bool, operations: Sequence[LiveOperationCard] = ()
 ) -> LiveSourceRow:
-    """The row a caller is shown: whether it serves and the approved operations the
-    caller may call for every reader, connection details and checks for a namespace admin
-    only."""
+    """The row a caller is shown: whether it serves and the approved `operations` it is
+    shown for every reader, connection details and checks for a namespace admin only."""
     serving, expires = registrations.serving_state(row, utc_now())
     out: dict[str, Any] = {
         "name": row.source_name,
@@ -431,7 +430,7 @@ async def handle_add(input: LiveSourceAddInput) -> LiveSourceRow:
         row["version"] = await sources.next_version(org, ns, name)
         await registrations.write(org, ns, started, source=row)
     log.info("live source %s/%s add: %s", ns, name, row["check_state"])
-    return view(SourceRow.of(row), admin=True)
+    return await _answer(SourceRow.of(row))
 
 
 async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
@@ -463,7 +462,7 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
             **_checked_fields(results, candidate.login, version, spec_ready=bool(head.active_spec)),
         )
     log.info("live source %s/%s rotate: %s", ns, name, row["check_state"])
-    return view(SourceRow.of(row), admin=True)
+    return await _answer(SourceRow.of(row))
 
 
 async def _rechecked(
@@ -566,7 +565,7 @@ async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
         if head is None or head.deleted:
             raise NotFoundError("no live source by that name")
         raise ValidationError(_CHANGED_UNDER_CHECK)
-    return view(SourceRow.of(row), admin=True)
+    return await _answer(SourceRow.of(row))
 
 
 def remove_summary(
@@ -654,6 +653,17 @@ def _card(ns: str, name: str, op: Operation, probe_state: str) -> LiveOperationC
     )
 
 
+async def _answer(row: SourceRow, ops: Iterable[ActiveOp] | None = None) -> LiveSourceRow:
+    """A namespace admin's answer to a change of `row`, with every operation of its
+    approved spec: `ops`, or read when the caller does not hold them."""
+    ns, name = row.namespace, row.source_name
+    if ops is None:
+        ops = await spec_store.active_ops(row.org, ns, name, row.active_spec)
+    return view(
+        row, admin=True, operations=[_card(ns, name, a.operation, a.probe_state) for a in ops]
+    )
+
+
 async def handle_list(input: LiveSourceListInput) -> LiveSourceListOutput:
     # An unverifiable verdict hides what only an admin is shown, and marks the request
     # the server's.
@@ -692,18 +702,35 @@ _CHANGED_APPROVAL = (
 )
 
 
-def spec_audit_subject(input: Any, response: Any) -> dict[str, Any]:
-    """What an audit row of a spec change records: the digest, how many operations and
-    the state it left, never the spec's text, which its stored rows hold."""
-    out: dict[str, Any] = {"org": input.org, "namespace": input.namespace, "name": input.name}
-    digest = getattr(response, "digest", None) or getattr(input, "digest", None)
-    if digest:
-        out["digest"] = digest
-    if (operations := getattr(response, "operations", None)) is not None:
-        out["operations"] = len(operations)
-    if state := getattr(response, "state", None) or getattr(response, "check_state", None):
-        out["state"] = state
-    return out
+def set_spec_audit_subject(
+    input: LiveSourceSetSpecInput, response: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What an audit row of a spec set records: its digest, how many operations it holds
+    and the state it left, never its text, which its stored rows hold. `response` is the
+    answer as the transport dumped it."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "name": input.name,
+        "digest": response["digest"],
+        "operations": len(input.spec["operations"]),
+        "state": response["state"],
+    }
+
+
+def approve_audit_subject(
+    input: LiveSourceApproveInput, response: Mapping[str, Any]
+) -> dict[str, Any]:
+    """What an audit row of an approval records: the digest, how many operations it
+    activated (the answer lists every one) and the check state it left."""
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "name": input.name,
+        "digest": input.digest,
+        "operations": len(response["operations"]),
+        "state": response["check_state"],
+    }
 
 
 def _spec_engine(engine: str) -> tuple[SpecParser, SpecCheck]:
@@ -744,8 +771,9 @@ def _lint_cards(parsed: Spec) -> None:
         )
 
     found: list[card.LintFinding] = []
-    for i, op_id in enumerate(sorted(parsed.operations)):
-        op, at = parsed.operations[op_id], f"operations[{i}]"
+    # A parsed spec holds its operations in the order sent, which each path counts.
+    for i, op in enumerate(parsed.operations.values()):
+        at = f"operations[{i}]"
         found += lint(op.title, f"{at}.title", card.DESCRIPTION_MAX)
         found += lint(op.description, f"{at}.description", card.DESCRIPTION_MAX)
         found += card.check_tags(op.tags, field=f"{at}.tags")
@@ -787,6 +815,12 @@ def _diff_output(
     )
 
 
+def _golden_stands(row: SourceRow) -> bool:
+    """Whether the golden check passed on the registration's target as it is: a move to
+    another target drops it."""
+    return any(r.code == "golden" and r.ok for r in checks.results_of(row.check_items))
+
+
 async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOutput:
     started = int(time.time())
     await registrations.require_fleet()
@@ -809,18 +843,25 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
         cur = await registrations.row(org, ns, name, fresh=True)
         if cur is None or cur.deleted or cur.version != head.version:
             raise ValidationError(_CHANGED_SPEC)
-        if cur.active_spec == parsed.digest:
-            return _diff_output(name, parsed.digest, "unchanged", active, parsed)
+        # The approved spec sent again withdraws another pending one, and waits for
+        # approval itself only where its golden check does not stand: after a move to
+        # another target. Its rows stay active.
+        approved = parsed.digest == cur.active_spec
+        pending = "" if approved and _golden_stands(cur) else parsed.digest
+        state = "pending" if pending else "unchanged"
+        if approved and cur.pending_spec == pending:
+            return _diff_output(name, parsed.digest, state, active, parsed)
         await registrations.require_fleet()
         now, actor = naive_utc_now_ms(), writer_actor("explicit")
-        rows = spec_store.pending_rows(cur, parsed, actor=actor, now=now)
-        # A moved target makes the active digest the pending one: that one stays active.
-        if cur.pending_spec not in ("", parsed.digest, cur.active_spec):
+        rows = [] if approved else spec_store.pending_rows(cur, parsed, actor=actor, now=now)
+        # The pending spec replaced retires, unless it is the approved one a move left
+        # pending.
+        if cur.pending_spec not in ("", pending, cur.active_spec):
             superseded = await spec_store.rows(org, ns, name, cur.pending_spec)
             rows += spec_store.retired_rows(superseded, actor=actor, now=now)
-        await registrations.write_next(cur, started, specs=rows, pending_spec=parsed.digest)
-    log.info("live source %s/%s spec set: %d operations", ns, name, len(parsed.operations))
-    return _diff_output(name, parsed.digest, "pending", active, parsed)
+        await registrations.write_next(cur, started, specs=rows, pending_spec=pending)
+    log.info("live source %s/%s spec set: %s", ns, name, state)
+    return _diff_output(name, parsed.digest, state, active, parsed)
 
 
 async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
@@ -895,8 +936,7 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
         ActiveOp(op, probed.get(op_id, "unknown"))
         for op_id, op in sorted(pending.operations.items())
     ]
-    reach = broker.request_reach(current_auth())
-    return view(SourceRow.of(row), admin=True, operations=await _cards(ns, name, ops, reach))
+    return await _answer(SourceRow.of(row), ops)
 
 
 async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:

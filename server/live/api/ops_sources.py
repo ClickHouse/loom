@@ -19,6 +19,7 @@ from server.live.api.models_sources import (
     LiveSourceSetSpecOutput,
 )
 from server.live.app.sources import (
+    approve_audit_subject,
     audit_subject,
     handle_add,
     handle_approve,
@@ -27,7 +28,7 @@ from server.live.app.sources import (
     handle_remove,
     handle_rotate,
     handle_set_spec,
-    spec_audit_subject,
+    set_spec_audit_subject,
 )
 from server.operations.base import Operation, Role
 
@@ -109,7 +110,7 @@ live_source_set_spec = Operation(
     writes=True,
     required_role=Role.ADMIN,
     audit=True,
-    audit_subject=spec_audit_subject,
+    audit_subject=set_spec_audit_subject,
 )
 live_source_approve = Operation(
     name="live.source.approve",
@@ -121,7 +122,7 @@ live_source_approve = Operation(
     writes=True,
     required_role=Role.ADMIN,
     audit=True,
-    audit_subject=spec_audit_subject,
+    audit_subject=approve_audit_subject,
     refused_instead=APPROVE_INSTEAD,
     # The golden check runs within `sources.APPROVE_CHECK_S` (60 s), below this.
     client_timeout_s=90,

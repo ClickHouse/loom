@@ -157,6 +157,10 @@ class SpecRefusal:
     rule: SpecRule
     # Fixed words or an identifier the spec names, never a parameter value.
     detail: str
+    # The id of the operation it is in: the index of `field` counts the operations in the
+    # order of the form parsed, which a stored spec holds by id. "" outside an operation
+    # and for a shape refusal.
+    operation: str = ""
 
 
 # One sentence per rule, naming the field and the detail.
@@ -262,9 +266,14 @@ def _statement_fault(sql: str) -> str | None:
     """Why `sql`, read without its comments, is not one SELECT or WITH statement the
     engine runs as it is; None when it is."""
     text = _COMMENTS.sub(" ", sql).strip()
-    body = text[:-1].rstrip() if text.endswith(";") else text
+    closed = text.endswith(";")
+    body = text[:-1].rstrip() if closed else text
     if ";" in body:
         return "more than one statement"
+    # `statement_of` trims only a `;` that ends the text: one left before a comment
+    # would end the statement a check wraps.
+    if closed and not sql.rstrip().endswith(";"):
+        return "a comment after the closing ;"
     if not _LEADING.match(body):
         return "not SELECT or WITH"
     if _SETTINGS.search(body):
@@ -426,7 +435,8 @@ def resolve_time(value: str, now: datetime) -> datetime | None:
 
 
 def _number(value: Any) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
+    # A JSON integer of any size is a number: a float of one could overflow.
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _within(p: Param, n: float) -> bool:
@@ -441,10 +451,11 @@ def _text(p: Param, value: Any) -> bool:
     )
 
 
-def _seconds(value: Any) -> float | None:
-    """A duration in seconds: a number of seconds, or `<n><s|m|h|d>`."""
-    if _number(value):
-        return value if value >= 0 else None
+def _seconds(value: Any) -> int | None:
+    """A duration in whole seconds: a whole number of seconds, or `<n><s|m|h|d>`. It
+    binds as an integer, which an integer placeholder takes as a Float64 one does."""
+    if type(value) is int or (type(value) is float and value.is_integer()):
+        return int(value) if value >= 0 else None
     if isinstance(value, str) and (m := _DURATION.fullmatch(value)):
         return int(m.group(1)) * _UNIT_S[m.group(2)]
     return None
@@ -635,12 +646,12 @@ def parse_spec(
     seen: set[str] = set()
     for i, op_in in enumerate(shaped.operations):
         at = f"operations[{i}]"
-        if op_in.id in seen:
-            found.append(SpecRefusal(f"{at}.id", "duplicate_id", op_in.id))
+        mine = [SpecRefusal(f"{at}.id", "duplicate_id", op_in.id)] if op_in.id in seen else []
         seen.add(op_in.id)
-        found += _operation_refusals(
+        mine += _operation_refusals(
             _operation_of(op_in), at, limits=limits, cluster_reads=cluster_reads, now=now
         )
+        found += [replace(r, operation=op_in.id) for r in mine]
     return found or _spec(shaped, namespace=namespace, source_name=source_name)
 
 

@@ -167,6 +167,10 @@ def test_card_override_changes_the_digest() -> None:
             ("operations[1].sql", "statement", "a FORMAT clause"),
         ),
         (
+            lambda r: r["operations"][1].update(sql="SELECT {id:UInt64}; -- one event"),
+            ("operations[1].sql", "statement", "a comment after the closing ;"),
+        ),
+        (
             lambda r: r["operations"][1].update(golden_params={"id": "1"}),
             ("operations[1].golden_params.id", "golden_params", "id"),
         ),
@@ -295,6 +299,20 @@ def test_a_card_names_at_most_1000_columns() -> None:
     assert _refusals(raw) == [("cards.analytics.errors.columns", "shape", "too_long")]
 
 
+def test_a_refusal_names_its_operation_in_the_order_sent() -> None:
+    raw = _raw()
+    raw["operations"].reverse()
+    raw["operations"][0]["params"][0]["pattern"] = "(unclosed"
+    [refused] = _parse(raw)  # type: ignore[misc]
+    assert (refused.field, refused.operation) == (
+        "operations[0].params[0].pattern",
+        "search_events",
+    )
+    raw["operations"][0]["surprise"] = True
+    [shape] = _parse(raw)  # type: ignore[misc]
+    assert (shape.field, shape.operation) == ("operations[0].surprise", "")
+
+
 def test_a_refusal_never_names_a_value() -> None:
     raw = _raw()
     raw["operations"][1]["title"] = "x" * 121
@@ -310,6 +328,10 @@ def test_a_refusal_never_names_a_value() -> None:
 def test_statement_of_trims_one_trailing_semicolon() -> None:
     op = Operation("o", "query", "T", "D", body={"sql": "SELECT 1;  \n"})
     assert spec.statement_of(op) == "SELECT 1"
+    # A comment before the closing `;` stays in the statement, and one after it is refused.
+    commented = "SELECT {id:UInt64} -- one event\n;"
+    assert spec._statement_fault(commented) is None
+    assert spec.statement_of(replace(op, body={"sql": commented})).endswith("event\n")
 
 
 def test_statement_of_a_view_with_no_parameters() -> None:
@@ -357,6 +379,8 @@ _RANGE = {"start": "now-1h", "end": "now"}
         ({**_RANGE, "ids": [1, "2"]}, "param_invalid", "ids"),
         ({**_RANGE, "on": "true"}, "param_invalid", "on"),
         ({**_RANGE, "span": "2h"}, "param_invalid", "span"),
+        ({**_RANGE, "span": 1.5}, "param_invalid", "span"),
+        ({**_RANGE, "span": -1}, "param_invalid", "span"),
         ({**_RANGE, "service": "x" * 4_097}, "param_invalid", "service"),
         ({"start": "now", "end": "now-1h"}, "param_invalid", "end"),
         ({"start": "now-2d", "end": "now"}, "required_filter_missing", "start"),
@@ -415,6 +439,18 @@ def test_bind_resolves_times_and_binds_absent_optionals() -> None:
         limits=LIMITS,
     )
     assert isinstance(again, Bound) and again.digest == bound.digest
+
+
+def test_a_duration_binds_whole_seconds_as_an_integer() -> None:
+    bound = spec.bind(_pair_op(), {**_RANGE, "span": 90.0}, NOW, limits=LIMITS)
+    assert isinstance(bound, Bound) and type(bound.values["span"]) is int
+    assert bound.values["span"] == 90 and bound.resolved["span"] == 90.0
+
+
+def test_a_number_of_any_size_is_refused_by_its_bounds() -> None:
+    op = Operation("o", "query", "T", "D", params=(Param("x", "float", max=1.0),))
+    refused = spec.bind(op, {"x": 10**400}, NOW, limits=LIMITS)
+    assert isinstance(refused, ParamRefusal) and refused.param == "x"
 
 
 def test_a_refused_value_is_echoed_cut() -> None:
@@ -598,3 +634,23 @@ def test_merge_items_keeps_the_stored_words_of_an_item_not_rerun() -> None:
 )
 def test_upstream_class(code: int | None, cls: str) -> None:
     assert outcomes.upstream_class(code) == cls
+
+
+def test_the_codes_named_twice_agree_with_the_shared_ones() -> None:
+    from server.core import ch_errors
+
+    assert (
+        outcomes.UNKNOWN_TABLE,
+        outcomes.UNKNOWN_DATABASE,
+        outcomes.TOO_MANY_ROWS,
+        outcomes.TIMEOUT_EXCEEDED,
+        outcomes.MEMORY_LIMIT_EXCEEDED,
+        outcomes.TOO_MANY_BYTES,
+    ) == (
+        ch_errors.UNKNOWN_TABLE_CODE,
+        ch_errors.UNKNOWN_DATABASE_CODE,
+        ch_errors.TOO_MANY_ROWS_CODE,
+        ch_errors.TIMEOUT_EXCEEDED_CODE,
+        ch_errors.MEMORY_LIMIT_EXCEEDED_CODE,
+        ch_errors.TOO_MANY_BYTES_CODE,
+    )
