@@ -11532,11 +11532,11 @@ in ClickHouse as before.
      unfinished, and a rerun resumes it. N reads the live processes before such a commit
      (`instances.read_live` over every deployment, so a CLI or the workers child reads
      them as a replica does) and refuses it when the read fails with no code of its own
-     (a read that meets a Postgres outage or a full connection pool answers as any write
-     does: 503 `POSTGRES_UNAVAILABLE` or 503 `OVERLOADED`) or finds none, and while a
-     process of N-1 beat within the live window and the shutdown drain budget
-     (`instances.read_below`), since it may still commit while its beats fail or after
-     its stop beat; once a process has seen every one keep the columns and no N-1 beat
+     or finds none, and while a process of N-1 beat within the live window and the
+     shutdown drain budget (`instances.read_below`), since it may still commit while its
+     beats fail or after its stop beat. A read that meets a Postgres outage or a full
+     connection pool answers as any write does: 503 `POSTGRES_UNAVAILABLE` or 503
+     `OVERLOADED`. Once a process has seen every one keep the columns and no N-1 beat
      within that margin, it checks no more. On a rollout no head holds a time while N-1
      serves, so N-1 drops none, and its delivery workers never meet a head with the two
      columns. N-1 stores and reuses a `memory.ask` precedent over a row that carries a
