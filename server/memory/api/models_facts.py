@@ -350,6 +350,8 @@ class _PathEdge(BaseModel):
     relation: str = ""  # typed walk only
     direction: str = ""  # typed walk only: "out" | "in" relative to entity_a
     co_occur: int  # observations of this pair inside the validity window
+    # The span of the edge's observations' intervals; None for a bound any observation
+    # leaves open, as on _TraversalNode.
     valid_from: datetime | None = None
     valid_to: datetime | None = None
 
