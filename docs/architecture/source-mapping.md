@@ -33,7 +33,7 @@ mapping and no tool channel.
   the sync engine, one turn of one source a call.
 - `source_worker/loom_source_worker/sync_binding.py`: `SyncBinding`, the source a claim
   answered, and `SyncBackend`, which supplies its reader.
-- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the four turn ops, and
+- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the five turn ops, and
   `ToolCallerLoom`, which sends them through the server's generic op tool.
 - `source_worker/loom_source_worker/host_backend.py` (`HostBackend`) and `host.py`
   (`run_once`, `HostLimits`, `RunSummary`): the backend and the run of a worker beside
@@ -592,7 +592,7 @@ uploaded before the stop is skipped from `stored`, or its `put` answers `unchang
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
-`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the four ops.
+`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the five ops.
 `tests/unit/test_source_worker_wire_fixture.py` fails when that file differs from the op
 models, and rewrites it when run with `LOOM_UPDATE_WORKER_OPS_FIXTURE=1`.
 

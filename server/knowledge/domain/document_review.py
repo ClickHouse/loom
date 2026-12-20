@@ -231,6 +231,10 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         _HOLDS,
     ),
     "knowledge.source.set_retention": _RETENTION,
+    "knowledge.source.worker.renew": (
+        "renews a worker turn's share of its source's upstream budget; the turn's put, "
+        "exempt from review, writes its documents"
+    ),
 }
 
 # writers whose act is never refused: they own the text they write

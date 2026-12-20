@@ -150,11 +150,13 @@ _SKIP_OPS = {
     "knowledge.source.worker_assign",
     # Writes: a claim is answered by assignment alone, a commit needs the writer role
     # and then the assignment; their gates are driven in
-    # tests/integration/test_source_worker_turn_ch.py, and as tenant B in
+    # tests/integration/test_source_worker_turn_ch.py, renew's in
+    # tests/integration/test_source_worker_budget.py, and as tenant B in
     # test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy.
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "procedure.add",
     "procedure.record_run",
@@ -7473,6 +7475,7 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
             ("knowledge.get", {**at, "source_uri": uri}),
             ("knowledge.source.worker.stored", mine),
             ("knowledge.source.worker.commit", {**mine, "seq": 2}),
+            ("knowledge.source.worker.renew", {**mine, "budget_want_rps": 1.0}),
         ):
             r = _post(control_plane_url, tokens[who], op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"

@@ -161,6 +161,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.stored",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_assign",
             "knowledge.source.worker_profiles",

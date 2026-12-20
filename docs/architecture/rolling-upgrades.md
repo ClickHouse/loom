@@ -11484,7 +11484,6 @@ in ClickHouse as before.
      added: the value holds numbers, and the metrics carry no tenant value.
      `tests/unit/test_source_rate_budget.py` checks N's side; the mixed-version gate does
      not check this rule.
-
 549. **A namespace's attribution opt-out list** (`305_attribution_opt_out.sql`, and the
      namespace registry's `129_attribution_opt_out.sql` under the Postgres authority;
      `attribution_optout.ATTRIBUTION_OPT_OUT_MIGRATION`): a namespace gains
@@ -11643,7 +11642,29 @@ in ClickHouse as before.
      `tests/integration/test_repo_documents.py` check N's side; the mixed-version gate
      does not check this rule.
 
-556. **A reconcile after a Postgres restore ends each instance transfer the org index
+556. **A worker turn's upstream share** (`budget_want_rps` and `budget` on
+     `knowledge.source.worker.claim`, `.stored`, `.put` and `.commit`;
+     `rate_limit_answers` on `.put` and `.commit`; `server_features` on every claim
+     answer; the op `knowledge.source.worker.renew`; no migration). A worker of N-1 sends
+     no `budget_want_rps`, is answered no `budget`, reads no `server_features` and keeps
+     its readers' pacing: N reserves no share for its turn, and its calls reach the budget
+     only through the headers other callers see. A worker of N against N-1 reads no
+     `budget_reservations` in the claim answer, so it paces nothing and sends no budget
+     field after the claim; N-1 names the claim's `budget_want_rps` in `ignored_args`.
+     No new field is a close match of a field N-1 declares on the op that takes it, so
+     none is refused as a misspelling: `stored` takes no `rate_limit_answers`, since
+     N-1's misspelling check reads that name as `stored`'s `limit`. While both builds
+     serve, an exchange an N-1 replica answers carries no `budget`, so the worker's
+     share runs out and its next step renews it, and a `renew` an N-1 replica answers
+     404 holds the worker for one share's length (5 seconds at the default lease) before
+     it renews again. Neither ends the turn, and no turn state is involved, so nothing is
+     recorded twice. A rollback leaves each hold in its budget row to end within one
+     lease; the shares live in the existing upstream budget rows, so no store is added.
+     `tests/unit/test_source_worker_budget.py` checks each new input field against the
+     fields of N-1's ops, and with `source_worker/tests/test_sync_budget.py` checks both
+     directions; the mixed-version gate does not check this rule.
+
+557. **A reconcile after a Postgres restore ends each instance transfer the org index
      does not name for every org of it** (`loom reconcile --restored postgres`, the
      `transfers` step; no migration, no stored form): N's reconcile ends every transfer
      job that names an org for which `loom.instance_transfer_orgs` holds no row of that

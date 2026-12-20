@@ -497,9 +497,10 @@ restore leaves it as the backup held it.
 The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
 (experimental) answers the next due source assigned to the caller, and
 `knowledge.source.worker.commit` (experimental) records how far the turn got and how it
-ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document
-and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
-Loom runs no reader and holds no credential: the worker lists and fetches.
+ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document,
+`knowledge.source.worker.stored` (experimental) lists what Loom holds of the source and
+`knowledge.source.worker.renew` (experimental) renews the turn's upstream share. Loom
+runs no reader and holds no credential: the worker lists and fetches.
 
 **Who is answered.** A claim is answered by assignment, and across the org only where
 the caller's token holds the writer role on the source's namespace; a commit needs the
@@ -532,10 +533,10 @@ namespace, so the transport first requires the writer role there and refuses a c
 without it as it refuses any namespace the caller cannot write; past that gate every
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
-commit, and nobody claims a source assigned to another subject. `stored` and `put` are
-answered as a commit is: the writer role on the namespace they name, then the
-assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
-written. A token with a narrowed read scope is refused all four ops.
+commit, and nobody claims a source assigned to another subject. `stored`, `put` and
+`renew` are answered as a commit is: the writer role on the namespace they name, then
+the assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
+written. A token with a narrowed read scope is refused all five ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -819,6 +820,26 @@ source is what the sync recorded, and a search hit's `synced_from` reads it from
 A copy is `imported`, so the mining workers, which read conversation content, never
 mine it.
 
+**Pacing.** The worker calls its upstream itself, so a turn paces its calls to a share
+of the worker connection's upstream budget rather than drawing one call at a time
+([remote holders](upstream-budgets.md#remote-holders)). Every claim answer lists the
+protocol words the server serves in `server_features`, `budget_reservations` among
+them; the worker sends a budget field after its claim only to a server that lists it,
+and every claim sends `budget_want_rps`, which a server without shares ignores. A claim
+that sends it reserves the turn's share under the turn lease and answers it in `budget`.
+`stored`, `put` and `commit` renew it when they send `budget_want_rps`, and `renew`
+renews it while the reader holds a page and no other exchange is due: it proves the
+turn as `stored` does and writes nothing of it, so the next commit's `seq` is the one
+the turn expects. `put`, `commit` and `renew` may report the upstream's rate-limit
+answers the turn met (`rate_limit_answers`), which the budget learns before it answers
+the share; the worker reports a rate limit that ended its turn on the last commit, which
+releases the share. A `renew` answered 404, by a replica of the build before, or 429, by
+the poll bucket, holds the worker for one share's length or the wait asked, then it
+renews again: neither ends the turn. The worker logs one line for each turn a share
+paced, `budget: rps=<r> renewals=<n> paused=<s>s`, and never a claim or a header value. A
+reader whose upstream answers no rate limit, the table reader, paces only to a rate a
+namespace admin declared, which the share's `declared` says.
+
 **When a source is due.** The schedule is pure
 (`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
 never ran, when its last listing stopped part-way, when its registration changed since
@@ -865,9 +886,9 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The four ops have their own rate classes, apart from the knowledge buckets a reader
-draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per second per
-namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
+The five ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
+second per namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
 burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
 names no namespace, so its handler draws the poll's buckets before it reads anything.
@@ -1335,7 +1356,8 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
   defaults, however many workers send them. A turn's polls, one `claim` and one `stored`
   for each listing page of up to 500 documents, and in the turn that ends a full
-  listing of a `listed` source one more for each 500 copies it holds, draw
+  listing of a `listed` source one more for each 500 copies it holds, and a `renew`
+  every 3 to 4 seconds while the reader holds a page, draw
   `source.worker.poll`: 200 at once and 40 a second. A
   fleet that is the org's only active trust domain and sends under those rates is never
   refused by the org; beside other active domains it sends under its equal part of them
@@ -1377,8 +1399,8 @@ statements, from `system.query_log`.
 
 For a larger org an operator raises the org's limits of the two rate classes, not a
 setting: `POST /v1/admin/ratelimit.set` with `{org, op_class, capacity, rate}` for
-`source.worker.write`, and for `source.worker.poll` when a `claim` or `stored` is
-refused. The limits hold for every worker of the org together; another org draws its
+`source.worker.write`, and for `source.worker.poll` when a `claim`, `stored` or `renew`
+is refused. The limits hold for every worker of the org together; another org draws its
 own. Nothing is raised for the expiry drain: its pace is at most 40 entries a sync interval
 (`knowledge_source_sync_interval_seconds`): at least 31 hours for 5,000 sources at the
 defaults until no copy is served. At the defaults a sync interval (900 s) is longer than
