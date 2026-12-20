@@ -340,12 +340,12 @@ def _check_relates_to(
         links.setdefault(tgt, set()).add(rel)
 
 
-def _check_content_hash(
-    rep: LintReport, rel: str, fm: dict[str, Any], body: str, loom: dict[str, Any]
-) -> None:
+def edited_since_export(fm: dict[str, Any], body: str, loom: dict[str, Any]) -> bool:
+    """Whether a concept's body no longer hashes to the `loom.content_sha256` its export
+    wrote; False for a concept that carries none."""
     expected = str(loom.get("content_sha256") or "").strip()
     if not expected:
-        return
+        return False
     title = str(fm.get("title") or "")
     stripped = okf.strip_generated_sections(body.strip("\n"), title)
     candidates = [okf.body_to_value(stripped)]
@@ -353,7 +353,13 @@ def _check_content_hash(
     if first.startswith("# "):
         # the exporter's `# <title>` heading survives a frontmatter title edit
         candidates.append(okf.body_to_value(stripped.split("\n", 1)[1] if "\n" in stripped else ""))
-    if all(sha256_value(v) != expected for v in candidates):
+    return all(sha256_value(v) != expected for v in candidates)
+
+
+def _check_content_hash(
+    rep: LintReport, rel: str, fm: dict[str, Any], body: str, loom: dict[str, Any]
+) -> None:
+    if edited_since_export(fm, body, loom):
         rep.add(
             "edited_since_export",
             rel,

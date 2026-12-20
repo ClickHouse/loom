@@ -39,10 +39,12 @@ row: concept files, and raw chunks and session digests when it carries evidence,
 index of a type directory that leaves empty. So a directory exported into again, such as
 a git checkout, holds the namespace and nothing it no longer holds. A concept file counts
 as an earlier export's only when its `loom:` block names this namespace and a memory type
-whose directory holds it, so a file you add by hand, a file in another folder or a deeper subfolder, and
-a file without Loom's frontmatter stay. `--dry-run` lists what it would remove. When a
-namespace holds more than the 2,000 session digests the server serves, the export says so
-and removes no session digest file.
+whose directory holds it, and its body still hashes to its `loom.content_sha256`. So a
+file you add or edit by hand (a copy of an exported file included), a file in another
+folder or a deeper subfolder, and a file without Loom's frontmatter stay; the corpus
+digest then no longer matches, and `--prune` says so. `--dry-run` lists what it would
+remove. When a namespace holds more than the 2,000 session digests the server serves, the
+export says so and removes no session digest file.
 
 The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested);
 `server/cli/okf.py` is the transport and the file system.
@@ -224,7 +226,7 @@ to rehearse recovery of a deployment.
 ## Review memory in pull requests
 
 Export the namespace into a directory in the repository that should review it. The
-export is read-only. A later export overwrites concept files whose text changed and
+export writes nothing to Loom. A later export overwrites concept files whose text changed and
 leaves an unchanged file alone. When it read every row, it also removes the file of a key
 that left the namespace, so the pull request diff is the memory that changed, deletions
 included. See [Import](#import).

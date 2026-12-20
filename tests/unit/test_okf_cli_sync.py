@@ -734,6 +734,8 @@ def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
     use(src)
     del src.rows[("writer-a", "-", "gone")]
     src.rows[("writer-a", "-", "moved")]["memory_type"] = "preference"
+    # a dotfile does not keep the stale index, and stays
+    (repo / "procedural" / ".DS_Store").write_text("")
     capsys.readouterr()
     _export(repo, "--dry-run")
     removals = ["procedural/index.md", "procedural/moved.md", "semantic/gone.md"]
@@ -743,7 +745,7 @@ def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
     assert "3 removed" in capsys.readouterr().out
     assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
     assert not (repo / "semantic" / "gone.md").exists()
-    assert not (repo / "procedural").exists()  # emptied, with the index it held
+    assert [f.name for f in (repo / "procedural").iterdir()] == [".DS_Store"]
     assert (repo / "preference" / "moved.md").exists()
 
     use(dst)
@@ -769,7 +771,8 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
         # valid YAML the concept parser cannot read
         "semantic/odd.md": "---\nverified: true\nsources: 3\n---\nbody\n",
         # a concept another namespace's export wrote
-        "semantic/theirs.md": "---\ntype: Fact\nloom:\n  namespace: other\n  memory_key: t\n---\n",
+        "semantic/theirs.md": "---\ntype: Fact\nloom:\n  namespace: other\n  memory_key: t\n"
+        "  memory_type: semantic\n---\n",
         # a date YAML cannot build
         "semantic/dated.md": "---\ndate: 2024-02-30\n---\nbody\n",
         # an older export kept in a subfolder, and a copy in a folder of its own
@@ -782,6 +785,11 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
         "semantic/maybe.md": "---\nx: !!bool maybe\n---\n",
         "semantic/soon.md": "---\nx: !!timestamp soon\n---\n",
         "semantic/blank.md": '---\nx: !!int ""\n---\n',
+        # a new concept made from a copy of an exported one
+        "semantic/copied.md": (repo / "semantic" / "c.md")
+        .read_text()
+        .replace("memory_key: c", "memory_key: copied")
+        .replace("c fails when", "copied fails when"),
     }
     for rel, text in mine.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
