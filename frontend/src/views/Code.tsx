@@ -132,6 +132,8 @@ import {
   leavable,
   maintainsOutOfScope,
   retireAllMessage,
+  documentsPlaced,
+  DOCUMENTS_PLACED_STEPS,
   retireAllSummary,
   retireAllTargets,
   retiredBy,
@@ -558,6 +560,8 @@ function RepositoriesHome({
   // The deployment's own settings are named only to whoever runs it.
   const operator = useStore((s) => isAuthDisabled() || hasPlatformAdminClaim(s.whoami));
   const [query, setQuery] = useState("");
+  // The repository whose Documents panel a refused removal asked to open, and when.
+  const [documentsOf, setDocumentsOf] = useState<{ repo: string; at: number } | null>(null);
   // Most orgs hold a handful of repositories: the pager draws once there are more than fit
   // the smallest page.
   const [page, setPage] = useState(0);
@@ -658,10 +662,19 @@ function RepositoriesHome({
         );
         onChanged();
       } catch (e) {
-        toastError(`Couldn't retire ${b.namespace}`, e);
+        if (documentsPlaced(e)) placedSteps(b.repo);
+        else toastError(`Couldn't retire ${b.namespace}`, e);
       }
     });
   };
+  // A removal the server refused because the documents are in a collection: the two steps,
+  // and the action that opens the repository's Documents panel.
+  const placedSteps = (repo: string) =>
+    toast(DOCUMENTS_PLACED_STEPS, "error", {
+      key: `documents-placed:${repo}`,
+      stays: true,
+      action: { label: "Open Documents", run: () => setDocumentsOf({ repo, at: Date.now() }) },
+    });
   const removeRepository = async (g: CodeFacet) => {
     const mine = retireAllTargets(g.branches, selfService);
     const anchor = mine[0];
@@ -682,9 +695,11 @@ function RepositoriesHome({
           mine.map((b) => b.namespace),
         );
         toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
+        if (out.refused.some(documentsPlaced)) placedSteps(anchor.repo);
         onChanged();
       } catch (e) {
-        toastError(`Couldn't remove ${anchor.repo}`, e);
+        if (documentsPlaced(e)) placedSteps(anchor.repo);
+        else toastError(`Couldn't remove ${anchor.repo}`, e);
       }
     });
   };
@@ -912,6 +927,7 @@ function RepositoriesHome({
               record={cardRecord}
               adminOpsPresent={tracker.selfService}
               trackerNote={trackerNote}
+              openDocuments={documentsOf?.repo === c.repo ? documentsOf.at : 0}
             />
           ))}
         </div>
@@ -4101,7 +4117,9 @@ export function AccessTab({
                     );
                     onRetired?.();
                   } catch (err) {
-                    toastError("Couldn't retire the repository", err);
+                    // The Documents panel is on the repository's card, on the Repositories page.
+                    if (documentsPlaced(err)) toast(DOCUMENTS_PLACED_STEPS, "error", { stays: true });
+                    else toastError("Couldn't retire the repository", err);
                   }
                 });
                 setBusy(null);
@@ -4136,13 +4154,15 @@ export function AccessTab({
                         retirable.map((b) => b.namespace),
                       );
                       toast(retireAllSummary(out), out.refused.length ? "error" : "ok");
+                      if (out.refused.some(documentsPlaced)) toast(DOCUMENTS_PLACED_STEPS, "error", { stays: true });
                       // The page leaves only an index that is gone, erased or not; otherwise it
                       // re-reads its siblings.
                       const gone = retiredBy(out);
                       if (gone.includes(id.namespace)) onRetired?.();
                       else if (gone.length > 0) onChanged?.();
                     } catch (err) {
-                      toastError(`Couldn't remove ${repoRow.repo}`, err);
+                      if (documentsPlaced(err)) toast(DOCUMENTS_PLACED_STEPS, "error", { stays: true });
+                      else toastError(`Couldn't remove ${repoRow.repo}`, err);
                     }
                   });
                   setBusy(null);

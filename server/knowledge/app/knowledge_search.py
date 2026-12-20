@@ -780,7 +780,14 @@ def _missed(
         return False
     if input.search_mode == "lexical" and top:
         return False
-    return not any(h.similarity >= _close() or h.keys_matched for h in top)
+    return not answered(top)
+
+
+def answered(hits: Sequence[_SearchHit]) -> bool:
+    """Whether a hit answers its query: one as close as the noise filter's threshold, or
+    an exact-key match."""
+    close = _close()
+    return any(h.similarity >= close or h.keys_matched for h in hits)
 
 
 def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:

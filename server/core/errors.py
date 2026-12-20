@@ -596,6 +596,11 @@ class PreconditionFailedError(LoomServerError):
     the new counts to the person and preview again.
     `code.draft_doc` answers it with `reason: "index_not_ready"` for a repository with no
     indexed head yet: draft once its first index finishes (`code.index_status`).
+    `code.repo.remove` answers it with code `DOCUMENTS_PLACED` for a repository whose
+    Markdown documents are in a collection or still leave one, and `code.repo.remove_all`
+    lists such a branch under `refused` with that code: turn the documents off with
+    `code.repo.set_documents`, then remove it once `code.repos` shows
+    `documents.leaving` false.
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
     document changed since the preview, or when Loom no longer holds the preview's record
@@ -1333,7 +1338,9 @@ class OverloadedError(LoomServerError):
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a
-    repository's documents, a `namespace.register_ontology` that sends a relation field,
+    repository's documents, a repository documents option with a collection, link rules,
+    path facets or `{doc_path}` (`code.repo.set_documents`), a
+    `namespace.register_ontology` that sends a relation field,
     an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
     or remove while a live replica lacks the live source tables; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
@@ -1463,6 +1470,8 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
+    could not be read before anything was drafted: resend the call.
     A call sent with an idempotency key answers it with `reason: "idempotency_unavailable"`
     when the store of stored answers or of in-progress claims did not answer: nothing
     ran, so resend the same call with the same key.

@@ -314,6 +314,34 @@ Causes and remedies:
   lists its channels: the running sync writes back the oldest waiting channel it found
   from the confirmations it read when it started.
 
+## LoomCatalogCardProbeFailing
+
+One or more active sources have a card whose examples last failed, for 30 minutes (gauge
+`loom.catalog.cards_probe_failing`, counted by each `knowledge_source_governance` pass).
+A card's examples are the questions an admin says the source answers. They run as a plain
+reader of the namespace when they change, daily, and again after a complete listing of a
+source whose card they flag. An example fails when its search finds nothing. A card also
+fails when an example relies on a field the source's last complete listing did not provide
+([card examples](../features/knowledge.md#card-examples-and-field-checks)). An example the
+probe could not run, such as during an embedder outage, flags nothing.
+
+First step: `ops.incidents` names each source as a `source_contract` incident with the
+reason `card_probe_failing`, such as "1 of 3 examples found nothing". `knowledge.catalog`
+with `fields: ["probe"]` shows the card's examples, each one's outcome and
+`missing_fields`.
+
+Causes and remedies:
+
+- **The source has not finished its first listing.** An example run before the source's
+  copies exist finds nothing. The flag clears after the first complete listing, or at the
+  next daily run.
+- **The data moved.** The upstream renamed a field or stopped sending it, or the source's
+  items no longer hold what the example asks for. Fix the source, or change the example
+  with `knowledge.source.update` (`examples`), which runs it at once.
+- **A mirrored source's items are private.** The probe reads as a viewer in no group, so
+  it finds nothing a mirror's access lists keep to their readers. Choose examples any
+  reader of the namespace can find, or remove them.
+
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across

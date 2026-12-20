@@ -2902,6 +2902,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("optout_reaction", ""),
             ("authority", "card"),
             ("description", "card"),
+            ("examples", ""),
             ("item_descriptions", "card"),
             ("item_tags", "card"),
             ("kind_options", ""),
@@ -21714,6 +21715,16 @@ pub enum SourceCardSummaryAuthority {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct CardExample {
+    pub query: String,
+    #[serde(default = "default_card_example_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_card_example_fields")]
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SourceCardSummary {
     #[serde(default = "default_source_card_summary_description")]
     pub description: Option<String>,
@@ -21729,6 +21740,8 @@ pub struct SourceCardSummary {
     pub authority: SourceCardSummaryAuthority,
     #[serde(default = "default_source_card_summary_tags_pending")]
     pub tags_pending: Option<bool>,
+    #[serde(default = "default_source_card_summary_examples")]
+    pub examples: Vec<CardExample>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21759,6 +21772,26 @@ pub struct CodeRepoSetDocumentsOutput {
     pub body_marks: CodeRepoSetDocumentsOutputBodyMarks,
     #[serde(default = "default_code_repo_set_documents_output_previous_body_marks")]
     pub previous_body_marks: CodeRepoSetDocumentsOutputPreviousBodyMarks,
+    #[serde(default = "default_code_repo_set_documents_output_collection")]
+    pub collection: String,
+    #[serde(default = "default_code_repo_set_documents_output_previous_collection")]
+    pub previous_collection: String,
+    #[serde(default = "default_code_repo_set_documents_output_link_strip_prefix")]
+    pub link_strip_prefix: String,
+    #[serde(default = "default_code_repo_set_documents_output_previous_link_strip_prefix")]
+    pub previous_link_strip_prefix: String,
+    #[serde(default = "default_code_repo_set_documents_output_link_extension")]
+    pub link_extension: String,
+    #[serde(default = "default_code_repo_set_documents_output_previous_link_extension")]
+    pub previous_link_extension: String,
+    #[serde(default = "default_code_repo_set_documents_output_link_index_names")]
+    pub link_index_names: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_previous_link_index_names")]
+    pub previous_link_index_names: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_path_tag_segments")]
+    pub path_tag_segments: Integer,
+    #[serde(default = "default_code_repo_set_documents_output_previous_path_tag_segments")]
+    pub previous_path_tag_segments: Integer,
     #[serde(default = "default_code_repo_set_documents_output_card")]
     pub card: Option<SourceCardSummary>,
 }
@@ -21805,6 +21838,36 @@ pub struct CodeRepoSetDocumentsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub collection: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link_strip_prefix: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link_extension: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link_index_names: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub path_tag_segments: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub auto_anchors: Option<Option<bool>>,
     #[serde(
         default,
@@ -21845,6 +21908,11 @@ impl CodeRepoSetDocumentsInput {
             enabled,
             paths: None,
             link_template: None,
+            collection: None,
+            link_strip_prefix: None,
+            link_extension: None,
+            link_index_names: None,
+            path_tag_segments: None,
             auto_anchors: None,
             auto_anchor_exclude: None,
             body_marks: None,
@@ -21867,6 +21935,49 @@ impl CodeRepoSetDocumentsInput {
     }
     pub fn link_template(mut self, link_template: impl Into<String>) -> Self {
         self.link_template = Some(link_template.into());
+        self
+    }
+    pub fn collection(mut self, collection: impl Into<String>) -> Self {
+        self.collection = Some(Some(collection.into()));
+        self
+    }
+    pub fn collection_null(mut self) -> Self {
+        self.collection = Some(None);
+        self
+    }
+    pub fn link_strip_prefix(mut self, link_strip_prefix: impl Into<String>) -> Self {
+        self.link_strip_prefix = Some(Some(link_strip_prefix.into()));
+        self
+    }
+    pub fn link_strip_prefix_null(mut self) -> Self {
+        self.link_strip_prefix = Some(None);
+        self
+    }
+    pub fn link_extension(mut self, link_extension: impl Into<String>) -> Self {
+        self.link_extension = Some(Some(link_extension.into()));
+        self
+    }
+    pub fn link_extension_null(mut self) -> Self {
+        self.link_extension = Some(None);
+        self
+    }
+    pub fn link_index_names(
+        mut self,
+        link_index_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.link_index_names = Some(Some(link_index_names.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn link_index_names_null(mut self) -> Self {
+        self.link_index_names = Some(None);
+        self
+    }
+    pub fn path_tag_segments(mut self, path_tag_segments: impl Into<Integer>) -> Self {
+        self.path_tag_segments = Some(Some(path_tag_segments.into()));
+        self
+    }
+    pub fn path_tag_segments_null(mut self) -> Self {
+        self.path_tag_segments = Some(None);
         self
     }
     pub fn auto_anchors(mut self, auto_anchors: bool) -> Self {
@@ -22316,6 +22427,20 @@ pub struct CodeRepoDocuments {
     pub link_template: String,
     #[serde(default = "default_code_repo_documents_namespace")]
     pub namespace: String,
+    #[serde(default = "default_code_repo_documents_collection")]
+    pub collection: String,
+    #[serde(default = "default_code_repo_documents_link_strip_prefix")]
+    pub link_strip_prefix: String,
+    #[serde(default = "default_code_repo_documents_link_extension")]
+    pub link_extension: String,
+    #[serde(default = "default_code_repo_documents_link_index_names")]
+    pub link_index_names: Vec<String>,
+    #[serde(default = "default_code_repo_documents_path_tag_segments")]
+    pub path_tag_segments: Integer,
+    #[serde(default = "default_code_repo_documents_unavailable")]
+    pub unavailable: String,
+    #[serde(default = "default_code_repo_documents_leaving")]
+    pub leaving: bool,
     #[serde(default = "default_code_repo_documents_count")]
     pub count: Integer,
     #[serde(default = "default_code_repo_documents_head")]
@@ -39325,6 +39450,35 @@ pub struct CatalogItem {
     pub content_state: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ExampleResultOutcome {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "no_hit")]
+    NoHit,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ExampleResult {
+    pub example: Integer,
+    pub outcome: ExampleResultOutcome,
+    #[serde(default = "default_example_result_reason")]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProbeView {
+    pub ran_at: String,
+    pub failing: bool,
+    #[serde(default = "default_probe_view_examples")]
+    pub examples: Vec<ExampleResult>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CatalogCard {
@@ -39364,6 +39518,12 @@ pub struct CatalogCard {
     pub tags_pending: Option<bool>,
     #[serde(default = "default_catalog_card_card_lint")]
     pub card_lint: Option<Vec<CardLintFinding>>,
+    #[serde(default = "default_catalog_card_examples")]
+    pub examples: Vec<CardExample>,
+    #[serde(default = "default_catalog_card_probe")]
+    pub probe: Option<ProbeView>,
+    #[serde(default = "default_catalog_card_missing_fields")]
+    pub missing_fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45334,6 +45494,8 @@ pub enum KnowledgeOutlineOutputScopeVia {
     Frontmatter,
     #[serde(rename = "default")]
     Default,
+    #[serde(rename = "placed")]
+    Placed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51748,6 +51910,41 @@ pub enum KnowledgeSourceUpdateInputAuthority {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceUpdateInputCardExample {
+    pub query: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub fields: Option<Vec<String>>,
+}
+impl KnowledgeSourceUpdateInputCardExample {
+    pub fn new(query: impl Into<String>) -> Self {
+        Self {
+            query: query.into(),
+            tags: None,
+            fields: None,
+        }
+    }
+    pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn fields(mut self, fields: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.fields = Some(fields.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceUpdateInput {
     #[serde(
         default,
@@ -51900,6 +52097,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub authority: Option<Option<KnowledgeSourceUpdateInputAuthority>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub examples: Option<Option<Vec<KnowledgeSourceUpdateInputCardExample>>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -51930,6 +52133,7 @@ impl KnowledgeSourceUpdateInput {
             item_descriptions: None,
             item_tags: None,
             authority: None,
+            examples: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52105,6 +52309,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn authority_null(mut self) -> Self {
         self.authority = Some(None);
+        self
+    }
+    pub fn examples(mut self, examples: Vec<KnowledgeSourceUpdateInputCardExample>) -> Self {
+        self.examples = Some(Some(examples));
+        self
+    }
+    pub fn examples_null(mut self) -> Self {
+        self.examples = Some(None);
         self
     }
     pub async fn send(
@@ -109734,6 +109946,36 @@ fn default_code_repo_set_documents_output_previous_body_marks(
 ) -> CodeRepoSetDocumentsOutputPreviousBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
+fn default_code_repo_set_documents_output_collection() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_collection() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_link_strip_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_link_strip_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_link_extension() -> String {
+    serde_json::from_str("\"keep\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_link_extension() -> String {
+    serde_json::from_str("\"keep\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_link_index_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_link_index_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_path_tag_segments() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_path_tag_segments() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_source_card_summary_description() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -109756,6 +109998,15 @@ fn default_source_card_summary_authority() -> SourceCardSummaryAuthority {
 }
 fn default_source_card_summary_tags_pending() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_card_example_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_card_example_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_source_card_summary_examples() -> Vec<CardExample> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_code_repo_set_documents_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
@@ -109829,6 +110080,27 @@ fn default_code_repo_documents_link_template() -> String {
 }
 fn default_code_repo_documents_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_collection() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_link_strip_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_link_extension() -> String {
+    serde_json::from_str("\"keep\"").expect("schema default")
+}
+fn default_code_repo_documents_link_index_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_documents_path_tag_segments() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_documents_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_leaving() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_code_repo_documents_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -112593,6 +112865,21 @@ fn default_catalog_card_tags_pending() -> Option<bool> {
 }
 fn default_catalog_card_card_lint() -> Option<Vec<CardLintFinding>> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_examples() -> Vec<CardExample> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_example_result_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_probe_view_examples() -> Vec<ExampleResult> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_catalog_card_probe() -> Option<ProbeView> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_catalog_card_missing_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_catalog_output_sources() -> Vec<CatalogCard> {
     serde_json::from_str("[]").expect("schema default")

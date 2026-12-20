@@ -8092,6 +8092,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "optout_reaction": "",
         "authority": "card",
         "description": "card",
+        "examples": "",
         "item_descriptions": "card",
         "item_tags": "card",
         "kind_options": "",
@@ -11584,6 +11585,11 @@ class CodeRepoSetDocumentsInput(TypedDict, total=False):
     enabled: Required[bool]
     paths: NotRequired[list[str]]
     link_template: NotRequired[str]
+    collection: NotRequired[Optional[str]]
+    link_strip_prefix: NotRequired[Optional[str]]
+    link_extension: NotRequired[Optional[str]]
+    link_index_names: NotRequired[Optional[list[str]]]
+    path_tag_segments: NotRequired[Optional[int]]
     auto_anchors: NotRequired[Optional[bool]]
     auto_anchor_exclude: NotRequired[Optional[list[str]]]
     body_marks: NotRequired[Optional[Literal["demote", "label"]]]
@@ -11600,6 +11606,11 @@ class CodeRepoSetDocumentsBody(TypedDict, total=False):
     enabled: Required[bool]
     paths: NotRequired[list[str]]
     link_template: NotRequired[str]
+    collection: NotRequired[Optional[str]]
+    link_strip_prefix: NotRequired[Optional[str]]
+    link_extension: NotRequired[Optional[str]]
+    link_index_names: NotRequired[Optional[list[str]]]
+    path_tag_segments: NotRequired[Optional[int]]
     auto_anchors: NotRequired[Optional[bool]]
     auto_anchor_exclude: NotRequired[Optional[list[str]]]
     body_marks: NotRequired[Optional[Literal["demote", "label"]]]
@@ -11623,6 +11634,16 @@ class CodeRepoSetDocumentsOutput(TypedDict, total=False):
     previous_auto_anchor_exclude: NotRequired[list[str]]
     body_marks: NotRequired[Literal["demote", "label"]]
     previous_body_marks: NotRequired[Literal["demote", "label"]]
+    collection: NotRequired[str]
+    previous_collection: NotRequired[str]
+    link_strip_prefix: NotRequired[str]
+    previous_link_strip_prefix: NotRequired[str]
+    link_extension: NotRequired[str]
+    previous_link_extension: NotRequired[str]
+    link_index_names: NotRequired[list[str]]
+    previous_link_index_names: NotRequired[list[str]]
+    path_tag_segments: NotRequired[int]
+    previous_path_tag_segments: NotRequired[int]
     card: NotRequired[Optional["SourceCardSummary"]]
 
 
@@ -11634,6 +11655,7 @@ class SourceCardSummary(TypedDict, total=False):
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     tags_pending: NotRequired[Optional[bool]]
+    examples: NotRequired[list["CardExample"]]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -11641,6 +11663,12 @@ class CardLintFinding(TypedDict, total=False):
     action: Required[Literal["refuse", "advise"]]
     field: Required[str]
     detail: Required[str]
+
+
+class CardExample(TypedDict, total=False):
+    query: Required[str]
+    tags: NotRequired[list[str]]
+    fields: NotRequired[list[str]]
 
 
 class CodeRepoSetPrDecisionsInput(TypedDict, total=False):
@@ -11868,6 +11896,13 @@ class CodeRepoDocuments(TypedDict, total=False):
     paths: NotRequired[list[str]]
     link_template: NotRequired[str]
     namespace: NotRequired[str]
+    collection: NotRequired[str]
+    link_strip_prefix: NotRequired[str]
+    link_extension: NotRequired[str]
+    link_index_names: NotRequired[list[str]]
+    path_tag_segments: NotRequired[int]
+    unavailable: NotRequired[str]
+    leaving: NotRequired[bool]
     count: NotRequired[int]
     head: NotRequired[str]
     left_out: NotRequired[int]
@@ -17712,6 +17747,9 @@ class CatalogCard(TypedDict, total=False):
     items: NotRequired[list["CatalogItem"]]
     tags_pending: NotRequired[Optional[bool]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
+    examples: NotRequired[list["CardExample"]]
+    probe: NotRequired[Optional["ProbeView"]]
+    missing_fields: NotRequired[list[str]]
 
 
 class ModeView(TypedDict, total=False):
@@ -17766,6 +17804,18 @@ class CatalogItem(TypedDict, total=False):
     oldest_at: NotRequired[Optional[str]]
     newest_at: NotRequired[Optional[str]]
     content_state: NotRequired[Optional[str]]
+
+
+class ProbeView(TypedDict, total=False):
+    ran_at: Required[str]  # date-time as ISO-8601 text
+    failing: Required[bool]
+    examples: NotRequired[list["ExampleResult"]]
+
+
+class ExampleResult(TypedDict, total=False):
+    example: Required[int]
+    outcome: Required[Literal["ok", "no_hit", "unknown"]]
+    reason: NotRequired[str]
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
@@ -20225,7 +20275,7 @@ class KnowledgeOutlineOutput(TypedDict, total=False):
     document_anchors: NotRequired[list["AnchorOut"]]
     document_marks: NotRequired[list["MarkOut"]]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
-    scope_via: NotRequired[Literal["none", "trunk", "tag", "frontmatter", "default"]]
+    scope_via: NotRequired[Literal["none", "trunk", "tag", "frontmatter", "default", "placed"]]
     repositories: NotRequired[list[str]]
     anchors_current: NotRequired[bool]
     automatic: NotRequired[Optional["AutomaticOut"]]
@@ -22436,6 +22486,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     authority: NotRequired[
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
+    examples: NotRequired[Optional[list["CardExample"]]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -22469,6 +22520,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     authority: NotRequired[
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
+    examples: NotRequired[Optional[list["CardExample"]]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):

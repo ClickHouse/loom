@@ -45973,6 +45973,8 @@
                 "item_description",
                 "item_tag",
                 "authority",
+                "example_json",
+                "clear_examples",
                 "kind_option"
                ]
               }
@@ -46464,6 +46466,36 @@
                "type": null,
                "required": false,
                "help": "How far readers may rely on the source",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--example-json"
+               ],
+               "dest": "example_json",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A question the source answers, as JSON: {\"query\": \"open incidents\", \"tags\": [\"state:open\"], \"fields\": [\"severity\"]}, run at once and daily as a plain reader; repeat for more, at most 5. The examples given replace the stored list",
+               "metavar": "E"
+              },
+              {
+               "option_strings": [
+                "--clear-examples"
+               ],
+               "dest": "clear_examples",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Remove every example of the card",
                "metavar": null
               },
               {

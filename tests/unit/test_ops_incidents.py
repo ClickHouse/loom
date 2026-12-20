@@ -1009,7 +1009,7 @@ async def test_the_analyzer_corpus_runs_the_sources_scope_the_builder_makes(monk
 async def test_org_admins_with_the_same_grants_share_a_read_whatever_their_own_collection(
     monkeypatch,
 ) -> None:
-    """A person's own collection holds no source (`_source_refusal`), so it neither keys
+    """A person's own collection holds no source (`place_refusal`), so it neither keys
     the read nor joins the statement: each admin reaching it does not add a read."""
 
     async def readable(auth, org):

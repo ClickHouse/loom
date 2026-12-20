@@ -306,6 +306,9 @@ async def save(m: Machine, *, by: str, active: bool, ch: Any = None) -> None:
         "updated_by": by,
         "updated_at": datetime.now(UTC),
     }
+    if pg.enabled():
+        # Before governed_write records a narrowing that never commits.
+        pg_machines.refuse(row)
     await governance_journal.governed_write(
         TABLE,
         [row],
