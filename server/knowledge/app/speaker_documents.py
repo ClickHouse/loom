@@ -48,6 +48,7 @@ from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     SOURCE_METADATA_OWNERS,
     KnowledgeSource,
+    is_assigned,
     json_object,
     served,
     turn_lease_name,
@@ -289,6 +290,8 @@ class SpeakerSources:
     kinds: Mapping[tuple[str, str], str]  # (ns, source name) -> kind
     # (ns, source name) of recording sources whose last pass could not read participants.
     participants_unavailable: frozenset[tuple[str, str]]
+    # ns -> active sources assigned to a worker subject whose copies live in the mirror
+    assigned_mirrored: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
@@ -296,8 +299,13 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
     is among them, their sync states in one more."""
     found = await sources_store.active_sources_in(org, list(namespaces))
     mirrored: dict[str, list[str]] = {}
+    assigned: dict[str, list[str]] = {}
     for s in found:
-        if s.kind == "gdrive" and s.access == MIRRORED_ACCESS:
+        if s.access != MIRRORED_ACCESS:
+            continue
+        if is_assigned(s):
+            assigned.setdefault(s.namespace, []).append(s.name)
+        elif s.kind == "gdrive":
             mirrored.setdefault(s.namespace, []).append(s.name)
     recording = {(s.namespace, s.name): s.source_id for s in found if s.kind == "recording"}
     states = await sources_store.read_states_of(org, recording) if recording else {}
@@ -306,6 +314,7 @@ async def sources_of(org: str, namespaces: Sequence[str]) -> SpeakerSources:
         org=org,
         slack=tuple(s for s in found if s.kind == "slack" and served(s)),
         mirrored={ns: tuple(sorted(names)) for ns, names in mirrored.items()},
+        assigned_mirrored={ns: tuple(sorted(names)) for ns, names in assigned.items()},
         kinds={(s.namespace, s.name): s.kind for s in found},
         participants_unavailable=unavailable,
     )

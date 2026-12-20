@@ -583,6 +583,77 @@ async def test_a_mirrored_drive_source_is_one_line_with_no_count(world: World) -
     assert out.leads_with_unchecked
 
 
+async def test_a_mirrored_worker_source_is_one_line_that_promises_no_later_drop(
+    world: World,
+) -> None:
+    """Fails when a source assigned to a worker whose copies live in the mirror is left
+    out of what the preview could not check, counted, or worded as a Drive source whose
+    later syncs drop the person's turns: a worker's upload is stored as sent."""
+    world.sources = docs.SpeakerSources(
+        ORG, (), {}, {}, frozenset(), assigned_mirrored={"eng": ("Wiki",)}
+    )
+    out = await _preview(world)
+    [u] = out.namespaces[0].unchecked
+    assert (u.reason, u.documents, u.source_name) == ("mirrored_source", None, "Wiki")
+    assert "Google Drive" not in u.hint and "drop" not in u.hint
+    assert "changes neither them nor the worker's later uploads" in u.hint
+    assert out.leads_with_unchecked
+
+
+async def test_the_sources_read_tell_a_mirrored_assignment_from_a_drive_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source assigned to a worker with mirrored access is not named apart,
+    or a namespace assignment or a Drive source is named as one."""
+    from server.knowledge.domain.assigned_source import (
+        AssignedItem,
+        AssignedSourceConfig,
+        encode_assigned_source,
+    )
+    from server.knowledge.domain.sources import KnowledgeSource
+
+    def assigned(name: str, access: str) -> KnowledgeSource:
+        return encode_assigned_source(
+            org=ORG,
+            namespace="eng",
+            name=name,
+            source_id=f"11111111-2222-4333-8444-{len(name):012d}",
+            worker_subject="sa:fleet:scout",
+            registrant="sa:host",
+            access=access,
+            config=AssignedSourceConfig(
+                version=1,
+                reader="pages",
+                ref="notes-1",
+                generation=1,
+                profile_digest="ab" * 32,
+                selection="selected",
+                changed_since=False,
+                max_documents=10,
+                paused=False,
+            ),
+            items=(AssignedItem(id="page-1"),),
+        )
+
+    drive = KnowledgeSource(
+        org=ORG,
+        namespace="eng",
+        name="Team Drive",
+        kind="gdrive",
+        source_id="99999999-2222-4333-8444-555555555555",
+        access="mirrored",
+    )
+    found = [assigned("Wiki", "mirrored"), assigned("Notes", "namespace"), drive]
+
+    async def active_sources_in(org: str, namespaces: list[str]) -> list[KnowledgeSource]:
+        return found
+
+    monkeypatch.setattr(docs.sources_store, "active_sources_in", active_sources_in)
+    srcs = await docs.sources_of(ORG, ["eng"])
+    assert srcs.assigned_mirrored == {"eng": ("Wiki",)}
+    assert srcs.mirrored == {"eng": ("Team Drive",)}
+
+
 async def test_a_transcript_with_no_map_is_counted_for_an_email_preview(world: World) -> None:
     world.counts = {"eng": {"source:Weekly": {"no_map": 2}}}
     world.docs = [replace(_ana(), mapped=False)]
