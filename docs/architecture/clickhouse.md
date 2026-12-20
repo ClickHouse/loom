@@ -3319,8 +3319,9 @@ restricted or closed directory rows of one org and of several, the provisioning 
 of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
 tables that moved are Postgres statements), the SCIM deactivation check (a Postgres
 statement under the Postgres authority), the provisioning census of `loom cell attach`
-and `loom cell update` with every ClickHouse statement built in its block
-(`tests/unit/test_cell_scim_precondition.py`), a mirror's per-row permission check and its
+and `loom cell update` with every ClickHouse statement built in its block (under the
+Postgres authority, which both commands require, its reads are Postgres statements;
+`tests/unit/test_cell_scim_precondition.py`), a mirror's per-row permission check and its
 admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read, the keyed revision lookup of a memory
