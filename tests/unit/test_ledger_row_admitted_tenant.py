@@ -453,11 +453,22 @@ def test_the_trace_row_of_a_refused_code_call_names_what_its_ledger_row_names(
     assert _names(trace) == (contract.ORG, contract.NAMESPACE, "-", "-")
     assert (trace["consumer"], trace["query"], trace["args"]) == ("", "", {})
 
-    # A namespace past its bound.
-    row, trace = refuse({**plain, "namespace": "n" * 150})
-    assert _names(trace) == (row.org, row.namespace, row.agent, row.user_id)
-    assert _names(trace) == (contract.ORG, "-", "a", "u")
-    assert trace["query"] == ""
+    # A namespace past its bound. HTTP refuses it before the body is read
+    # (`arg_check.unservable_name`), with a row that takes no argument and no trace row.
+    past_bound = {**plain, "namespace": "n" * 150}
+    if transport == "http":
+        rows.clear()
+        traced.clear()
+        assert _post(app_env, op, past_bound, "tok-viewer").status_code == 422
+        (row,) = rows
+        assert (row.success, row.error_code) == (False, "VALIDATION_FAILED")
+        assert (row.org, row.namespace, row.agent, row.user_id) == (contract.ORG, "-", "-", "-")
+        assert traced == []
+    else:
+        row, trace = refuse(past_bound)
+        assert _names(trace) == (row.org, row.namespace, row.agent, row.user_id)
+        assert _names(trace) == (contract.ORG, "-", "a", "u")
+        assert trace["query"] == ""
 
     # Every field within its bound.
     row, trace = refuse({**plain, "consumer": "c"})

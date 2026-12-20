@@ -40,12 +40,17 @@ _COPY = "server.memory.app.copy_ops.handle_memory_copy_to"
 _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
 _INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
 _INBOX_OWNED = "server.tasks.app.inbox_notices.inbox_owned_by"
+# stored as sent (a namespace name, not its own: `namespace_lifecycle.admit`); every read
+# serves a replacement only where the reader reaches its namespace
+_PREFERRED = "server.identity.app.namespace_lifecycle.reached"
 
 # (op, field) -> the function that authorizes the field's value.
 AUTHORIZED: dict[tuple[str, str], str] = {
     ("collection.budget_set", "budget_alert_inbox"): _INBOX_OWNED,
     ("namespace.register", "budget_alert_inbox"): _INBOX_OWNED,
     ("namespace.register", "reminder_inbox"): _INBOX_OWNED,
+    ("namespace.register", "preferred_namespaces"): _PREFERRED,
+    ("collection.settings_set", "preferred_namespaces"): _PREFERRED,
     ("code.search", "namespaces"): _FANOUT,
     ("code.symbol", "namespaces"): _FANOUT,
     ("code.grep", "namespaces"): _FANOUT,
@@ -75,6 +80,8 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("knowledge.list", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.grep", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("knowledge.covering", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
+    # an unreadable name is left out of the read, never refused
+    ("knowledge.catalog", "namespaces"): "server.knowledge.app.catalog._namespaces",
     ("decision.precedents", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     ("decision.pr_block", "namespaces"): "server.knowledge.app.readable.readable_subset",
     ("erasure.speaker_preview", "namespaces"): (
