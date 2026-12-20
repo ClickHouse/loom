@@ -521,12 +521,13 @@ def test_a_refused_reference_over_http_and_mcp_holds_no_part_of_the_value(
 def test_every_server_command_option_that_takes_a_repository_reference_declares_how_it_is_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Fails when an option named `--repo`, or whose name ends in `-repo`, of a command
-    the server package adds to the `loom` program is neither declared with the function
-    of server/cli/decisions.py that reads a reference as an op does and refuses what the
-    wire type refuses as its `type` nor listed in UNTYPED_OPTIONS with its reason, or
-    when an option of a command the SDK package serves is not read by the SDK's rule.
-    The SDK's own commands are held by tests/unit/test_checkout.py."""
+    """Fails when an option named `--repo` or `--repository`, or whose name ends in
+    `-repo` or `-repository`, of a command the server package adds to the `loom` program
+    is neither declared with the function of server/cli/decisions.py that reads a
+    reference as an op does and refuses what the wire type refuses as its `type` nor
+    listed in UNTYPED_OPTIONS with its reason, or when an option of a command the SDK
+    package serves is not read by the SDK's rule. The SDK's own commands are held by
+    tests/unit/test_checkout.py."""
     sdk = {command for command, _ in _repository_options(sdk_cli.build_parser())}
     options = list(_repository_options(_build_parser(monkeypatch, tmp_path)))
     assert sdk <= {command for command, _ in options}

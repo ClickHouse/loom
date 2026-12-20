@@ -346,6 +346,7 @@ LOOM_PG_DEDICATED_LONG_MAX_SESSIONS: {{ $sizes.dedicatedLongMax | quote }}
 LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE: {{ $sizes.pgPoolMaxSize | quote }}
 LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS: {{ $sizes.pgDedicatedMax | quote }}
 LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS: {{ $sizes.pgDedicatedLongMax | quote }}
+LOOM_SQL_SURFACE_PG_CONNECTIONS: {{ $sizes.sqlSurfaceConnections | quote }}
 {{- end }}
 {{- $ownUrl := hasKey .Values.env "LOOM_DOCUMENT_EXTRACTOR_URL" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_DOCUMENT_EXTRACTOR_URL" }}{{ $ownUrl = true }}{{ end }}{{ end }}
@@ -415,7 +416,7 @@ upgraded with --reuse-values from a chart without the block has none. */}}
 {{/* The Postgres connection sizes loom.config renders beside postgres.host, as a JSON
 array of env names. */}}
 {{- define "loom.pgSizeNames" -}}
-["LOOM_PG_POOL_MAX_SIZE", "LOOM_PG_DEDICATED_MAX_SESSIONS", "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE", "LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS"]
+["LOOM_PG_POOL_MAX_SIZE", "LOOM_PG_DEDICATED_MAX_SESSIONS", "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_POOL_MAX_SIZE", "LOOM_WORKERS_CHILD_PG_DEDICATED_MAX_SESSIONS", "LOOM_WORKERS_CHILD_PG_DEDICATED_LONG_MAX_SESSIONS", "LOOM_SQL_SURFACE_PG_CONNECTIONS"]
 {{- end -}}
 
 {{/* The Postgres connection sizes and the operator reserve, each at values.yaml's
@@ -428,6 +429,7 @@ poolMaxSize: {{ dig "poolMaxSize" 4 $pg }}
 dedicatedMax: {{ dig "dedicatedMax" 3 $pg }}
 dedicatedLongMax: {{ dig "dedicatedLongMax" 1 $pg }}
 operatorReserve: {{ dig "operatorReserve" 16 $pg }}
+sqlSurfaceConnections: {{ dig "sqlSurfaceConnections" 32 $pg }}
 pgPoolMaxSize: {{ dig "pgPoolMaxSize" 8 $w }}
 pgDedicatedMax: {{ dig "pgDedicatedMax" 2 $w }}
 pgDedicatedLongMax: {{ dig "pgDedicatedLongMax" 2 $w }}
@@ -467,22 +469,26 @@ namespaces it runs. */}}
 
 {{/* The Postgres connections the release's pods can open, from its values
 (docs/operations/postgres.md#connection-budget). One process opens at most its pool, its
-two session caps and one retirement proof session, and a web process 4 more: 2 for the
-pool's tenant reserve, 1 for the latch proof connection (server/core/pg.py
-RESERVED_CONNECTIONS, LATCH_PROOF_CONNECTIONS) and its listen session
-(server/core/pg_listen.py). A web pod runs webWorkers processes
+two session caps and one retirement proof session, and a web process 5 more: 2 for the
+pool's tenant reserve, 1 for the latch proof connection, 1 for the heartbeat connection
+(server/core/pg.py RESERVED_CONNECTIONS, LATCH_PROOF_CONNECTIONS, HEARTBEAT_CONNECTIONS)
+and its listen session (server/core/pg_listen.py). A workers pod's process beats too, so
+it opens the heartbeat connection beside the workers values; the web leader's workers child
+writes no heartbeat row and opens none. A web pod runs webWorkers processes
 (8 when the image sizes them itself: web_workers.MAX_WORKERS, which
 scripts/gates/helm_postgres.py pins), and with workers.enabled false one web pod also
 runs the workers child. `web` and `workers` are each Deployment's figure with one
 ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
-hook at a time, and the analytics export), all at the web values without those 4, which
+hook at a time, and the analytics export), all at the web values without those 5, which
 only a process serving requests opens. Only the lease holder
 runs the child, so `webPod` leaves it out and `web` counts it once (`child`). `election`
 is the workers election's session, which the lease holder alone opens, so no pod's
-figure counts it and the budget counts it once. `pods` is
+figure counts it and the budget counts it once; `sqlSurface` is the SQL surface role's
+connection limit, which ClickHouse's sessions share, counted once the same way. `pods` is
 the web pods `web` counts. Beside
 postgres.host the sizes are rendered, so they are refused below the floors boot
-refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
+refuses (server/settings/catalog.py), which the figures would otherwise miscount, and
+sqlSurfaceConnections below 3, which `loom migrate` refuses for one ClickHouse replica. */}}
 {{- define "loom.pgFigures" -}}
 {{- $s := include "loom.pgSizes" . | fromYaml -}}
 {{- $w := .Values.workers | default dict -}}
@@ -493,22 +499,25 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- range $name, $v := dict "postgres.dedicatedMax" $s.dedicatedMax "postgres.dedicatedLongMax" $s.dedicatedLongMax "workers.pgDedicatedMax" $s.pgDedicatedMax "workers.pgDedicatedLongMax" $s.pgDedicatedLongMax }}
 {{- if lt (int $v) 1 }}{{ fail (printf "%s must be at least 1" $name) }}{{ end }}
 {{- end }}
+{{- if lt (int $s.sqlSurfaceConnections) 3 }}{{ fail "postgres.sqlSurfaceConnections must be at least 3 per ClickHouse replica: one for each of its three tables" }}{{ end }}
 {{- end -}}
 {{- $job := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
-{{- $web := add $job 4 -}}
+{{- $web := add $job 5 -}}
 {{- $worker := add (int $s.pgPoolMaxSize) (int $s.pgDedicatedMax) (int $s.pgDedicatedLongMax) 1 -}}
+{{- $workersPod := add $worker 1 -}}
 {{- $processes := int (.Values.webWorkers | default 8) -}}
 {{- $pods := int (ternary .Values.autoscaling.maxReplicas .Values.replicaCount .Values.autoscaling.enabled) -}}
 {{- $child := ternary 0 $worker $w.enabled -}}
 web: {{ add (mul $pods $processes $web) $child }}
 pods: {{ $pods }}
 child: {{ $child }}
-workers: {{ ternary (mul (int $w.replicaCount) $worker) 0 $w.enabled }}
-workersGroups: {{ ternary (mul (include "loom.groupPods" . | int) $worker) 0 $w.enabled }}
+workers: {{ ternary (mul (int $w.replicaCount) $workersPod) 0 $w.enabled }}
+workersGroups: {{ ternary (mul (include "loom.groupPods" . | int) $workersPod) 0 $w.enabled }}
 webPod: {{ mul $processes $web }}
-workersPod: {{ $worker }}
+workersPod: {{ $workersPod }}
 jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $job }}
 election: {{ ternary 1 0 (not (empty (dig "host" "" (.Values.postgres | default dict)))) }}
+sqlSurface: {{ ternary (int $s.sqlSurfaceConnections) 0 (not (empty (dig "host" "" (.Values.postgres | default dict)))) }}
 {{- end }}
 
 {{/* The most web pods, old and new, a rollout of `pods` holds (dict "root" . "pods" N)
@@ -645,8 +654,8 @@ through the next rollout and through this one
 {{- $rollout := add (mul $rolloutPods $webPod) (mul 2 $child) -}}
 {{- $workers := add (int $f.workers) (int $f.workersGroups) -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
-{{- $fixed := add (int $f.jobs) (int $f.election) $reserve -}}
-{{- $rest := printf "jobs %d + election %d + operator %d" (int $f.jobs) (int $f.election) $reserve -}}
+{{- $fixed := add (int $f.jobs) (int $f.election) (int $f.sqlSurface) $reserve -}}
+{{- $rest := printf "jobs %d + election %d + SQL surface %d + operator %d" (int $f.jobs) (int $f.election) (int $f.sqlSurface) $reserve -}}
 {{- $next := add $rollout $workers $fixed -}}
 {{- if gt $next $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: web %d through a rollout + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $next $rollout $workers $rest) }}{{ end -}}
 {{- $live := include "loom.pgLive" $ | fromYaml -}}

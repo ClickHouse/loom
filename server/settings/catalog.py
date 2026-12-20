@@ -13,6 +13,7 @@ settings file, the default.
 from __future__ import annotations
 
 import functools
+import importlib.util
 import ipaddress
 import itertools
 import json
@@ -180,8 +181,14 @@ def _one_mailbox(raw: str) -> str:
     address in ASCII, which a relay without SMTPUTF8 takes."""
     if raw:
         header = EmailMessage()
-        header["From"] = raw  # refuses a line break
-        boxes = [a.addr_spec for a in header["From"].addresses]
+        try:
+            header["From"] = raw  # refuses a line break
+        except (IndexError, AttributeError):
+            # Python 3.12.0 to 3.12.3 raise these for a value that ends at its `@` or `<`,
+            # or whose display name ends in a `.` right before the `<`.
+            boxes = []
+        else:
+            boxes = [a.addr_spec for a in header["From"].addresses]
         if (
             len(boxes) != 1
             or "@" not in boxes[0]
@@ -1111,7 +1118,10 @@ class ClickHouseSettings(BaseModel):
     # inherit first, under Loom's pins and caps, which win. Empty = none.
     ch_profile_analyst: OperatorProfile = ""
     # Host of a second compute, on the same storage and access entities, for every statement
-    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST.
+    # run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under
+    # the Postgres authority `loom migrate` splits the SQL surface's connections over both
+    # computes' replicas: run it after setting this or changing either compute's number of
+    # replicas.
     ch_analyst_host: str = ""
 
     # --- traffic classes ---
@@ -2278,11 +2288,14 @@ class CodeSettings(BaseModel):
     # Reranker code.search and code.ask use when the request names none (same
     # values as the per-request `rerank`: a builtin or a name in
     # LOOM_RERANK_ENDPOINTS_JSON; rerank="none" turns it off). Empty = no default rerank.
+    # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
+    # fails the load; with no fastembed the server refuses to start.
     code_search_rerank_default: str = ""
     # Prose question kinds the default rerank applies to (`any` = all);
     # symbol-shaped or constrained searches are never default-reranked.
     code_search_rerank_kinds: str = "responsibility"
-    # How many fused units the default rerank reads.
+    # How many fused units the default rerank reads; builtin:local scores at most the
+    # first 30, the rest keeping their fused order.
     code_search_rerank_top: int = 20
     # Characters of each candidate shown to the default rerank (path and
     # signature first, then the body head).
@@ -2661,6 +2674,11 @@ class ErasureSettings(BaseModel):
     # People one namespace keeps out at most (erasures refused at it, writes stopped past it);
     # each sync turn in flight holds the list: about 125 MiB at 10,000 and 620 MiB at 50,000.
     erasure_keep_out_max_entries: Annotated[int, LIVE] = Field(default=10_000, ge=1_000, le=50_000)
+    # Namespaces with meetings or chats an org-wide person preview accepts, counted over the
+    # requester's view; more are refused 422 preview_org_too_large.
+    erasure_preview_org_max_namespaces: Annotated[int, LIVE] = Field(
+        default=100_000, ge=10_000, le=1_000_000
+    )
 
     # ---- org deletion ----
     # Days after an org's suspension before org.delete may delete it; `immediate` with a
@@ -2968,8 +2986,13 @@ class KnowledgeSettings(BaseModel):
     # Reranker knowledge.search uses when the request names none (same values as the
     # per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON;
     # rerank="none" turns it off for a call). Empty = no default rerank.
+    # A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list
+    # fails the load; a live change naming one is refused, and a stored override a replica
+    # cannot run is ignored there. With no fastembed the server refuses to start, and a
+    # live change to builtin:local is logged once as not used.
     knowledge_search_rerank_default: Annotated[str, LIVE] = ""
-    # How many fused hits a rerank reads (the legs fetch at least this many).
+    # How many fused hits a rerank reads (the legs fetch at least this many);
+    # builtin:local scores at most the first 30, the rest keeping their fused order.
     knowledge_search_rerank_top: Annotated[int, LIVE] = Field(default=30, ge=2, le=100)
     # Characters of each hit a reranker reads: its context (title, description,
     # breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024.
@@ -2978,6 +3001,10 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
+    # source's or namespace's hit score by; a namespace's archived_down_rank_factor
+    # overrides it for its hits.
+    search_archived_down_rank_factor: Annotated[float, LIVE] = Field(default=0.5, ge=0.0, le=1.0)
     # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters
     # scan merged parts (false). Applied by `loom migrate`; set it the same on every process.
     knowledge_text_index_merges: bool = False
@@ -3371,6 +3398,10 @@ class KnowledgeSettings(BaseModel):
     # request started that wrote and retired nothing keeps a change notification from
     # starting the source's next turn for this long.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
+    # A source is behind once its last sync is older than its sync interval times this
+    # factor: a read's coverage, the catalogue card's state and its content clock all read
+    # that one bound.
+    knowledge_source_age_objective_factor: Annotated[float, LIVE] = Field(default=3.0, ge=1, le=100)
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
     knowledge_source_sync_idle_interval_seconds: int = Field(default=1800, ge=60)
@@ -3427,6 +3458,11 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_worker_copy_withhold_seconds: Annotated[int, LIVE] = Field(
         default=129600, ge=3600
     )
+    # Seconds a source's deletion clock (its last complete listing) may age before its
+    # catalogue card reads it behind, and at twice this, for a source shown to every reader
+    # of its namespace, `ops.incidents` lists a `source_contract` incident. A longer bound a
+    # source declares is clamped to it. Serving does not change.
+    knowledge_source_deletion_lag_max_seconds: Annotated[int, LIVE] = Field(default=259200, ge=3600)
     # Documents one source holds: its stored ones plus the new ones a turn writes. At it a
     # turn tries no new file, notes how many as `too_many_documents`, and still updates
     # and retires. No upper bound: a sync turn's reads of a source's stored copies are
@@ -3454,6 +3490,14 @@ class KnowledgeSettings(BaseModel):
     # Days a Slack source's token may stay revoked before its copies are deleted for good;
     # a rotation before then deletes nothing.
     knowledge_source_revoked_purge_days: Annotated[int, LIVE] = Field(default=10, ge=1, le=14)
+    # The channels one Slack follow item reads or waits on; past it the rest are named
+    # (follow_capped) and not read, the copies of one read before kept.
+    knowledge_source_follow_max_channels: Annotated[int, LIVE] = Field(default=500, ge=1, le=5000)
+    # Days a followed Slack channel may wait for its notice before ops.incidents names its
+    # source and the Slack follow gauge's notice_overdue check rises above 0.
+    knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
+        default=3, ge=1, le=30
+    )
 
     # Phrases a source or item description on a source card may not contain,
     # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
@@ -4874,8 +4918,9 @@ class MemorySearchSettings(BaseModel):
     # person holds, so it bounds a runaway sweep rather than trimming normal ones.
     memory_search_fanout_max_namespaces: Annotated[int, LIVE] = Field(default=32, ge=1)
     # Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json,
-    # builtin:cohere or builtin:openai) may take to answer, connect included; past it the
-    # search keeps its input order and says so in `degraded`.
+    # builtin:cohere, builtin:openai or builtin:local) may take to answer, connect
+    # included; past it the search keeps its input order and says so in `degraded`. It
+    # also bounds builtin:local for code.search.
     memory_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
     # Places a memory or knowledge search hit moves down within the served results when
     # its linked code (or a knowledge hit's section's described code) changed, was not
@@ -4921,7 +4966,8 @@ class MemorySearchSettings(BaseModel):
     memory_search_pool_multiplier_standard: Annotated[int, LIVE] = 3
     # Rerank gets the widest pool: a reranker only reorders what the first
     # stage surfaced (measured: items it should promote sat at rank 11-30).
-    # Affects rerank-enabled searches only.
+    # Affects rerank-enabled searches only; builtin:local scores at most the first 30,
+    # the rest keeping their fused order.
     memory_search_pool_multiplier_rerank: Annotated[int, LIVE] = 6
     # A deep-budget search's pool multiplier (the budget class `deep`).
     memory_search_pool_multiplier_deep: Annotated[int, LIVE] = 5
@@ -5317,6 +5363,18 @@ LOCAL_EMBEDDING_MODELS: dict[str, tuple[str, int]] = {
 }
 DEFAULT_LOCAL_EMBEDDING_MODEL = "bge-small"
 
+# `builtin:local:<alias>` cross-encoder rerankers: alias -> fastembed's model name.
+# `builtin:local` alone is DEFAULT_LOCAL_RERANK_MODEL.
+LOCAL_RERANK_MODELS: dict[str, str] = {
+    "jina-v1-tiny": "jinaai/jina-reranker-v1-tiny-en",
+    "jina-v1-turbo": "jinaai/jina-reranker-v1-turbo-en",
+}
+DEFAULT_LOCAL_RERANK_MODEL = "jina-v1-tiny"
+
+
+def _comma_list(value: str) -> tuple[str, ...]:
+    return tuple(a for a in (s.strip() for s in value.split(",")) if a)
+
 
 class ModelSettings(BaseModel):
     """Models: which model does each job.
@@ -5353,13 +5411,33 @@ class ModelSettings(BaseModel):
     # network or key; production uses text-embedding-3-* (OPENAI_API_KEY). Change
     # it together with `embedding_dim`; a new embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
-    # Where `local` models live (relative: under the working directory), one directory per
-    # alias and revision; a missing file is fetched there. The image sets it by env.
+    # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
+    # (relative: under the working directory), one directory per alias and revision; a
+    # missing file is fetched there. The image sets it by env.
     local_embedding_model_dir: str = "var/models"
+    # The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny,
+    # jina-v1-turbo); a name outside it is refused, and "" turns builtin:local off.
+    local_rerankers: str = DEFAULT_LOCAL_RERANK_MODEL
     # Texts per local ONNX inference batch; smaller values reduce peak memory.
     # Every input is still embedded, in order; this does not limit input count or length.
     # `loom code backfill --embed` embeds one text per inference whatever this says.
     local_embedding_batch_size: int = Field(default=16, ge=1)
+
+    @field_validator("local_rerankers")
+    @classmethod
+    def _check_local_rerankers(cls, value: str) -> str:
+        """Only a pinned alias may be served: its files are known by sha256."""
+        unknown = [a for a in _comma_list(value) if a not in LOCAL_RERANK_MODELS]
+        if unknown:
+            raise ValueError(
+                f"LOOM_LOCAL_RERANKERS names {', '.join(map(repr, unknown))}: builtin:local "
+                f"takes {', '.join(sorted(LOCAL_RERANK_MODELS))}"
+            )
+        return value
+
+    def local_reranker_aliases(self) -> tuple[str, ...]:
+        """`local_rerankers` as its aliases, in order."""
+        return _comma_list(self.local_rerankers)
 
     # --- memory -----------------------------------------------------------------
     # memory.ask synthesis (the strong tier when the cascade is on).
@@ -6023,6 +6101,68 @@ BUILTIN_COHERE = "builtin:cohere"
 def is_builtin_cohere(name: str) -> bool:
     """Whether a rerank choice is `builtin:cohere[:<model>]`, which calls Cohere's own API."""
     return name == BUILTIN_COHERE or name.startswith(BUILTIN_COHERE + ":")
+
+
+# The rerank choice that runs a pinned cross-encoder in the server process, optionally
+# `:<alias>` of LOCAL_RERANK_MODELS.
+BUILTIN_LOCAL = "builtin:local"
+
+
+def _local_rerank_named(name: str) -> str | None:
+    """The alias `builtin:local[:<alias>]` names, pinned or not ("" names the default);
+    None for a name that is not `builtin:local` or `builtin:local:<...>`."""
+    if name == BUILTIN_LOCAL:
+        return DEFAULT_LOCAL_RERANK_MODEL
+    if not name.startswith(BUILTIN_LOCAL + ":"):
+        return None
+    return name.removeprefix(BUILTIN_LOCAL + ":").strip() or DEFAULT_LOCAL_RERANK_MODEL
+
+
+def local_rerank_alias(name: str) -> str | None:
+    """The pinned alias `builtin:local[:<alias>]` names; None for an alias that is not
+    pinned and for any other name."""
+    alias = _local_rerank_named(name)
+    return alias if alias in LOCAL_RERANK_MODELS else None
+
+
+def fastembed_installed() -> bool:
+    """Whether fastembed, the `local-embedder` extra, is importable here; nothing imported."""
+    return importlib.util.find_spec("fastembed") is not None
+
+
+def local_rerank_unserved(alias: str, served: tuple[str, ...], *, package: bool = True) -> str:
+    """Why the pinned `alias` is not served here: `served` (`local_rerankers`) does not
+    list it, or, with `package`, fastembed (the `local-embedder` extra) is missing. ""
+    when it is."""
+    if not served:
+        return "builtin:local is off here: LOOM_LOCAL_RERANKERS is empty"
+    if alias not in served:
+        return (
+            f"builtin:local:{alias} is not served here: "
+            f"LOOM_LOCAL_RERANKERS lists {', '.join(served)}"
+        )
+    if package and not fastembed_installed():
+        return (
+            "builtin:local needs the fastembed package, which this install lacks: "
+            "install the server with the local-embedder extra"
+        )
+    return ""
+
+
+def local_rerank_refusal(name: str, served: tuple[str, ...], *, package: bool = True) -> str:
+    """Why `builtin:local[:<alias>]` cannot rerank on this install: an alias that is not
+    pinned, one `served` (`local_rerankers`) does not list, or, with `package`, no
+    fastembed (the `local-embedder` extra). "" when it can, and for any name that is not
+    `builtin:local[:<...>]`."""
+    alias = _local_rerank_named(name)
+    if alias is None:
+        return ""
+    if alias not in LOCAL_RERANK_MODELS:
+        return (
+            f"unknown local reranker {alias!r}: builtin:local takes "
+            f"{', '.join(sorted(LOCAL_RERANK_MODELS))} (default {DEFAULT_LOCAL_RERANK_MODEL})"
+        )
+    return local_rerank_unserved(alias, served, package=package)
 
 
 # A configured rerank endpoint's name: what a request or a namespace sends instead of a URL.
@@ -7065,7 +7205,9 @@ class RuntimeSettings(BaseModel):
     # Idle connections each shared outbound HTTP client keeps for reuse.
     http_client_max_keepalive_connections: int = Field(default=20, ge=0)
     # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
-    # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too.
+    # .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed
+    # too, and an approved live source's hosts are listed for its org's live calls, even once
+    # removed here.
     outbound_hosts_allowlist: Annotated[str, LIVE] = ""
     # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
     # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check.
@@ -7329,6 +7471,19 @@ class StorageSettings(BaseModel):
     # ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for
     # their next pass.
     pg_admission_rounds: int = Field(default=3, ge=1)
+    # Under the Postgres authority, the connection limit of the SQL surface's Postgres role
+    # for the whole cell: each session lives for one read of a grant source by a SQL user's
+    # query. Changed by the next `loom migrate`.
+    sql_surface_pg_connections: int = Field(default=32, ge=2)
+    # host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's
+    # host and port.
+    sql_surface_pg_host: str = ""
+    # Password of the SQL surface's Postgres role when an admin made it, because Loom's own
+    # role cannot create roles; Loom then never alters that role. "" = Loom makes the role.
+    sql_surface_pg_password: str = ""
+    # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
+    # the file LOOM_PG_DSN's sslrootcert names.
+    sql_surface_pg_ca_pem: str = ""
     # Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a
     # ClickHouse send, an intake check, a shared-row write, the digest) or a
     # `memory.redact` waits for any one lock before answering a retryable 503, so a long
@@ -7396,11 +7551,12 @@ class StorageSettings(BaseModel):
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
     # of its own for, and how long a knowledge write holds its document's delivery, a
-    # session digest its delivery rows, and a shared copy's promotion, demote or vector
-    # repair its `shared.publish` job for its own send (a demote adds its wait for the sends
-    # it scrubbed; a promotion or demote whose send outlasts the lease answers
-    # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it
-    # answers PUBLICATION_PENDING.
+    # session digest its delivery rows, a shared copy's promotion, demote or vector repair
+    # its `shared.publish` job, and a record write or retirement its `record.publish` job,
+    # for its own send (a demote adds its wait for the sends it scrubbed; a promotion,
+    # demote or record write whose send outlasts the lease answers PUBLICATION_PENDING). At
+    # least 5, so a memory write waits at least 5 seconds before it answers
+    # PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
     # security mirror's sender its claimed rows, before another may take them; also the
@@ -8239,6 +8395,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # as namespace.register's `document_rules` shape. Not measured.
     "collection.document_rules_set": 150,
     "collection.list": 80,
+    # A settings write: the fleet's schema versions when a lifecycle field is sent, the
+    # account lock, the row read and one insert. Not measured.
+    "collection.settings_set": 800,
     "collection.move": 80,
     "conflicts.allowlist_list": 80,
     "conflicts.allowlist_remove": 80,
@@ -8429,6 +8588,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "knowledge.add": 115,
     "knowledge.bulk_add": 2000,
     "knowledge.bulk_delete": 500,
+    # Per namespace read: the registry, the cards, the sync states, the copies' state rows
+    # and the newest stats generation, keyed reads of the key's prefix; a mirrored source
+    # adds the mirror's plan (its listings and the reader's groups, decision statements)
+    # and its stats rows. One mirrored source at the 20,000 access-list bound, on a
+    # single-node ClickHouse: its stats read 53 ms (20,736 rows, 9.75 MiB), its group read
+    # 12 ms, and judging its lists about 380 ms of Python; at 5,000 lists 25 ms, 12 ms and
+    # 91 ms. The whole request is not measured.
+    "knowledge.catalog": 500,
     # The usual call: one namespace, and at most one document's bound of text (512 KiB)
     # compared. Under the ClickHouse authority that is an identifier read and a text read,
     # each with sequential consistency (about 10 ms of Keeper round trip each on a
@@ -8667,8 +8834,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The namespace's claim, one head, the spec's operation count, and with `apply` the
     # fleet read, the erasure ledger and one waited insert.
     "live.source.remove": 1000,
-    # The admin verdict and one page of the namespace's registrations.
+    # The admin verdict, one page of the namespace's registrations and one read of their
+    # approved operations.
     "live.source.list": 250,
+    # The fleet read, one head, the spec's checks and the approved spec's read, then the
+    # namespace's claim, a second head, the superseded pending spec's read, the erasure
+    # ledger and two waited inserts under the writer fence.
+    "live.source.set_spec": 1000,
+    # The head and the pending spec's read, the golden check on the target within its
+    # 60 s bound, then the namespace's claim, a second head, the approved spec's read,
+    # the erasure ledger and two waited inserts.
+    "live.source.approve": 65000,
     "memory.agents_list": 80,
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.
@@ -8818,9 +8994,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "memory.restore": 80,
     # Covers semantic / hybrid / all_mine fan-out (auto_touch is async, no
     # contribution). Reranker hop is EXCLUDED — the operator endpoint owns its
-    # own latency. Rerank usage surfaces as `loom.search.assist{kind="rerank"}`
-    # (read off `retrieval_work.inline_rerank_used` / `external_rerank_used`);
-    # there is no `loom.rerank_ms` metric.
+    # own latency, and builtin:local's in-process inference counts as a provider
+    # wait as every reranker's call does. Rerank usage surfaces as
+    # `loom.search.assist{kind="rerank"}` (read off
+    # `retrieval_work.inline_rerank_used` / `external_rerank_used`); there is no
+    # `loom.rerank_ms` metric.
     "memory.search": 200,
     "memory.search_trace": 200,
     "memory.search_trace_log": 200,

@@ -12,6 +12,7 @@ from pydantic import (
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
 )
 
@@ -19,11 +20,15 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
+    ArchivedOnField,
     AuthorityField,
     CardDescriptionField,
     CardTagsField,
+    ExamplesField,
     ItemDescriptionsField,
     ItemTagsField,
+    KnowledgeSourceRate,
+    PreferredSourcesField,
     SourceCardSummary,
 )
 from server.knowledge.api.models_inspect import CascadeCounts
@@ -36,6 +41,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
@@ -44,7 +50,10 @@ from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.source_rules import MAX_RULE_CHANGES, NOTE_CHARS
 from server.knowledge.domain.sources import (
     MAX_BACKFILL_DAYS,
+    MAX_CONFIRM_CHANNELS,
     MAX_DEPTH,
+    MAX_FOLLOW_GLOBS,
+    MAX_GLOB_CHARS,
     MAX_ITEMS,
     MAX_PAGE_STORE_IDS,
     MAX_PROJECTS,
@@ -284,7 +293,7 @@ _STORE_CHECK = (
     "against; absent for everyone else and for another kind."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
-_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements")
+_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements", "rate", "rate_budget")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -586,6 +595,17 @@ class KnowledgeSourceChannel(BaseModel):
     # the last completed walk counted them: Slack's history stops showing old messages,
     # which is no evidence that they were deleted.
     beyond_api_window: int = 0
+    # A channel the follow item found: pending_notice (nothing read until its notice is
+    # confirmed), reading, stopped (the app left it, or a pattern no longer matches; its
+    # copies retired), follow_capped (past knowledge_source_follow_max_channels: nothing new
+    # read, its copies kept) or overlap (an older source of the workspace reads it); '' for
+    # a channel item.
+    follow: str = ""
+    # With `follow`: when the follow item first matched the channel, when it began to wait
+    # for its notice, and the confirmation it is read from, ISO UTC; '' otherwise.
+    followed_since: str = ""
+    pending_since: str = ""
+    confirmed_at: str = ""
 
 
 _PARTICIPANTS = Literal["", "available", "unavailable"]
@@ -645,6 +665,38 @@ class KnowledgeSourceProbe(BaseModel):
     # With `participants` `unavailable`: the scope the token lacks (Slack: the first of
     # the two).
     missing_scope: str = ""
+
+
+class KnowledgeSourceFollow(BaseModel):
+    """A Slack source's follow item and how its last resolution went."""
+
+    # The item's channel-name patterns: a joined channel is followed when an include
+    # pattern matches its name (every one without any) and no exclude pattern does.
+    include: list[str] = Field(default_factory=list)
+    exclude: list[str] = Field(default_factory=list)
+    # The last resolution that read the app's whole channel list, ISO UTC; '' before one.
+    resolved_at: str = ""
+    # How the last resolution's listing ended: ok or failed (nothing new followed, nothing
+    # retired); '' before one.
+    read: str = ""
+    # Channels waiting for their notice (`slack_follow.waits`: the patterns still match and
+    # no confirmation of the notice as it reads now started them), and since when the
+    # longest has waited, ISO UTC ('' when none waits).
+    pending: int = 0
+    oldest_pending_since: str = ""
+    # The channels left out past knowledge_source_follow_max_channels, and their names in
+    # name order, at most 1,000: knowledge.source.inspect answers the names, list only the
+    # count.
+    skipped_count: int = 0
+    skipped: list[str] = Field(default_factory=list)
+    # Names of the matched channels an older source of the workspace reads instead.
+    overlap: list[str] = Field(default_factory=list)
+
+
+_FOLLOW = (
+    "Slack only, to a caller shown the items: the follow item's patterns and its last "
+    "resolution; null without a follow item."
+)
 
 
 class KnowledgeSourceSync(BaseModel):
@@ -1006,6 +1058,54 @@ _COPIES = (
 )
 
 
+Rps = Annotated[float, Field(ge=RPS_MIN, le=RPS_MAX)]
+_RATE = (
+    "The source's upstream budget as the budget store holds it, to a namespace admin, and "
+    "a connected source's only to an admin who owns it; absent for everyone else, and when "
+    "the store did not answer (noted rate_unread)."
+)
+
+
+class KnowledgeSourceRateBudget(ClosedModel):
+    """A namespace admin's declared upstream limit for the source's calls. Agents have no
+    say: setting it needs admin on the namespace, and for a connected source its owner."""
+
+    declared_rps: Rps | None = Field(
+        None,
+        description="Requests a second, 0.01 to 10000, of each kind of request the source's "
+        "client sends that `classes` does not name; null: the documented rate, else a learned "
+        "one.",
+    )
+    burst: float | None = Field(
+        None,
+        ge=1,
+        le=RPS_MAX,
+        description="Requests sent back to back at most, with declared_rps or classes set, up "
+        "to 100 times the lowest of those rates; null: the larger of 1 and the rate.",
+    )
+    classes: dict[str, Rps] = Field(
+        default_factory=dict,
+        max_length=CLASSES_MAX,
+        description="Requests a second, 0.01 to 10000, per method class of the kind's "
+        "client, such as a chat method; a class not named runs at declared_rps, else its "
+        "documented rate.",
+        fail_fast=True,
+    )
+
+    # The names are checked here, not as a key pattern: every SDK reads the field as a
+    # plain map.
+    @field_validator("classes")
+    @classmethod
+    def _class_names(cls, classes: dict[str, float]) -> dict[str, float]:
+        for name in classes:
+            if not METHOD_CLASS_RE.fullmatch(name):
+                raise ValueError(
+                    f"{name[:64]!r} is no method class: a letter, then letters, digits, "
+                    "'_' or '.', 64 characters at most"
+                )
+        return classes
+
+
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
@@ -1123,7 +1223,8 @@ class KnowledgeSourceEntry(BaseModel):
     excluded: int = 0
     # Slack only, to a caller shown the items: each channel with its name, status, when
     # reading started, its read floor, the oldest day Slack returned and the copies kept
-    # that Slack no longer returns; [] otherwise.
+    # that Slack no longer returns, then each followed one read; [] otherwise. `follow`
+    # counts the other followed channels, and inspect names them.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
@@ -1135,6 +1236,7 @@ class KnowledgeSourceEntry(BaseModel):
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
+    follow: KnowledgeSourceFollow | None = Field(default=None, description=_FOLLOW)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
@@ -1202,6 +1304,7 @@ class KnowledgeSourceEntry(BaseModel):
         "be read.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
+    rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1266,7 +1369,12 @@ _ITEMS_DESCRIPTION = (
     f"the name), kinds (as include), modified_after (YYYY-MM-DD), in (a folder id)}}; "
     f"notion: {{type: page | database, id}}; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
-    f"link ends with)}}; slack: {{type: channel, id (C…)}}."
+    f"link ends with)}}; slack: {{type: channel, id (C…)}}, and at most one {{type: follow, "
+    f"include, exclude}}: lists of at most {MAX_FOLLOW_GLOBS} channel-name patterns of "
+    f"a-z, 0-9, -, _, * and ? up to {MAX_GLOB_CHARS} characters, which reads every joined "
+    f"public channel whose name an include pattern matches (every one without include) "
+    f"and no exclude pattern does, each once a person confirms its notice "
+    f"(knowledge.source.update confirm_channels); it counts as one item."
 )
 _LINKS_DESCRIPTION = (
     "Links to folders, files, documents, slides, pages, databases, projects or Slack "
@@ -1416,8 +1524,9 @@ class KnowledgeSourceAddInput(BaseModel):
     members_notified: bool = Field(
         False,
         description="slack only: true says the person adding the source posted the notice (the "
-        "dry run's `notice`) in each channel; required for a slack source unless dry_run, "
-        "recorded in the audit log with the caller and time.",
+        "dry run's `notice`) in each channel; required for a slack source with a channel item "
+        "unless dry_run (a follow item reads nothing before each channel's notice is "
+        "confirmed), recorded in the audit log with the caller and time.",
     )
     backfill_days: int | None = Field(
         None,
@@ -1452,6 +1561,13 @@ class KnowledgeSourceAddInput(BaseModel):
     item_descriptions: ItemDescriptionsField = None
     item_tags: ItemTagsField = None
     authority: AuthorityField = None
+    archived_on: ArchivedOnField = None
+    preferred_sources: PreferredSourcesField = None
+    rate_budget: KnowledgeSourceRateBudget | None = Field(
+        None,
+        description="Namespace admins only: the source's declared upstream rate; refused for "
+        "a crawl source. Default none: each request runs at its documented rate.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -1503,22 +1619,30 @@ class KnowledgeSourceUpdateInput(BaseModel):
     on with `confirm`), or a Slack source's opt-out reaction (`optout_reaction`, set
     with `confirm`) and backfill window (`backfill_days`: a wider one is read over the
     next sync passes, a narrower one removes nothing, and one over 365 days answers 503
-    until every Loom process knows the bound). A namespace admin may for a shared
-    source, and its owner, with writer, for a connected one. The added items are probed
-    with the source's credential or its owner's connection (every one, or the 20 given
-    last) before anything is stored, and a changed `include` probes the file items the
-    source keeps; a probe that fails stores nothing. Removing every item is refused:
-    remove the source instead. A crawl update requires org and namespace administration
-    and reapproves its exact selectors, items and credential for a fresh generation; it
-    probes the delegation, not the items, which each sync pass checks as each selected
-    person. `paused` alone pauses or resumes a worker source, the only other change this
-    operation makes to one: a source worker's registration for its owner, with writer,
-    or a namespace admin, and a source assigned to a worker subject for the subject that
-    assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs
-    admin. The card fields (`description`, `tags`, `item_descriptions`, `item_tags`,
-    `authority`) set the source's card, of any kind, for a namespace admin, sent with no
+    until every Loom process knows the bound). A Slack source's follow item is set or
+    replaced by a follow item in `add_items` and removed by one in `remove_items`, with no
+    attestation; `confirm_channels`, with `members_notified` and nothing else, starts
+    reading the follow item's channels that wait for their notice. A namespace admin may
+    for a shared source, and its owner, with writer, for a connected one. The added items
+    are probed with the source's credential or its owner's connection (every one, or the
+    20 given last) before anything is stored, and a changed `include` probes the file
+    items the source keeps; a probe that fails stores nothing. Removing every item is
+    refused: remove the source instead. A crawl update requires org and namespace
+    administration and reapproves its exact selectors, items and credential for a fresh
+    generation; it probes the delegation, not the items, which each sync pass checks as
+    each selected person. `paused` pauses or resumes a worker source, which takes no
+    other change but its card and, assigned to a worker subject, `rate_budget`: a source
+    worker's registration for its owner, with writer, or a namespace admin, and a source
+    assigned to a worker subject for the subject that assigned it
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The
+    card fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`,
+    `examples`) set the source's card, of any kind, for a namespace admin, sent with no
     other change; a text that instructs agents or links to another origin, or a tag Loom
-    sets itself, is refused and nothing is written."""
+    sets itself, is refused and nothing is written. Changed `examples` are run at once,
+    as a plain reader of the namespace, and the catalogue card shows the outcome.
+    `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
+    for a connected source its owner, sent with no other change but `paused` on a source
+    assigned to a worker subject."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1595,10 +1719,11 @@ class KnowledgeSourceUpdateInput(BaseModel):
     members_notified: bool | None = Field(
         None,
         description="slack only: true says the caller posted the notice in each channel "
-        "added or read again, or in every channel when backfill_days widens the window; "
-        "required with add_items, add_links, read_again or a wider backfill_days on a slack "
-        "source (without it the call checks the channels and answers the notice, writing "
-        "nothing), recorded in the audit log, and refused on MCP: a person gives it.",
+        "added, read again or confirmed, or in every channel when backfill_days widens the "
+        "window; required with channels in add_items or add_links, read_again, "
+        "confirm_channels or a wider backfill_days on a slack source (without it the call "
+        "checks the channels and answers the notice, writing nothing), recorded in the audit "
+        "log, and refused on MCP: a person gives it.",
     )
     backfill_days: int | None = Field(
         None,
@@ -1613,6 +1738,22 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="slack only: channel ids the source holds to check and read again from "
         "now, each with its backfill_days before; after a channel turned private, was shared, "
         "deleted, archived or the app was removed. Needs members_notified.",
+    )
+    confirm_channels: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_CONFIRM_CHANNELS,
+        description="slack only: ids of the follow item's channels waiting for their notice "
+        "(follow pending_notice) to start reading, after a person posted the source's notice "
+        "in each; needs members_notified true and no other change in the call; a channel "
+        "that no longer waits refuses the call (not_pending, naming it in detail.channels). "
+        "Recorded in the audit log, and refused on MCP: a person gives it.",
+    )
+    expected_notice_sha256: str = Field(
+        default="",
+        max_length=64,
+        description="With confirm_channels: the SHA-256 hex of the notice the person posted; "
+        "a different current notice refuses the call (notice_changed) with the new text. '' "
+        "checks nothing.",
     )
     optout_reaction: str | None = Field(
         None,
@@ -1641,6 +1782,16 @@ class KnowledgeSourceUpdateInput(BaseModel):
     item_descriptions: ItemDescriptionsField = None
     item_tags: ItemTagsField = None
     authority: AuthorityField = None
+    examples: ExamplesField = None
+    archived_on: ArchivedOnField = None
+    preferred_sources: PreferredSourcesField = None
+    rate_budget: KnowledgeSourceRateBudget | None = Field(
+        None,
+        description="Namespace admins only, and for a connected source its owner, sent with "
+        "no other change (beside `paused` for a source assigned to a worker): the source's "
+        "declared upstream rate; {} clears it, null leaves it as stored. Refused for a "
+        "crawl source.",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -1658,6 +1809,8 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     added: list[dict[str, Any]] = Field(default_factory=list)
     # The items this call removed, as the source held them.
     removed: list[dict[str, Any]] = Field(default_factory=list)
+    # Slack only: the channels confirm_channels started reading; [] otherwise.
+    confirmed: list[str] = Field(default_factory=list)
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -1926,7 +2079,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
     # Slack only, to a caller shown the items: each channel with its name, status, when
     # reading started, its read floor, the oldest day Slack returned and the copies kept
-    # that Slack no longer returns; [] otherwise.
+    # that Slack no longer returns, then each followed one; [] otherwise. A followed
+    # channel's `follow` names its state.
     channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
     # Slack only, to a caller shown the items: how many days before each channel was added
     # its threads are also read; None otherwise.
@@ -1938,6 +2092,7 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # Slack only, to a caller shown the items: the notice to post in each channel, as it
     # reads for the source now; '' otherwise, and when it could not be built.
     notice: str = ""
+    follow: KnowledgeSourceFollow | None = Field(default=None, description=_FOLLOW)
     # Legal holds, answered to a namespace admin only: whether a hold names the source
     # (its documents can't be deleted or moved), the holds that name it ("H-7"), how
     # many of its documents any hold preserves (by the source or by address), and per
@@ -2018,6 +2173,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
+    rate_budget: KnowledgeSourceRateBudget | None = Field(
+        default=None,
+        description="The source's declared upstream rate as stored, with nulls for none, "
+        "to a namespace admin for a source that takes one, and a connected source's only to "
+        "an admin who owns it; absent otherwise.",
+    )
+    rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
         description="A chat source's newest five archive import jobs, newest first; namespace "

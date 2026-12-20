@@ -2,8 +2,9 @@
 """The `live_registration_check` worker's pass: a slow target ends its own re-check, never
 the pass; no re-check starts without the time it needs before the pass deadline; a claim
 cut at its block's end ends one registration; a registration removed before its re-check
-and an engine this build does not serve are left alone; and the unsafe gauge counts refused
-and stale registrations."""
+and an engine this build does not serve are left alone; under `enforce` a pass checks
+nothing before the process reads the approved live hosts; and the unsafe gauge counts
+refused and stale registrations."""
 
 from __future__ import annotations
 
@@ -18,10 +19,11 @@ from typing import Any
 import pytest
 
 from server.core import leases, org_registry
-from server.live.app import checklist, engines
+from server.live.app import checklist, egress_hosts, engines
 from server.live.app import sources as handlers
 from server.live.domain import checks
 from server.live.workers import checks as worker
+from server.settings import settings
 from server.workers import pass_context
 from tests.unit.test_live_sources import _GOLDEN, Store, store  # noqa: F401 — fixture reuse
 
@@ -121,6 +123,17 @@ async def test_a_slow_registration_does_not_stop_the_pass(
     for kept in ("check_items", "check_state", "check_ok_at", "objects_json"):
         assert after[kept] == before[kept]
     assert _head(store, "quick")["check_ok_at"] > before["check_ok_at"]
+
+
+async def test_under_enforce_a_pass_checks_nothing_before_the_approved_hosts_are_read(
+    store: Store, run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _due(store, "quick", "db.example.com", datetime(2026, 1, 1))
+    monkeypatch.setattr(egress_hosts, "_read", False)
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    assert await worker.run_pass() == {"checked": 0, "refused": 0}
+    assert run["checked"] == [] and run["failures"] == []
+    assert _head(store, "quick")["checked_at"] == datetime(2026, 1, 1)
 
 
 async def test_rechecks_stop_before_the_pass_deadline(

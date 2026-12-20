@@ -28,6 +28,8 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
 
 `pytest.mark.flaky` (rerunfailures) hides a flake instead of fixing it. The inventory lists every use as a smell.
 
+A unit file whose cases run this tree's code as real processes stays in `tests/unit`, unmarked, though a case takes a few seconds: `tests/unit/test_lite_ephemeral_process.py` sends real signals and closes real pipes on the Lite supervisor. It needs no ClickHouse and no Loom server, which is what the `integration` job provides.
+
 ## Rules every test keeps
 
 - **Order-independent and parallel-safe.** The unit job runs in parts on separate runners (`LOOM_TEST_SHARD`, `tests/_shards.py`), each under pytest-randomly with a printed seed and one pytest-xdist worker per core. A test writes only under `tmp_path` and listens only on port 0, since another test runs beside it. To reproduce a failure in part k of n, prefix the commands that name `tests/unit` with `LOOM_TEST_SHARD=k/n`, so they shuffle the same files the part did (in a checkout with no untracked test files, which would join the split); run the ones that name test ids without it, since the split is worked out from the paths on the command line:

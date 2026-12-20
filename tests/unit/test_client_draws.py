@@ -29,9 +29,11 @@ from server.clients import (
     upstream_draw,
 )
 from server.clients._checked_access import CheckedAccess
+from server.clients.connected_oauth import Kind
 from server.core import gcra, upstream_budget
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import live_provider_search
+from tests.unit.connected_account_fake import checked
 from tests.unit.slack_fake import TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -76,13 +78,8 @@ def _ok(body: Any, **headers: str) -> Callable[[httpx.Request], httpx.Response]:
     return lambda _r: httpx.Response(200, json=body, headers=headers)
 
 
-def _checked(kind: Any) -> CheckedAccess:
-    async def validate() -> None:
-        return None
-
-    return CheckedAccess(
-        "secret-checked-token", kind=kind, deadline=time.monotonic() + 60, validate=validate
-    )
+def _checked(kind: Kind) -> CheckedAccess:
+    return checked(kind, token="secret-checked-token")
 
 
 def _kinds(events: Events) -> list[str]:
@@ -140,16 +137,16 @@ async def test_a_vendor_request_draws_first_and_its_headers_reach_the_budget(
     events: Events, draw_scope: upstream_draw.DrawScope, call: str
 ) -> None:
     client = _client(events, lambda _r: httpx.Response(429, headers={"Retry-After": "7"}))
-    checked = _checked("gdrive")
+    access = _checked("gdrive")
     with pytest.raises(_vendor.RateLimited):
         if call == "bearer_get":
             await _vendor.bearer_get(client, DRIVE, "secret-drive-token", "metadata")
         elif call == "get_capped":
             await _vendor.get_capped(client, DRIVE, "secret-drive-token", "file", max_bytes=64)
         elif call == "checked_json":
-            await _vendor.request_json(client, "GET", DRIVE, "metadata", checked=checked)
+            await _vendor.request_json(client, "GET", DRIVE, "metadata", checked=access)
         else:
-            await _vendor.get_capped(client, DRIVE, checked, "file", max_bytes=64)
+            await _vendor.get_capped(client, DRIVE, access, "file", max_bytes=64)
     assert _kinds(events) == ["draw", "send", "report"]
     assert events[-1][1:] == (True, 7.0)
     assert draw_scope.paused_until is not None

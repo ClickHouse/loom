@@ -4,15 +4,25 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from server.code.domain.index.remote import OptionalRepoReference
 from server.core.input_bounds import ClosedModel
+from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Coverage
+from server.identity.api.models_attribution import (
+    AttributionPreviewField,
+    DryRunField,
+    OptOutAddField,
+    OptOutReadField,
+    OptOutRemoveField,
+    PreviewShaField,
+)
 from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
@@ -42,6 +52,34 @@ TrafficClassStr = Literal["production", "interactive", "bench"]
 # the gate answers `clear`, no merge / duplicate / conflict verdict against a
 # peer, a same-key rewrite stays last-writer-wins. The writer owns dedup.
 ConflictPolicyStr = Literal["auto_reinforce", "manual_review", "newest_wins", "append_only"]
+
+# A namespace's archive, set by namespace.register and collection.settings_set; a field
+# left out keeps the stored value.
+ArchivedOnField = Annotated[
+    date | None,
+    Field(
+        description="The date the namespace is archived from: searches label its hits "
+        "archived and name its replacements; null clears it. Sync continues."
+    ),
+]
+PreferredNamespacesField = Annotated[
+    list[Annotated[str, StringConstraints(min_length=1, max_length=NAMESPACE_MAX_LEN)]] | None,
+    Field(
+        max_length=PREFERRED_MAX,
+        description="The namespaces that replace this one, at most 8; [] clears them and "
+        "null keeps them. Readers see only those they can reach.",
+    ),
+]
+DownRankFactorField = Annotated[
+    float | None,
+    Field(
+        ge=0.0,
+        le=1.0,
+        description="The factor, 0 to 1, a search with lifecycle down_rank multiplies this "
+        "namespace's archived hits by; null uses the server's "
+        "search_archived_down_rank_factor.",
+    ),
+]
 
 
 class NamespaceTypeConfig(BaseModel):
@@ -194,7 +232,7 @@ class NamespaceRegisterInput(BaseModel):
     # A namespace admin sets it (the same gate as every other field here).
     retrieval_defaults: NamespaceRetrievalDefaults | None = None
     # Optional reranker for memory.search: "builtin:openai[:<model>]",
-    # "builtin:cohere[:<model>]" or the name of an endpoint in
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or the name of an endpoint in
     # LOOM_RERANK_ENDPOINTS_JSON (a URL is refused); empty ⇒ cosine + entity_boost.
     # builtin:cohere is refused while the gateway is required.
     # The prompt template is passed through opaquely, not interpreted.
@@ -295,6 +333,17 @@ class NamespaceRegisterInput(BaseModel):
             "None keeps the stored rule."
         ),
     )
+    # The namespace's archive; each written once every replica runs its migration (503
+    # `OVERLOADED` until then).
+    archived_on: ArchivedOnField = None
+    preferred_namespaces: PreferredNamespacesField = None
+    archived_down_rank_factor: DownRankFactorField = None
+    # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
+    # each written once every replica runs its migration (503 `OVERLOADED` until then).
+    attribution_opt_out_add: OptOutAddField = None
+    attribution_opt_out_remove: OptOutRemoveField = None
+    dry_run: DryRunField = False
+    preview_sha256: PreviewShaField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -314,6 +363,7 @@ class NamespaceRegisterOutput(BaseModel):
     # The namespace's document rules as stored, when the call named `document_repo`,
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
+    attribution_preview: AttributionPreviewField = None
 
 
 class NamespaceListInput(BaseModel):
@@ -498,6 +548,14 @@ class NamespaceGetOutput(BaseModel):
     # To a person whose token writes as a person where documents are protected or Agent
     # drafts is on: that neither holds that token's writes. '' otherwise.
     document_rules_note: str = ""
+    # The date the namespace is archived from; None when none is set.
+    archived_on: date | None = None
+    # The namespaces that replace it, only those the caller reaches; None when not found.
+    preferred_namespaces: list[str] | None = None
+    # The factor a search's lifecycle down_rank multiplies its archived hits by; None
+    # when the server's search_archived_down_rank_factor applies.
+    archived_down_rank_factor: float | None = None
+    attribution_opt_out: OptOutReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

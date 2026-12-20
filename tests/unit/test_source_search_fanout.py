@@ -220,6 +220,6 @@ async def test_a_wider_ranking_over_a_sample_leaves_the_section_incomplete():
         asked.append(k)
         return wider
 
-    section, lexical, _ = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
+    section, lexical, *_ = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
     assert asked and [h["source_uri"] for h in section["results"]] == ["a", "b"]
     assert lexical == "capped" and "_lexical" not in section

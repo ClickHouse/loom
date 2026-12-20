@@ -2,8 +2,9 @@
 the cache's life, joined by a search that misses the cache while it runs, a failed or
 overfull read kept nowhere and answered as unread, an overfull read not sent again for
 the same namespaces, a failed read logged once, a mirrored source listed only to a
-request that searches its mirror, and a search answered as unread once its grace is out
-while the read runs on to fill the cache."""
+request that searches its mirror, a search answered as unread once its grace is out
+while the read runs on to fill the cache, and the live source ids answered by the same
+read."""
 
 from __future__ import annotations
 
@@ -240,6 +241,34 @@ async def test_a_search_that_misses_the_cache_joins_the_read_in_flight(
     # One read for "team", which the second search joined, and one for "ops" alone.
     assert sorted(fake.calls) == ["sources", "sources", "states", "states"]
     assert coverage_sources._reads.in_flight() == set()
+
+
+async def test_live_sources_share_the_coverage_read(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search's archive labels read the sources again beside its coverage:
+    `live_sources` joins the read in flight and answers from the kept listing, every
+    source by name and id, mirrored ones included, and a read past the bound raises."""
+    release = asyncio.Event()
+    sources_in = fake.coverage_sources_in
+
+    async def held(org: str, namespaces: list[str], *, limit: int) -> list[KnowledgeSource]:
+        await release.wait()
+        return await sources_in(org, namespaces, limit=limit)
+
+    monkeypatch.setattr(store, "coverage_sources_in", held)
+    covered = asyncio.ensure_future(coverage_sources.coverage_sources(ORG, ["team"]))
+    live = asyncio.ensure_future(coverage_sources.live_sources(ORG, ["team", "acl-" + "0" * 24]))
+    await asyncio.sleep(0)
+    release.set()
+    await covered
+    names = {("team", n): f"id-{n}" for n in ("wiki", "archive", "drive")}
+    assert await live == names
+    assert await coverage_sources.live_sources(ORG, ["team"]) == names
+    assert fake.calls == ["sources", "states"]
+    monkeypatch.setattr(coverage_sources, "SOURCE_READ_ROWS", 0)
+    with pytest.raises(coverage_sources.SourcesOverBound):
+        await coverage_sources.live_sources(ORG, ["ops"])
 
 
 async def test_a_read_is_tagged_with_the_request_that_started_it_and_charged_to_the_org(

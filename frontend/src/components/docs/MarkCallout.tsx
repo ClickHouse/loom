@@ -24,14 +24,15 @@ const encoded = (text: string) =>
 /** View change: the changed file on the code host at the part's latest commit, from the
  *  repository's document link template (`{commit}`, `{branch}`, `{path}`, each path segment
  *  percent-encoded), which links a file at a commit; null when the caller cannot read the
- *  change or no part's repository has a template. */
+ *  change or no part's repository has such a template. A template with `{doc_path}` links a
+ *  page of the documentation site, not a commit's file. */
 export function changeLink(mark: MarkOut, templateOf: (repo: string) => string): string | null {
   if (mark.cause !== "code" || !mark.change_readable) return null;
   for (const p of openParts(mark)) {
     const commit = p.latest_commit || mark.latest_commit;
     const path = p.place?.path || p.was?.path;
     const template = p.repo ? templateOf(p.repo) : "";
-    if (!commit || !path || !template) continue;
+    if (!commit || !path || !template || template.includes("{doc_path}")) continue;
     const at = encoded(commit);
     const link = displayLink(
       template

@@ -14,15 +14,28 @@ from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, ddl
 
 NAME = "sql_v1_conversations"
-TABLES = [ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads]
+SOURCES = ("sql_surface_scope", "sql_surface_restricted")
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 
-def _clickhouse_only_view() -> str:
+def _schema_view(name: str) -> str:
     """The view as schema.sql has it, under the user running the statement."""
     schema = (ROOT / "schemas" / "schema.sql").read_text()
-    head = f"CREATE VIEW IF NOT EXISTS loom.{NAME}\n"
+    head = f"CREATE VIEW IF NOT EXISTS loom.{name}\n"
     return mig.definer_rewrite(head + schema.split(head, 1)[1].split(";\n", 1)[0])
+
+
+def _clickhouse_only_view() -> str:
+    return _schema_view(NAME)
+
+
+# What the variant reads: its two tables, and the SQL surface's sources with the
+# ClickHouse-only tables they read.
+TABLES = [
+    *(ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads if t not in SOURCES),
+    *(ddl(t) for t in ("sql_access", "namespaces", "code_repos")),
+    *(_schema_view(v) for v in SOURCES),
+]
 
 
 class _Local:

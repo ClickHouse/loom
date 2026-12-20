@@ -117,6 +117,8 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
         (
             "assistant.ask",
             "code.repo.add_branch",
+            "code.repo.remove",
+            "code.repo.remove_all",
             "code.repo.set_access",
             "code.repo.set_documents",
             "code.repos",
@@ -172,6 +174,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "namespace.register_ontology",
             "namespace.worklist",
             "ops.capabilities",
+            "ops.incidents",
             "org.issuers.set",
             "org.sso.set",
             "search.query",

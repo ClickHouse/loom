@@ -21,14 +21,15 @@ import {
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
-  MAX_SLACK_CHANNELS,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   retentionNotReady,
   sharedOnlyKind,
+  slackChannelCap,
   STORE_WORDS,
   toggleInclude,
+  WAITING_HEADING,
   type PlaceNoun,
   type SourceForm,
 } from "../lib/knowledgeSources";
@@ -36,6 +37,7 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
+import { FollowPatterns } from "./FollowPatterns";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
@@ -139,15 +141,40 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
   }
 }
 
-/** A slack source's channels, its window of earlier threads, and a contact the notice
- *  carries, which stays in the form. */
+/** The Follow channels switch's label and what the form says under it. */
+export const FOLLOW_CHANNELS_LABEL =
+  "Follow channels: read every public channel the app is in, each after its notice is confirmed";
+export const FOLLOW_NOTHING_READ = `Nothing is read until you confirm each channel's notice under ${WAITING_HEADING}.`;
+
+/** A slack source's channels, its follow patterns, its window of earlier threads, and a
+ *  contact the notice carries, which stays in the form. */
 function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
   return (
     <>
       <div>
+        <Switch
+          label={FOLLOW_CHANNELS_LABEL}
+          checked={form.follow}
+          onCheckedChange={(on) => set("follow", on === true)}
+          aria-describedby="ksrc-follow-note"
+        />
+        <p id="ksrc-follow-note" className="mt-1 text-xs text-text-muted">
+          {FOLLOW_NOTHING_READ}
+        </p>
+      </div>
+      {form.follow && (
+        <FollowPatterns
+          idPrefix="ksrc"
+          include={form.followInclude}
+          exclude={form.followExclude}
+          onInclude={(v) => set("followInclude", v)}
+          onExclude={(v) => set("followExclude", v)}
+        />
+      )}
+      <div>
         <TextAreaField
           id="ksrc-channels"
-          label="Channels"
+          label={form.follow ? "Channels (optional)" : "Channels"}
           rows={3}
           className="font-mono"
           value={form.channels}
@@ -155,7 +182,8 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           aria-describedby="ksrc-channels-help"
         />
         <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
-          Links or ids, one per line; up to {MAX_SLACK_CHANNELS}. Link a channel, not a message.
+          Links or ids, one per line; up to {slackChannelCap(form.follow)}
+          {form.follow && " beside the follow item"}. Link a channel, not a message.
         </p>
       </div>
       <div>

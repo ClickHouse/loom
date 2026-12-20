@@ -200,6 +200,12 @@ class RepoSearch:
             )
             # A repository ranking that read a sample leaves the merged answer incomplete.
             output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # The archived hits the repository leg's `lifecycle` left out count as the
+            # base's do, and each option it served otherwise is named once.
+            output._archived_trimmed += self.extra.output._archived_trimmed
+            output.applied = output.applied + [
+                a for a in self.extra.output.applied if a not in output.applied
+            ]
         selected = {id(hit) for hit in output.results}
         self._base_used = self.base.metadata_uses_mirrors or any(
             id(hit) in selected for hit in self.base.output.results
@@ -227,8 +233,12 @@ async def resolve_repo_search(
                         query=input.query,
                         top_k=max(1, min(int(input.top_k), 20)),
                         namespace_scope="this",
+                        # The repository's documents join a search whatever tags it asks
+                        # for, but never one carrying a tag the caller left out.
+                        exclude_tags=list(input.exclude_tags),
                         # A model reranker would outlast this additive leg's deadline.
                         rerank="none",
+                        lifecycle=input.lifecycle,
                     )
                 )
         except Exception:  # noqa: BLE001 — an additive scope failure leaves the base search intact

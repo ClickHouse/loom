@@ -19,6 +19,7 @@ import functools
 import json
 import os
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -26,7 +27,7 @@ from typing import Any
 import pytest
 
 from tests.integration._indexed_repo import Repo as _Repo
-from tests.integration._indexed_repo import index_commit
+from tests.integration._indexed_repo import index_commit, registry_snapshot
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -62,11 +63,21 @@ _FUTURE = """class Planner:
 _index = functools.partial(index_commit, ORG)
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _registry_kept() -> Iterator[None]:
+    """`registry_snapshot` for the whole file, between its tests too."""
+    from server.code.app.index import repo_registry
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
+        yield
+
+
 @pytest.fixture
 async def env(ch_client, tmp_path, monkeypatch):
     global TRUNK, BRANCH, MEM, FLAGGED, QUEUE_START
     from server.code.app.index import repo_registry
-    from server.code.domain.index.repos import RepoConfig, registry_repos, set_registry_repos
+    from server.code.domain.index.repos import RepoConfig, set_registry_repos
     from server.core.ch import get_client
     from server.settings import settings
 
@@ -99,14 +110,9 @@ async def env(ch_client, tmp_path, monkeypatch):
     # a lessons read is not cut by its wall-clock bound: these tests assert which
     # lessons are served, and tests/unit/test_code_result_lessons.py covers the bound
     monkeypatch.setattr(settings, "code_enrich_timeout_s", 30.0)
+    # Per test as well, for a module that imports `env` without `_registry_kept`.
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
     set_registry_repos(entries, frozenset())
-
-    # These entries are the registry: a timed read of loom.code_repos, which holds none
-    # of them, would replace them mid-test (a mentor warm-up's listing gate reads it).
-    async def _kept(**_: Any) -> list[RepoConfig]:
-        return registry_repos()
-
-    monkeypatch.setattr(repo_registry, "refresh_db_repos", _kept)
     yield repo
     set_registry_repos([], frozenset())
 

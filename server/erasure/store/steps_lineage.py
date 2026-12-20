@@ -42,6 +42,7 @@ from server.erasure.store.predicates import (
     USER_DOC_EDGE_MATCH,
     USER_DOC_EDGES,
 )
+from server.erasure.store.scope_reads import slices_or_one_empty, user_doc_hashes
 
 TABLE: Final = "loom.decision_sources"
 PROPOSALS: Final = "loom.decision_proposals"
@@ -59,6 +60,10 @@ _KEY_COLUMNS: Final = "namespace, agent, user_id, session_id, memory_key, doc_na
 _KEY: Final = f"({_KEY_COLUMNS})"
 _KEYS: Final = "{keys:Array(Tuple(String, String, String, String, String, String, String))}"
 _CROSS: Final = "doc_namespace IN {ns:Array(String)} AND namespace NOT IN {ns:Array(String)}"
+# `USER_DOC_EDGE_MATCH` over a proposal, with the documents bound by hash.
+_QUOTING_USER_DOCS: Final = (
+    "(doc_user_id = {uid:String} OR cityHash64(doc_namespace, source_uri) IN {docs:Array(UInt64)})"
+)
 # No expression reads a column, so REPLACE shadows nothing (`steps_principals`' form). The
 # speaker of an edge's outcome quote and its person keys go with the quotes.
 _STAMP: Final = (
@@ -251,7 +256,19 @@ async def delete_proposals_by_namespace(
 
 async def delete_proposals_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Every version of the proposals quoting a document the user wrote: a proposal is
-    mined text, and its reviewer's act lives in the reviews."""
-    return await delete_scoped(
-        PROPOSALS, org=org, scope_where=USER_DOC_EDGE_MATCH, params={"uid": user_id}, ch=ch
-    )
+    mined text, and its reviewer's act lives in the reviews. The user's documents are
+    read first and bound by hash, since a mutation of a replicated table reads no
+    subquery; the proposals are counted and, where any match, deleted a slice of
+    documents at a time. With no document left, one count still runs, for the proposals
+    that name the user as their document's writer."""
+    client = ch or _default_client()
+    total = 0
+    for part in slices_or_one_empty(await user_doc_hashes(org, user_id, ch=client)):
+        total += await delete_scoped(
+            PROPOSALS,
+            org=org,
+            scope_where=_QUOTING_USER_DOCS,
+            params={"uid": user_id, "docs": part},
+            ch=client,
+        )
+    return total

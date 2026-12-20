@@ -22,6 +22,7 @@ from server.core.ch import get_client
 from server.core.ch_errors import error_code
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ErasureRunningError, OverloadedError, ValidationError
+from server.core.listed_names import quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.knowledge.api.models_query_history import (
     QueryHistoryAddInput,
@@ -261,8 +262,8 @@ async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:
             if not (dry_run or await _write(row, started, ch=ch)):
                 # `--check` counts the row until the erasure deletes it.
                 raise ErasureRunningError(
-                    f"an erasure of {org}/{namespace} may still run, or the erasure ledger "
-                    "could not be read; reseal again once it finishes"
+                    f"an erasure of {quoted_scope(org, namespace)} may still run, or the "
+                    "erasure ledger could not be read; reseal again once it finishes"
                 )
             count += 1
     return count, lost
