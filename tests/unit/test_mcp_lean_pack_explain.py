@@ -89,6 +89,17 @@ def test_a_pack_whose_every_hit_is_a_decision_says_its_search_abstained() -> Non
     assert (out["abstain"], out["retrieval_risk"]) == (True, "abstain")
 
 
+def test_a_memories_entry_without_a_verdict_leaves_it_to_the_decisions_entry() -> None:
+    """A memories section that prints only the not-an-entity lines carries no verdict:
+    the decisions entry beside it does."""
+    meta = {
+        "memories": {"source_count": 0, "citations": []},
+        "decisions": {"source_count": 1, "abstain": True, "retrieval_risk": "abstain"},
+    }
+    out = lean_pack({**PACK, "section_meta": meta})
+    assert (out["abstain"], out["retrieval_risk"]) == (True, "abstain")
+
+
 def test_the_mentor_hint_is_not_repeated_when_the_pack_renders_it() -> None:
     hint = ("facts_graph_unused", _MENTOR)
     out = mcp_op_result("context.pack", copy.deepcopy(PACK), {}, hint)

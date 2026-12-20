@@ -55,7 +55,7 @@ def _search_stub(hits: list[Any], *, abstain: bool = False, confidence: float = 
             abstain=abstain,
             abstain_reason="low_confidence" if abstain else "",
             retrieval_confidence=confidence,
-            retrieval_risk="low",
+            retrieval_risk="abstain" if abstain else "low",
             route_agreement=1.0,
         )
 
@@ -170,7 +170,7 @@ def test_a_decisions_section_carries_its_search_verdict(
     assert "memories" not in out.section_meta
     meta = out.section_meta["decisions"]
     verdict = (meta["abstain"], meta["retrieval_confidence"], meta["retrieval_risk"])
-    assert verdict == (abstain, confidence, "low")
+    assert verdict == (abstain, confidence, "abstain" if abstain else "low")
 
 
 def test_a_decision_line_names_its_writer_also_when_the_reader_wrote_it(
