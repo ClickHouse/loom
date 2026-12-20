@@ -7,6 +7,7 @@ import type {
   AccessRule,
   CapabilityKey,
   EffectiveRetention,
+  HeldAnswer,
   KnowledgeSourceAddResult,
   KnowledgeSourceChannel,
   KnowledgeSourceCheckResult,
@@ -326,6 +327,22 @@ export interface SetRulesResult {
  *  idempotent: a failed confirm may have written its rule. */
 export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promise<SetRulesResult> {
   return post("/v1/knowledge.source.set_rules", { ...body, org: id.org, namespace: id.namespace, name });
+}
+
+/** Lists a source's held values (`cursor`: the last answer's `next_cursor`), or
+ *  releases or purges the one `item_id` names; `confirm` is the item id again, without
+ *  which the server describes the item and changes nothing. Not idempotent. */
+export function knowledgeSourceHeld(
+  id: Ns,
+  name: string,
+  body: { action?: "list" | "release" | "purge"; item_id?: string; confirm?: string; cursor?: string },
+  opts: RequestOpts = {},
+): Promise<HeldAnswer> {
+  return post<HeldAnswer>(
+    "/v1/knowledge.source.held",
+    { ...body, org: id.org, namespace: id.namespace, name },
+    opts.signal,
+  );
 }
 
 /** Changes a source's exclusion list: `add` excludes the documents at these addresses,

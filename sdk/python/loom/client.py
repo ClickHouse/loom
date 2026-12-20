@@ -2262,6 +2262,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.exclude", body, **options),
         )
 
+    async def source_held(
+        self, body: _ops.KnowledgeSourceHeldBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceHeldOutput:
+        """`knowledge.source.held`."""
+        return cast(
+            "_ops.KnowledgeSourceHeldOutput",
+            await self._agent.call("knowledge.source.held", body, **options),
+        )
+
     async def source_import_archive(
         self, body: _ops.KnowledgeSourceImportArchiveBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceImportArchiveOutput:

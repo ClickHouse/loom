@@ -513,9 +513,10 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_revisions", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
-    # The held values a document's new revision no longer holds, and those a write whose
-    # document row did not land put in.
+    # The held values a document's new revision no longer holds, those a write whose
+    # document row did not land put in, and the older versions of a purged value's row.
     "server/knowledge/store/held_items.py": {
+        ("drop_superseded", "DELETE FROM", "{TABLE}"): 1,
         ("restore", "DELETE FROM", "{TABLE}"): 1,
         ("retire_absent", "DELETE FROM", "{TABLE}"): 1,
     },

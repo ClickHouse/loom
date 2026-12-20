@@ -2463,6 +2463,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeLegalHoldGetOutput>, crate::CallFailure> {
         self.call("knowledge.legal_hold.get", &request, options)
     }
+    /// Call `knowledge.source.held`.
+    pub fn knowledge_source_held(
+        &self,
+        request: crate::KnowledgeSourceHeldInput,
+    ) -> Result<crate::KnowledgeSourceHeldOutput, crate::Error> {
+        self.knowledge_source_held_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.held` with per-request options and metadata.
+    pub fn knowledge_source_held_with_options(
+        &self,
+        request: crate::KnowledgeSourceHeldInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceHeldOutput>, crate::CallFailure> {
+        self.call("knowledge.source.held", &request, options)
+    }
     /// Call `knowledge.source.live`.
     pub fn knowledge_source_live(
         &self,

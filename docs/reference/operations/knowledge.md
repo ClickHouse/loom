@@ -1496,6 +1496,31 @@ Keep documents of one source out of it, or let them back in.
 | `excluded` | `int` | How many documents the list holds now; 0 for a mirrored source, whose list is withheld as knowledge.source.list and inspect withhold it. |
 | `retired` | `list[str]` | The addresses of the copies this call retired. |
 
+## `knowledge.source.held`
+
+List the values a source's documents hold aside (`hold` secret policy), or release or purge one.
+
+`POST /v1/knowledge.source.held` · not served over MCP · role `admin` · write · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org. |
+| `namespace` | `str` | required | The namespace the source's documents live in. |
+| `name` | `str` | required | The source name. |
+| `action` | `Literal['list', 'release', 'purge']` | `'list'` | `list` the held items, or `release` or `purge` the one `item_id` names. |
+| `item_id` | `str` | `''` | The held item to release or purge, from a list answer. |
+| `confirm` | `str` | `''` | The item id again, to confirm a release or a purge; without it the answer describes the item and changes nothing. |
+| `cursor` | `str` | `''` | `next_cursor` of the previous list answer. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `items` | `list[HeldItemOut]` | A list's held items of the documents' live revisions, at most 200. |
+| `next_cursor` | `str` | Send as `cursor` for the next page; '' on the last. |
+| `item_id` | `str` | The item a release or a purge acted on. |
+| `state` | `Literal['', 'released', 'purged']` | The item's state after a release or a purge; '' for a list. |
+| `rewritten` | `bool` | True when the document was rewritten now; false: its next write applies the decision. |
+| `revision` | `int` | The document revision the decision stands in: the rewrite's, or for a purge the revision below which every version was deleted; 0 when none was. |
+
 ## `knowledge.source.import_archive`
 
 Preview or cancel a chat source's import of its platform's workspace export: one mode per request, `dry_run` with `upload_ids` or `cancel_job`.

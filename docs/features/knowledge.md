@@ -325,6 +325,11 @@ operation.
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
+- `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
+  in the dashboard, the Document sources page, where a source's **Held (N)** link (or
+  **Held values…** in a mirrored source's row menu) lists each held value masked and
+  releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
+  namespace admin lets a credential back in ([held values](#held-values)).
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
   in the dashboard, a source's Edit items, which also changes a Slack source's backfill
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
@@ -4813,7 +4818,8 @@ names, its allow patterns included, and mask where that policy refuses: they mov
 text the deployment already stores. A recheck screens the text it extracts again before
 it compares it with the stored text. The metric `loom.knowledge.secrets` counts by
 `action` each value a stored revision masked or held, a source worker's included, each
-refusal and each detector error.
+refusal and each detector error, and each held value a namespace admin released or
+purged.
 
 Until every replica runs the build that added the screen, `hold` masks as `redact` does,
 a detector error refuses the write with 503 `OVERLOADED` (`reason: "screen_failed"`,
@@ -4821,6 +4827,51 @@ retried: a sync tries the item again on its next pass, and the write holds the t
 every replica can), and a policy change answers 503 `OVERLOADED`
 (`reason: "rollout_incomplete"`). Held values are erased with their
 document, and `loom secrets reseal` reseals them and the hold key.
+
+#### Held values
+
+A namespace admin lists the values a source's documents hold, and releases or purges each
+one, with `knowledge.source.held`: on the dashboard's Document sources page, from a
+source's **Held (N)** link (shown while `knowledge.source.list` answers a `held_now`
+above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --name
+<source>`. Over HTTP only; MCP does not serve it.
+
+- `action: "list"` (the default) answers up to 200 `items` and a `next_cursor` for the
+  next page. An item names its document (`source_uri`, `title`), the value's `kind`, the
+  `revision` and chunk that hold its placeholder, when it was held, and a `preview`:
+  about 300 characters around the placeholder, with every other credential-shaped value
+  masked. Only the values of each document's live revision are listed.
+- `action: "release"` with `item_id` stores the decision, then rewrites the document's
+  head with the value where each placeholder stood. The new revision is cut and embedded
+  as any other, so a search finds its words, and a later copy of the same value in the
+  same document stays released.
+- `action: "purge"` with `item_id` stores the decision and empties the sealed value,
+  rewrites the head with `[secret removed: <kind>]` in place of each placeholder, then
+  deletes every version of the document below that rewrite (its chunks, postings,
+  parses, turns and originals) and the older versions of the value's row. The purge is a
+  removal the governance journal records first. A later copy of the same value in the
+  same document is masked.
+
+A release or a purge without `confirm` equal to `item_id` changes nothing and answers 422
+`CONFIRM_REQUIRED` with the source, the document, the kind, when the value was held and
+the action; `loom sources held --release <id>` prints that, asks on a terminal, and
+otherwise prints the command that confirms. When another write took the document since
+the list, the answer has `rewritten: false` and the document's next write applies the
+decision, whichever writer stores it: a sync, a push or an upload.
+A repeated release answers the stored state; a repeated purge finishes what an
+interrupted one left. A release of a purged value, or a purge of a released one, is
+refused (422, `reason` `held_item_purged` or `held_item_released`). An unknown id, and on
+a mirrored source a value of a document the admin may not read, answer 404 alike; a
+mirrored source's list leaves out such values with no count, and `held_now` is null for
+it. A value that cannot be opened, because the secret it was sealed under is not set,
+answers 503 `BACKEND_UNAVAILABLE` with `reason: "sealing_unavailable"`, `retryable:
+false` and no retry hint; nothing is written. Until every replica screens, the op answers
+503 `OVERLOADED` (`reason: "rollout_incomplete"`).
+
+Each confirmed release and purge writes one `knowledge.source.held` audit row with the
+source, the action, the item id, the state and the revision; a purge also writes a
+`knowledge.document.purged` row (`purge_cause` `held_purge`, `older_versions: true`). A
+list writes none.
 
 ## Browsing documents like files
 

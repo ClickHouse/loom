@@ -564,7 +564,7 @@ async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
     return out
 
 
-def _as_writer(actor: str) -> AbstractContextManager[None]:
+def as_writer(actor: str) -> AbstractContextManager[None]:
     """Writes in the block are the rewrite's own: `actor`, and no end user."""
 
     @contextmanager
@@ -675,7 +675,7 @@ async def store_rewrite(
         "source_class": row.source_class or "asserted",
     }
     try:
-        with _as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
+        with as_writer(stamp["actor"]), customer.for_org(org, namespace=ns):
             out = await writes.handle_knowledge_upsert(
                 body,
                 stamp=stamp,

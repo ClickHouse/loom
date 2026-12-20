@@ -55,6 +55,7 @@ import {
   copyCountsLine,
   detailsHidden,
   excludedWords,
+  heldLinkText,
   isAssignedSource,
   isWorkerSource,
   canReadAgain,
@@ -160,6 +161,7 @@ const PauseSourceDialog = lazy(() =>
 const StopDeletionDialog = lazy(() =>
   import("../flows/SourceRetentionDialogs").then((m) => ({ default: m.StopDeletionDialog })),
 );
+const SourceHeldPanel = lazy(() => import("./SourceHeldPanel").then((m) => ({ default: m.SourceHeldPanel })));
 const SourcePrivacyDialog = lazy(() =>
   import("../flows/SourcePrivacyDialog").then((m) => ({ default: m.SourcePrivacyDialog })),
 );
@@ -237,7 +239,8 @@ type Verb =
   | "resume"
   | "hold"
   | "stop-deletion"
-  | "privacy";
+  | "privacy"
+  | "held";
 
 function SourceRow({
   s,
@@ -253,6 +256,7 @@ function SourceRow({
   onSaveRules,
   onCheckAgain,
   onCheckStore,
+  onHeld,
 }: {
   s: KnowledgeSource;
   namespace: string;
@@ -274,6 +278,8 @@ function SourceRow({
   onCheckAgain: () => void;
   /** Starts a Zoom check of a recording source again. */
   onCheckStore: () => void;
+  /** Opens the source's held values. */
+  onHeld: () => void;
 }) {
   // The server shows a connected source's sync state only to its verified owner, a
   // crawl source's only to a current operator, an assigned source's to every reader of
@@ -422,6 +428,13 @@ function SourceRow({
             </span>
           )}
           {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
+          {/* An admin's link to the values its documents hold aside; a mirrored source,
+              whose count is not answered, opens them from its row menu. */}
+          {admin && (s.sync.held_now ?? 0) > 0 && (
+            <Link component="button" type="button" size="sm" disabled={!idle} onClick={onHeld}>
+              {heldLinkText(s.sync.held_now ?? 0)}
+            </Link>
+          )}
         </div>
         {/* The list's columns after the name and the state above, one line that wraps; an
             admin's add the Rate column, whose tip names the budget's limit. */}
@@ -795,9 +808,13 @@ function ScopedSourcesList({
     // A namespace admin's, on a source Loom reads with its own client, and on a connected
     // source its owner's alone; an assigned source's rate is in Edit assignment.
     const rate: RowMenuItem = { label: "Rate…", icon: "speed", onSelect: act("rate") };
+    // A mirrored source's list answers no held count, so its row has no Held link: an
+    // admin opens its held values here, before Privacy and retention….
+    const held: RowMenuItem = { label: "Held values…", icon: "lock", onSelect: act("held") };
     const withPrivacy = (items: RowMenuItem[]): RowMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
-      return manageable && at >= 0 ? [...items.slice(0, at), privacy, ...items.slice(at)] : items;
+      const added = s.access === "mirrored" ? [held, privacy] : [privacy];
+      return manageable && at >= 0 ? [...items.slice(0, at), ...added, ...items.slice(at)] : items;
     };
     // An ended session gives every item a reason, which keeps each focusable; otherwise
     // another change on the page, or the read after an item editor closes, disables them.
@@ -1086,6 +1103,7 @@ function ScopedSourcesList({
               onSaveRules={() => setActing({ verb: "privacy", source: s, rules: true })}
               onCheckAgain={() => checkAgain(s.name)}
               onCheckStore={() => checkStore(s.name)}
+              onHeld={() => setActing({ verb: "held", source: s })}
             />
           ))}
         </ul>
@@ -1249,6 +1267,15 @@ function ScopedSourcesList({
               change={acting.change}
               onClose={() => setActing(null)}
               onDone={reload}
+            />
+          )}
+          {acting.verb === "held" && (
+            <SourceHeldPanel
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              onClose={() => setActing(null)}
+              onChanged={reload}
             />
           )}
           {acting.verb === "privacy" && (

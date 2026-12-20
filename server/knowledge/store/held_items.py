@@ -167,17 +167,30 @@ def chunk_in(chunks: Sequence[Chunk]) -> Callable[[tuple[int, int]], int]:
     return of
 
 
-async def insert_held(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+def decided(
+    row: Mapping[str, Any], state: Decision, *, actor: str, at: datetime, **changed: Any
+) -> dict[str, Any]:
+    """`row` (every column but `version`) as a person's decision leaves it: `state`, who
+    decided and when, and `changed` columns (a purge empties the sealed value and the
+    preview)."""
+    return encodable_row(
+        {**row, **changed, "state": state, "decided_by": actor, "decided_at": at, "removed": 0}
+    )
+
+
+async def insert_held(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> int:
     """The held rows of one write (one namespace's documents), each a new version of its
-    key past every row of the namespace, in one insert."""
+    key past every row of the namespace, in one insert; the version they took, 0 for
+    none."""
     if not rows:
-        return
+        return 0
     client = ch or _default_client()
     key = {c: rows[0][c] for c in ("org", "namespace")}
     version = await next_version(client, TABLE, key)
     await client.insert(
         TABLE, [{**r, "version": version} for r in rows], settings={"async_insert": 0}
     )
+    return version
 
 
 async def stored_rows(
@@ -361,3 +374,122 @@ async def retire_absent(
                     "kept": [p for uri in part for p in pairs[uri]],
                 },
             )
+
+
+async def listed(
+    org: str,
+    namespace: str,
+    source_name: str,
+    after: tuple[str, str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Up to `limit` held rows of the source's documents in key order after `after`, a
+    (source_uri, match_hmac) position: what the held list shows of each, never the sealed
+    value."""
+    client = ch or _default_client()
+    with query_tag("knowledge.held.list"):
+        rows = await client.query_all(
+            "SELECT item_id, source_uri, match_hmac, kind, revision, chunk_idx, preview, held_at "
+            f"FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND source_name = {name:String} "
+            "AND state = 'held' AND removed = 0 "
+            "AND (source_uri, match_hmac) > ({after_uri:String}, {after_key:String}) "
+            "ORDER BY source_uri, match_hmac LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "name": source_name,
+                "after_uri": after[0],
+                "after_key": after[1],
+                "limit": limit,
+            },
+        )
+    return [dict(r) for r in rows]
+
+
+async def item(
+    org: str, namespace: str, source_name: str, item_id: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The source's held row `item_id` names, in any state, every column; None when there
+    is none. It reads the namespace's rows by their key prefix: rows exist
+    only for held values, and a document that drops one deletes its row. A decision
+    statement: what it answers is released or purged."""
+    client = ch or _default_client()
+    with query_tag("knowledge.held.item"):
+        rows = await client.query_all(
+            f"SELECT {_ROW_COLUMNS}, version FROM {TABLE} FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND item_id = {id:String} "
+            "AND source_name = {name:String} AND removed = 0 LIMIT 1",
+            params={"org": org, "ns": namespace, "id": item_id, "name": source_name},
+            settings=decision_settings(),
+        )
+    return dict(rows[0]) if rows else None
+
+
+async def decided_below(
+    org: str, namespace: str, source_uri: str, revision: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The document's released and purged rows of revisions below `revision`, every column
+    but `version`: the decisions a purge of the versions below it carries to it first. A
+    decision statement: a row it misses loses a person's decision."""
+    return await _paged(
+        ch or _default_client(),
+        _ROW_COLUMNS,
+        "source_uri = {uri:String} AND state != 'held' AND revision < {rev:UInt64}",
+        {"org": org, "ns": namespace, "uri": source_uri, "rev": revision},
+        "knowledge.held.decided",
+    )
+
+
+async def drop_superseded(
+    org: str,
+    namespace: str,
+    source_uri: str,
+    match_hmac: str,
+    version: int,
+    *,
+    ch: _CHClient | None = None,
+) -> None:
+    """Delete the versions of one value's row older than `version`, its purge's decision:
+    they still hold the sealed value until a merge would drop them."""
+    client = ch or _default_client()
+    with query_tag("knowledge.held.purge"):
+        await client.execute(
+            f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+            "AND source_uri = {uri:String} AND match_hmac = {key:String} "
+            "AND version < {v:UInt64}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "uri": source_uri,
+                "key": match_hmac,
+                "v": version,
+            },
+        )
+
+
+async def held_counts(
+    org: str,
+    namespace: str,
+    source_names: Collection[str],
+    *,
+    cap: int,
+    ch: _CHClient | None = None,
+) -> dict[str, int]:
+    """{source_name: held rows, at most `cap`} of the sources whose documents hold a held
+    value; one grouped statement for each list of names a parameter carries."""
+    client = ch or _default_client()
+    out: dict[str, int] = {}
+    for part in ch_params.chunks(sorted(set(source_names))):
+        with query_tag("knowledge.held.count"):
+            rows = await client.query_all(
+                f"SELECT source_name, least(count(), {{cap:UInt32}}) AS n FROM {TABLE} FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} "
+                "AND source_name IN {names:Array(String)} AND state = 'held' AND removed = 0 "
+                "GROUP BY source_name LIMIT {limit:UInt32}",
+                params={"org": org, "ns": namespace, "names": part, "cap": cap, "limit": len(part)},
+            )
+        out |= {str(r["source_name"]): int(r["n"]) for r in rows}
+    return out

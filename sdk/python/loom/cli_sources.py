@@ -1,6 +1,6 @@
 """`loom sources`: one source's retention and exclusion rules, read, previewed, confirmed
-and cancelled, a Zoom source's recording links turned on or off, and a Slack source's
-opt-out reaction set or cleared.
+and cancelled, its held values listed, released or purged, a Zoom source's recording links
+turned on or off, and a Slack source's opt-out reaction set or cleared.
 
   loom sources show --namespace legal --name board-calls
   loom sources retention --namespace legal --name board-calls --retention-days 30 --dry-run
@@ -9,6 +9,7 @@ opt-out reaction set or cleared.
   loom sources rules add --namespace legal --name board-calls --title-contains '[privileged]' \\
       --dry-run
   loom sources rules cancel --namespace legal --name board-calls --cancel-pending pc_32
+  loom sources held --namespace eng --name wiki
   loom sources links --namespace legal --name board-calls --on
   loom sources optout-reaction --namespace eng --name eng-chat --reaction no_entry_sign \\
       --confirm eng-chat
@@ -35,7 +36,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output, cli_source_rules
+from loom import cli_output, cli_source_held, cli_source_rules
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import CLI_TEXT, docs_session, on_terminal
 from loom.cli_holds import cause_words
@@ -161,8 +162,8 @@ EXIT_OK, EXIT_REFUSED, EXIT_USAGE = 0, 1, 2
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "sources",
-        help="one source's retention and exclusion rules, previewed and confirmed, and a "
-        "Zoom source's links",
+        help="one source's retention, exclusion rules and held values, previewed and "
+        "confirmed, and a Zoom source's links",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -244,6 +245,7 @@ def add_parser(sub: Any) -> None:
     )
     _add_optout_reaction(cmds)
     cli_source_rules.add_parser(cmds, _common)
+    cli_source_held.add_parser(cmds, _common)
 
 
 def _add_optout_reaction(cmds: Any) -> None:
@@ -1062,6 +1064,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom sources`."""
     if args.sources_cmd == "rules":
         return cli_source_rules.run(args, base_url)
+    if args.sources_cmd == "held":
+        return cli_source_held.run(args, base_url)
     if args.sources_cmd == "optout-reaction":
         if args.clear and args.confirm:
             print(_CONFIRM_WITH_CLEAR, file=sys.stderr)

@@ -206,6 +206,19 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.ingest_cancel": ("knowledge.ingest_cancel", _JOB),
     # The registry its cards are read from is Postgres's under its authority.
     "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
+    # The source it names is read from the registry, Postgres's under its authority,
+    # before any held row is read or written.
+    "knowledge.source.held": (
+        "knowledge.source.held",
+        {
+            "org": "o",
+            "namespace": "n",
+            "name": "src",
+            "action": "purge",
+            "item_id": "ab",
+            "confirm": "ab",
+        },
+    ),
     "knowledge.source.remove": (
         "knowledge.source.remove",
         {"org": "o", "namespace": "n", "name": "src", "confirm": "src"},

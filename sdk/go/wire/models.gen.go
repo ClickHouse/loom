@@ -8179,6 +8179,18 @@ type HeldFor struct {
 	End   Optional[string] `json:"end,omitempty"`
 }
 
+// HeldItemOut is a model used by Loom operations.
+type HeldItemOut struct {
+	ItemID    string  `json:"item_id"`
+	SourceURI string  `json:"source_uri"`
+	Title     *string `json:"title,omitempty"`
+	Kind      string  `json:"kind"`
+	Revision  int64   `json:"revision"`
+	ChunkIdx  *int64  `json:"chunk_idx,omitempty"`
+	Preview   *string `json:"preview,omitempty"`
+	HeldAt    string  `json:"held_at"`
+}
+
 // HelpGetInput is the request to help.get.
 type HelpGetInput struct {
 	Org     *string `json:"org,omitempty"`
@@ -10938,6 +10950,31 @@ type KnowledgeSourceFollow struct {
 	Overlap            *[]string `json:"overlap,omitempty"`
 }
 
+// KnowledgeSourceHeldInput is the request to knowledge.source.held.
+type KnowledgeSourceHeldInput struct {
+	Org       string  `json:"org"`
+	Namespace string  `json:"namespace"`
+	Name      string  `json:"name"`
+	Action    *string `json:"action,omitempty"`
+	ItemID    *string `json:"item_id,omitempty"`
+	Confirm   *string `json:"confirm,omitempty"`
+	Cursor    *string `json:"cursor,omitempty"`
+}
+
+// KnowledgeSourceHeldOutput is the response from knowledge.source.held.
+type KnowledgeSourceHeldOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Items       *[]HeldItemOut     `json:"items,omitempty"`
+	NextCursor  *string            `json:"next_cursor,omitempty"`
+	ItemID      *string            `json:"item_id,omitempty"`
+	State       *string            `json:"state,omitempty"`
+	Rewritten   *bool              `json:"rewritten,omitempty"`
+	Revision    *int64             `json:"revision,omitempty"`
+}
+
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput struct {
 	Org       string           `json:"org"`
@@ -11322,6 +11359,7 @@ type KnowledgeSourceSync struct {
 	Error                         *string               `json:"error,omitempty"`
 	ChecksHeld                    *[]DocumentChecksHeld `json:"checks_held,omitempty"`
 	ChecksHeldTotal               *int64                `json:"checks_held_total,omitempty"`
+	HeldNow                       Optional[int64]       `json:"held_now,omitempty"`
 	CutReason                     *string               `json:"cut_reason,omitempty"`
 	PendingExtract                *int64                `json:"pending_extract,omitempty"`
 	LastExtractedAt               *string               `json:"last_extracted_at,omitempty"`

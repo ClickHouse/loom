@@ -602,7 +602,8 @@ def _init_screen_instruments(meter: Any) -> None:
         name="loom.knowledge.secrets",
         description="Credential-shaped values document writes screened, by action: masked, "
         "held, refused (a document or a bulk call not stored) or detector_error (a text "
-        "held, or refused before every replica screens, because the detector failed)",
+        "held, or refused before every replica screens, because the detector failed); and "
+        "held values a namespace admin released or purged",
         unit="1",
     )
 

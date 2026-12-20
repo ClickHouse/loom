@@ -285,6 +285,7 @@ OpName = Literal[
     "knowledge.source.add",
     "knowledge.source.check",
     "knowledge.source.exclude",
+    "knowledge.source.held",
     "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
@@ -851,6 +852,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.add",
     "knowledge.source.check",
     "knowledge.source.exclude",
+    "knowledge.source.held",
     "knowledge.source.import_archive",
     "knowledge.source.inspect",
     "knowledge.source.list",
@@ -4002,6 +4004,18 @@ OPS: dict[str, OpSpec] = {
         "experimental",
         5000,
         True,
+        False,
+    ),
+    "knowledge.source.held": OpSpec(
+        "knowledge.source.held",
+        "KnowledgeSourceHeldInput",
+        "KnowledgeSourceHeldBody",
+        "KnowledgeSourceHeldOutput",
+        False,
+        "admin",
+        "experimental",
+        5000,
+        False,
         False,
     ),
     "knowledge.source.import_archive": OpSpec(
@@ -21934,6 +21948,50 @@ class KnowledgeSourceExcludeOutput(TypedDict, total=False):
     retired: NotRequired[list[str]]
 
 
+class KnowledgeSourceHeldInput(TypedDict, total=False):
+    "List the values a source's documents hold aside (`hold` secret policy), or release"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    action: NotRequired[Literal["list", "release", "purge"]]
+    item_id: NotRequired[str]
+    confirm: NotRequired[str]
+    cursor: NotRequired[str]
+
+
+class KnowledgeSourceHeldBody(TypedDict, total=False):
+    "List the values a source's documents hold aside (`hold` secret policy), or release"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    action: NotRequired[Literal["list", "release", "purge"]]
+    item_id: NotRequired[str]
+    confirm: NotRequired[str]
+    cursor: NotRequired[str]
+
+
+class KnowledgeSourceHeldOutput(TypedDict, total=False):
+    items: NotRequired[list["HeldItemOut"]]
+    next_cursor: NotRequired[str]
+    item_id: NotRequired[str]
+    state: NotRequired[Literal["", "released", "purged"]]
+    rewritten: NotRequired[bool]
+    revision: NotRequired[int]
+
+
+class HeldItemOut(TypedDict, total=False):
+    item_id: Required[str]
+    source_uri: Required[str]
+    title: NotRequired[str]
+    kind: Required[str]
+    revision: Required[int]
+    chunk_idx: NotRequired[int]
+    preview: NotRequired[str]
+    held_at: Required[str]  # date-time as ISO-8601 text
+
+
 class KnowledgeSourceImportArchiveInput(TypedDict, total=False):
     "Preview or cancel a chat source's import of its platform's workspace export: one"
 
@@ -22143,6 +22201,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
     checks_held_total: NotRequired[int]
+    held_now: NotRequired[Optional[int]]
     cut_reason: NotRequired[str]
     pending_extract: NotRequired[int]
     last_extracted_at: NotRequired[str]
