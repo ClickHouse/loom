@@ -3303,6 +3303,11 @@ describe("a source's retention", () => {
         "Check again",
       ],
       [
+        "optout_unreadable",
+        "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
+        "Check again",
+      ],
+      [
         "exclusion_rules_unreadable",
         "Sync stopped: Loom couldn't read the exclusion rules, so it reads nothing that a rule might exclude.",
         "Save the exclusion rules again",

@@ -11476,7 +11476,28 @@ in ClickHouse as before.
      `tests/unit/test_source_rate_budget.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-549. **A recheck time on a memory** (migration `305_memory_recheck.sql`: `recheck_at` and
+549. **A namespace's attribution opt-out list** (`305_attribution_opt_out.sql`, and the
+     namespace registry's `129_attribution_opt_out.sql` under the Postgres authority;
+     `attribution_optout.ATTRIBUTION_OPT_OUT_MIGRATION`): a namespace gains
+     `attribution_opt_out`, a JSON list of hashed entries. Under the ClickHouse authority
+     N-1's `namespace.register` writes the row without the column, which resets the list,
+     and N-1 applies no list to a meeting write. So N changes the list, through
+     `namespace.register` or `collection.settings_set`, its dry run included, only once
+     `machines.fleet_at` says every live replica runs the migration: until then the call
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and
+     writes nothing. N reads a row N-1 wrote, which holds the column's default, as an empty
+     list, and N's `registry_row` carries the stored list on every other write. N-1 ignores
+     the new fields and `dry_run` and names them in `ignored_args`, so `loom namespace set`
+     sends a dry run with the previewed fields alone and the stored owner and tags, which
+     N-1 writes back unchanged. The new sync block reason `optout_unreadable` is dropped
+     from N-1's stored `blocked` list by `merge_blocked`, which keeps the reasons it knows.
+     `MATCHING_BY_HASH`'s new `kind` parameter defaults to every kind. A rollback leaves
+     the column, which N-1 does not serve; after it, an N-1 `namespace.register` resets a
+     list set while N served, which is set again once N serves, and the rewrite of the
+     stored maps stays done. `tests/unit/test_attribution_optout_change.py` checks the gate
+     and `tests/unit/test_namespace_register_preserve.py` that a register carries the list.
+
+550. **A recheck time on a memory** (migration `306_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -11560,7 +11581,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 549);
+  recheck columns (rule 550);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

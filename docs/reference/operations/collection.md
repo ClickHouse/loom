@@ -130,7 +130,7 @@ Put a collection under another one, or detach it.
 
 ## `collection.settings_set`
 
-Change only a collection's archive: the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by.
+Change only the settings sent of a collection: its archive (the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by) and its…
 
 `POST /v1/collection.settings_set` · MCP `loom_collection_settings_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -141,6 +141,10 @@ Change only a collection's archive: the date it is archived from, the namespaces
 | `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
+| `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
+| `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
+| `dry_run` | `bool` | `False` | Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. |
+| `preview_sha256` | `str \| None` | `None` | The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -149,5 +153,6 @@ Change only a collection's archive: the date it is archived from, the namespaces
 | `archived_on` | `date \| None` | The stored archive date; null when none is set. |
 | `preferred_namespaces` | `list[str]` | The stored replacements, only those the caller reaches. |
 | `archived_down_rank_factor` | `float \| None` | The stored down-rank factor; null uses the server's setting. |
+| `attribution_preview` | `AttributionPreview \| None` | The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. |
 
 <!-- prettier-ignore-end -->

@@ -657,6 +657,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             ("OTHER", "INSERT"),
         ),
     ),
+    ("namespaces.forget_optout_adder", ()),
     ("subject_last_seen.delete", ((D, "loom.subject_last_seen"),)),
     ("tasks.delete", (("OTHER", "INSERT"), (D, "loom.task_events"), (D, "loom._migration_lock"))),
     (

@@ -10233,6 +10233,11 @@ fn namespace_register() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:document_rules"
     );
+    assert_eq!(
+        encoded["attribution_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:attribution_preview"
+    );
 }
 #[test]
 fn namespace_list() {
@@ -10499,6 +10504,11 @@ fn namespace_get() {
         encoded["archived_down_rank_factor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:archived_down_rank_factor"
+    );
+    assert_eq!(
+        encoded["attribution_opt_out"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:attribution_opt_out"
     );
     assert_eq!(
         encoded["created_at"],
@@ -11595,6 +11605,11 @@ fn collection_settings_set() {
         encoded["archived_down_rank_factor"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "collection.settings_set:archived_down_rank_factor"
+    );
+    assert_eq!(
+        encoded["attribution_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:attribution_preview"
     );
 }
 #[test]

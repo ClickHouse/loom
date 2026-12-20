@@ -5962,7 +5962,10 @@ runs takes the copy back before the delete and answers `erased`: an `erased` doc
 always still where it was. A meeting or chat moved into a namespace with speaker
 suppression entries gets the entries applied to its turn map; one whose text or title they
 would change answers `suppressed`, and one a legal hold there covers moves whole, with a
-wait row for the hold's release. The SDKs retry `knowledge.move` after a lost answer with the same
+wait row for the hold's release. A meeting moved into a namespace with an
+[attribution opt-out list](namespaces-and-sharing.md#attribution-opt-out) moves as it is
+and is rewritten right after the call, each listed person's turns read as `Participant`.
+The SDKs retry `knowledge.move` after a lost answer with the same
 Idempotency-Key, and the server replays the first answer; a retry without the key, or one
 the replay cache cannot answer under the ClickHouse authority, runs the move again, and a
 document that moved the first time answers `not_found`. Under the Postgres authority each of

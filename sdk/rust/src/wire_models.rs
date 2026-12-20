@@ -26655,6 +26655,13 @@ impl CollectionDocumentRulesSetInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct OptOutEntryOut {
+    pub hint: String,
+    pub added_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CollectionEntry {
     pub namespace: String,
     pub parent: String,
@@ -26676,6 +26683,8 @@ pub struct CollectionEntry {
     pub preferred_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_collection_entry_attribution_opt_out")]
+    pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26809,6 +26818,22 @@ impl CollectionMoveInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AttributionPreview {
+    pub meeting_maps: Integer,
+    #[serde(default = "default_attribution_preview_held")]
+    pub held: Integer,
+    #[serde(default = "default_attribution_preview_mirrored")]
+    pub mirrored: bool,
+    #[serde(default = "default_attribution_preview_added")]
+    pub added: Integer,
+    #[serde(default = "default_attribution_preview_removed")]
+    pub removed: Integer,
+    #[serde(default = "default_attribution_preview_preview_sha256")]
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CollectionSettingsSetOutput {
     pub namespace: String,
     pub changed: bool,
@@ -26818,6 +26843,8 @@ pub struct CollectionSettingsSetOutput {
     pub preferred_namespaces: Vec<String>,
     #[serde(default = "default_collection_settings_set_output_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_collection_settings_set_output_attribution_preview")]
+    pub attribution_preview: Option<AttributionPreview>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -26853,6 +26880,30 @@ pub struct CollectionSettingsSetInput {
         deserialize_with = "present_nullable"
     )]
     pub archived_down_rank_factor: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attribution_opt_out_add: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attribution_opt_out_remove: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub preview_sha256: Option<Option<String>>,
 }
 impl Default for CollectionSettingsSetInput {
     fn default() -> Self {
@@ -26867,6 +26918,10 @@ impl CollectionSettingsSetInput {
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
+            attribution_opt_out_add: None,
+            attribution_opt_out_remove: None,
+            dry_run: None,
+            preview_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -26904,6 +26959,50 @@ impl CollectionSettingsSetInput {
     }
     pub fn archived_down_rank_factor_null(mut self) -> Self {
         self.archived_down_rank_factor = Some(None);
+        self
+    }
+    pub fn attribution_opt_out_add(
+        mut self,
+        attribution_opt_out_add: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.attribution_opt_out_add = Some(Some(
+            attribution_opt_out_add
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ));
+        self
+    }
+    pub fn attribution_opt_out_add_null(mut self) -> Self {
+        self.attribution_opt_out_add = Some(None);
+        self
+    }
+    pub fn attribution_opt_out_remove(
+        mut self,
+        attribution_opt_out_remove: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.attribution_opt_out_remove = Some(Some(
+            attribution_opt_out_remove
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ));
+        self
+    }
+    pub fn attribution_opt_out_remove_null(mut self) -> Self {
+        self.attribution_opt_out_remove = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(Some(preview_sha256.into()));
+        self
+    }
+    pub fn preview_sha256_null(mut self) -> Self {
+        self.preview_sha256 = Some(None);
         self
     }
     pub async fn send(
@@ -81728,6 +81827,8 @@ pub struct NamespaceGetOutput {
     pub preferred_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_namespace_get_output_attribution_opt_out")]
+    pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
     #[serde(default = "default_namespace_get_output_created_at")]
     pub created_at: Option<String>,
     #[serde(default = "default_namespace_get_output_updated_at")]
@@ -83221,6 +83322,8 @@ pub struct NamespaceRegisterOutput {
     pub review_policy: String,
     #[serde(default = "default_namespace_register_output_document_rules")]
     pub document_rules: Option<DocumentRulesOut>,
+    #[serde(default = "default_namespace_register_output_attribution_preview")]
+    pub attribution_preview: Option<AttributionPreview>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83951,6 +84054,30 @@ pub struct NamespaceRegisterInput {
         deserialize_with = "present_nullable"
     )]
     pub archived_down_rank_factor: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attribution_opt_out_add: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub attribution_opt_out_remove: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub preview_sha256: Option<Option<String>>,
 }
 impl NamespaceRegisterInput {
     pub fn new(owner_email: impl Into<String>) -> Self {
@@ -83999,6 +84126,10 @@ impl NamespaceRegisterInput {
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
+            attribution_opt_out_add: None,
+            attribution_opt_out_remove: None,
+            dry_run: None,
+            preview_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -84348,6 +84479,50 @@ impl NamespaceRegisterInput {
     }
     pub fn archived_down_rank_factor_null(mut self) -> Self {
         self.archived_down_rank_factor = Some(None);
+        self
+    }
+    pub fn attribution_opt_out_add(
+        mut self,
+        attribution_opt_out_add: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.attribution_opt_out_add = Some(Some(
+            attribution_opt_out_add
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ));
+        self
+    }
+    pub fn attribution_opt_out_add_null(mut self) -> Self {
+        self.attribution_opt_out_add = Some(None);
+        self
+    }
+    pub fn attribution_opt_out_remove(
+        mut self,
+        attribution_opt_out_remove: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.attribution_opt_out_remove = Some(Some(
+            attribution_opt_out_remove
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ));
+        self
+    }
+    pub fn attribution_opt_out_remove_null(mut self) -> Self {
+        self.attribution_opt_out_remove = Some(None);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(Some(preview_sha256.into()));
+        self
+    }
+    pub fn preview_sha256_null(mut self) -> Self {
+        self.preview_sha256 = Some(None);
         self
     }
     pub async fn send(
@@ -111625,6 +111800,9 @@ fn default_collection_entry_preferred_namespaces() -> Vec<String> {
 fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -111635,6 +111813,24 @@ fn default_collection_settings_set_output_preferred_namespaces() -> Vec<String> 
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_collection_settings_set_output_archived_down_rank_factor() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_attribution_preview_held() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_attribution_preview_mirrored() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_attribution_preview_added() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_attribution_preview_removed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_attribution_preview_preview_sha256() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_collection_settings_set_output_attribution_preview() -> Option<AttributionPreview> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_allowlist_row_bound() -> bool {
@@ -120793,6 +120989,9 @@ fn default_namespace_get_output_preferred_namespaces() -> Option<Vec<String>> {
 fn default_namespace_get_output_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_namespace_get_output_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_namespace_get_output_created_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -121046,6 +121245,9 @@ fn default_namespace_register_output_review_policy() -> String {
     serde_json::from_str("\"off\"").expect("schema default")
 }
 fn default_namespace_register_output_document_rules() -> Option<DocumentRulesOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_register_output_attribution_preview() -> Option<AttributionPreview> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_register_category_output_written() -> Option<bool> {

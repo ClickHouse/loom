@@ -389,6 +389,16 @@ type AssistantMessage struct {
 	Content string `json:"content"`
 }
 
+// AttributionPreview is a model used by Loom operations.
+type AttributionPreview struct {
+	MeetingMaps   int64   `json:"meeting_maps"`
+	Held          *int64  `json:"held,omitempty"`
+	Mirrored      *bool   `json:"mirrored,omitempty"`
+	Added         *int64  `json:"added,omitempty"`
+	Removed       *int64  `json:"removed,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
+}
+
 // Audience is a model used by Loom operations.
 type Audience struct {
 	Containers *[]string `json:"containers,omitempty"`
@@ -4293,6 +4303,7 @@ type CollectionEntry struct {
 	ArchivedOn             Optional[string]           `json:"archived_on,omitempty"`
 	PreferredNamespaces    *[]string                  `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOut      Optional[[]OptOutEntryOut] `json:"attribution_opt_out,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -4333,24 +4344,29 @@ type CollectionMoveOutput struct {
 
 // CollectionSettingsSetInput is the request to collection.settings_set.
 type CollectionSettingsSetInput struct {
-	Org                    string             `json:"org"`
-	Namespace              string             `json:"namespace"`
-	ArchivedOn             Optional[string]   `json:"archived_on,omitempty"`
-	PreferredNamespaces    Optional[[]string] `json:"preferred_namespaces,omitempty"`
-	ArchivedDownRankFactor Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
+	Org                     string             `json:"org"`
+	Namespace               string             `json:"namespace"`
+	ArchivedOn              Optional[string]   `json:"archived_on,omitempty"`
+	PreferredNamespaces     Optional[[]string] `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor  Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOutAdd    Optional[[]string] `json:"attribution_opt_out_add,omitempty"`
+	AttributionOptOutRemove Optional[[]string] `json:"attribution_opt_out_remove,omitempty"`
+	DryRun                  *bool              `json:"dry_run,omitempty"`
+	PreviewSHA256           Optional[string]   `json:"preview_sha256,omitempty"`
 }
 
 // CollectionSettingsSetOutput is the response from collection.settings_set.
 type CollectionSettingsSetOutput struct {
-	IgnoredArgs            *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean             *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored               *bool              `json:"mirrored,omitempty"`
-	Degraded               *[]string          `json:"degraded,omitempty"`
-	Namespace              string             `json:"namespace"`
-	Changed                bool               `json:"changed"`
-	ArchivedOn             Optional[string]   `json:"archived_on,omitempty"`
-	PreferredNamespaces    *[]string          `json:"preferred_namespaces,omitempty"`
-	ArchivedDownRankFactor Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
+	IgnoredArgs            *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored               *bool                        `json:"mirrored,omitempty"`
+	Degraded               *[]string                    `json:"degraded,omitempty"`
+	Namespace              string                       `json:"namespace"`
+	Changed                bool                         `json:"changed"`
+	ArchivedOn             Optional[string]             `json:"archived_on,omitempty"`
+	PreferredNamespaces    *[]string                    `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor Optional[float64]            `json:"archived_down_rank_factor,omitempty"`
+	AttributionPreview     Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
 }
 
 // CommitIn is a model used by Loom operations.
@@ -16653,6 +16669,7 @@ type NamespaceGetOutput struct {
 	ArchivedOn                          Optional[string]                       `json:"archived_on,omitempty"`
 	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOut                   Optional[[]OptOutEntryOut]             `json:"attribution_opt_out,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -16970,6 +16987,10 @@ type NamespaceRegisterInput struct {
 	ArchivedOn                 Optional[string]                     `json:"archived_on,omitempty"`
 	PreferredNamespaces        Optional[[]string]                   `json:"preferred_namespaces,omitempty"`
 	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
+	AttributionOptOutAdd       Optional[[]string]                   `json:"attribution_opt_out_add,omitempty"`
+	AttributionOptOutRemove    Optional[[]string]                   `json:"attribution_opt_out_remove,omitempty"`
+	DryRun                     *bool                                `json:"dry_run,omitempty"`
+	PreviewSHA256              Optional[string]                     `json:"preview_sha256,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
@@ -17008,17 +17029,18 @@ type NamespaceRegisterOntologyOutput struct {
 
 // NamespaceRegisterOutput is the response from namespace.register.
 type NamespaceRegisterOutput struct {
-	IgnoredArgs        *[]string                  `json:"ignored_args,omitempty"`
-	DidYouMean         *map[string]string         `json:"did_you_mean,omitempty"`
-	Mirrored           *bool                      `json:"mirrored,omitempty"`
-	Degraded           *[]string                  `json:"degraded,omitempty"`
-	Registered         bool                       `json:"registered"`
-	Namespace          string                     `json:"namespace"`
-	UpdatedAt          string                     `json:"updated_at"`
-	Visibility         *string                    `json:"visibility,omitempty"`
-	RetentionAppliesBy Optional[string]           `json:"retention_applies_by,omitempty"`
-	ReviewPolicy       *string                    `json:"review_policy,omitempty"`
-	DocumentRules      Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
+	IgnoredArgs        *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean         *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored           *bool                        `json:"mirrored,omitempty"`
+	Degraded           *[]string                    `json:"degraded,omitempty"`
+	Registered         bool                         `json:"registered"`
+	Namespace          string                       `json:"namespace"`
+	UpdatedAt          string                       `json:"updated_at"`
+	Visibility         *string                      `json:"visibility,omitempty"`
+	RetentionAppliesBy Optional[string]             `json:"retention_applies_by,omitempty"`
+	ReviewPolicy       *string                      `json:"review_policy,omitempty"`
+	DocumentRules      Optional[DocumentRulesOut]   `json:"document_rules,omitempty"`
+	AttributionPreview Optional[AttributionPreview] `json:"attribution_preview,omitempty"`
 }
 
 // NamespaceRestoreInput is the request to namespace.restore.
@@ -17612,6 +17634,12 @@ type OpsProjectionFailuresRetryInput = ProjectionFailureRetryInput
 
 // OpsProjectionFailuresRetryOutput is the response from ops.projection_failures.retry.
 type OpsProjectionFailuresRetryOutput = ProjectionFailureRetryOutput
+
+// OptOutEntryOut is a model used by Loom operations.
+type OptOutEntryOut struct {
+	Hint    string `json:"hint"`
+	AddedAt string `json:"added_at"`
+}
 
 // Org is a model used by Loom operations.
 type Org struct {

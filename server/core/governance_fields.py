@@ -492,6 +492,11 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     ),
     **_ordinary(
         "loom.namespaces",
+        "the people whose meeting turns read as Participant; no access",
+        "attribution_opt_out",
+    ),
+    **_ordinary(
+        "loom.namespaces",
         "an address notices go to; no access",
         "contact_email",
         "budget_alert_inbox",

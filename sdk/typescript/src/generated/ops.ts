@@ -3519,6 +3519,14 @@ export interface CollectionEntry {
   archived_on?: string | null;
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
+  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
+  attribution_opt_out?: OptOutEntryOut[] | null;
+}
+
+export interface OptOutEntryOut {
+  /** The email masked: its first character and its domain. */
+  hint: string;
+  added_at: string; // date-time
 }
 
 export interface CollectionListOutput {
@@ -3551,6 +3559,29 @@ export interface CollectionSettingsSetInput {
   preferred_namespaces?: string[] | null;
   /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
   archived_down_rank_factor?: number | null;
+  /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
+  attribution_opt_out_add?: string[] | null;
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  attribution_opt_out_remove?: string[] | null;
+  /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
+  dry_run?: boolean;
+  /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
+  preview_sha256?: string | null;
+}
+
+export interface AttributionPreview {
+  /** The namespace's stored meeting maps the change rewrites. */
+  meeting_maps: number;
+  /** Maps a legal hold keeps, rewritten once it is released. */
+  held?: number;
+  /** Whether maps in mirrored copies are rewritten too; they are not counted. */
+  mirrored?: boolean;
+  /** People the change adds to the list. */
+  added?: number;
+  /** People the change takes off the list. */
+  removed?: number;
+  /** Send it back to confirm the change; '' on the answer that wrote it. */
+  preview_sha256?: string;
 }
 
 export interface CollectionSettingsSetOutput {
@@ -3563,6 +3594,8 @@ export interface CollectionSettingsSetOutput {
   preferred_namespaces?: string[];
   /** The stored down-rank factor; null uses the server's setting. */
   archived_down_rank_factor?: number | null;
+  /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
+  attribution_preview?: AttributionPreview | null;
 }
 
 export interface ConflictsAllowlistListInput {
@@ -16974,6 +17007,8 @@ export interface NamespaceGetOutput {
   archived_on?: string | null;
   preferred_namespaces?: string[] | null;
   archived_down_rank_factor?: number | null;
+  /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
+  attribution_opt_out?: OptOutEntryOut[] | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -17347,6 +17382,14 @@ export interface NamespaceRegisterInput {
   preferred_namespaces?: string[] | null;
   /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
   archived_down_rank_factor?: number | null;
+  /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
+  attribution_opt_out_add?: string[] | null;
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  attribution_opt_out_remove?: string[] | null;
+  /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
+  dry_run?: boolean;
+  /** The `preview_sha256` the dry run of this same change answered: confirms every previewed change of the call. A namespace that changed since answers 409 `PRECONDI */
+  preview_sha256?: string | null;
 }
 
 export interface NamespaceRegisterOutput {
@@ -17357,6 +17400,8 @@ export interface NamespaceRegisterOutput {
   retention_applies_by?: string | null;
   review_policy?: string;
   document_rules?: DocumentRulesOut | null;
+  /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
+  attribution_preview?: AttributionPreview | null;
 }
 
 export interface NamespaceRegisterCategoryInput {
