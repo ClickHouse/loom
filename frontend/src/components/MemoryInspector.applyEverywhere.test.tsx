@@ -51,6 +51,7 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     getMemory: vi.fn(async () => SCOPED),
     applyEverywhere: vi.fn(async () => APPLIED),
+    setMemory: vi.fn(async () => ({ version: 4, pinned: false })),
     memoryHistory: vi.fn(async () => ({ rows: [] })),
     memoryRelated: vi.fn(async () => ({ results: [] })),
     memoryLineage: vi.fn(async () => ({ steps: [] })),
@@ -60,7 +61,7 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
-import { applyEverywhere, getMemory } from "../api";
+import { applyEverywhere, getMemory, setMemory } from "../api";
 
 const member: MyNamespaceEntry = {
   namespace: "team",
@@ -122,6 +123,40 @@ describe("MemoryInspector apply everywhere", () => {
     await waitFor(() => expect(applyEverywhere).toHaveBeenCalledTimes(2));
     expect(vi.mocked(applyEverywhere).mock.calls[1]).toEqual(["dev", SCOPED.memory_id, { undo: true }]);
     await waitFor(() => expect(toast).toHaveBeenLastCalledWith("Back to branch feat/x only.", "ok"));
+  });
+
+  it("adds a tag to the tags Apply everywhere left, when the tag is added while it is out", async () => {
+    // As the server does, Apply everywhere takes the scope tags off and keeps the text's hash.
+    let stored: MemoryDetail = SCOPED;
+    vi.mocked(getMemory).mockImplementation(async () => stored);
+    vi.mocked(setMemory).mockImplementation(async (_id, _key, _value, opts) => {
+      stored = { ...stored, tags: opts?.tags ?? [] };
+      return { version: 5, pinned: false };
+    });
+    let land: () => void = () => {};
+    vi.mocked(applyEverywhere).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = () => {
+            stored = {
+              ...stored,
+              tags: ["branch:feat/x", "repo:0123456789"],
+              fact_scope: "everywhere",
+              fact_branch: "",
+            };
+            resolve(APPLIED);
+          };
+        }),
+    );
+    await open();
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Apply everywhere" }));
+    await waitFor(() => expect(applyEverywhere).toHaveBeenCalledTimes(1));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await new Promise((r) => setTimeout(r, 20));
+    land();
+    await waitFor(() => expect(setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setMemory).mock.calls[0][3]?.tags).toEqual(["branch:feat/x", "repo:0123456789", "ops"]);
+    await waitFor(() => expect(stored.tags).toEqual(["branch:feat/x", "repo:0123456789", "ops"]));
   });
 
   it("offers no apply for a memory that applies everywhere", async () => {

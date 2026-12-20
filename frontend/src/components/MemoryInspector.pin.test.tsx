@@ -197,14 +197,16 @@ describe("MemoryInspector on an undecided memory", () => {
   it("offers Pin and decide, says where the memory now loads, and shows it decided", async () => {
     await open();
     expect(screen.getByText("Undecided")).toBeInTheDocument();
-    // After the pin the row reads decided, with its kept tags.
-    vi.mocked(getMemory).mockResolvedValue({
-      ...IDEA,
-      pinned: true,
-      stage: "decided",
-      tags: IDEA.kept_tags,
-      kept_tags: [],
-    });
+    // The pin reads the row it pins; after the pin the row reads decided, with its kept tags.
+    vi.mocked(getMemory)
+      .mockResolvedValueOnce(IDEA)
+      .mockResolvedValue({
+        ...IDEA,
+        pinned: true,
+        stage: "decided",
+        tags: IDEA.kept_tags,
+        kept_tags: [],
+      });
     await userEvent.click(screen.getByRole("button", { name: "More actions" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Pin and decide" }));
 

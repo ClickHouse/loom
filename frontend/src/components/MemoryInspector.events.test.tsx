@@ -6,7 +6,7 @@ import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 
 // A memory that names a PR or issue as unfinished after it merged or closed shows the
 // event, and Still true, Edit and Delete beside it. Still true is a person's attestation:
@@ -123,16 +123,29 @@ async function open(detail: MemoryDetail = MARKED, whoami: WhoAmI = bob, role: M
 
 const stillTrue = (events: HTMLElement) => within(events).getByRole("button", { name: "Still true" });
 
-/** The row as the server keeps it behind the drawer's reads and writes. A tag or expiry
- *  write stores its tags, its expiry and the recheck time it sends; one that sends no time,
- *  an attestation and a pin confirm the time (`CONFIRMED`), and new text gets a new hash.
- *  `hold`, `holdWrite` and `holdVerify` keep the next read, write or attestation out until
- *  the function they answer is called: a held read answers the row as it was when sent, a
- *  held write or attestation lands when released. */
+/** The row as the server keeps it behind the drawer's reads and writes. A write sent with a
+ *  hash the row no longer has is refused with 409. A tag or expiry write stores its tags, its
+ *  expiry and the recheck time it sends; one that sends no time, an attestation and a pin
+ *  confirm the time (`CONFIRMED`); new text gets a new hash; a pin stores the kept tags it
+ *  is sent, or else its tags; an undecided row's kept tags are its tags without the
+ *  `decision:` ones. `hold`, `holdWrite`, `holdVerify` and `holdPin` keep the next read,
+ *  write, attestation or pin out until the function they answer is called: a held read
+ *  answers the row as it was when sent, the others land when released. */
 function serve(start: MemoryDetail) {
   let stored = start;
   const confirm = () => (stored.recheck_at ? CONFIRMED : {});
+  const keep = (tags: string[]) =>
+    stored.stage === "undecided" ? { tags, kept_tags: tags.filter((t) => !t.startsWith("decision:")) } : { tags };
+  const check = (sha?: string | null) => {
+    if (sha && sha !== stored.content_sha256)
+      throw new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        detail: { current_sha256: stored.content_sha256 },
+      });
+  };
   const write = (value: unknown, opts: Parameters<typeof api.setMemory>[3] = {}) => {
+    check(opts.ifMatchSha256);
     const kept = opts.recheckAt ? { recheck_at: opts.recheckAt, recheck_due: opts.recheckAt < TODAY } : confirm();
     const expiry = opts.ttlSeconds
       ? { expires_at: `in ${opts.ttlSeconds} s` }
@@ -140,7 +153,7 @@ function serve(start: MemoryDetail) {
         ? { expires_at: null }
         : {};
     const text = value === stored.value ? {} : { value, content_sha256: `${stored.content_sha256}+` };
-    stored = { ...stored, tags: opts.tags ?? [], ...kept, ...expiry, ...text };
+    stored = { ...stored, ...keep(opts.tags ?? []), ...kept, ...expiry, ...text };
     return { version: 4, pinned: stored.pinned };
   };
   const attest = () => {
@@ -148,18 +161,39 @@ function serve(start: MemoryDetail) {
     stored = { ...stored, ...confirm(), verified_by, verified_at, verification };
     return ATTESTED;
   };
+  const pin = (row: MemoryDetail) => {
+    check(row.content_sha256);
+    const tags = row.kept_tags?.length ? row.kept_tags : (row.tags ?? []);
+    const decided = row.kept_tags?.length ? { stage: "decided" as const, kept_tags: [] } : {};
+    stored = { ...stored, ...keep(tags), ...decided, pinned: true, ...confirm() };
+    return { version: 4, pinned: true };
+  };
   vi.mocked(api.getMemory).mockImplementation(async () => stored);
   vi.mocked(api.setMemory).mockImplementation(async (_id, _key, value, opts) => write(value, opts));
   vi.mocked(api.verifyMemory).mockImplementation(async () => attest());
-  vi.mocked(api.pinMemory).mockImplementation(async () => {
-    stored = { ...stored, pinned: true, ...confirm() };
-    return { version: 4, pinned: true };
-  });
+  vi.mocked(api.pinMemory).mockImplementation(async (_id, _key, row) => pin(row));
   onTestFinished(() => {
     vi.mocked(api.setMemory).mockImplementation(async () => ({ version: 4, pinned: false }));
     vi.mocked(api.pinMemory).mockImplementation(async () => ({ version: 4, pinned: true }));
     vi.mocked(api.verifyMemory).mockReset();
   });
+  // The next call of `fn` waits until the answered function is called, then does `land`.
+  const holdNext = <A extends unknown[], R>(fn: (...args: A) => Promise<R>, land: (...args: A) => R) => {
+    let release: () => void = () => {};
+    vi.mocked(fn).mockImplementationOnce(
+      (...args: A) =>
+        new Promise<R>((resolve, reject) => {
+          release = () => {
+            try {
+              resolve(land(...args));
+            } catch (e) {
+              reject(e);
+            }
+          };
+        }),
+    );
+    return () => release();
+  };
   return {
     stored: () => stored,
     change: (fields: Partial<MemoryDetail>) => {
@@ -175,45 +209,16 @@ function serve(start: MemoryDetail) {
       });
       return () => answer();
     },
-    holdWrite: () => {
-      let land: () => void = () => {};
-      vi.mocked(api.setMemory).mockImplementationOnce(
-        (_id, _key, value, opts) =>
-          new Promise((resolve) => {
-            land = () => resolve(write(value, opts));
-          }),
-      );
-      return () => land();
-    },
-    holdVerify: () => {
-      let land: () => void = () => {};
-      vi.mocked(api.verifyMemory).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            land = () => resolve(attest());
-          }),
-      );
-      return () => land();
-    },
-    holdPin: () => {
-      let land: () => void = () => {};
-      vi.mocked(api.pinMemory).mockImplementationOnce(
-        () =>
-          new Promise((resolve) => {
-            land = () => {
-              stored = { ...stored, pinned: true, ...confirm() };
-              resolve({ version: 4, pinned: true });
-            };
-          }),
-      );
-      return () => land();
-    },
+    holdWrite: () => holdNext(api.setMemory, (_id, _key, value, opts) => write(value, opts)),
+    holdVerify: () => holdNext(api.verifyMemory, () => attest()),
+    holdPin: () => holdNext(api.pinMemory, (_id, _key, row) => pin(row)),
   };
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
   resetNamespaceRoleCache();
+  resetMemoryWrites();
   sessionStorage.clear();
 });
 afterEach(() => {
@@ -351,26 +356,29 @@ describe("MemoryInspector out-of-date events", () => {
   });
 
   it("keeps a pin on screen when a read sent before it answers last", async () => {
-    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
     const events = await open({ ...MARKED, tags: ["release"] });
     const row = serve({ ...MARKED, tags: ["release"] });
     row.change(CLEARED);
     const answer = row.hold(); // the read after Still true
     await userEvent.click(stillTrue(events));
     await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
-    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-    await userEvent.click(
-      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Pin" }),
-    );
+    const lands = row.holdPin();
+    const more = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+      return within(await screen.findByRole("menu", { name: "More actions" }));
+    };
+    await userEvent.click((await more()).getByRole("menuitem", { name: "Pin" }));
     await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
-    // The pin reads the row in place of the read it dropped.
-    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    // The older read answers while the pin is out: the drawer still shows the pin.
     answer();
     await new Promise((r) => setTimeout(r, 20));
-    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
-    const menu = await screen.findByRole("menu", { name: "More actions" });
-    expect(within(menu).getByRole("menuitem", { name: "Unpin" })).toBeVisible();
-    expect(screen.queryByRole("region", { name: "Out of date" })).toBeNull();
+    expect((await more()).getByRole("menuitem", { name: "Unpin" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    lands();
+    // The pin reads the row in place of the read it dropped.
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Out of date" })).toBeNull());
+    expect((await more()).getByRole("menuitem", { name: "Unpin" })).toBeVisible();
   });
 
   it("keeps an attestation on screen when a read sent before it answers last", async () => {
@@ -378,17 +386,20 @@ describe("MemoryInspector out-of-date events", () => {
     const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"], kept_tags: ["release"] };
     await openDrawer(plain);
     const row = serve(plain);
-    const answer = row.hold(); // the read after Pin
     const more = async () => {
       await userEvent.click(screen.getByRole("button", { name: "More actions" }));
       return within(await screen.findByRole("menu", { name: "More actions" }));
     };
+    const lands = row.holdPin();
     await userEvent.click((await more()).getByRole("menuitem", { name: "Pin" }));
-    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
+    const answer = row.hold(); // the read after the pin
+    lands();
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
     await userEvent.click((await more()).getByRole("menuitem", { name: "Verify" }));
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:bob@example.com", "ok"));
     // Verify reads the row in place of the read it dropped.
-    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
     answer();
     await new Promise((r) => setTimeout(r, 20));
     expect((await more()).getByRole("menuitem", { name: "Remove verification" })).toBeVisible();
@@ -565,7 +576,8 @@ describe("MemoryInspector recheck due", () => {
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin" }));
     await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
-    expect(api.getMemory).toHaveBeenCalledTimes(2);
+    // The drawer's read, the pin's read of the row it pins, and the read after it.
+    expect(api.getMemory).toHaveBeenCalledTimes(3);
   });
 
   it("adds a tag to a due memory with its own recheck time, which leaves it due", async () => {
@@ -713,17 +725,11 @@ describe("MemoryInspector recheck due", () => {
   it("sends two tag changes in the order they were made", async () => {
     const tagged: MemoryDetail = { ...DUE, tags: ["release", "q3"] };
     await openDrawer(tagged);
-    let answer: (d: MemoryDetail) => void = () => {};
-    vi.mocked(api.getMemory).mockImplementationOnce(
-      () =>
-        new Promise<MemoryDetail>((resolve) => {
-          answer = resolve;
-        }),
-    );
-    vi.mocked(api.getMemory).mockResolvedValue(tagged);
+    const row = serve(tagged);
+    const answer = row.hold(); // the read before ops's write
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
     await userEvent.click(screen.getByRole("button", { name: "Remove q3" }));
-    answer(tagged);
+    answer();
     await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.setMemory).mock.calls.map((c) => c[3]?.tags)).toEqual([
       ["release", "q3", "ops"],
@@ -956,6 +962,158 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
     await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
     await waitFor(() => expect(row.stored().tags).toEqual(["release", "ops", "dev"]));
+  });
+
+  it("adds a tag to the tags a pin and decide wrote while it was out", async () => {
+    const undecided: MemoryDetail = {
+      ...DUE,
+      stage: "undecided",
+      tags: ["x", "decision:proposed", "source_role:assistant"],
+      kept_tags: ["x", "source_role:user"],
+    };
+    await openDrawer(undecided);
+    const row = serve(undecided);
+    const lands = row.holdPin();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin and decide" }));
+    await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    lands();
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    // The tag write applies its change to the tags the pin wrote: the row stays decided.
+    expect(vi.mocked(api.setMemory).mock.calls[0][3]?.tags).toEqual(["x", "source_role:user", "ops"]);
+    await waitFor(() => expect(row.stored().tags).toEqual(["x", "source_role:user", "ops"]));
+  });
+
+  it("saves the kept tags with a tag added just before the save of an undecided memory", async () => {
+    const undecided: MemoryDetail = {
+      ...MARKED,
+      events: [],
+      stage: "undecided",
+      tags: ["x", "decision:proposed"],
+      kept_tags: ["x"],
+    };
+    await openDrawer(undecided);
+    const row = serve(undecided);
+    const land = row.holdWrite(); // ops's write
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    land();
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["x", "ops"]);
+    await waitFor(() => expect(row.stored().value).toBe("PR #4127 merged; the release is unblocked"));
+    expect(row.stored().tags).toEqual(["x", "ops"]);
+  });
+
+  it("shows a tag another writer added once a tag edit writes it", async () => {
+    // No stage and no recheck time: a tag write that sends what the drawer shows reads nothing back.
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve({ ...plain, tags: ["release", "q3"] });
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(row.stored().tags).toEqual(["release", "q3", "ops"]));
+    expect(await screen.findByText("q3")).toBeVisible();
+    expect(screen.getByText("ops")).toBeVisible();
+  });
+
+  it("pins the tags a failed tag removal left on the row", async () => {
+    const tagged: MemoryDetail = { ...MARKED, events: [], tags: ["release", "q3"] };
+    await openDrawer(tagged);
+    const row = serve(tagged);
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Remove q3" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    await userEvent.click(within(menu).getByRole("menuitem", { name: "Pin" }));
+    fail(new Error("network"));
+    await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(row.stored().pinned).toBe(true));
+    expect(row.stored().tags).toEqual(["release", "q3"]);
+    expect(screen.getByText("q3")).toBeVisible();
+  });
+
+  it("leaves the memory the drawer moved to when a pin fails after the move", async () => {
+    const other: MemoryDetail = { ...MARKED, events: [], memory_id: "m-2", value: "the deploy runbook", pinned: true };
+    const rerender = await openMovable({ ...MARKED, events: [] });
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.pinMemory).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Pin" }),
+    );
+    await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
+    vi.mocked(api.getMemory).mockResolvedValue(other);
+    rerender("deploy/window");
+    await screen.findByText("the deploy runbook");
+    fail(new Error("network"));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Pin failed", expect.any(Error)));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    expect(within(menu).getByRole("menuitem", { name: "Unpin" })).toBeVisible();
+  });
+
+  it("reads a memory the drawer is opened on again after the tag write the closed one left out", async () => {
+    vi.mocked(api.getMemory).mockResolvedValue({ ...DUE, tags: ["release"] });
+    useStore.setState({ authed: true, whoami: bob, myNamespaces: [grant("writer")], identity });
+    const drawer = () => (
+      <MemoryInspector identity={identity} memoryKey="release/blocker" onClose={() => {}} onChanged={() => {}} />
+    );
+    const first = render(drawer());
+    await screen.findByText(DUE.value as string);
+    const row = serve({ ...DUE, tags: ["release"] });
+    const send = row.hold(); // the read before ops's write
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    first.unmount();
+    render(drawer());
+    await new Promise((r) => setTimeout(r, 20));
+    send();
+    // The new drawer's read goes after ops's write.
+    await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
+    await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
+    await waitFor(() => expect(row.stored().tags).toEqual(["release", "ops", "dev"]));
+  });
+
+  it("shows a memory it came back to while a read from the earlier visit is out", async () => {
+    const other: MemoryDetail = { ...DUE, memory_id: "m-2", value: "the deploy runbook", recheck_due: false };
+    const rerender = await openMovable({ ...DUE, tags: ["release"] });
+    const row = serve({ ...DUE, tags: ["release"] });
+    const attest = row.holdVerify();
+    await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    vi.mocked(api.getMemory).mockImplementationOnce(async () => other);
+    rerender("deploy/window");
+    await screen.findByText("the deploy runbook");
+    // The drawer's read of the memory it comes back to, and Still true's, sent after it: both
+    // wait for the attestation.
+    const load = row.hold();
+    const after = row.hold();
+    rerender("release/blocker");
+    attest();
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
+    load();
+    // No read has shown the memory on this visit: the drawer's read shows it.
+    expect(await screen.findByText(DUE.value as string)).toBeVisible();
+    after();
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
   });
 
   it("reads the memory for an earlier tag change when the later one fails", async () => {
