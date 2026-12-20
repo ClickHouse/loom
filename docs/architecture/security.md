@@ -3476,10 +3476,10 @@ export's role assumption reaches; or the metadata or token service a cloud provi
 credential refresh reaches. Run `report` first and list what Health names. Health leaves
 out every call made under [private work](live-broker.md#private-work) or while a
 mirror-marked request's HTTP owner is bound (below), such as connecting an account, a
-mirrored source's private sync pass, a connected source's native searches and the reads of
-a namespace that holds a mirrored source. Before `enforce`, also check that every host
-such work reaches is listed, the sync pass's fetches and the calls connecting an account
-makes included.
+mirrored source's private sync pass, a connected source's native searches and the marked
+reads of a namespace that holds an active mirrored source. Before `enforce`, also check
+that every host such work reaches is listed, the sync pass's fetches and the calls
+connecting an account makes included.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a

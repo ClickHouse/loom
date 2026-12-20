@@ -108,6 +108,7 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
         assert not public_diagnostics()
         egress.observe("unlisted.example.com", "web", "report")
     assert lines == []
+    assert egress._labelled == set()  # no host label taken
     with request_work.http_owner({"type": "http"}):
         egress.observe("unlisted.example.com", "web", "report")
     assert rows == [True]

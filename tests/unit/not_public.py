@@ -43,7 +43,8 @@ def not_public(kind: str) -> Iterator[None]:
         raise ValueError(f"not a scope of non-public diagnostics: {kind!r}")
     with request_work.http_owner({"type": "http"}):
         with request_work.bind(request_work.RequestWork()):
-            assert request_work.mark_mirrored()
+            marked = request_work.mark_mirrored()
+            assert marked
         with request_work.bind(request_work.RequestWork()):
             yield
 
