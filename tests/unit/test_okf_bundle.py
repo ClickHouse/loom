@@ -222,6 +222,9 @@ def test_round_trip_preserves_key_type_value_tags_and_source() -> None:
     assert back["entities"] == ["deploy", "loom"]
     assert back["valid_at"] == "2026-08-01T00:00:00"
     assert back["confidence"] == 1.0
+    unsure = okf.plan_bundle([_entry(confidence=0.0)], namespace="ns", exported_at=_NOW)
+    c = okf.parse_concept("semantic/deploy_window.md", unsure["semantic/deploy_window.md"])
+    assert okf.concept_to_memory(c)["confidence"] == 0.0  # a stored 0.0 is a confidence too
 
 
 def test_round_trip_json_value() -> None:

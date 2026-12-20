@@ -25,16 +25,16 @@ from tests.unit.cli_notes import NOTED, okf_client_over, run_notes_of
 
 _NOW = datetime(2026, 9, 1, tzinfo=UTC)
 _CLOCK = datetime(2026, 9, 1, 12)  # what the expiry tests pin `_now` to
-# An unsigned token the CLI reads claims from; _ACTOR is the actor these claims give.
-_TOKEN = (
-    "e30."
-    + base64.urlsafe_b64encode(
-        json.dumps({"sub": "okf-sync", "sa": True, "org": "token-org"}).encode()
-    )
-    .decode()
-    .rstrip("=")
-    + ".x"
-)
+
+
+def _token(**claims: Any) -> str:
+    """An unsigned token the CLI reads claims from."""
+    body = {"sub": "okf-sync", "sa": True, "org": "token-org", **claims}
+    return "e30." + base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip("=") + ".x"
+
+
+# _ACTOR is the actor these claims give.
+_TOKEN = _token()
 _ACTOR = "process:okf-sync"
 
 
@@ -218,8 +218,9 @@ class _FakeLoom:
 
 class _Deployment:
     """A fake Loom per namespace, and the namespace listings a caller of every namespace
-    reads: the org's for an org admin, else its own, as a member or as a token scoped per
-    namespace, which list_mine also answers a namespace it holds no role on."""
+    reads: the org's for an org admin, else its own, where list_mine also lists a
+    namespace the token holds no role on (`unheld`): a member's claimed one (`jwt`), or
+    for a token scoped per namespace or delegated, one its subject holds."""
 
     def __init__(self, *, caller: str = "admin", listing_fails: bool = False) -> None:
         self.by_namespace: dict[str, _FakeLoom] = {}
@@ -234,18 +235,24 @@ class _Deployment:
         if op == "namespace.list":
             if self.listing_fails:
                 raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
-            code = {"member": "AUTH_INSUFFICIENT", "scoped": "IDENTITY_INCOMPLETE"}.get(self.caller)
+            code = {
+                "member": "AUTH_INSUFFICIENT",
+                "delegated": "AUTH_INSUFFICIENT",  # _check_creator refuses first
+                "scoped": "IDENTITY_INCOMPLETE",
+            }.get(self.caller)
             if code:
                 refusal = json.dumps({"detail": {"code": code}}).encode()
                 raise cli_okf._OpRefused(f"namespace.list → {code}", refusal)
             return {"rows": [*rows, {"namespace": "code-x", "kind": "code"}], "next_cursor": None}
         if op == "namespace.list_mine":
-            scoped = self.caller == "scoped"
-            mine = [{**r, "token_role": "writer" if scoped else None} for r in rows]
-            others = [{"namespace": "asked", "kind": "memory", "status": "pending"}]
-            if scoped:
-                others.append({"namespace": "unheld", "kind": "memory", "token_role": None})
-            return {"rows": [*mine, *others], "token_roles_read": scoped}
+            # The token's role is answered on every row of these, else on a `jwt` row only.
+            every_row = self.caller in ("scoped", "delegated")
+            role = "writer" if every_row else None
+            mine = [{**r, "role": "writer", "token_role": role} for r in rows]
+            unheld = {"namespace": "unheld", "kind": "memory", "token_role": None}
+            unheld["role"] = "writer" if every_row else "jwt"
+            pending = {"namespace": "asked", "kind": "memory", "status": "pending"}
+            return {"rows": [*mine, unheld, pending], "token_roles_read": True}
         return await self[body["namespace"]].post(op, body)
 
     async def __aenter__(self) -> _Deployment:
@@ -289,14 +296,18 @@ def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
 
 
 def _export(
-    out: Path, *flags: str, evidence: bool = False, namespace: str | None = "dst"
+    out: Path,
+    *flags: str,
+    evidence: bool = False,
+    namespace: str | None = "dst",
+    token: str = _TOKEN,
 ) -> dict[str, Any]:
     """Export namespace `dst` (every namespace with `namespace=None`) from the fake and
     return the root index's pointer."""
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["export", "--token", _TOKEN, "--org", "acme"]
+        ["export", "--token", token, "--org", "acme"]
         + (["--namespace", namespace] if namespace else [])
         + ["--out", str(out), "--no-links", *flags]
         + ([] if evidence else ["--no-evidence"])
@@ -901,7 +912,15 @@ def test_a_complete_export_removes_the_evidence_of_rows_that_left(
     ).exists()
 
 
-@pytest.mark.parametrize("caller", ["admin", "member", "scoped"])
+_CALLER_TOKENS = {
+    "admin": _TOKEN,
+    "member": _TOKEN,
+    "scoped": _token(ns_roles={"home": "writer", "quiet": "writer", "work": "writer"}),
+    "delegated": _token(creator="user:alice"),
+}
+
+
+@pytest.mark.parametrize("caller", sorted(_CALLER_TOKENS))
 def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caller: str
 ) -> None:
@@ -919,7 +938,7 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     )
     src["quiet"]  # a memory namespace with no rows
     repo = tmp_path / "repo"
-    _export(repo, namespace=None)
+    _export(repo, namespace=None, token=_CALLER_TOKENS[caller])
     # no code namespace, and none the token holds no role on
     assert sorted(p.name for p in repo.iterdir()) == ["home", "quiet", "work"]
     assert okf_lint.lint_bundle(repo / "home").exit_code == 0
@@ -936,12 +955,10 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert _run(repo, agent=None, namespace=None) == 0
     assert dst["home"].writes() == dst["work"].writes() == []
 
-    # A machine that follows prunes every namespace but the empty one, and says so.
+    # A machine that follows prunes every namespace, the empty one included.
     follow = _Deployment()
     use(follow)
-    capsys.readouterr()
     assert _run(repo, "--prune", agent="from-laptop", namespace=None) == 0
-    assert "the prune of this namespace is skipped" in capsys.readouterr().err
     assert sorted(k for _a, _s, k in follow["work"].rows) == ["deploy"]
 
     # One namespace of the folder, and the lint of every one.
@@ -959,6 +976,14 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert int(lint.func(lint)) == 0
     assert sorted(json.loads(capsys.readouterr().out)) == ["home", "quiet", "work"]
 
+    # Once the source deletes a namespace's last row, the follower's copy goes too.
+    use(src)
+    src["work"].rows.clear()
+    _export(repo, namespace=None, token=_CALLER_TOKENS[caller])
+    use(follow)
+    assert _run(repo, "--prune", agent="from-laptop", namespace=None) == 0
+    assert follow["work"].rows == {}
+
 
 def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -973,6 +998,17 @@ def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
     )
     assert int(args.func(args)) == 1
     assert not (tmp_path / "repo").exists()
+
+
+def test_a_bundle_without_its_root_index_is_one_bundle_not_one_per_type_folder(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    loom.put("okf-sync", "a")
+    repo = tmp_path / "repo"
+    _export(repo)
+    (repo / "index.md").unlink()
+    assert (repo / "semantic" / "index.md").is_file()
+    assert cli_okf._bundles(repo, "dst") == [("dst", repo)]
 
 
 def test_a_bundle_coming_home_writes_only_what_was_edited(

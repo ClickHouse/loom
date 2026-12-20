@@ -140,15 +140,15 @@ Without `--agent`, each row comes back under the agent, user and session the con
 records (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that
 names no agent). With `--agent`, every row is written under that agent, and under
 `--user-id` and `--session-id`, or each concept's own session with `--keep-sessions`;
-those three flags need `--agent`. Rows an earlier import without `--agent` wrote are
-`okf-import`'s, so `--agent okf-import` keeps updating those copies. The actor is always
+those three flags need `--agent`. The actor is always
 the token's subject. Afterwards it re-creates `relates_to` edges with `memory.link`
 (`--no-links` skips this).
 
 A folder that holds no `index.md` of its own, but folders that do, is read as one bundle
 per folder: `loom import DIR` writes each into the namespace the folder is named for, and
 `--namespace NS` imports only `DIR/NS`. With `--prune`, an empty namespace folder is
-reported and its prune skipped. That is the layout `loom export` without
+pruned like any other: its name is one the export listed, so it is a namespace with no
+rows left. That is the layout `loom export` without
 `--namespace` writes, and `loom lint DIR` checks each folder of it (with `--json`, one
 document keyed by namespace).
 
@@ -163,7 +163,9 @@ trace, the `imported` class that trace implies and the `okf:` tags, and its valu
 counts as unchanged when the file's body is the one the export wrote, though it could not
 carry the value exactly (outer whitespace, the value's own `# <title>` line). So an
 unedited round trip writes nothing, and an edited concept rewrites its row, as `imported`
-with the importer as actor. Edits that travel only as `okf:` tags or a removed class (a
+with the importer as actor, with the value as the file reads (without the outer
+whitespace, the leading `# <title>` line or a `# Related` section the value held; the
+earlier version stays in `memory.history`). Edits that travel only as `okf:` tags or a removed class (a
 changed `status` or `stale_after`, dropping a declared `source_class`) are not compared on
 such a row, and a concept with `sources:` rewrites it on every run, as below. It skips
 edges
@@ -201,7 +203,8 @@ vector and is not searchable
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
 deletes the rows of that agent with an `okf:` trace, written by its token, that the bundle
-lacks. `--prune` refuses a bundle with no concepts and one whose concept files do not hash
+lacks. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder of
+an export of every namespace) and one whose concept files do not hash
 to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives deletes. A
 bundle whose root index does not carry `loom.complete: true` is written but not pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in

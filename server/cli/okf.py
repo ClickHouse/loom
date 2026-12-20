@@ -840,13 +840,15 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
             if e.code not in ("AUTH_INSUFFICIENT", "IDENTITY_INCOMPLETE"):
                 raise
             mine = await client.post("namespace.list_mine", {"org": org})
-            scoped = e.code == "IDENTITY_INCOMPLETE"
+            claims = jwt_claims(token)
+            # As the server's asks_token_role: such a token's role is asked on every row.
+            every_row = bool(claims.get("ns_roles") or claims.get("creator"))
             return sorted(
                 r["namespace"]
                 for r in mine.get("rows") or []
                 if r.get("status", "active") == "active"
                 and _memory_kind(r)
-                and not _unreadable(r, scoped, bool(mine.get("token_roles_read")))
+                and not _unreadable(r, every_row, bool(mine.get("token_roles_read")))
             )
 
 
@@ -854,11 +856,11 @@ def _memory_kind(row: dict[str, Any]) -> bool:
     return str(row.get("kind") or "memory") == "memory"
 
 
-def _unreadable(row: dict[str, Any], scoped: bool, roles_read: bool) -> bool:
+def _unreadable(row: dict[str, Any], every_row: bool, roles_read: bool) -> bool:
     """A namespace.list_mine row the token holds no role on: one whose `token_role` the
-    answer asked (every row for a token scoped per namespace, a `jwt` row for any) and
-    found none."""
-    asked = scoped or row.get("role") == "jwt"
+    answer asked (every row for a token scoped per namespace or delegated, a `jwt` row for
+    any) and found none."""
+    asked = every_row or row.get("role") == "jwt"
     return roles_read and asked and row.get("token_role") is None
 
 
@@ -878,7 +880,7 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     # Every memory namespace, each into a folder of its name, which `loom import` reads back.
     try:
         names = asyncio.run(_memory_namespaces(args, token, org))
-    except _OpRefused as e:
+    except RuntimeError as e:
         print(f"could not list the namespaces to export: {e}", file=sys.stderr)
         return 1
     if not names:
@@ -1391,10 +1393,13 @@ def _edge_key(e: dict[str, str]) -> tuple[str, str, str]:
     return edge.from_key, edge.to_key, edge.relation
 
 
-def _prune_refusal(files: dict[str, str], concepts: list[okf.Concept]) -> str:
-    """Why this bundle must not be imported with --prune at all, or ''. An empty bundle or
-    one whose files no longer hash to `loom.corpus_digest` is not what the export wrote."""
-    if not concepts:
+def _prune_refusal(
+    files: dict[str, str], concepts: list[okf.Concept], *, empty_ok: bool = False
+) -> str:
+    """Why this bundle must not be imported with --prune at all, or ''. An empty bundle
+    (unless `empty_ok`) or one whose files no longer hash to `loom.corpus_digest` is not
+    what the export wrote."""
+    if not concepts and not empty_ok:
         return "the bundle has no concepts"
     declared = str(okf_lint.generation_pointer(files).get("corpus_digest") or "")
     if not declared:
@@ -1571,13 +1576,17 @@ def _print_import_summary(
 
 
 def _bundles(root: Path, namespace: str | None) -> list[tuple[str | None, Path]]:
-    """The bundles in `root`: each folder of it that holds an `index.md`, named for its
-    namespace, as `loom export` of every namespace writes them (only `namespace`'s when
-    one is named); `root` itself when it holds an `index.md` or no such folder."""
+    """The bundles in `root`: each folder of it whose `index.md` declares `okf_version`
+    (a type folder's index has no frontmatter), named for its namespace, as `loom export`
+    of every namespace writes them (only `namespace`'s when one is named); `root` itself
+    when it holds an `index.md` or no such folder."""
     found = [
         (d.name, d)
         for d in sorted(root.iterdir())
-        if d.is_dir() and not d.name.startswith(".") and (d / "index.md").is_file()
+        if d.is_dir()
+        and not d.name.startswith(".")
+        and (d / "index.md").is_file()
+        and "okf_version" in _frontmatter((d / "index.md").read_text(errors="replace"))[0]
     ]
     if (root / "index.md").is_file() or not found:
         return [(namespace, root)]
@@ -1620,8 +1629,8 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
 
 def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = False) -> int:
     """`loom import` of the bundle at `root` into `args.namespace`. In a folder of every
-    namespace, an empty one holds nothing to keep or delete, so its prune is skipped rather
-    than refused."""
+    namespace, the folder's name is one the export listed, so an empty bundle is that
+    namespace with no rows left, which prune follows when the export marked it complete."""
     refused = _lint_before_import(root, args)
     if refused is not None:
         return refused
@@ -1630,11 +1639,8 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = Fa
     # bundle, even when the directory changes during the run.
     files = okf_lint.read_bundle(root)
     concepts = _walk_bundle(files)
-    if args.prune and in_folder and not concepts:
-        print("  no concepts: the prune of this namespace is skipped", file=sys.stderr)
-        args = argparse.Namespace(**{**vars(args), "prune": False})
     if args.prune:
-        reason = _prune_refusal(files, concepts)
+        reason = _prune_refusal(files, concepts, empty_ok=in_folder)
         if reason:
             print(f"refusing to prune: {reason}", file=sys.stderr)
             return 2
@@ -1644,7 +1650,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = Fa
     token = _resolve_token(args)
     org = _resolve_org(args, token)
     ev_chunks, ev_digests = ([], []) if args.no_evidence else _walk_evidence(root)
-    if not concepts and not ev_chunks and not ev_digests:
+    if not concepts and not ev_chunks and not ev_digests and not (args.prune and not prune_skipped):
         print("no concepts found")
         return 0
 
@@ -1861,8 +1867,9 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "--prune",
         action="store_true",
         help="Delete the rows an earlier import wrote (this --agent and token, an okf: "
-        "source_trace) whose key is no longer in the bundle. Refuses an empty bundle or "
-        "one that does not match its loom.corpus_digest; a bundle its export did not mark "
+        "source_trace) whose key is no longer in the bundle. Refuses an empty bundle (but "
+        "not a namespace's folder of an export of every namespace) or one that does not "
+        "match its loom.corpus_digest; a bundle its export did not mark "
         "complete is written but not pruned. With --dry-run, lists the rows it would "
         "delete.",
     )
