@@ -251,11 +251,13 @@ def test_the_reduction_of_a_path_is_read_after_the_at_sign_of_its_first_folder(
 
 
 def test_a_path_of_two_parts_keeps_the_at_sign_of_its_owner() -> None:
-    """Fails when the reduction of a value that starts with `/` and has two parts reads
-    its first part after an `@`: the key of `code.repos` reads a path's owner and name
-    from those parts, so the owner would lose what stands before its `@` and the key
-    would name another repository. A path of three parts is read as every reduction."""
+    """Fails when the reduction of a path on the machine of two parts, plain or as a
+    `file` URL, reads its first part after an `@`: the key of `code.repos` reads a
+    path's owner and name from those parts, so the owner would lose what stands before
+    its `@` and the key would name another repository. A path of three parts is read as
+    every reduction."""
     assert remote_parts("/acme@corp/api.git") == ["acme@corp", "api"]
+    assert remote_parts("file:///acme@corp/api.git") == ["acme@corp", "api"]
     assert remote_parts("/acme@corp/team/api.git") == ["corp", "team", "api"]
 
 

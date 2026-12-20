@@ -346,11 +346,21 @@ def test_the_key_of_a_reference_with_an_identity_is_the_name_the_client_gives_it
 def test_the_first_part_of_the_reduction_of_every_swept_value_holds_no_at_sign() -> None:
     """Fails when the first part of the registry's reduction (`remote_parts`) of a swept
     value holds an `@`: that part is read after its last `@`, for an entry's remote as
-    for a reference, whatever the number of parts."""
+    for a reference. No swept value is the one exception, a path on the machine of two
+    parts, which tests/unit/test_code_remote_spec.py pins."""
     reduced = [(value, remote_parts(value)) for value in SWEPT]
     assert sum(1 for _, parts in reduced if parts) > 150
     for value, parts in reduced:
         assert not parts or "@" not in parts[0], ascii(value)
+
+
+def test_the_key_of_a_file_url_of_two_folders_is_the_key_of_its_path() -> None:
+    """Fails when the key of a `file` URL of two folders whose first holds an `@` is not
+    the key of the same path written with no scheme: the two folders, the first with
+    its `@`, as the key of a longer path holds its last two."""
+    assert repo_slug("file:///team@corp/api.git") == "team@corp/api"
+    assert repo_slug("/team@corp/api.git") == "team@corp/api"
+    assert repo_slug("file:///srv/git/team@corp/api.git") == "team@corp/api"
 
 
 def test_a_path_of_two_parts_keeps_an_at_sign_in_its_first_part() -> None:
