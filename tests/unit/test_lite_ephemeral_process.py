@@ -6,7 +6,11 @@ leaves its own temporary directory, which holds Lite's output.
 
 Each case takes a few seconds, most of it the supervisor's imports. They stay in the
 unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
-test runs the supervisor as a process of its own."""
+test runs the supervisor as a process of its own.
+
+Each process runs in a session of its own, so the end of the test run stops none. The
+process ID of each is recorded as it starts, and when a case ends, passed or failed,
+what was recorded is killed."""
 
 from __future__ import annotations
 
@@ -19,6 +23,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +33,23 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals a
 
 ROOT = Path(__file__).resolve().parents[2]
 _WAIT_S = 60.0
+_PIDS = "stand_in.pids"  # in a case's `tmp_path`: the processes it started, one a line
+
+# How a stand-in begins: its process ID goes to the file its run names, by which the
+# run stops it. A process forked from one records itself the same way. The server is
+# recorded by the supervisor that starts it, which can end before the server's first
+# line runs.
+_RECORD = """
+import os
+
+
+def record(pid=None):
+    with open(os.environ["STAND_IN_PIDS"], "a") as said:
+        print(pid or os.getpid(), file=said)
+
+
+record()
+"""
 
 # In place of `loom serve --port N`: it answers the health probes as the server does,
 # is ready unless told not to be, and dies on SIGTERM.
@@ -81,6 +103,7 @@ def child(module, args, env, **kwargs):
     server = subprocess.Popen(
         [sys.executable, sys.argv[1], port], env=env, start_new_session=True, **kwargs
     )
+    record(server.pid)
     if started := os.environ.get("STAND_IN_SIGNAL_AS_THE_SERVER_STARTS"):
         with open(started, "w") as said:
             said.write(str(server.pid))
@@ -113,7 +136,8 @@ raise SystemExit(app.main(["lite", *sys.argv[2:]]))
 """
 
 # An application that holds an ephemeral Lite and never leaves the block. Given a file,
-# it forks a worker first, which writes its process ID there and outlives it.
+# it forks a worker first, which records itself, writes its process ID there and
+# outlives it.
 _APPLICATION = """
 import os, sys, time
 from loom import lite
@@ -121,6 +145,7 @@ from loom import lite
 lite.command = lambda: [sys.executable, *sys.argv[1:3]]
 with lite.ephemeral() as url:
     if sys.argv[3:] and os.fork() == 0:
+        record()
         with open(sys.argv[3], "w") as said:
             said.write(str(os.getpid()))
         time.sleep(120)
@@ -140,14 +165,13 @@ class _Run:
     """One test's scripts, home directory and temporary directory."""
 
     def __init__(self, tmp_path: Path, *, ready: bool = True) -> None:
-        self.home, self.tmp = tmp_path / "home", tmp_path / "tmp"
+        self.root, self.home, self.tmp = tmp_path, tmp_path / "home", tmp_path / "tmp"
         self.home.mkdir()
         self.tmp.mkdir()
         self.log = tmp_path / "lite.log"
-        # Named apart from the packages they import: a script's directory is searched first.
-        self.lite = [str(tmp_path / "stand_in_lite.py"), str(tmp_path / "stand_in_server.py")]
-        Path(self.lite[0]).write_text(_LITE)
-        Path(self.lite[1]).write_text(_SERVER)
+        # Beside the two directories, whose contents the cases assert.
+        self.pids = tmp_path / _PIDS
+        self.lite = [self.script("lite", _LITE), self.script("server", _SERVER, records=False)]
         # None of the session's Loom settings, and no network: a fake embedder, no
         # bundled extractor, no local model server to ask about.
         kept = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
@@ -161,7 +185,16 @@ class _Run:
             "LOOM_ASSISTANT_ENABLED": "false",
             "OTEL_SDK_DISABLED": "true",
             "STAND_IN_READY": "1" if ready else "0",
+            "STAND_IN_PIDS": str(self.pids),
         }
+
+    def script(self, name: str, body: str, *, records: bool = True) -> str:
+        """The file of the stand-in `name`: `body`, after the lines that record it
+        unless what starts it does."""
+        # Named apart from the packages they import: a script's directory is searched first.
+        file = self.root / f"stand_in_{name}.py"
+        file.write_text(_RECORD + body if records else body)
+        return str(file)
 
     def start(
         self, script: list[str], *flags: str, piped_output: bool = False
@@ -229,6 +262,43 @@ def _end(*procs: subprocess.Popen[bytes]) -> None:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+
+def _recorded(file: Path) -> list[int]:
+    """The process IDs the stand-ins of a run wrote to `file`, in the order they started."""
+    try:
+        return [int(pid) for pid in file.read_text().split()]
+    except FileNotFoundError:  # no stand-in started
+        return []
+
+
+def _runs(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _stop_recorded(file: Path) -> None:
+    """Kill every process `file` records, and wait until each is gone. One that starts
+    another is recorded before it, so it is killed before it can start one more."""
+    pids = _recorded(file)
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    deadline = time.monotonic() + _WAIT_S
+    while left := [pid for pid in pids if _runs(pid)]:
+        assert time.monotonic() < deadline, f"stand-ins still running: {left}"
+        time.sleep(0.05)
+
+
+@pytest.fixture(autouse=True)
+def _stand_ins_stopped(tmp_path: Path) -> Iterator[None]:
+    """No process outlives its case: one that failed before it stopped its own, or
+    whose supervisor left a server, would leave them running on the machine."""
+    yield
+    _stop_recorded(tmp_path / _PIDS)
 
 
 _STOPS = ["its pipe closes", "its pipe and its output close", "a termination signal"]
@@ -337,7 +407,6 @@ def test_a_stop_signal_as_the_server_starts_leaves_no_server(tmp_path: Path) -> 
     started = tmp_path / "server.pid"
     run.env["STAND_IN_SIGNAL_AS_THE_SERVER_STARTS"] = str(started)
     lite = run.start(run.lite, "--ephemeral")
-    server = 0
     try:
         assert run.stopped(lite) == 0, run.said()
         server = int(started.read_text())
@@ -346,9 +415,6 @@ def test_a_stop_signal_as_the_server_starts_leaves_no_server(tmp_path: Path) -> 
         assert "Stopping Loom Lite" in run.said() and list(run.tmp.iterdir()) == []
     finally:
         _end(lite)
-        if server:  # a server the supervisor left running
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(server, signal.SIGKILL)
 
 
 @pytest.mark.parametrize(
@@ -364,7 +430,6 @@ def test_two_stop_signals_at_once_still_stop_the_server(
     run = _Run(tmp_path)
     ready = tmp_path / "ready.json"
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
-    known: dict[str, Any] = {}
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), lite)
         # Held while both are sent, so neither is handled before the other is pending.
@@ -381,9 +446,6 @@ def test_two_stop_signals_at_once_still_stop_the_server(
         assert list(run.tmp.iterdir()) == [] and not ready.exists()
     finally:
         _end(lite)
-        if known:  # a server the supervisor left running
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(known["server_pid"], signal.SIGKILL)
 
 
 def test_a_hangup_does_not_stop_a_lite_that_started_out_ignoring_it(tmp_path: Path) -> None:
@@ -392,7 +454,6 @@ def test_a_hangup_does_not_stop_a_lite_that_started_out_ignoring_it(tmp_path: Pa
     run.env["STAND_IN_IGNORES_THE_HANGUP"] = "1"
     ready = tmp_path / "ready.json"
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
-    known: dict[str, Any] = {}
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), lite)
         os.kill(lite.pid, signal.SIGHUP)
@@ -407,17 +468,32 @@ def test_a_hangup_does_not_stop_a_lite_that_started_out_ignoring_it(tmp_path: Pa
         assert list(run.tmp.iterdir()) == [] and not ready.exists()
     finally:
         _end(lite)
-        if known:  # a server the supervisor left running
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(known["server_pid"], signal.SIGKILL)
+
+
+def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(tmp_path: Path) -> None:
+    """`_stop_recorded` is what ends every case. Here the supervisor is killed, so
+    nothing else stops its server, whose process ID the case reads from the ready
+    file, not from the record."""
+    run = _Run(tmp_path)
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        lite.kill()  # no stop of the server runs
+        lite.wait()
+        os.kill(known["server_pid"], 0)  # still running
+        _stop_recorded(run.pids)
+        with pytest.raises(ProcessLookupError):
+            os.kill(known["server_pid"], 0)
+    finally:
+        _end(lite)
 
 
 def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path) -> None:
     run = _Run(tmp_path)
-    launcher, ready = tmp_path / "stand_in_launcher.py", tmp_path / "ready.json"
-    launcher.write_text(_LAUNCHER)
+    ready = tmp_path / "ready.json"
     flags = ["--ephemeral", "--stop-on-stdin-close", "--ready-file", str(ready)]
-    launched = run.start([str(launcher), *run.lite], *flags)
+    launched = run.start([run.script("launcher", _LAUNCHER), *run.lite], *flags)
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), launched)
         assert known["pid"] != launched.pid and _answers(known["url"])
@@ -437,10 +513,8 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
     """With `forks`, a worker forked from the application lives on: it holds no end of
     Lite's pipe."""
     run = _Run(tmp_path)
-    application, worker = tmp_path / "stand_in_application.py", tmp_path / "worker.pid"
-    application.write_text(_APPLICATION)
-    holder = run.start([str(application), *run.lite, *([str(worker)] if forks else [])])
-    forked = 0
+    application, worker = run.script("application", _APPLICATION), tmp_path / "worker.pid"
+    holder = run.start([application, *run.lite, *([str(worker)] if forks else [])])
     try:
         # The file is there, whole, once Lite serves.
         ready = run.until("Lite did not serve", lambda: list(run.tmp.glob("*/ready.json")), holder)
@@ -453,6 +527,7 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
                     "no worker was forked", lambda: worker.exists() and worker.read_text(), holder
                 )
             )
+            assert forked in _recorded(run.pids)  # nothing else stops it
         holder.kill()  # no `finally` of the application runs
         holder.wait()
         run.until("Lite outlived the application", lambda: not run.directories())
@@ -464,10 +539,3 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
             os.kill(forked, 0)  # still running
     finally:
         _end(holder)
-        if forked:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(forked, signal.SIGKILL)
-        for left in run.tmp.glob("*/ready.json"):  # a Lite the application left behind
-            if pid := _serving(left).get("pid"):
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGTERM)
