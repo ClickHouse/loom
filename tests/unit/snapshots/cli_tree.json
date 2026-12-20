@@ -23651,7 +23651,7 @@
         "set": {
          "prog": "loom namespace set",
          "usage": null,
-         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\n`--json` prints the row a dry run would send, and with `--apply` the operation's answer.\nThe caller is an admin of the namespace; a refusal is printed as the server gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
+         "description": "Change settings of a registered namespace.\n\n  loom namespace set support retention_days=30 visibility=public\n  loom namespace set support retention_days=30 visibility=public --apply\n  loom namespace set support tags=team tags=billing --apply\n  loom namespace set support proposal_policy.mode=auto proposal_policy.reject_after_fails=3\n  loom namespace set support coverage_sweep:=null --apply\n\nA setting is one token: `name=text`, or `name:=json` for a list, an object or any JSON\nvalue. A list takes one `name=text` token for each element, and `a.b=text` sets one\nkey of an object. The names are the fields of `namespace.register`:\n`loom call namespace.register --help` lists them with their types and choices.\n\nThe command reads the namespace's row with `namespace.get` and prints each setting\ngiven with its stored value and the new one. With `--apply` it sends one\n`namespace.register`: the stored owner and tags, and only\nthe fields that differ from the stored row, so every other setting keeps its value.\nWhen nothing differs it sends nothing. It creates no namespace.\n\nWhat the settings `loom namespace show` prints first take:\n\n  owner_email       the owner; an account with a login keeps its stored owner\n  tags              the labels; the list is replaced whole (`tags=a tags=b`)\n  visibility        `private` or `public`\n  retention_days    the days rows are kept; `retention_days=0` inherits the\n                    deployment's retention\n  review_policy     `off` or `independent`; only a signed-in person who administers\n                    the namespace changes it\n  curator_mode      `off`, `findings` or `assist`; `loom curator mode --help` lists\n                    what `assist` sends to the deployment's model provider\n  reminder_inbox    a task inbox the namespace owns; `reminder_inbox=` with nothing\n                    after it turns the reminder off\n  proposal_policy   `proposal_policy.mode` (`manual` or `auto`), `.min_passes`,\n                    `.max_fails` and `.reject_after_fails`; `auto` rejects a\n                    proposal at `.reject_after_fails` failed graded runs, so it\n                    needs a count above 0, and no mode accepts one\n  user_corrections  `user_corrections=false` counts no user correction from the\n                    namespace's sessions\n  link_suggestions  `link_suggestions=false` makes no link or kind suggestion from\n                    the namespace's coding sessions\n  coverage_sweep    `true` or `false` forces the extraction coverage sweep on or\n                    off; `coverage_sweep:=null` lets the density gates decide\n\nAn object given is laid over the stored one, so `proposal_policy.reject_after_fails=3`\nkeeps the stored mode; `name:='{}'` clears the object. `name:=null` is taken only by\n`capture_generation_io`, `coverage_sweep` and `conflict_threshold`, which it returns to\nthe inherited value. It is refused for every other setting, where the operation reads\na null as \"keep the stored value\". `tag_registry` is not set here: the operation adds or\nreplaces an entry and removes none, so it goes through `loom call namespace.register`.\n`protected_prefixes` is a person's change: `--apply` asks the person at the terminal\nbefore it sends one, and without a terminal sends nothing and exits 2.\nThe namespace is the first argument and the org is `--org`: neither is a token.\n\nThe attribution opt-out list is changed in two steps:\n\n  loom namespace set support attribution_opt_out_add:='[\"Ana Ruiz <ana@example.com>\"]'\n\n`attribution_opt_out_add` names people as an email or `Name <email>`, and\n`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that\ngives either sends `namespace.register` with `dry_run: true`, the stored owner and tags\nand only those two fields; the server writes nothing and answers how many stored meeting\nmaps the change rewrites to read the people as `Participant`. The command prints those\ncounts and the line that applies the change: the same command with\n`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing\nand exits 2; a namespace that changed since the dry run is refused, and its dry run is\nrun again.\n\n`--json` prints the row a dry run would send, the server's answer to an attribution\nopt-out dry run (the apply line goes to standard error), and with `--apply` the\noperation's answer. The caller is an admin of the namespace; a refusal is printed as the\nserver gave it.\n\nExit codes: 0 when the dry run was printed, the change was applied or nothing differed;\n1 when the namespace has no row, the server refused the call or did not apply a changed\nfield, or the person at the terminal said no; 2 for a usage error, before any request,\nor a person's change with no terminal.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -23748,7 +23748,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "print what --apply would send, send nothing (the default)",
+           "help": "print what --apply would send, send nothing; with attribution_opt_out_add or attribution_opt_out_remove, send their dry run (dry_run: true), which writes nothing (the default)",
            "metavar": null
           },
           {
@@ -23763,7 +23763,7 @@
            "nargs": 0,
            "type": null,
            "required": false,
-           "help": "print the row a dry run would send, or the operation's answer",
+           "help": "print the row a dry run would send, the answer to an attribution_opt_out_add or attribution_opt_out_remove dry run, or the operation's answer",
            "metavar": null
           },
           {
@@ -45949,7 +45949,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_burst",
                "required": false,
-               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate",
                "metavar": "N"
               },
               {
@@ -46609,7 +46609,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_declared_rps",
                "required": false,
-               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it",
+               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it; an update keeps the stored burst and class rates",
                "metavar": "RPS"
               },
               {
@@ -46624,7 +46624,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_burst",
                "required": false,
-               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate; an update keeps the stored rate and class rates",
                "metavar": "N"
               },
               {
@@ -46639,7 +46639,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_class_rps",
                "required": false,
-               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
+               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable; an update keeps the stored rate, burst and other classes",
                "metavar": "CLASS=RPS"
               },
               {
@@ -46654,7 +46654,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Clear the source's declared rate: each request runs at its documented rate",
+               "help": "Clear the source's declared rate, its burst and every class rate: each request runs at its documented rate. To drop one class rate or the burst, clear the rate, then declare again what stays",
                "metavar": null
               }
              ]
@@ -58499,8 +58499,7 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
-      "func": "server.cli.serve:_cmd_lite",
-      "port": 7777
+      "func": "server.cli.serve:_cmd_lite"
      },
      "groups": [
       {
@@ -58518,6 +58517,9 @@
         "port",
         "path",
         "open",
+        "ephemeral",
+        "ready_file",
+        "stop_on_stdin_close",
         "restore_cleanup",
         "apply"
        ]
@@ -58547,13 +58549,13 @@
        ],
        "dest": "port",
        "action": "_StoreAction",
-       "default": 7777,
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": "Loopback port to serve on (default: 7777)",
+       "help": "Loopback port to serve on (default: 7777). 0 takes a free port, for a start in the foreground",
        "metavar": null
       },
       {
@@ -58584,6 +58586,51 @@
        "type": null,
        "required": false,
        "help": "Open the dashboard in a browser once it is up",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ephemeral"
+       ],
+       "dest": "ephemeral",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Serve a new temporary directory, removed when Lite stops, on a free port unless --port names one: for a test or a run that keeps nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ready-file"
+       ],
+       "dest": "ready_file",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Once Lite serves, write {\"pid\", \"server_pid\", \"port\", \"url\", \"path\"} to FILE, and remove it when Lite stops. A FILE an earlier start left is removed first",
+       "metavar": "FILE"
+      },
+      {
+       "option_strings": [
+        "--stop-on-stdin-close"
+       ],
+       "dest": "stop_on_stdin_close",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Stop Lite when its standard input closes, for a caller that holds a pipe to it: Lite then stops when the caller closes the pipe or exits",
        "metavar": null
       },
       {

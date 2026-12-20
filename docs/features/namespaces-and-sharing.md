@@ -151,6 +151,52 @@ collection created inside one with rules starts with a copy of them, and
 `collection.list` serves each row's `document_rules`
 ([rules of a collection](living-documents.md#rules-of-a-collection)).
 
+### Attribution opt-out
+
+A namespace's attribution opt-out list names the people its meeting transcripts no
+longer attribute words to. Each stored meeting map that names one of them reads their
+turns as `Participant`, with a `speaker_ref` of -1, and their name and email leave the
+map's participants and speaker keys. Their words, the title and the topic stay. Every
+later meeting write in the namespace applies the list too: a recording or Drive source's
+sync and a transcript upload as they write, and a meeting moved in with `knowledge.move`
+right after the move, since a moved copy keeps its chunks. The versions below a rewritten
+map, which still name the person, are purged. A
+[speaker erasure](memory/retention-and-erasure.md) runs first, so a person both erased
+and opted out loses their words rather than their name alone.
+
+An administrator changes the list in two steps. `attribution_opt_out_add` names people
+as an email, or as `Name <email>` so that a transcript that shows only the name is
+covered too; `attribution_opt_out_remove` takes emails off the list. A call that sends
+either without `preview_sha256`, or with `dry_run: true`, is a dry run: it writes
+nothing and answers `attribution_preview` with the stored meeting maps the change
+rewrites (`meeting_maps`), those a legal hold keeps until it is released (`held`),
+whether mirrored copies are rewritten too, uncounted (`mirrored`), and the
+`preview_sha256` that confirms it. The same call with that value writes the list, and the
+rewrite starts at once. A namespace that changed since the dry run is refused with 409
+`PRECONDITION_FAILED`, reason `preview_changed`.
+
+For a namespace, `loom namespace set` sends the dry run and prints the line that applies
+it, keeping the namespace's owner and tags:
+
+```bash
+loom namespace set eng --org acme attribution_opt_out_add:='["Ana Ruiz <ana@example.com>"]'
+```
+
+A collection takes the same fields through `collection.settings_set`:
+
+```bash
+loom call collection.settings_set org=acme namespace=col-research \
+  attribution_opt_out_add:='["Ana Ruiz <ana@example.com>"]' dry_run:=true
+```
+
+then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The list
+holds a keyed hash of each email and display name, never the address: `namespace.get` and
+`collection.list` read it back to an administrator as a masked hint (`a•••@example.com`)
+and when each person was added, and as null to anyone else. Removing a person does not
+bring their name back to maps already rewritten. MCP refuses both fields (`OP_NOT_ON_MCP`),
+since the list is a person's decision about people. A change answers 503 `OVERLOADED`
+(`retry_after_s` 30) until every live replica runs the migration that adds the list.
+
 `namespace.delete` (admin) marks the row inactive; it does not touch the data. To remove
 the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see

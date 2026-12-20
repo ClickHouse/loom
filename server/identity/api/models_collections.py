@@ -14,6 +14,14 @@ from server.identity.api.models import (
     DownRankFactorField,
     PreferredNamespacesField,
 )
+from server.identity.api.models_attribution import (
+    AttributionPreviewField,
+    DryRunField,
+    OptOutAddField,
+    OptOutReadField,
+    OptOutRemoveField,
+    PreviewShaField,
+)
 from server.identity.domain.collection_names import SHAPING
 from server.knowledge.api.models_anchors import ClientChannelIn, DocumentRulesOut
 from server.operations.base import MCP_HIDDEN
@@ -155,14 +163,19 @@ class CollectionBudgetSetOutput(BaseModel):
 
 
 class CollectionSettingsSetInput(BaseModel):
-    """Change only a collection's archive: the date it is archived from, the namespaces
-    that replace it and the factor a down-ranked search multiplies its hits by."""
+    """Change only the settings sent of a collection: its archive (the date it is archived
+    from, the namespaces that replace it and the factor a down-ranked search multiplies its
+    hits by) and its attribution opt-out list, previewed then confirmed."""
 
     org: str
     namespace: str
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    attribution_opt_out_add: OptOutAddField = None
+    attribution_opt_out_remove: OptOutRemoveField = None
+    dry_run: DryRunField = False
+    preview_sha256: PreviewShaField = None
 
 
 class CollectionSettingsSetOutput(BaseModel):
@@ -181,6 +194,7 @@ class CollectionSettingsSetOutput(BaseModel):
         default=None,
         description="The stored down-rank factor; null uses the server's setting.",
     )
+    attribution_preview: AttributionPreviewField = None
 
 
 class CollectionDocumentRulesSetInput(BaseModel):
@@ -263,6 +277,7 @@ class _CollectionEntry(BaseModel):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; null
     # when the server's setting applies.
     archived_down_rank_factor: float | None = None
+    attribution_opt_out: OptOutReadField = None
 
 
 class CollectionListOutput(BaseModel):

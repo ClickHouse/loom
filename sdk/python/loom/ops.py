@@ -12998,6 +12998,14 @@ class CollectionEntry(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
+
+
+class OptOutEntryOut(TypedDict, total=False):
+    "One person on the list, as an administrator recognizes them."
+
+    hint: Required[str]
+    added_at: Required[str]  # date-time as ISO-8601 text
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -13023,23 +13031,31 @@ class CollectionMoveOutput(TypedDict, total=False):
 
 
 class CollectionSettingsSetInput(TypedDict, total=False):
-    "Change only a collection's archive: the date it is archived from, the namespaces"
+    "Change only the settings sent of a collection: its archive (the date it is archived"
 
     org: Required[str]
     namespace: Required[str]
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    attribution_opt_out_add: NotRequired[Optional[list[str]]]
+    attribution_opt_out_remove: NotRequired[Optional[list[str]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[Optional[str]]
 
 
 class CollectionSettingsSetBody(TypedDict, total=False):
-    "Change only a collection's archive: the date it is archived from, the namespaces"
+    "Change only the settings sent of a collection: its archive (the date it is archived"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    attribution_opt_out_add: NotRequired[Optional[list[str]]]
+    attribution_opt_out_remove: NotRequired[Optional[list[str]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[Optional[str]]
 
 
 class CollectionSettingsSetOutput(TypedDict, total=False):
@@ -13048,6 +13064,18 @@ class CollectionSettingsSetOutput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    attribution_preview: NotRequired[Optional["AttributionPreview"]]
+
+
+class AttributionPreview(TypedDict, total=False):
+    "What a change to the attribution opt-out list rewrites."
+
+    meeting_maps: Required[int]
+    held: NotRequired[int]
+    mirrored: NotRequired[bool]
+    added: NotRequired[int]
+    removed: NotRequired[int]
+    preview_sha256: NotRequired[str]
 
 
 class ConflictsAllowlistListInput(TypedDict, total=False):
@@ -31138,6 +31166,7 @@ class NamespaceGetOutput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
@@ -31582,6 +31611,10 @@ class NamespaceRegisterInput(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    attribution_opt_out_add: NotRequired[Optional[list[str]]]
+    attribution_opt_out_remove: NotRequired[Optional[list[str]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[Optional[str]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -31671,6 +31704,10 @@ class NamespaceRegisterBody(TypedDict, total=False):
     archived_on: NotRequired[Optional[str]]
     preferred_namespaces: NotRequired[Optional[list[str]]]
     archived_down_rank_factor: NotRequired[Optional[float]]
+    attribution_opt_out_add: NotRequired[Optional[list[str]]]
+    attribution_opt_out_remove: NotRequired[Optional[list[str]]]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[Optional[str]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -31681,6 +31718,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     retention_applies_by: NotRequired[Optional[str]]
     review_policy: NotRequired[str]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
+    attribution_preview: NotRequired[Optional["AttributionPreview"]]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):

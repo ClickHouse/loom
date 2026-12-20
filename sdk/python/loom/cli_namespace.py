@@ -115,6 +115,23 @@ POLICY_FIELDS = (
 # The fields of `namespace.register` that `set` takes no token for: the org is `--org`,
 # the namespace is the first argument, and the op merges `tag_registry` entry by entry.
 NOT_SET = ("org", "namespace", "tag_registry")
+# The fields whose change `namespace.register` previews: a run without --apply sends their
+# dry run alone, and --apply sends them with the preview_sha256 that dry run printed.
+PREVIEWED_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
+# The tokens that confirm a previewed change: sent as given, never compared with the row.
+CONFIRM_FIELDS = ("preview_sha256", "dry_run")
+_NEEDS_PREVIEW = (
+    "an attribution_opt_out_add or attribution_opt_out_remove change needs the "
+    "preview_sha256 its dry run prints: run the command without --apply first"
+)
+_CONFIRMS_NOTHING = (
+    "preview_sha256 and dry_run confirm an attribution_opt_out_add or "
+    "attribution_opt_out_remove change; give one, or leave them out"
+)
+_NO_PREVIEW = (
+    "the server answered no attribution_preview: a server that runs an older build "
+    "ignores the attribution opt-out fields; the attribution opt-out list was not changed"
+)
 # The settings `namespace.register` stores a null for, which returns them to the
 # inherited value. It reads a null for any other setting as "keep the stored value".
 NULL_INHERITS = ("capture_generation_io", "coverage_sweep", "conflict_threshold")
@@ -281,8 +298,24 @@ replaces an entry and removes none, so it goes through `loom call namespace.regi
 before it sends one, and without a terminal sends nothing and exits 2.
 The namespace is the first argument and the org is `--org`: neither is a token.
 
-`--json` prints the row a dry run would send, and with `--apply` the operation's answer.
-The caller is an admin of the namespace; a refusal is printed as the server gave it.
+The attribution opt-out list is changed in two steps:
+
+  loom namespace set support attribution_opt_out_add:='["Ana Ruiz <ana@example.com>"]'
+
+`attribution_opt_out_add` names people as an email or `Name <email>`, and
+`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that
+gives either sends `namespace.register` with `dry_run: true`, the stored owner and tags
+and only those two fields; the server writes nothing and answers how many stored meeting
+maps the change rewrites to read the people as `Participant`. The command prints those
+counts and the line that applies the change: the same command with
+`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing
+and exits 2; a namespace that changed since the dry run is refused, and its dry run is
+run again.
+
+`--json` prints the row a dry run would send, the server's answer to an attribution
+opt-out dry run (the apply line goes to standard error), and with `--apply` the
+operation's answer. The caller is an admin of the namespace; a refusal is printed as the
+server gave it.
 
 Exit codes: 0 when the dry run was printed, the change was applied or nothing differed;
 1 when the namespace has no row, the server refused the call or did not apply a changed
@@ -438,8 +471,20 @@ def _common(p: argparse.ArgumentParser, json_help: str = "print the operation's 
 
 def _set_parser(actions: Any) -> None:
     p = _action(actions, "set", "change settings of a registered namespace", _SET_DOC)
-    add_apply_flags(p, sends=f"send the changed settings with {REGISTER_OP}")
-    _common(p, "print the row a dry run would send, or the operation's answer")
+    add_apply_flags(
+        p,
+        sends=f"send the changed settings with {REGISTER_OP}",
+        dry_run=(
+            "print what --apply would send, send nothing; with attribution_opt_out_add or "
+            "attribution_opt_out_remove, send their dry run (dry_run: true), which writes "
+            "nothing"
+        ),
+    )
+    _common(
+        p,
+        "print the row a dry run would send, the answer to an attribution_opt_out_add or "
+        "attribution_opt_out_remove dry run, or the operation's answer",
+    )
     p.set_defaults(tokens_op=REGISTER_OP)
 
 
@@ -893,6 +938,10 @@ def _set_lines(
 def _set(args: argparse.Namespace, base_url: str | None) -> int:
     given: dict[str, Any] = args.token_fields
     _refused_setting(args, given)
+    if any(name in given for name in PREVIEWED_FIELDS):
+        return _set_previewed(args, base_url, given)
+    if any(name in given for name in CONFIRM_FIELDS):
+        raise _Usage(_CONFIRMS_NOTHING)
 
     async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any]:
         async with _session(args, base_url) as agent:
@@ -926,6 +975,92 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
     ignored = answer.get("ignored_args") if answer is not None else None
     # A changed field the answer names as ignored was not applied by the server.
     return 1 if isinstance(ignored, list) and any(name in changed for name in ignored) else 0
+
+
+def _token(name: str, value: Any) -> str:
+    """The token that gives `value` to `name`: `name=text` for a text, else `name:=json`."""
+    if isinstance(value, str):
+        return f"{name}={value}"
+    return f"{name}:={json.dumps(value, ensure_ascii=False)}"
+
+
+def _apply_line(args: argparse.Namespace, given: Mapping[str, Any], sha: str) -> str:
+    """The command that applies a previewed change: the tokens given, with the dry run's
+    `preview_sha256`, and `--apply`."""
+    tokens = [_token(n, v) for n, v in given.items() if n not in CONFIRM_FIELDS]
+    return cli_output.printed_command(
+        ["loom", "namespace", "set", args.namespace],
+        cli_output.session_words(args),
+        [*tokens, f"preview_sha256={sha}", "--apply"],
+    )
+
+
+def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
+    """The counts of an attribution opt-out dry run."""
+    maps, held = int(preview.get("meeting_maps") or 0), int(preview.get("held") or 0)
+    names = "names" if maps == 1 else "name"
+    lines = [f"{_plural(maps, 'stored meeting map')} {names} these people; nothing was written."]
+    if held:
+        verb = "is" if held == 1 else "are"
+        lines.append(f"{held} held by a legal hold {verb} rewritten when it is released.")
+    if preview.get("mirrored"):
+        lines.append("Maps in mirrored copies are rewritten too, not counted.")
+    return lines
+
+
+def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[str, Any]) -> int:
+    """`set` with an attribution opt-out change: without --apply its dry run, which sends
+    the previewed fields alone; with --apply the change confirmed by `preview_sha256`,
+    with the other settings given."""
+    previewed = {n: v for n, v in given.items() if n in PREVIEWED_FIELDS}
+    others = {n: v for n, v in given.items() if n not in PREVIEWED_FIELDS + CONFIRM_FIELDS}
+    sha = given.get("preview_sha256")
+    if not args.dry_run and not sha:
+        raise _Usage(_NEEDS_PREVIEW)
+
+    async def go() -> tuple[dict[str, tuple[str, Any]], list[str], dict[str, Any]]:
+        async with _session(args, base_url) as agent:
+            stored = await stored_row(agent, args.namespace)
+            org = str(agent.org)
+            if args.dry_run:
+                body = register_row(org, args.namespace, stored, {**previewed, "dry_run": True})
+                return {}, [], await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
+            changed, held = _changes(stored, others)
+            after = {name: value for name, (_, value) in changed.items()}
+            confirm = {**previewed, "preview_sha256": sha, "dry_run": False}
+            body = register_row(org, args.namespace, stored, {**after, **confirm})
+            if reason := person_only_reason(REGISTER_OP, body):
+                tokenless = agent.transport.token_claims() is None
+                require_terminal("loom namespace set", reason, tokenless=tokenless)
+            answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
+            return changed, held, answer
+
+    changed, held, answer = asyncio.run(go())
+    preview = answer.get("attribution_preview")
+    if not isinstance(preview, Mapping):
+        if args.json:
+            print(_json(answer))
+        print(f"loom namespace set: {_NO_PREVIEW}", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        apply = _apply_line(args, given, str(preview.get("preview_sha256") or ""))
+        if args.json:
+            print(_json(answer))
+            print(f"apply: {apply}", file=sys.stderr)
+            return 0
+        head = f"dry run of {REGISTER_OP} for {_line(args.namespace)}:"
+        _say("\n".join([head, *_preview_lines(preview), f"apply: {apply}"]), answer)
+        return 0
+    if args.json:
+        print(_json(answer))
+    else:
+        shown = {**changed, **{n: ("(previewed)", v) for n, v in previewed.items()}}
+        maps = int(preview.get("meeting_maps") or 0)
+        rewrite = f"{_plural(maps, 'stored meeting map')} {'is' if maps == 1 else 'are'} rewritten."
+        _say("\n".join([*_set_lines(args.namespace, shown, held, answer), rewrite]), answer)
+    ignored = answer.get("ignored_args")
+    sent = {*changed, *previewed}
+    return 1 if isinstance(ignored, list) and any(name in sent for name in ignored) else 0
 
 
 def _how(draft: Mapping[str, Any]) -> Mapping[str, Any]:

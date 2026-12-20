@@ -1891,15 +1891,23 @@ the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` bl
 judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
 session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
 call of that op sent with the same three.
-A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
-user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. For user and session it is
-bound to the label without the white space around it, `-` when nothing is left, which is the label the exposure rows
-carry. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
-([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
-holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
-one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
-included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+A `breadth_within` leaf keyed by agent, user or session counts the exposure rows. The rows a call files carry the agent
+of the call's own input, whatever read its handler makes, and the user and session of that read. Where the call names
+no agent, that is the op's own default: `*` for `memory.search`, `memory.ask`, `decision.precedents`,
+`procedure.match`, `procedure.list`, `procedure.locate` and `memory.demonstrate`, `-` for `memory.get` and
+`search.query`, and each other op's own default; it is `-` too for a call that sends an empty agent or whose op takes
+none. Over MCP on a connection with identity defaults, the input of a call that names no agent or sends an empty one
+holds the agent the transport fills in instead: the connection's, or `*` for the reads MCP sends across agents
+([sessions and identity](../reference/mcp.md#sessions-and-identity)); a `code.*` call is filled none, a `memory.update`
+holds an empty agent, and a call on the assistant toolset keeps the op's own default where it has one. The leaf is bound
+to the agent, user and session of the judged call's input, to the user a token is pinned to whether or not the op takes
+a user, and for a call judged in its handler to the ones the call is recorded under. For user and session it is bound to
+the label without the white space around it, `-` when nothing is left, which is the label the exposure rows carry; an
+empty agent is bound to `-` too. A call that reads a per-reader mirror of a connected source is marked in the trace and
+files no exposure row ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while
+the namespace's trace holds a marked call in its window, among its `operation` where it names any, under either label of
+the judged call: the one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the
+call, a read included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
 `errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`

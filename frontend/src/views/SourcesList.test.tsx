@@ -2403,7 +2403,9 @@ describe("SourcesList", () => {
   // Fails when a reader who administers nothing sees a Rate column, or when an admin's
   // paused row names another instant than the one the server sent.
   it("shows an admin the Rate column, a pause's end at the instant the server named", async () => {
-    const until = "2030-01-01T00:01:30+00:00";
+    // An hour ahead, to the second, as the server writes it: a pause whose end has passed
+    // is not shown.
+    const until = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d+Z$/, "+00:00");
     const rate = {
       state: "paused",
       declared_rps: 2,
@@ -3298,6 +3300,11 @@ describe("a source's retention", () => {
       [
         "suppression_unreadable",
         "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
+        "Check again",
+      ],
+      [
+        "optout_unreadable",
+        "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
         "Check again",
       ],
       [

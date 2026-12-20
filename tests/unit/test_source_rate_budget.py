@@ -172,6 +172,22 @@ def test_a_burst_of_100_seconds_at_its_lowest_rate_is_taken(fake: _Store) -> Non
     assert rate_budget.burst_max({}) == 0.0
 
 
+def test_a_burst_refusal_names_a_cap_a_burst_of_that_value_meets(fake: _Store) -> None:
+    """Fails when the refusal prints the cap to fewer digits than it is rounded to: 123.457,
+    six significant digits of 123.4567, is itself a burst past the cap."""
+    budget = {"declared_rps": 1.234567, "burst": 124.0}
+    e = _refused(app.handle_knowledge_source_add(_add(rate_budget=budget)))
+    assert str(e).startswith("rate_budget.burst: at most 123.4567 at the lowest rate declared")
+    taken = {"declared_rps": 1.234567, "burst": 123.4567}
+    assert _added(fake, rate_budget=taken).rate_budget == taken
+    assert [rate_budget.millionths(n) for n in (1.0, 100.0, 0.5, 1e6)] == [
+        "1",
+        "100",
+        "0.5",
+        "1000000",
+    ]
+
+
 def _admin_refusal(e: LoomServerError) -> None:
     assert (e.status_code, e.to_detail()["code"]) == (403, "AUTH_INSUFFICIENT")
     assert str(e.to_detail()["message"]).startswith(

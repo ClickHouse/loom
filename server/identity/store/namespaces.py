@@ -117,6 +117,28 @@ async def lifecycle_rows(
     return {str(r["namespace"]): dict(r) for r in rows}
 
 
+async def opt_out_lists(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """{namespace: its stored attribution opt-out list} of each of `namespaces` that has a
+    directory row."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    columns = ("namespace", "attribution_opt_out")
+    if pg.enabled():
+        rows = await pg_registry.select(
+            columns, "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {', '.join(columns)} FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
+            params={"org": org, "ns": names, "n": len(names)},
+        )
+    return {str(r["namespace"]): str(r["attribution_opt_out"] or "") for r in rows}
+
+
 async def unclaimed_rows(
     namespace: str, unclaimed_sql: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:

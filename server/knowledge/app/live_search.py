@@ -516,6 +516,9 @@ async def search(
         quota = math.ceil(budget / min(len(selected), limit))
         asked = [_Ask(source, quota) for source in selected]
         results, parts = await _run_legs(org, auth, query, asked, deadline, limit=limit)
+        if any(r.state == "rate_limited" for r in results):
+            # No outcome names a source here: the note says a rate limit cut the hits.
+            degradations.partial("knowledge", "live_rate_limited")
         contributions, legs = _fill(results, parts, budget, named=False)
         return LiveResult(tuple(contributions), deadline, legs=tuple(legs))
 

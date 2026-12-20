@@ -113,6 +113,9 @@ type AssistantCitation = wire.AssistantCitation
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
 
+// AttributionPreview is a model used by Loom operations.
+type AttributionPreview = wire.AttributionPreview
+
 // Audience is a model used by Loom operations.
 type Audience = wire.Audience
 
@@ -4150,6 +4153,9 @@ type OpsProjectionFailuresRetryInput = wire.OpsProjectionFailuresRetryInput
 
 // OpsProjectionFailuresRetryOutput is the response from ops.projection_failures.retry.
 type OpsProjectionFailuresRetryOutput = wire.OpsProjectionFailuresRetryOutput
+
+// OptOutEntryOut is a model used by Loom operations.
+type OptOutEntryOut = wire.OptOutEntryOut
 
 // Org is a model used by Loom operations.
 type Org = wire.Org

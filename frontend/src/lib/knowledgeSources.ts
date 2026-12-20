@@ -1219,6 +1219,8 @@ export const BLOCKED_LINE: Record<string, string> = {
   holds_unreadable: "Sync stopped: Loom couldn't read this namespace's legal holds, so it deletes nothing.",
   suppression_unreadable:
     "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
+  optout_unreadable:
+    "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
 };
 
 /** What an admin does about a source blocked by what Loom could not read: save its
@@ -1229,6 +1231,7 @@ export const BLOCKED_ACTION: ReadonlyMap<string, "retention" | "rules" | "sync">
   ["exclusion_rules_unreadable", "rules"],
   ["holds_unreadable", "sync"],
   ["suppression_unreadable", "sync"],
+  ["optout_unreadable", "sync"],
 ]);
 
 /** The pending-deletion dialog's title and buttons, which no second "Cancel" sits beside. */

@@ -365,7 +365,8 @@ def test_the_journal_files() -> None:
         "302_card_examples.sql",
         "303_repo_documents_collection.sql",
         "304_source_lifecycle.sql",
-        "305_erasure_receipts.sql",
+        "305_attribution_opt_out.sql",
+        "306_erasure_receipts.sql",
     ]
 
 

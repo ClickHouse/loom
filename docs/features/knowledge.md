@@ -1730,6 +1730,14 @@ source's sync state, outside the assignment, and inspect shows it, but its worke
 its own requests, which draw on no budget of Loom's, so the stored rate paces none of
 them.
 
+The op stores `rate_budget` whole, so a call that sends `declared_rps` alone drops a stored
+`burst` and `classes`. `loom knowledge source update` reads the stored rate through
+inspect first and changes only what its flags name: `--declared-rps` and `--burst` replace
+their own value and keep the rest, and each `--class-rps` sets its class and keeps the
+other classes. `--no-rate-budget` clears the rate, its burst and every class rate; to drop
+one class rate or the burst, clear the rate, then declare again what stays. When inspect
+shows the caller no `rate_budget`, the command sends nothing.
+
 A namespace admin reads each source's budget as `rate` on `knowledge.source.list`,
 `knowledge.source.inspect` (with the stored `rate_budget`) and `knowledge.catalog`. A
 connected source's budget is its owner's account connection's, drawn by their sources in
@@ -5954,7 +5962,10 @@ runs takes the copy back before the delete and answers `erased`: an `erased` doc
 always still where it was. A meeting or chat moved into a namespace with speaker
 suppression entries gets the entries applied to its turn map; one whose text or title they
 would change answers `suppressed`, and one a legal hold there covers moves whole, with a
-wait row for the hold's release. The SDKs retry `knowledge.move` after a lost answer with the same
+wait row for the hold's release. A meeting moved into a namespace with an
+[attribution opt-out list](namespaces-and-sharing.md#attribution-opt-out) moves as it is
+and is rewritten right after the call, each listed person's turns read as `Participant`.
+The SDKs retry `knowledge.move` after a lost answer with the same
 Idempotency-Key, and the server replays the first answer; a retry without the key, or one
 the replay cache cannot answer under the ClickHouse authority, runs the move again, and a
 document that moved the first time answers `not_found`. Under the Postgres authority each of

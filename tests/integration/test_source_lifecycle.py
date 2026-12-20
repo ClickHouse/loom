@@ -361,6 +361,7 @@ async def test_a_collections_archive_is_set_by_its_admin_and_listed_as_its_reade
         "archived_on": ARCHIVED_ON,
         "preferred_namespaces": [other],
         "archived_down_rank_factor": None,
+        "attribution_preview": None,  # the call changes no attribution opt-out list
     }
     again = await post(served, owner, "collection.settings_set", body)
     assert again.json()["changed"] is False

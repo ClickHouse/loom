@@ -141,6 +141,9 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
+    "server/memory/app/records.py": "a record rewrite's Postgres step only leaves records "
+    "out of its ClickHouse insert, whose rows were read from ClickHouse, and commits the "
+    "head it rewrites first",
     "server/memory/app/restore_reconcile.py": "the redactions a reconcile runs again run "
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",

@@ -43,7 +43,7 @@ from server.core.errors import (
     NotFoundError,
     ValidationError,
 )
-from server.core.listed_names import quoted_scope
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.live.api.models_sources import (
     RESERVED_NAMES,
@@ -757,7 +757,7 @@ def _spec_engine(engine: str) -> tuple[SpecParser, SpecCheck]:
 async def _live_head(org: str, ns: str, name: str) -> SourceRow:
     head = await registrations.row(org, ns, name, fresh=True)
     if head is None or head.deleted:
-        raise NotFoundError(f"no live source named {name} in {ns}")
+        raise NotFoundError(f"no live source named {quoted_name(name)} in {quoted_scope(org, ns)}")
     return head
 
 

@@ -8443,7 +8443,14 @@ in ClickHouse as before.
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote
      has no identity is named by its `repo:<id>`, its code namespace or its
-     `owner/name`. A repository the code registry holds, and the caller reads, is
+     `owner/name`. N keys an entry of the code registry and a candidate of
+     `code.repos` by the last two parts of the reduction of each, reading a value with
+     no `:` before its first `/` as a path that holds no login; a replica of N-1 keys
+     both by its own rule, so while both builds serve, the two can answer one
+     `code.repos` request differently for a repository whose `repo` is a URL with a
+     port or a login and a path of one part. N answers a stored `document_repo_ref`
+     whose key differs from the key of its repository, and that is no other name of
+     it, as `""`. A repository the code registry holds, and the caller reads, is
      stored under the registry's name on both builds, a name that holds an `@`
      included. N answers a stored `repo_name` that holds an `@`, a `?` or a `#` as
      `""` (`repo` of `run.get` and `run.active`, and in `repos_read` the name of a
@@ -8828,24 +8835,25 @@ in ClickHouse as before.
      rule's namespace holds a marked call in the leaf's window, among its operations
      where it names any, under the label the judged call's exposure rows carry or under
      the label the call's ledger row is filed under, and for a call judged in its
-     handler under the label its ledger row is filed under and, for a leaf keyed by user
-     or session, that label without the white space around it (`-` when nothing is
-     left); where the two are equal the leaf reads one label. An enforcing rule then
-     refuses the call, a read included, with 403 `POLICY_FORBIDDEN` and the reason
-     `protected history unavailable`, and a shadow rule records the reason. For a leaf
-     keyed by user or session the label the exposure rows carry is the one without the
-     white space around it, `-` when nothing is left: N counts the exposure rows and
-     reads the marked calls under it, for a call judged in its handler too, and N-1 does
-     both under the label as sent, so the two builds bind another label only for one
-     sent with white space around it, one of white space alone or, for a call judged in
-     its handler, an empty one. A call is judged by the build of the replica it reaches,
-     so this holds for every call once every replica runs N, and while two builds serve
-     one call can be refused by one replica and served by another. A `lead` answer of
-     `code.symbol` and `code.grep` is judged by the build its call reaches too: on N
-     under the agent, user and session the call's ledger row is filed under, which its
-     decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored in a new
-     shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py` checks N's
-     side; the mixed-version gate does not check this rule.
+     handler under the label its ledger row is filed under and the label the leaf counts
+     under: that label, without the white space around it for a leaf keyed by user or
+     session, and `-` where it is empty or nothing is left; where the two are equal the
+     leaf reads one label. An enforcing rule then refuses the call, a read included, with
+     403 `POLICY_FORBIDDEN` and the reason `protected history unavailable`, and a shadow
+     rule records the reason. For a leaf keyed by user or session the label the exposure
+     rows carry is the one without the white space around it, `-` when nothing is left:
+     N counts the exposure rows and reads the marked calls under it, for a call judged in
+     its handler too, and N-1 does both under the label as sent. So the two builds bind
+     another label only for a user or session sent with white space around it or of
+     white space alone, and, for a call judged in its handler, for an empty agent, user
+     or session, which N binds to `-`. A call is judged by the build of the replica it
+     reaches, so this holds for every call once every replica runs N, and while two
+     builds serve one call can be refused by one replica and served by another. A `lead`
+     answer of `code.symbol` and `code.grep` is judged by the build its call reaches
+     too: on N under the agent, user and session the call's ledger row is filed under,
+     which its decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored
+     in a new shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 434. **The Documents page is at `/documents`** (no migration): N's server serves the
      dashboard at `/documents` and at `/library`, and N's dashboard moves a `/library`
@@ -11476,8 +11484,73 @@ in ClickHouse as before.
      `tests/unit/test_source_rate_budget.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-549. **An erasure's audit rows around its ledger rows** (migration
-     `305_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+549. **A namespace's attribution opt-out list** (`305_attribution_opt_out.sql`, and the
+     namespace registry's `129_attribution_opt_out.sql` under the Postgres authority;
+     `attribution_optout.ATTRIBUTION_OPT_OUT_MIGRATION`): a namespace gains
+     `attribution_opt_out`, a JSON list of hashed entries. Under the ClickHouse authority
+     N-1's `namespace.register` writes the row without the column, which resets the list,
+     and N-1 applies no list to a meeting write. So N changes the list, through
+     `namespace.register` or `collection.settings_set`, its dry run included, only once
+     `machines.fleet_at` says every live replica runs the migration: until then the call
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and
+     writes nothing. N reads a row N-1 wrote, which holds the column's default, as an empty
+     list, and N's `registry_row` carries the stored list on every other write. N-1 ignores
+     the new fields and `dry_run` and names them in `ignored_args`, so `loom namespace set`
+     sends a dry run with the previewed fields alone and the stored owner and tags, which
+     N-1 writes back unchanged. The new sync block reason `optout_unreadable` is dropped
+     from N-1's stored `blocked` list by `merge_blocked`, which keeps the reasons it knows.
+     `MATCHING_BY_HASH`'s new `kind` parameter defaults to every kind. A rollback leaves
+     the column, which N-1 does not serve; after it, an N-1 `namespace.register` resets a
+     list set while N served, which is set again once N serves, and the rewrite of the
+     stored maps stays done. `tests/unit/test_attribution_optout_change.py` checks the gate
+     and `tests/unit/test_namespace_register_preserve.py` that a register carries the list.
+
+550. **The agent of the exposure row of a read that names none** (no migration, no
+     stored form): N files the agent `-` in the exposure row of a read that names no
+     agent or whose op takes none (`memory.keys`, `memory.inspect`, `skill.check`,
+     `memory.changes` sent with none, and a read other than a search or an ask sent with
+     an empty agent), and N-1 files an empty agent; a search or an ask that names no
+     agent files `*`, and a `memory.get` that names none `-`, on both. A `breadth_within`
+     leaf keyed by agent is bound to `-` for such a call on both builds, so it counts
+     those rows N filed and none of those N-1 filed, which leave its window as time
+     passes (at most `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops).
+     For a call judged in its handler whose ledger row is filed under an empty agent, N
+     binds `-` and reads the marked calls under `-` and the empty label (rule 433), and
+     N-1 binds the empty label: N counts the rows N filed and N-1 the rows N-1 filed, and
+     a call is judged by the build of the replica it reaches. `memory.exposure_summary`
+     and `memory.owner_report` list the two labels as two agents while their window
+     holds rows of both builds. Nothing is stored in a new shape (the column already
+     holds `-`, the default agent of `memory.get`), and a rollback needs no step.
+     `tests/unit/test_exposure_ledger.py`, `tests/unit/test_policy_breadth.py` and
+     `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+551. **The exposure rows of a call carry the agent of the call** (no migration, no
+     stored form): N files the exposure rows of a call under the agent of the call's
+     validated input, whatever agent its handler hands the read it makes, and N-1 under
+     the agent of that read: `*` for `context.pack`, `search.query`, a search or an ask
+     sent an empty agent and the memory rows of a `code.ask`. A `breadth_within` leaf
+     keyed by agent is bound to the agent of the call's validated input on both builds.
+     Bound to an agent other than `*`, it counts the rows N filed under it for such a
+     call and none of those N-1 filed, which leave its window as time passes (at most
+     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). Bound to `*`
+     (such as a `memory.search` or a `memory.ask` that names no agent, or a call that
+     names `*`), it counts the `*` rows N-1 filed for those calls until they leave its
+     window, and of the rows N files for them only those of a call whose own agent is
+     `*`. For a call of a token pinned to a user on an op that takes no user (such as
+     `search.query`, the one of them that files exposure rows), N binds a leaf keyed by
+     user to the pin and N-1 to `-`; the rows carry the pin on both builds, and a call
+     is judged by the build of the replica it reaches. For that call N reads the marked
+     calls recorded under the pin (rule 433), and N-1 those recorded under `-` and the
+     pin. `memory.exposure_summary` and `memory.owner_report` list a call such as a
+     `context.pack` or a `search.query` under two agents while their window holds rows
+     of both builds. Nothing is stored in a new shape (the column already holds agent
+     names and `-`), and a rollback needs no step. `tests/unit/test_exposure_ledger.py`,
+     `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_row_namespace.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+552. **An erasure's audit rows around its ledger rows** (migration
+     `306_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
      steps of each run again, failing that run, then that run's `in_progress` row, and its
@@ -11511,13 +11584,13 @@ in ClickHouse as before.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 304: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 305: a deployment upgraded from 1.4 by the full stop ran none
      before N. Every build before N writes any other saga's receipt after its completed
      row and passes a failed write, so an erasure it completed whose request is older
      than the export's ledger may have no receipt once the ledger's TTL drops its row, and
      the export does not name it. The export's file holds erasures from the last beat of
      a process of any build before N in `loom.instances`, plus a live window and the
-     shutdown drain, or from when N's first process applied migration 305 when that is
+     shutdown drain, or from when N's first process applied migration 306 when that is
      later, or from when the last `loom` command of a build before N stopped when that is
      later, which beats into no row and which the export refuses to go without
      (`--older-commands-stopped`) once a process of such a build beat (`receipts_from`),
@@ -11550,7 +11623,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-550. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+553. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

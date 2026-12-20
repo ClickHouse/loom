@@ -2096,20 +2096,20 @@ def test_inspect_prints_the_switch_and_the_store_check_block(
     assert not any("follow_store" in x for x in capsys.readouterr().out.splitlines())
 
 
-def _card_answers(
+def _inspect_answers(
     monkeypatch: pytest.MonkeyPatch,
-    stored: dict[str, Any],
-    card: dict[str, Any] | None = None,
+    inspected: dict[str, Any],
+    updated: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """`knowledge.source.inspect` answers the `stored` card and `knowledge.source.update`
-    the `card` it wrote; what each call sent is returned."""
+    """`knowledge.source.inspect` answers the fields `inspected` and
+    `knowledge.source.update` those of `updated`, else `inspected` again, each beside the
+    source's name; what each call sent is returned."""
     sent: list[dict[str, Any]] = []
 
     def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
         sent.append({"op": op, **body})
-        if op == "knowledge.source.inspect":
-            return 200, {"name": body["name"], "card": stored}
-        return 200, {"name": body["name"], "card": card if card is not None else stored}
+        wrote = op == "knowledge.source.update" and updated is not None
+        return 200, {"name": body["name"], **(updated if wrote else inspected)}
 
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
@@ -2131,8 +2131,10 @@ def test_add_tag_and_remove_tag_change_the_stored_tags(
 ) -> None:
     """Fails when an added or removed tag replaces the stored list instead of changing it,
     or when the answer's tags are not printed after the write."""
-    sent = _card_answers(
-        monkeypatch, {"tags": ["team:a", "team:b"]}, {"tags": ["team:a", "team:b", "team:c"]}
+    sent = _inspect_answers(
+        monkeypatch,
+        {"card": {"tags": ["team:a", "team:b"]}},
+        {"card": {"tags": ["team:a", "team:b", "team:c"]}},
     )
     assert _run([*UPDATE, "--add-tag", "team:c"]) == 0
     assert _run([*UPDATE, "--remove-tag", "team:a"]) == 0
@@ -2159,17 +2161,9 @@ def test_add_tag_over_a_card_that_was_not_read_names_why_and_sends_nothing(
 ) -> None:
     """Fails when a card the server could not read is reported as a server that keeps
     none, or when the tags are sent without the stored list."""
-    sent: list[str] = []
-
-    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
-        sent.append(op)
-        return 200, {"name": body["name"], **inspected}
-
-    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
-    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
-    monkeypatch.setattr(cli, "post_op", post_op)
+    sent = _inspect_answers(monkeypatch, inspected)
     assert _run([*UPDATE, "--add-tag", "team:c"]) == 1
-    assert sent == ["knowledge.source.inspect"]
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect"]
     assert capsys.readouterr().err.splitlines()[-1] == why
 
 
@@ -2194,7 +2188,7 @@ def test_card_options_given_wrong_are_an_argument_error(
     why: str,
 ) -> None:
     """Fails when a mixed or malformed card option reaches the server."""
-    sent = _card_answers(monkeypatch, {"tags": []})
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
     assert _run([*UPDATE, *flags]) == 2
     assert sent == []
     assert why in capsys.readouterr().err
@@ -2205,7 +2199,7 @@ def test_the_card_fields_are_sent_alone_and_as_given(
 ) -> None:
     """Fails when a text, a grade, a cleared description or an emptied item is dropped
     or sent in another shape; `--tag` replaces the list without reading it."""
-    sent = _card_answers(monkeypatch, {"tags": []})
+    sent = _inspect_answers(monkeypatch, {"card": {"tags": []}})
     assert _run([*UPDATE, "--description", "", "--authority", "primary"]) == 0
     assert _run([*UPDATE, "--tag", "team:a", "--tag", "team:a", "--tag", "lang:en"]) == 0
     assert _run([*UPDATE, "--clear-tags"]) == 0
@@ -2230,18 +2224,20 @@ def test_an_archive_date_is_printed_whether_it_holds_yet_or_not(
     """Fails when an update that sets a date still ahead prints nothing of it, so the
     person cannot see the archive is stored, or when a cleared one does not say so."""
     ahead = {"status": "current", "archived_on": "2031-03-01", "preferred": ["docs/wiki"]}
-    sent = _card_answers(monkeypatch, {"tags": []}, {"tags": [], "lifecycle": ahead})
+    sent = _inspect_answers(
+        monkeypatch, {"card": {"tags": []}}, {"card": {"tags": [], "lifecycle": ahead}}
+    )
     assert _run([*UPDATE, "--archived-on", "2031-03-01", "--preferred", "wiki"]) == 0
     assert _updates(sent) == [{"archived_on": "2031-03-01", "preferred_sources": ["wiki"]}]
     err = capsys.readouterr().err.splitlines()
     assert err[-1] == "handbook: archives on 2031-03-01; use docs/wiki"
     held = {**ahead, "status": "archived", "archived_on": "2026-01-31"}
-    _card_answers(monkeypatch, {"tags": []}, {"tags": [], "lifecycle": held})
+    _inspect_answers(monkeypatch, {"card": {"tags": []}}, {"card": {"tags": [], "lifecycle": held}})
     assert _run([*UPDATE, "--archived-on", "2026-01-31"]) == 0
     assert capsys.readouterr().err.splitlines()[-1] == (
         "handbook: archived on 2026-01-31; use docs/wiki"
     )
-    _card_answers(monkeypatch, {"tags": []}, {"tags": [], "lifecycle": None})
+    _inspect_answers(monkeypatch, {"card": {"tags": []}}, {"card": {"tags": [], "lifecycle": None}})
     assert _run([*UPDATE, "--archived-on", ""]) == 0
     assert capsys.readouterr().err.splitlines()[-1] == "archived: no"
 
@@ -2251,14 +2247,14 @@ def test_item_tags_replace_an_items_tags_and_print_them(
 ) -> None:
     """Fails when two tags of one item are sent apart, or when the tags stored after the
     write are not printed for each item named."""
-    stored = {"tags": [], "item_tags": {"channel:C1": ["team:x"]}}
-    wrote = {"tags": [], "item_tags": {"channel:C1": ["team:a", "team:b"]}}
-    sent = _card_answers(monkeypatch, stored, wrote)
+    stored = {"card": {"tags": [], "item_tags": {"channel:C1": ["team:x"]}}}
+    wrote = {"card": {"tags": [], "item_tags": {"channel:C1": ["team:a", "team:b"]}}}
+    sent = _inspect_answers(monkeypatch, stored, wrote)
     flags = ["--item-tag", "channel:C1=team:a", "--item-tag", "channel:C1=team:b"]
     assert _run([*UPDATE, *flags]) == 0
     assert _updates(sent) == [{"item_tags": {"channel:C1": ["team:a", "team:b"]}}]
     assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=team:a,team:b"
-    sent = _card_answers(monkeypatch, stored, {"tags": [], "item_tags": {}})
+    sent = _inspect_answers(monkeypatch, stored, {"card": {"tags": [], "item_tags": {}}})
     assert _run([*UPDATE, "--item-tag", "channel:C1="]) == 0
     assert _updates(sent) == [{"item_tags": {"channel:C1": []}}]
     assert capsys.readouterr().err.splitlines()[-1] == "item tags now: channel:C1=none"
@@ -2282,7 +2278,7 @@ def test_card_advice_hidden_texts_and_a_refusals_findings_are_printed(
             hidden,
         ],
     }
-    _card_answers(monkeypatch, {"tags": []}, advised)
+    _inspect_answers(monkeypatch, {"card": {"tags": []}}, {"card": advised})
     assert _run([*UPDATE, "--description", "Do not use for incidents"]) == 0
     err = capsys.readouterr().err.splitlines()
     assert "advice: description: imperative" in err
@@ -2456,18 +2452,82 @@ def test_the_rate_flags_build_the_declared_rate(
     assert _run(add) == 0 and "rate_budget" not in calls[-1][1]
     assert _run([*add, "--declared-rps", "2", "--burst", "4"]) == 0
     assert calls[-1][1]["rate_budget"] == {"declared_rps": 2.0, "burst": 4.0}
-    update = ["update", "--namespace", "docs", "--name", "chat"]
     rated = ["--declared-rps", "0.5", "--class-rps", "users.info=1", "--class-rps", "a.b=0.25"]
-    assert _run([*update, *rated]) == 0
-    assert calls[-1] == (
-        "knowledge.source.update",
-        {
-            "name": "chat",
-            "rate_budget": {"declared_rps": 0.5, "classes": {"users.info": 1.0, "a.b": 0.25}},
-        },
-    )
-    assert _run([*update, "--no-rate-budget", "--pause"]) == 0
-    assert calls[-1][1] == {"name": "chat", "rate_budget": {}, "paused": True}
+    assert _run([*add, *rated]) == 0
+    assert calls[-1][1]["rate_budget"] == {
+        "declared_rps": 0.5,
+        "classes": {"users.info": 1.0, "a.b": 0.25},
+    }
+
+
+RATE_UPDATE = ["update", "--namespace", "docs", "--org", "acme", "--name", "chat"]
+STORED_RATE = {"declared_rps": 2.0, "burst": 10.0, "classes": {"users.info": 1.0}}
+
+
+def _rated(stored: dict[str, Any]) -> dict[str, Any]:
+    """The inspect fields of the `stored` declared rate: nulls for what it does not hold,
+    as the server answers."""
+    return {"rate_budget": {"declared_rps": None, "burst": None, "classes": {}} | stored}
+
+
+@pytest.mark.parametrize(
+    ("flags", "rate"),
+    [
+        (
+            ["--declared-rps", "0.5"],
+            {"declared_rps": 0.5, "burst": 10.0, "classes": {"users.info": 1.0}},
+        ),
+        (
+            ["--class-rps", "users.info=0.4", "--class-rps", "a.b=3"],
+            {"declared_rps": 2.0, "burst": 10.0, "classes": {"a.b": 3.0, "users.info": 0.4}},
+        ),
+        (["--burst", "20"], {"declared_rps": 2.0, "burst": 20.0, "classes": {"users.info": 1.0}}),
+    ],
+)
+def test_a_rate_update_changes_only_what_its_flags_name(
+    monkeypatch: pytest.MonkeyPatch, flags: list[str], rate: dict[str, Any]
+) -> None:
+    """Fails when an update sends its flags alone, which the server stores whole, so a
+    stored burst, rate or class rate the run does not name is dropped."""
+    sent = _inspect_answers(monkeypatch, _rated(STORED_RATE))
+    assert _run([*RATE_UPDATE, *flags]) == 0
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect", "knowledge.source.update"]
+    assert _updates(sent) == [{"rate_budget": rate}]
+
+
+def test_no_rate_budget_clears_the_whole_rate_without_reading_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent = _inspect_answers(monkeypatch, _rated(STORED_RATE))
+    assert _run([*RATE_UPDATE, "--no-rate-budget"]) == 0
+    assert _run([*RATE_UPDATE, "--no-rate-budget", "--pause"]) == 0
+    assert [s["op"] for s in sent] == ["knowledge.source.update"] * 2
+    assert _updates(sent) == [{"rate_budget": {}}, {"rate_budget": {}, "paused": True}]
+
+
+@pytest.mark.parametrize(
+    ("inspected", "case"),
+    [
+        ({"kind": "slack"}, "only to a namespace admin"),
+        ({"kind": "mcp", "credential_mode": "worker"}, "a source a worker registered"),
+        ({"kind": "gdrive", "credential_mode": "crawl"}, "a crawl source"),
+    ],
+    ids=["not-shown", "worker-registered", "crawl"],
+)
+def test_a_rate_update_sends_nothing_when_inspect_shows_no_rate(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    inspected: dict[str, Any],
+    case: str,
+) -> None:
+    """Fails when an update sends its flags alone though inspect shows no stored rate,
+    which would replace a rate the caller could not read, or when the line it prints
+    does not name the case the source is in."""
+    sent = _inspect_answers(monkeypatch, inspected)
+    assert _run([*RATE_UPDATE, "--declared-rps", "1", "--resume"]) == 1
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect"]
+    err = capsys.readouterr().err
+    assert err.splitlines()[-1] == cli._RATE_UNREAD and case in err
 
 
 @pytest.mark.parametrize(
@@ -2526,22 +2586,56 @@ def test_a_burst_alone_is_refused_before_any_call(
     key = tmp_path / "key.json"
     key.write_text("k", encoding="utf-8")
     add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
-    update = ["update", "--namespace", "docs", "--name", "chat"]
-    for argv in ([*add, "--credential-file", str(key), "--burst", "4"], [*update, "--burst", "4"]):
-        assert _run(argv) == 2 and calls == []
-        assert "--burst goes with --declared-rps or --class-rps" in capsys.readouterr().err
+    assert _run([*add, "--credential-file", str(key), "--burst", "4"]) == 2 and calls == []
+    assert "--burst goes with --declared-rps or --class-rps" in capsys.readouterr().err
 
 
-def test_a_burst_past_100_seconds_at_the_lowest_rate_is_refused_before_any_call(
-    calls: list[Any], capsys: pytest.CaptureFixture[str]
+def test_a_burst_update_over_no_stored_rate_is_refused_before_the_update(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Requests sent back to back hold the budget back burst/rate seconds, 100 at most."""
-    update = ["update", "--namespace", "docs", "--name", "chat"]
-    for rated, cap in (
-        (["--declared-rps", "0.01"], 1),
-        (["--declared-rps", "1", "--class-rps", "a.b=0.02"], 2),
-    ):
-        assert _run([*update, *rated, "--burst", "3"]) == 2 and calls == []
-        assert f"--burst is at most {cap} at the lowest rate given" in capsys.readouterr().err
-    assert _run([*update, "--declared-rps", "0.03", "--burst", "3"]) == 0
-    assert calls[-1][1]["rate_budget"] == {"declared_rps": 0.03, "burst": 3.0}
+    sent = _inspect_answers(monkeypatch, _rated({}))
+    assert _run([*RATE_UPDATE, "--burst", "4"]) == 2
+    assert [s["op"] for s in sent] == ["knowledge.source.inspect"]
+    assert "--burst goes with --declared-rps or --class-rps" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("stored", "flags", "said"),
+    [
+        ({}, ["--declared-rps", "0.01", "--burst", "3"], "--burst is at most 1 "),
+        ({}, ["--declared-rps", "1", "--class-rps", "a.b=0.02", "--burst", "3"], "at most 2 "),
+        # A stored class rate the run does not name bounds the burst too.
+        ({"classes": {"a.b": 0.5}}, ["--declared-rps", "2", "--burst", "60"], "at most 50 "),
+        # So does a stored burst the run keeps.
+        (
+            {"declared_rps": 2.0, "burst": 150.0},
+            ["--declared-rps", "1"],
+            "the stored burst of 150 is past 100, the most at the lowest rate declared: "
+            "give --burst 100 or less as well",
+        ),
+        # The cap reads to the millionth it is rounded to, never six digits past it.
+        ({}, ["--declared-rps", "1.234567", "--burst", "124"], "--burst is at most 123.4567 "),
+    ],
+)
+def test_a_burst_past_100_seconds_at_the_lowest_rate_is_refused_before_the_update(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    stored: dict[str, Any],
+    flags: list[str],
+    said: str,
+) -> None:
+    """Requests sent back to back hold the budget back burst/rate seconds, 100 at most, at
+    the lowest rate of the rate the update leaves stored."""
+    sent = _inspect_answers(monkeypatch, _rated(stored))
+    assert _run([*RATE_UPDATE, *flags]) == 2 and _updates(sent) == []
+    assert said in capsys.readouterr().err
+
+
+def test_a_burst_at_the_printed_cap_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _inspect_answers(monkeypatch, _rated({}))
+    assert _run([*RATE_UPDATE, "--declared-rps", "0.03", "--burst", "3"]) == 0
+    assert _run([*RATE_UPDATE, "--declared-rps", "1.234567", "--burst", "123.4567"]) == 0
+    assert _updates(sent) == [
+        {"rate_budget": {"declared_rps": 0.03, "burst": 3.0}},
+        {"rate_budget": {"declared_rps": 1.234567, "burst": 123.4567}},
+    ]
