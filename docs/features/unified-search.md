@@ -649,7 +649,7 @@ working memory, profile, pins or a guide change.
 - `section_meta.memories` and `section_meta.decisions` carry the verdict of the memory search behind both sections,
   `abstain`, `retrieval_confidence` and `retrieval_risk`. When every hit is a decision, the `decisions` entry is the only
   one that has it, also beside a `memories` section of only the not-an-entity lines. The MCP answer leaves `section_meta`
-  out and carries the verdict's `abstain` and `retrieval_risk`.
+  out and carries `abstain: true` when the search abstained, and its `retrieval_risk`.
 - A line of the `memories` section is `- [<citation> <labels>] <text>`, or `- [<citation>] <text>` with no label: it
   carries a label only where the label tells the reader something to act on. `source=` is printed for a hit that is not a plain fact (a transcript chunk,
   a summary). `by=<actor>` names the writer of a memory another principal wrote, and `by=unknown` a memory with no

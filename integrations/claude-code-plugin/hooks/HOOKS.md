@@ -1555,7 +1555,8 @@ in.
   server's carries none, and the decisions are taken). A memories section
   that cites no memory, which holds the line for each name of the prompt a
   person marked not an entity, gates no plane; its lines open the records,
-  in the room they leave. The text is one header line,
+  in the room they leave, and are dropped with them when the decisions'
+  verdict drops them. The text is one header line,
   `Loom recall for this prompt:`, and one recalled-data block: its two
   tags, one line of note, and the records, each plane's under its tag;
   memories that answer alone are under none, and memories that show the
