@@ -1034,7 +1034,8 @@ class SitemapReader:
     ) -> Literal["gone", "present", "unknown"]:
         """Whether the origin still has the page. `gone` needs its 404 or 410, a
         sitemap that this reader's listing read before it and a sitemap that answers
-        again after it; every failure is `unknown`, and none is raised."""
+        again after it. The origin's rate limit raises `rate_limited`, which ends the
+        turn as at any step; every other failure is `unknown`."""
         if not self._readable:
             return "unknown"
         try:
@@ -1045,7 +1046,9 @@ class SitemapReader:
                 return "unknown"
             again = await self._file(self._config.sitemap_path, deadline, probe=True)
             return "gone" if again.kind else "unknown"
-        except ReaderError:
+        except ReaderError as e:
+            if e.code == "rate_limited":
+                raise
             return "unknown"
 
 

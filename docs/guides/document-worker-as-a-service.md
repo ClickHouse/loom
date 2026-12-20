@@ -177,9 +177,10 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   land, the turn's lease ends by its age. In both cases the next turn resumes from the
   committed checkpoint.
 - A Loom that does not serve the turn ops is asked again every `poll_seconds`.
-- A turn paces its calls to the upstream to the share of the connection's rate Loom
-  answers it, renews that share while its reader reads, and reports the upstream's
-  rate-limit answers so every caller of the connection waits as asked
+- A turn paces its reader's steps (a page of the listing, a fetch, a removal or move
+  check) to the share of the connection's rate Loom answers it, renews that share while
+  its reader reads, and reports the upstream's rate-limit answers so every caller of the
+  connection waits as asked
   ([pacing](../architecture/document-sources.md#a-worker-subjects-turn)). A Loom one
   release behind answers no share, and the turn paces as its reader does. A table
   source is paced only to a rate a namespace admin declared for it.

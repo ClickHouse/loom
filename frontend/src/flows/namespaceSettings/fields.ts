@@ -207,3 +207,7 @@ export function holdsEvery(list: readonly OptOutEntry[], before: readonly OptOut
 /** The most people one change adds or removes, as the server takes them
  *  (`MAX_CHANGES`, which `tests/unit/test_collection_settings_census.py` holds this to). */
 export const MAX_OPT_OUT_CHANGES = 50;
+
+/** The most namespaces a replacement list names, as the server takes them
+ *  (`PREFERRED_MAX`, which `tests/unit/test_collection_settings_census.py` holds this to). */
+export const MAX_PREFERRED_NAMESPACES = 8;

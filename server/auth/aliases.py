@@ -93,15 +93,15 @@ async def aliases_of(org: str, subject: str, *, ch: object | None = None) -> lis
 
 
 async def _rows(
-    org: str, subject: str, ch: object | None, *, verified: bool = True
+    org: str, subject: str, ch: object | None, *, verified: bool = True, conn: Any = None
 ) -> list[dict[str, Any]]:
     """The accounts tying `subject` to another spelling, matched in any case:
     by a verified email only, unless `verified` is False. Under Postgres from the
-    registry's and the links' heads."""
+    registry's and the links' heads, on `conn` when a Postgres transaction passes one."""
     from server.core import pg
 
     if pg.enabled():
-        rows = await _rows_in_postgres(org, subject, verified=verified)
+        rows = await _rows_in_postgres(org, subject, verified=verified, conn=conn)
     else:
         rows = await _rows_in_clickhouse(org, subject, ch, verified=verified)
     # A stored address that spells another subject ties nothing: it is that principal's name.
@@ -132,19 +132,23 @@ async def _rows_in_clickhouse(
     return rows
 
 
-async def _rows_in_postgres(org: str, subject: str, *, verified: bool) -> list[dict[str, Any]]:
+async def _rows_in_postgres(
+    org: str, subject: str, *, verified: bool, conn: Any = None
+) -> list[dict[str, Any]]:
     from server.core import pg, pg_grants
     from server.core.pg_registry import equals, folded
 
     only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
-    return await pg.fetch_rows(
+    sql = (
         "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
         f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' {only_verified}"
         f" AND ({equals(folded('n.owner_email'), folded('$2::text'))}"
-        f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 8",
-        org,
-        subject,
+        f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 8"
     )
+    if pg.unstorable((org, subject)):
+        return []
+    fetch = conn.fetch if conn is not None else pg.fetch
+    return [dict(r) for r in await fetch(sql, org, subject)]
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:
@@ -183,13 +187,16 @@ def invalidate_org(org: str) -> None:
     _CACHE.pop_where(lambda key, _: key[0] == org)
 
 
-async def spellings(org: str, subject: str, *, ch: object | None = None) -> list[str]:
+async def spellings(
+    org: str, subject: str, *, ch: object | None = None, conn: Any = None
+) -> list[str]:
     """Every spelling of `subject` a change keyed by exact spelling must reach
     (a revocation): itself, an email's lower case, and each spelling the
     directory ties to it, as stored, an unverified email too: a revocation
     reaching further fails closed. Read uncached, as a decision statement (a short
     read leaves a spelling unreached), and raising when the directory cannot be
-    read: never guess."""
+    read: never guess. Under Postgres a caller inside a transaction passes its
+    connection (`conn`), so the read waits for no second pooled connection."""
     from server.core.ch import decision_reads, own_write_reads
 
     if not subject:
@@ -200,7 +207,7 @@ async def spellings(org: str, subject: str, *, ch: object | None = None) -> list
     if not has_aliases(subject):
         return out
     with own_write_reads(), decision_reads():
-        rows = await _rows(org, subject, ch, verified=False)
+        rows = await _rows(org, subject, ch, verified=False, conn=conn)
     for r in rows:
         for spelling in (str(r.get("owner_email") or ""), str(r.get("contact_email") or "")):
             if spelling and spelling not in out:

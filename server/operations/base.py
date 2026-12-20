@@ -71,6 +71,21 @@ MCP_HIDDEN: JsonDict = {"x-mcp-hidden": True}
 # The marker changes neither validation nor what the HTTP schema means.
 CREDENTIAL: JsonDict = {"x-loom-credential": True}
 
+
+class _ExampleHidden:
+    def __repr__(self) -> str:
+        return "EXAMPLE_HIDDEN"
+
+
+# An input field whose value the example of a refused call does not repeat: the example
+# shows `…` there (`server.transport.arg_feedback.masked`). Written
+# `Annotated[T, EXAMPLE_HIDDEN]` and read by identity from the field's metadata, so the
+# mark changes neither validation nor the schema. An optional field writes
+# `Annotated[T | None, EXAMPLE_HIDDEN]` and a list field
+# `Annotated[list[T], EXAMPLE_HIDDEN]`: a mark inside a union or on a list's items is
+# not in the metadata.
+EXAMPLE_HIDDEN = _ExampleHidden()
+
 # The `client_timeout_s` of an op that, under the Postgres storage authority, first
 # waits until no process can still be copying what it removes into ClickHouse
 # (`pg.wait_out`): 110 s for one wait with the server's defaults, 220 s for an

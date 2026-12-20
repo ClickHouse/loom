@@ -21,7 +21,7 @@ OptOutAddField = Annotated[
             "of the namespace then reads them as `Participant`, their name and email out of "
             "its participants, their words kept; so does every later meeting write. Sent "
             "without `preview_sha256` it is a dry run that counts those maps and writes "
-            "nothing. An administrator's change, refused on MCP."
+            "nothing. An admin's change, refused on MCP."
         ),
     ),
 ]
@@ -32,7 +32,8 @@ OptOutRemoveField = Annotated[
         max_length=MAX_CHANGES,
         description=(
             "Emails to take off the attribution opt-out list. Maps already rewritten keep "
-            "`Participant`. Confirmed by `preview_sha256` like an addition."
+            "`Participant`. An admin's change, confirmed by `preview_sha256` like an "
+            "addition."
         ),
     ),
 ]

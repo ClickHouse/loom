@@ -65,6 +65,7 @@ from server.core.errors import (
     OrgNotFoundError,
     OrgSuspendedError,
 )
+from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import open_sealed, seal, unseal
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.observability import audit
@@ -1736,7 +1737,7 @@ class OrgSuspendedGrantError(OAuthError):
     long as its refresh token and the IdP's are both still live."""
 
     def __init__(self, org: str) -> None:
-        super().__init__("access_denied", 403, description=f"org {org!r} is suspended")
+        super().__init__("access_denied", 403, description=f"org {quoted_name(org)} is suspended")
 
 
 async def _refuse_unadmitted_org(org: str) -> None:
@@ -1750,7 +1751,7 @@ async def _refuse_unadmitted_org(org: str) -> None:
     except OrgSuspendedError:
         raise OrgSuspendedGrantError(org) from None
     except OrgNotFoundError:
-        raise _invalid_grant(f"org {org!r} is not registered here") from None
+        raise _invalid_grant(f"org {quoted_name(org)} is not registered here") from None
 
 
 async def issue_tokens(

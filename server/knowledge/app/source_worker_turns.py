@@ -40,7 +40,7 @@ A put a required regression suite refuses is recorded in the source's sync state
 results are recorded under; a later put of the document that is admitted removes the
 entry (`_record`). The record is a report: the refusal never depends on it.
 
-A turn paces its upstream calls to a share of its source's upstream budget
+A turn paces its reader's steps to a share of its source's upstream budget
 (`source_worker_budget`): a claim that asks for one reserves it under the turn lease, put,
 stored and commit renew it, `knowledge.source.worker.renew` renews it between them, and
 the turn's last commit releases it. Put, commit and renew teach the budget the
