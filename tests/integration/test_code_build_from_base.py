@@ -486,6 +486,33 @@ async def test_a_kept_file_whose_symbol_the_base_holds_for_a_file_that_stays_out
     assert await _rows(ch, "code_symbols", seeded, "path", "AND qualified_name LIKE '%work'")
 
 
+async def test_a_base_whose_commit_is_not_in_its_clone_is_refused_and_the_full_index_runs(
+    env, tmp_path
+) -> None:
+    """Each group fetches its own branches: the base can sit at a commit this clone lacks."""
+    import dataclasses
+
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _git(elsewhere, "init", "-q", "-b", "main")
+    main_sha = _commit(elsewhere, _BASE)
+    # the base was indexed from a clone that holds the commit; the one it is configured with lacks it
+    await _build_full(repo, dataclasses.replace(base, git_dir=str(elsewhere / ".git")), main_sha)
+    head = _commit(work, _BRANCH)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+
+    result = CodeIngestResult()
+    with git_text_source(seeded.git_dir, head):
+        assert await seed.build_step(seeded, repo, head, result=result) is None
+
+    assert "is not in its clone" in await _full_reason(env)
+
+
 async def test_a_base_that_has_no_index_yet_is_refused_then_built_in_full(env, monkeypatch) -> None:
     from server.code.app import branch_base
     from server.code.app.index import seed

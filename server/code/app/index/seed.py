@@ -358,7 +358,9 @@ async def _nearest(
         refusal = await base_refusal(repo, base, cfg)
         if not refusal:
             base_head = await repo.get_state(cfg.org, ns, "git_head")
-            if await load_denylist(base, base_head, gitrepo.show_file) != rules:
+            if not await gitrepo.has_commit(base.git_dir, base_head):
+                refusal = f"its commit {base_head[:12]} is not in its clone"
+            elif await load_denylist(base, base_head, gitrepo.show_file) != rules:
                 refusal = "its ignore rules differ at its head"
         if refusal:
             why = f"{ns}: {refusal}"
