@@ -798,15 +798,17 @@ async def _ingest_at(repo: Any, cfg: Any, sha: str, path: str, source: bytes | N
     )
 
 
-async def _assert_same_as_full(repo: Any, seeded: Any, full: Any) -> None:
+async def _assert_same_as_full(repo: Any, seeded: Any, full: Any, *, commits: bool = True) -> None:
     """The branch holds what the same head built in full holds: files, chunks,
     symbols, edges, declined sites, caller guards, test facets, the test map and the
-    callers, and owes nothing."""
+    callers, and owes nothing. `commits=False` leaves out the commit each file was indexed
+    at: a branch that went on after its build holds the commit of the build."""
     from server.code.app.index import dependents
     from server.core.ch import get_client
 
     ch = get_client()
     for table, cols in _KEYS.items():
+        cols = cols if commits else cols.replace(", indexed_commit", "")
         assert await _rows(ch, table, seeded, cols) == await _rows(ch, table, full, cols), table
     assert await _chunks(ch, seeded) == await _chunks(ch, full)
     for name in ("helper", "other", "fresh", "retired", "other_k", "moved_one"):
@@ -1138,6 +1140,56 @@ async def test_a_commit_slice_left_behind_after_the_head_moved_does_not_hold_a_b
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == head
 
 
+async def test_a_base_whose_refresh_starts_after_the_refusal_check_is_not_copied(
+    env, monkeypatch
+) -> None:
+    """The base's refresh from A to B starts after the check that the base is settled and
+    before the copy's first sample, and stops after B replaced the chunks of a file and
+    before its manifest row: both samples agree, and the copy took A's manifest with B's
+    chunks. A commit under way at either sample is a base that moved."""
+    from server.code.app.index import seed, seed_state
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    first = _commit(work, {"src/steady.py": _STEADY})
+    await _build_full(repo, base, first)
+    _git(work, "checkout", "-q", "-b", "feat")
+    _git(work, "checkout", "-q", "main")
+    newer = b"def newer_function_marker():\n    return 'newer'\n"
+    second = _commit(work, {"src/steady.py": newer})
+    real, started = seed.base_refusal, []
+
+    async def refusal_then_refresh(repo_: Any, base_: Any, cfg: Any) -> str:
+        why = await real(repo_, base_, cfg)
+        if not why and not started:
+            started.append(1)
+            await repo.set_state(base.org, base.namespace, "commit_slice", f"{first}..{second}:1")
+            with monkeypatch.context() as m:
+                _stop_at_the_manifest_row(m, repo, "src/steady.py")
+                with pytest.raises(_StoppedAtTheManifestRow):
+                    await _ingest_at(repo, base, second, "src/steady.py")
+        return why
+
+    monkeypatch.setattr(seed, "base_refusal", refusal_then_refresh)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    await seed_state.advance(
+        seeded.org,
+        seeded.namespace,
+        seed.COPY,
+        expect=(seed.CHOOSE,),
+        head=first,
+        base=base.namespace,
+        chunk_id_seed=base.namespace,
+    )
+
+    assert await seed.copy(repo, seeded, base, first) in ("busy", "moved")
+
+    from server.core.ch import get_client
+
+    texts = await _rows(get_client(), "code_chunks", seeded, "content")
+    assert not any("newer_function_marker" in text for (text,) in texts)
+
+
 async def test_a_base_whose_backfill_has_not_bound_its_edges_is_refused(env) -> None:
     from server.code.app.index import seed
 
@@ -1339,8 +1391,8 @@ _STOPS = {
     "before the files are bound": ("server.code.app.index.dependents.enqueue_pending", 0),
     "in the dependents step": ("server.code.app.index.dependents.run_for_commit", 0),
     "before the dependents are settled": ("server.code.app.index.dependents.settle_owed", 0),
-    "in the document, before the finish": ("server.code.app.index.seed_state.complete", 0),
-    "after the document, before the finish": ("server.code.app.index.bootstrap._finish", 0),
+    "in the finish": ("server.code.app.index.bootstrap._finish", 0),
+    "after the finish, before the document": ("server.code.app.index.seed_state.complete", 0),
 }
 
 
@@ -1375,14 +1427,119 @@ async def test_a_build_stopped_anywhere_goes_on(env, monkeypatch, stop) -> None:
         with pytest.raises(_Killed):
             await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
     if await repo.get_state(seeded.org, seeded.namespace, "git_head") == "":
-        if (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE:
-            # stopped after the document, before the finish: the next pass is a full index
-            await _build_as_the_pass_does(repo, seeded, feat_sha, bind=True)
-        else:
-            steps = await _resume(repo, seeded, feat_sha)
-            assert steps[-1]["stage"] in ("ready", "embedding")
+        steps = await _resume(repo, seeded, feat_sha)
+        assert steps[-1]["stage"] in ("ready", "embedding")
+    else:
+        # published, the document in `repair`: the next pass ends it
+        await _a_pass_of_the_worker(monkeypatch, seeded)
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
     assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE
+    await _assert_same_as_full(repo, seeded, full)
+
+
+async def _a_pass_of_the_worker(monkeypatch: pytest.MonkeyPatch, cfg: Any) -> None:
+    """One ingest pass over the branch: its commits, then the leg its stage owes."""
+    from server.code.app.index import ingest_pass
+
+    async def fetched(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ingest_pass, "fetch_entry", fetched)
+    monkeypatch.setattr(ingest_pass, "prefetch_mirrors", nothing)
+    result = await ingest_pass.run_pass(cfg.org, cfg.namespace)
+    assert result.errors == []
+
+
+_END_STOPS = {
+    "before the first index is finished": ("server.code.app.index.bootstrap", "_finish"),
+    "after the first index is finished": ("server.code.app.index.seed_state", "complete"),
+}
+
+
+@pytest.mark.parametrize("stop", list(_END_STOPS))
+async def test_a_build_stopped_at_its_end_follows_a_commit_that_deletes_a_file(
+    env, monkeypatch, stop
+) -> None:
+    """The copy holds files the next commit deletes: the branch ends as the same head built in
+    full, with no deleted file in it, and its document ends."""
+    import importlib
+
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult
+    from server.core.ch import get_client
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    main_sha = _commit(work, _BASE)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _BRANCH, gone=_GONE)
+    await _build_full(repo, base, main_sha)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    module, name = _END_STOPS[stop]
+    holder = importlib.import_module(module)
+    real = getattr(holder, name)
+
+    async def killed(*_a: Any, **_k: Any) -> Any:
+        raise _Killed
+
+    with monkeypatch.context() as m:
+        m.setattr(holder, name, killed)
+        with pytest.raises(_Killed):
+            await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
+    assert real is not killed
+    deleted = _commit(work, {}, gone=("src/c.py",))
+    await _build_full(repo, full, deleted)
+
+    for _ in range(4):
+        await _a_pass_of_the_worker(monkeypatch, seeded)
+        if await repo.get_state(seeded.org, seeded.namespace, "git_head") == deleted:
+            break
+
+    assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == deleted
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE
+    assert await _rows(get_client(), "code_files", seeded, "path", "AND path = 'src/c.py'") == []
+    await _assert_same_as_full(repo, seeded, full, commits=False)
+
+
+async def test_a_queue_the_drain_could_not_take_on_is_drained_before_the_branch_is_ready(
+    env, monkeypatch
+) -> None:
+    """A file the branch deletes is called by two unchanged files; the first edges-only
+    ingest of one fails and the pass takes on one file: the pass made no progress, and the
+    branch is not ready over the two queued paths."""
+    from server.code.app.index import dependents, ingest
+    from server.settings import settings
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    callers = {
+        "src/a.py": b"def run_a():\n    return z()\n",
+        "src/b.py": b"def run_b():\n    return z()\n",
+        "src/z.py": b"def z():\n    return 1\n",
+    }
+    main_sha = _commit(work, callers)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, {}, gone=("src/z.py",))
+    await _build_full(repo, base, main_sha)
+    await _build_full(repo, full, feat_sha)
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 1)
+    real, failed = ingest.ingest_file, []
+
+    async def fail_once(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("path") == "src/a.py" and kwargs.get("edges_only") and not failed:
+            failed.append(1)
+            raise RuntimeError("down")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(ingest, "ingest_file", fail_once)
+    steps = await _build_from_base(repo, seeded, base, feat_sha)
+
+    assert failed == [1]
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    assert (await dependents.read_pending(repo, seeded.org, seeded.namespace))[0] == []
     await _assert_same_as_full(repo, seeded, full)
 
 

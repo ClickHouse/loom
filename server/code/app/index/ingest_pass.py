@@ -559,11 +559,12 @@ async def _run_repo(
     later legs need, or None when nothing more is owed this pass."""
     import os
 
-    from server.code.app.index import gitrepo, id_seed
+    from server.code.app.index import gitrepo, id_seed, seed_state
     from server.code.store.index import CodeRepo
 
     org, ns = cfg.org, cfg.namespace
-    await id_seed.confirm(org, ns)  # before anything of the pass writes a chunk
+    # before anything of the pass writes a chunk
+    seeded = await id_seed.confirm(org, ns)
     git_dir = cfg.git_dir
     # Provider spans (llm.code_describe, embed.*) created below read this to
     # carry loom.org/namespace/operation — without it they would be nameless
@@ -611,6 +612,9 @@ async def _run_repo(
     await tier_lags.publish(repo, cfg, head)
     state = await repo.get_states(org, ns, ["git_head", REPO_DOCUMENTS_KEY])
     watermark = state.get("git_head", "")
+    if seeded.get("phase") in seed_state.RUNNING and watermark == seeded.get("head"):
+        # A build from a base stopped between the end of its first index and its own end.
+        await seed_state.complete(org, ns, built_from=str(seeded.get("base") or ""))
     result.head = head
     plan = RepoPass(
         cfg,

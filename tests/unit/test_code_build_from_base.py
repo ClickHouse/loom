@@ -252,19 +252,19 @@ async def test_a_resumed_step_binds_the_seed_another_process_chose(
 
 
 @pytest.mark.parametrize("in_time", [False, True], ids=["cut", "in-time"])
-async def test_a_queue_the_budget_left_is_owed_and_one_that_binds_nothing_is_not(
+async def test_a_queue_left_after_a_pass_is_owed_whether_or_not_the_pass_had_time(
     monkeypatch: pytest.MonkeyPatch, in_time: bool
 ) -> None:
     """A pass that had no time left got nothing done, and the branch is not finished over its
-    queue. A pass that had the time and got nothing done leaves the queue to the reconcile of
-    the finished branch."""
+    queue. Nor is it when the pass had the time and the drain made the queue no smaller: the
+    pass ends and the next one goes on."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
 
     stop = time.monotonic() + (600 if in_time else 0.5)
-    pending = {"paths": ["src/a.py"], "dropped_total": 0}
+    pending = {"paths": ["src/a.py", "src/b.py"], "dropped_total": 0}
     repo = _Repo(
-        {"code-feat": {"dependents_pending": {"value": "1", "detail": json.dumps(pending)}}}
+        {"code-feat": {"dependents_pending": {"value": "2", "detail": json.dumps(pending)}}}
     )
     binding: list[int] = []
 
@@ -280,7 +280,75 @@ async def test_a_queue_the_budget_left_is_owed_and_one_that_binds_nothing_is_not
     monkeypatch.setattr(ingest_pass, "_maybe_reconcile", one_pass)
     left = await seed._repair(repo, _cfg(), "a" * 40, CodeIngestResult(), stop)
     assert binding == [1]
-    assert left == (0 if in_time else 1)
+    assert left == 2
+
+
+async def test_a_reconcile_that_makes_nothing_smaller_ends_the_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An owed record the call cannot settle, with no deadline and nothing the counts of the
+    reconcile name: the call ends with what is owed instead of measuring the branch again."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.dependents import OWED_KEY
+    from server.code.app.index.pass_budget import CodeIngestResult
+
+    owed = {"paths": {"src/a.py": [["f", "1"]]}}
+    repo = _Repo({"code-feat": {OWED_KEY: {"value": "1", "detail": json.dumps(owed)}}})
+    calls: list[bool] = []
+
+    async def one_pass(repo_: Any, cfg: Any, head: str, result: Any, **kw: Any) -> None:
+        calls.append(kw["files_only"])
+        await asyncio.sleep(0)
+        counts = ("missing", "stale", "gone", "healed", "gone_tombstoned")
+        detail = {"tree_ok": True, **dict.fromkeys(counts, 0)}
+        await repo_.set_state(cfg.org, cfg.namespace, "reconcile", "0", json.dumps(detail))
+
+    monkeypatch.setattr(ingest_pass, "_maybe_reconcile", one_pass)
+    left = await asyncio.wait_for(
+        seed._repair(repo, _cfg(), "a" * 40, CodeIngestResult(), None), timeout=5
+    )
+    assert left == 1
+    assert calls == [True, False]
+
+
+async def test_the_files_the_copy_left_out_are_read_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A replica that has not seen the copy would show every file of the base as left out,
+    and owe all their symbols: the read of the branch's files is as the reads beside it."""
+    from server.code.app.index import reconcile
+    from server.code.store.index import seed_copy
+    from server.core.ch import sequential_reads_active
+
+    class _Branch(_Repo):
+        ordered: list[bool] = []
+
+        async def file_identities(self, org: str, ns: str) -> Any:
+            if ns == "code-feat":
+                self.ordered.append(sequential_reads_active())
+            return [("src/a.py", "", "1")] if ns == "code-main" else []
+
+        async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
+            return ()
+
+        async def seed_displaced(self, org: str, ns: str) -> list[Any]:
+            return []
+
+        async def seed_unbound_paths(self, org: str, base: str, ns: str) -> list[str]:
+            return []
+
+    async def keys(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def carried(*_a: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(seed_copy, "seed_tables", lambda: [])
+    monkeypatch.setattr(reconcile, "symbol_keys", keys)
+    monkeypatch.setattr(seed, "_carry", carried)
+    repo = _Branch({"code-main": {"git_head": {"value": "a" * 40}}})
+    assert await seed._copied(repo, _cfg(), "code-main", "b" * 40, {}) == ""
+    assert _Branch.ordered == [True]
 
 
 async def test_a_give_up_after_the_copy_discards_what_the_copy_left() -> None:

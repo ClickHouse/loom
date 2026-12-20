@@ -14,7 +14,7 @@ ingest pass then builds the branch here, resumed from the document's phase:
 3. repair: the reconcile of the ingest pass (`ingest_pass._maybe_reconcile`) at the head,
    pass after pass, until it owes nothing: it indexes the files the branch lacks and
    re-resolves the files that depend on them.
-4. finish: the document ends (`seed_state.complete`), then the first index (`bootstrap._finish`).
+4. finish: the first index (`bootstrap._finish`), then the document ends (`seed_state.complete`).
 
 None qualifies, the nearest is too far, the head leaves the clone or the dependents queue
 overflows: the branch takes the full build (`bootstrap.index_slice`) and the document records
@@ -45,6 +45,7 @@ from server.code.app.index.seed_state import (
     GIVING_UP,
     REPAIR,
 )
+from server.core.ch import sequential_reads
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.seed")
@@ -79,6 +80,16 @@ def _value(state: Any, key: str) -> str:
 
 def _detail(state: Any, key: str) -> str:
     return str((state.get(key) or {}).get("detail") or "")
+
+
+def _mid_commit(state: Any) -> bool:
+    """Whether the namespace is between a commit's slices and its `git_head` write
+    (`pass_stream.SLICE_KEY`): the slices of a commit on top of its `git_head` are written
+    and the head is not moved. A cursor naming another base is one a pass left behind after
+    it moved."""
+    from server.code.app.index.pass_stream import SLICE_KEY as COMMIT_SLICE
+
+    return _value(state, COMMIT_SLICE).startswith(_value(state, "git_head") + "..")
 
 
 def same_repository(base: Any, cfg: Any) -> bool:
@@ -129,7 +140,6 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
     copy carries them (`carries`), so the branch converges at its own head as the base
     does at its."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
-    from server.code.app.index.pass_stream import SLICE_KEY as COMMIT_SLICE
     from server.code.domain.index.state import STAGE_KEY
 
     if not same_repository(base, cfg) or base.namespace == cfg.namespace:
@@ -139,9 +149,7 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
     state = await repo.all_state(base.org, base.namespace)
     if not _value(state, "git_head"):
         return "it has no index yet"
-    if _value(state, COMMIT_SLICE).startswith(_value(state, "git_head") + ".."):
-        # The slices of a commit on top of its `git_head` are written and the head is not
-        # moved. A cursor naming another base is one a pass left behind after it moved.
+    if _mid_commit(state):
         return MID_COMMIT
     if _value(state, SLICE_KEY) or _value(state, STAGE_KEY) in ("queued", "cloning", "indexing"):
         return "its first index is not finished"
@@ -461,10 +469,12 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     org, ns = cfg.org, cfg.namespace
 
     async def base_now() -> tuple[Any, ...]:
+        state = await repo.all_state(org, base_ns)
         return (
-            await repo.get_state(org, base_ns, "git_head"),
+            _value(state, "git_head"),
             await repo.seed_write_mark(org, base_ns),
-            await _owed_state(repo, org, base_ns),
+            _owed_state(state),
+            _mid_commit(state),
         )
 
     before = await base_now()
@@ -488,10 +498,15 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     except SeedCopyMismatch as e:
         logger.info("seed: %s: the base moved during the copy: %s", cfg.label, e)
         return "moved"
-    left_out = sorted(held.keys() - {p for p, _c, _b in await repo.file_identities(org, ns)})
+    with sequential_reads():
+        copied_paths = {p for p, _c, _b in await repo.file_identities(org, ns)}
+    left_out = sorted(held.keys() - copied_paths)
     keys = await symbol_keys(repo, org, base_ns, left_out)
     unbound = await repo.seed_unbound_paths(org, base_ns, ns)
-    if await base_now() != before:
+    after = await base_now()
+    if after != before or after[3]:
+        # A commit under way at either sample: its chunks may be of a commit its manifest
+        # is not.
         logger.info("seed: %s: %s was written to during the copy", cfg.label, base_ns)
         return "moved"
     logger.info(
@@ -506,9 +521,9 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     return await _carry(repo, cfg, head, before[2], keys, unbound, wanted.keys())
 
 
-async def _owed_state(repo: Any, org: str, ns: str) -> dict[str, tuple[str, str]]:
-    """The state rows `carries` names, as (value, detail) by key."""
-    state = await repo.all_state(org, ns)
+def _owed_state(state: Any) -> dict[str, tuple[str, str]]:
+    """The state rows `carries` names in a namespace's state rows (`all_state`), as
+    (value, detail) by key."""
     return {
         k: (str(e.get("value") or ""), str(e.get("detail") or ""))
         for k, e in state.items()
@@ -564,8 +579,10 @@ async def _repair(
     published, or None when it took the full build. First the passes that index the files
     the copy left out, then the ones that bind: the dependents step and the queue re-extract
     edges against the names the branch holds, so they wait until every file is in. The files
-    the passes indexed are queued too, since a file bound before a later one was in. A call
-    takes on at most `code_bootstrap_files_per_pass` files, as a slice of the first index.
+    the passes indexed are queued too, since a file bound before a later one was in. The
+    branch is ready when the queue and the owed record are empty; a call of the reconcile
+    that made neither smaller ends the call, and the next one goes on. A call takes on at
+    most `code_bootstrap_files_per_pass` files, as a slice of the first index.
 
     A file that cannot be indexed now does not hold the branch: a pass that gets nothing
     done leaves the rest to the reconcile of the published branch, as a full build leaves
@@ -580,6 +597,7 @@ async def _repair(
     room = max(1, int(settings.code_bootstrap_files_per_pass))
     refused = len(_reconcile_record(await repo.all_state(org, ns)).get("unindexable") or {})
     files_only = True
+    queued = 0  # the queue and the owed record, as the binding passes last left them
     while True:
         failed = len(result.errors)
         await _maybe_reconcile(
@@ -600,6 +618,7 @@ async def _repair(
         room -= did
         cut = stop_after is not None and time.monotonic() >= stop_after
         dropped = 0
+        stuck = False
         if files_only:
             left = (
                 int(record["missing"])
@@ -609,10 +628,10 @@ async def _repair(
             if not (left > 0 and did):
                 # What the passes cached of the index was read before every file was in.
                 forget_index_reads()
-                files_only, left = False, len(owed)
+                files_only = False
                 if owed:
                     present = {p for p, _c, _b in await repo.file_identities(org, ns)}
-                    _, left, dropped = await enqueue_pending(
+                    _, _, dropped = await enqueue_pending(
                         repo,
                         org,
                         ns,
@@ -620,18 +639,21 @@ async def _repair(
                         head=head,
                         pending_max=int(settings.code_ingest_dependents_pending_max),
                     )
-                left += 1  # a pass that binds is owed
+                queued = len((await read_pending(repo, org, ns))[0]) + len(owed)
+                left = queued + 1  # a pass that binds is owed
         else:
             pending, detail = await read_pending(repo, org, ns)
             dropped = int(detail.get("dropped_total") or 0)
-            left = len(owed) + (len(pending) if did or cut else 0)
+            left = len(pending) + len(owed)
+            stuck = left >= queued and not did
+            queued = left
         if dropped:
             # A dropped file keeps the edges it has; the full build loses none.
             await _give_up(repo, cfg, _QUEUE_FULL)
             return None
         if not left:
             return 0
-        if room <= 0 or cut:
+        if room <= 0 or cut or stuck:
             return left
 
 
@@ -658,12 +680,13 @@ async def _progress(
 
 
 async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
-    """The document's end, then the end of a first index (`bootstrap._finish`): a stop between
-    them leaves a branch whose next pass is the full index, as the ingest pass finds no
-    build under way."""
+    """The end of a first index (`bootstrap._finish`), then the document's end. A stop
+    between them leaves a published branch and a document in `repair`, which the ingest pass
+    ends (`_run_repo`); a stop before the first leaves the build to finish at the same
+    head."""
     from server.code.app.index import bootstrap
 
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
-    await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
     stage = await bootstrap._finish(repo, cfg.org, cfg.namespace, head, files)
+    await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
     return {"done": files, "total": files, "stage": stage}
