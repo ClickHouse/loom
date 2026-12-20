@@ -467,7 +467,14 @@ async def test_a_users_name_on_a_held_document_stays_until_the_hold_is_released(
     # The rewrite of the name is a step of its own, run after the documents step.
     assert {"documents.tombstone", "document_people.scrub"} <= set(out["steps_completed"])
     ran = [step["step"] for step in out["steps"]]
-    assert ran[-3:] == ["document_people.scrub", "erasure_hold_waits.record", "verify.residue"]
+    # After the rewrite come the record of held documents and the census. Only the
+    # removal from a pre-copy, a step of the ClickHouse authority, stands between.
+    late = ran[ran.index("document_people.scrub") :]
+    assert [step for step in late if step != "authority_copy.forget"] == [
+        "document_people.scrub",
+        "erasure_hold_waits.record",
+        "verify.residue",
+    ]
     status = api.ok("erasure.status", erasure_id=out["erasure_id"])
     assert status["waiting_on_holds"] == [
         {"hold_id": "H-1", "namespace": ns, "documents": 1, "turns": 0}
