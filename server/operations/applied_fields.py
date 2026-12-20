@@ -32,6 +32,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    # A server a release behind names the attribution opt-out lists and `dry_run` in
+    # `ignored_args` and writes the call's other settings. `ignored_args` alone tells: a
+    # current server answers no `attribution_preview` for empty lists, which change nothing.
+    "collection.settings_set": {
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
+        "dry_run": "",
+    },
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
     "cost.summary": {"measures": ""},
@@ -46,13 +54,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "erasure.list": {"person_email": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
-    # switch names it in `ignored_args`; nothing else in the answer tells.
+    # switch names it in `ignored_args`; nothing else in the answer tells. A server a
+    # release behind names the attribution opt-out lists and `dry_run` there too and writes
+    # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "dry_run": "",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",

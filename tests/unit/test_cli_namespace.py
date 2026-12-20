@@ -1737,8 +1737,8 @@ def test_an_opt_out_change_sends_its_dry_run_and_prints_the_line_that_applies_it
     out = capsys.readouterr().out.split("\n")
     assert out[0] == "sent namespace.register for support:"
     assert out[-2] == "3 stored meeting maps are rewritten."
-    confirm = {"preview_sha256": PREVIEW_SHA, "dry_run": False}
-    sent = {**SUPPORT, **owner, "retention_days": 30, **added, **confirm}
+    # No `dry_run`: a server a release behind would name it as not applied.
+    sent = {**SUPPORT, **owner, "retention_days": 30, **added, "preview_sha256": PREVIEW_SHA}
     assert server.calls[-1] == (REGISTER, sent)
 
 
@@ -1765,6 +1765,18 @@ def test_an_opt_out_change_is_not_sent_without_its_preview(
     assert server.calls == []
 
 
+def test_an_empty_opt_out_list_is_refused(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An empty list changes nothing, and a current server answers it no preview: the
+    command refuses it before any call, as it refuses a null."""
+    for name in cli_namespace.PREVIEWED_FIELDS:
+        why = f"{name}:=[] changes nothing: name at least one person"
+        _refused(capsys, "set", why, f"{name}:=[]")
+        _refused(capsys, "set", why, f"{name}:=[]", f"preview_sha256={PREVIEW_SHA}", "--apply")
+    assert server.calls == []
+
+
 def test_a_namespace_that_changed_since_the_dry_run_exits_1(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1778,12 +1790,20 @@ def test_a_namespace_that_changed_since_the_dry_run_exits_1(
     assert (code, out) == (1, "") and said in err
 
 
-def test_a_server_that_answers_no_preview_changed_nothing_and_exits_1(
+def test_a_server_that_ignores_the_opt_out_fields_changed_nothing_and_exits_1(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A server that does not know the opt-out fields names them and `dry_run` in
+    `ignored_args` and answers no `attribution_preview`: the SDK raises its not-applied
+    error, and the command prints its line and no counts."""
+    server.without[REGISTER] = ("attribution_preview",)
+    server.extra[REGISTER] = {"ignored_args": ["attribution_opt_out_add", "dry_run"]}
     code, out, err = _run(capsys, "set", "support", f"attribution_opt_out_add:={ANA}")
     assert (code, out) == (1, "")
-    assert err == f"loom namespace set: {cli_namespace._NO_PREVIEW}\n"
+    assert err == (
+        "loom namespace: not applied by this server: attribution_opt_out_add, dry_run; the "
+        "server stored the call without them\n"
+    )
 
 
 def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:

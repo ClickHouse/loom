@@ -2874,6 +2874,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("code.repo.set_pr_decisions", &[("read_back", "read_back")]),
+    (
+        "collection.settings_set",
+        &[
+            ("attribution_opt_out_add", ""),
+            ("attribution_opt_out_remove", ""),
+            ("dry_run", ""),
+        ],
+    ),
     ("cost.summary", &[("measures", "")]),
     ("decision.precedents", &[("namespaces", "")]),
     ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
@@ -2883,9 +2891,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("archived_down_rank_factor", ""),
             ("archived_on", ""),
+            ("attribution_opt_out_add", ""),
+            ("attribution_opt_out_remove", ""),
             ("document_auto_anchors", "document_rules"),
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
+            ("dry_run", ""),
             ("link_suggestions", ""),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
