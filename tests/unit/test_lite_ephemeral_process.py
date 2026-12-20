@@ -6,7 +6,7 @@ leaves its own temporary directory, which holds Lite's output.
 
 Each case takes a few seconds, most of it the supervisor's imports. They stay in the
 unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
-test sends a real signal or closes a real pipe on the supervisor."""
+test runs the supervisor as a process of its own."""
 
 from __future__ import annotations
 
@@ -55,9 +55,10 @@ server.serve_forever()
 """
 
 # `clickhouse-loom-lite <flags>` from this tree, its server child replaced by the stand-in.
-# Told to, it takes a termination signal once the start returned, before an ephemeral
-# directory's removal, or one inside a destructor once it serves. Ctrl-C and the hangup
-# reach it as they do a start from a terminal, whatever the test run itself started with.
+# Told to, it takes a termination signal as its server starts (the server's process ID
+# goes to the file named), once the start returned, before an ephemeral directory's
+# removal, or inside a destructor once it serves. Ctrl-C and the hangup reach it as they
+# do a start from a terminal, whatever the test run itself started with.
 _LITE = """
 import os, signal, subprocess, sys
 from server.cli import app, lite
@@ -66,27 +67,34 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 
+def signalled():
+    os.kill(os.getpid(), signal.SIGTERM)
+    for _ in range(1000):  # the handler runs in here
+        pass
+
+
 def child(module, args, env, **kwargs):
     assert module == "server.cli", module
     port = args[args.index("--port") + 1]
-    return subprocess.Popen(
+    server = subprocess.Popen(
         [sys.executable, sys.argv[1], port], env=env, start_new_session=True, **kwargs
     )
+    if started := os.environ.get("STAND_IN_SIGNAL_AS_THE_SERVER_STARTS"):
+        with open(started, "w") as said:
+            said.write(str(server.pid))
+        signalled()
+    return server
 
 
 def start(args, started=lite._start):
     code = started(args)
-    os.kill(os.getpid(), signal.SIGTERM)
-    for _ in range(1000):  # the handler runs in here
-        pass
+    signalled()
     return code
 
 
 class Signalled:
-    def __del__(self):
-        os.kill(os.getpid(), signal.SIGTERM)
-        for _ in range(1000):  # the handler runs in here, where Python drops what it raises
-            pass
+    def __del__(self):  # Python drops what a handler raises in here
+        signalled()
 
 
 def banner(*args, said=lite._banner, **kwargs):
@@ -306,17 +314,39 @@ def test_a_stop_signal_just_before_the_removal_does_not_interrupt_it(tmp_path: P
 def test_a_termination_signal_that_lands_in_a_destructor_still_stops_lite(
     tmp_path: Path,
 ) -> None:
-    """Python drops what a signal handler raises there, so the request must be kept."""
+    """Python drops what a signal handler raises there: the handler raises nothing,
+    and the supervisor finds the signal at its next look."""
     run = _Run(tmp_path)
     run.env["STAND_IN_SIGNAL_IN_DESTRUCTOR"] = "1"
     ready = tmp_path / "ready.json"
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
     try:
         assert run.stopped(lite) == 0, run.said()
-        assert "Exception ignored" in run.said() and "Stopping Loom Lite" in run.said()
+        assert "Exception ignored" not in run.said() and "Stopping Loom Lite" in run.said()
         assert run.directories() == [] and not ready.exists()
     finally:
         _end(lite)
+
+
+def test_a_stop_signal_as_the_server_starts_leaves_no_server(tmp_path: Path) -> None:
+    """The signal is handled before the supervisor holds the server's process: a
+    handler that raised there would leave the server running with no supervisor."""
+    run = _Run(tmp_path)
+    started = tmp_path / "server.pid"
+    run.env["STAND_IN_SIGNAL_AS_THE_SERVER_STARTS"] = str(started)
+    lite = run.start(run.lite, "--ephemeral")
+    server = 0
+    try:
+        assert run.stopped(lite) == 0, run.said()
+        server = int(started.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(server, 0)
+        assert "Stopping Loom Lite" in run.said() and list(run.tmp.iterdir()) == []
+    finally:
+        _end(lite)
+        if server:  # a server the supervisor left running
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(server, signal.SIGKILL)
 
 
 @pytest.mark.parametrize(

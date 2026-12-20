@@ -181,15 +181,21 @@ can stop both when it receives Ctrl-C.
   including while the supervisor waits for the server to become ready.
   The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
-  up to 30 seconds for both children to exit, then kills any that remain. The first
-  Ctrl-C or termination signal starts the stop. One that comes with it, after it or
-  once the stop began another way (the server exited, standard input closed) does not
-  interrupt the stop, and one that comes while the children stop kills them at once,
-  so no child is left running. A Ctrl-C or a hangup the process started out ignoring
-  (a shell's background job, `nohup`) stays ignored. A start through `npx` ignores
-  neither: Node resets signal handling as it starts, so `nohup` has no effect there.
-  `lite.json` is removed even when the stop is cut short. A Ctrl-C while it waits for
-  another start on the directory exits with 130.
+  up to 30 seconds for both children to exit, then kills any that remain.
+  - Once the supervisor starts its children, a Ctrl-C or a termination signal is
+    recorded and interrupts nothing. The supervisor stops at its next look: within a
+    quarter second while it serves, and once the request in flight has answered or
+    timed out while the server starts.
+  - So a child that was starting as the signal came is stopped with the other, and
+    two signals at once make one stop.
+  - A signal that comes while the children stop kills them at once, so no child is
+    left running.
+  - A Ctrl-C or a hangup the process started out ignoring (a shell's background job,
+    `nohup clickhouse-loom-lite`) stays ignored. A start through `npx` ignores
+    neither: Node resets signal handling as it starts, so a hangup stops a Lite
+    started as `nohup npx @clickhouse/loom-lite`.
+  - `lite.json` is removed even when the stop is cut short. A Ctrl-C while it waits
+    for another start on the directory exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
 - The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An
   application that embeds Loom does the same: `loom.lite.start(path)` returns the URL of
@@ -213,13 +219,14 @@ side by side and none meets the Lite on `~/.loom/lite`.
 
 - The supervisor removes the directory when it stops: on Ctrl-C, on a termination
   signal (during the model download and the server's start too), when the server exits
-  and when the start fails. A stop signal during the removal, or once the children
-  were stopped, does not interrupt it, so a repeated stop request leaves no half of the
-  directory. Read-only entries go with it: a clone's pack files, a Go module cache. One
-  instant stays open: a stop signal just as the directory is made leaves it.
-- A termination signal during the model download ends the download, which can leave
-  its unfinished `.partial` file in the model directory. A supervisor that is killed
-  removes nothing and stops no child.
+  and when the start fails.
+  - An ephemeral start records a Ctrl-C or a termination signal from its first step,
+    so one interrupts neither the making of the directory nor its removal, and a
+    repeated stop request leaves no half of it.
+  - Read-only entries go with it: a clone's pack files, a Go module cache.
+- A Ctrl-C or a termination signal during the model download ends the download, which
+  can leave its unfinished `.partial` file in the model directory. A supervisor that
+  is killed removes nothing and stops no child.
 - It sends no [adoption report](../features/observability/telemetry.md) unless the
   start is given the setting: `LOOM_ADOPTION_TELEMETRY_ENABLED` in the environment or
   in the file `LOOM_ENV_FILE` names, or `adoption_telemetry_enabled` in the settings

@@ -241,7 +241,15 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
                 time.sleep(_HEALTH_POLL_S)
             return proc.returncode == 0
     fetch = [sys.executable, "-m", "server.embedding.local_models", "fetch", alias]
-    return subprocess.run(fetch, env=env, stdout=subprocess.DEVNULL, check=False).returncode == 0
+    with subprocess.Popen(fetch, env=env, stdout=subprocess.DEVNULL) as proc:
+        try:
+            while proc.poll() is None:
+                _check_signalled()  # an ephemeral start has its handlers in by now
+                time.sleep(_HEALTH_POLL_S)
+        except BaseException:
+            proc.kill()  # a stop request or a Ctrl-C ends the download with the start
+            raise
+    return proc.returncode == 0
 
 
 def _child(
@@ -344,8 +352,7 @@ class _Extractor:
 def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
     """Ask each child to stop (pipe EOF on Windows, SIGTERM elsewhere), then kill after
     `_STOP_S`, one deadline for all. A signal that comes meanwhile (a second Ctrl-C,
-    a service manager's repeat) kills them at once rather than interrupting this, so
-    no child is left running; its handlers go in before anything else here."""
+    a service manager's repeat) kills them at once, so no child is left running."""
     children = [p for p in procs if p is not None]
 
     def escalate(signum: int, frame: object) -> None:
@@ -384,25 +391,31 @@ def _say(notice: str) -> None:
             os.dup2(null.fileno(), sys.stdout.fileno())
 
 
-# Why Lite is stopping, empty while it starts and serves: each stop signal that came,
-# and `_OWN_STOP` once the supervisor stops the children or removes an ephemeral
-# directory, whatever began that (a signal, the server's exit, standard input at its
-# end). Python drops an exception raised where none can propagate (a destructor, a
-# garbage collection), so `_check_stop` looks here too. A list, not an event: a handler
-# can run inside another, where a lock is not free.
+# The stop signals that came, none while Lite starts and serves. A handler only records
+# its signal and raises nothing, so no call is cut short: the start of a child, which
+# would then run with no supervisor, the stop of the children, the making and the
+# removal of an ephemeral directory. The supervisor looks here where it waits, and stops
+# as on a foreground Ctrl-C. A list, not an event: a handler can run inside another,
+# where a lock is not free.
 _STOPPING: list[int] = []
-_OWN_STOP = 0  # no signal has this number
 
 
 def _interrupted(signum: int, frame: object) -> None:
-    """A stop signal. The first interrupts the start. One that comes with it, after it
-    or once Lite is stopping is only recorded: raised too, it would interrupt the stop
-    of the children before `_stop` has its own handlers in and leave them running, or
-    the removal of an ephemeral directory."""
-    first = not _STOPPING
     _STOPPING.append(signum)
-    if first:
+
+
+def _check_signalled() -> None:
+    if _STOPPING:
         raise KeyboardInterrupt
+
+
+def _pause(seconds: float) -> None:
+    """Sleep `seconds`, or until a stop signal comes: a sleep goes on after a handler
+    that raises nothing."""
+    for _ in range(round(seconds / _HEALTH_POLL_S)):
+        if _STOPPING:
+            return
+        time.sleep(_HEALTH_POLL_S)
 
 
 def _stop_signals() -> list[int]:
@@ -603,17 +616,15 @@ def _start_ephemeral(args: argparse.Namespace) -> int:
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
     scratch: tempfile.TemporaryDirectory[str] | None = None
     try:
-        # A termination signal stops an ephemeral start while it fetches the model or
-        # waits for the server too, so its directory goes with it.
+        # Taken before the directory is made: a stop signal during the model fetch or
+        # the wait for the server stops the start too, and none cuts the making or the
+        # removal of the directory short.
         _take_stop_signals()
         scratch = tempfile.TemporaryDirectory(prefix="loom-lite-")  # 0700
         return _start(argparse.Namespace(**{**vars(args), "path": scratch.name}))
     except KeyboardInterrupt:
         return 130
     finally:
-        # Before anything else, as in `_supervise`: from here a stop signal is only
-        # recorded, so a repeated stop request leaves no half of the directory behind.
-        _STOPPING.append(_OWN_STOP)
         if scratch is not None:
             _remove(scratch)
         for signum, handler in previous.items():
@@ -730,8 +741,7 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
 def _check_stop(
     data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
 ) -> None:
-    if _STOPPING:  # a stop signal whose exception Python dropped
-        raise KeyboardInterrupt
+    _check_signalled()
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
     _check_stdin(stop_on_stdin_close)
@@ -866,9 +876,6 @@ def _supervise(
             webbrowser.open(f"{url}/")
         return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
-        # Before anything else: from here a stop signal is only recorded, also where no
-        # signal began this stop.
-        _STOPPING.append(_OWN_STOP)
         try:
             _stop([server, extractor.proc if extractor else None])
         finally:
@@ -892,7 +899,7 @@ def _until_exit(
         _check_stop(data, service_stop, stop_on_stdin_close)
         if extractor is not None:
             extractor.keep_up()
-        time.sleep(1.0)
+        _pause(1.0)
     return server.returncode
 
 
