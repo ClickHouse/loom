@@ -39,6 +39,8 @@ GOOD_ROLE = {
     "privileges": [*_VIEWS, "loom.sql_surface_scope SELECT"],
     "member_of": [],
     "attributes": [],
+    "granted_by_others": [],
+    "admin_option": True,
 }
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
@@ -111,21 +113,28 @@ class _Conn:
     sent, in order."""
 
     def __init__(
-        self, *, deployment: str | None = DEPLOYMENT, createrole: bool = True, roles: Any = None
+        self,
+        *,
+        deployment: str | None = DEPLOYMENT,
+        superuser: bool = False,
+        createrole: bool = True,
+        roles: Any = None,
     ) -> None:
         self.deployment = deployment
+        # Loom's own role.
+        self.superuser = superuser
         self.createrole = createrole
         # role_state's answers, one per read: the role before the run, then after.
         self.roles = list(roles) if roles is not None else [None, GOOD_ROLE]
         self.sent: list[str] = []
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        if "rolcreaterole" in sql:
-            return self.createrole
         assert "server_version_num" in sql, sql
         return 170000
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
+        if sql == store._LOOM_ROLE:
+            return {"name": "loom", "rolsuper": self.superuser, "rolcreaterole": self.createrole}
         assert sql == store._ROLE and args == (ROLE,), sql
         return self.roles.pop(0) if len(self.roles) > 1 else self.roles[0]
 
@@ -390,7 +399,7 @@ async def test_without_createrole_or_a_password_the_views_close_and_name_the_adm
     postgres["conn"] = _Conn(createrole=False)
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
-    admin = surface_pg.admin_role_sql(ROLE, 32, 170000)
+    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, exists=False)
     assert admin[0] == (
         f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD '<password>'"
     )
@@ -400,6 +409,50 @@ async def test_without_createrole_or_a_password_the_views_close_and_name_the_adm
     assert "LOOM_SQL_SURFACE_PG_PASSWORD" in reason
     assert ch.executed() == surface_pg.closed_sql("loom")
     assert postgres["conn"].sent == [] and app.closed() == reason
+
+
+_CANNOT_CREATE = "Loom's Postgres role cannot create roles"
+_NO_ADMIN = "Loom's Postgres role lacks the ADMIN option on the surface's role"
+# The grant that lets Loom's role, holding CREATEROLE, alter the role, and the step that
+# leads the admin's steps when the ADMIN option is all it lacks.
+_GRANT = f"GRANT {ROLE} TO loom WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"
+_LEAD = f"an admin runs {_GRANT}, then run `loom migrate`; or "
+
+
+@pytest.mark.parametrize(
+    ("createrole", "admin_option", "why", "lead"),
+    [
+        (False, True, _CANNOT_CREATE, ""),
+        # Postgres 16 and newer: CREATEROLE alters another role only with the ADMIN option,
+        # which the admin may grant instead, so that the role stays Loom's.
+        (True, False, _NO_ADMIN, _LEAD),
+    ],
+)
+async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps(
+    postgres: dict[str, Any], createrole: bool, admin_option: bool, why: str, lead: str
+) -> None:
+    """A role that exists is not made again: the admin's steps give it a password and set it
+    as `loom migrate` would, led by the grant that keeps the role Loom's when the ADMIN
+    option is all Loom's role lacks."""
+    role = {**GOOD_ROLE, "admin_option": admin_option}
+    postgres["conn"] = _Conn(createrole=createrole, roles=[role])
+    reason = (await app.point(_fresh(), rotate=True)).closed
+    assert reason.startswith(
+        f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {lead}an admin runs ALTER ROLE "
+    )
+    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True)
+    assert admin == [
+        f"ALTER ROLE {ROLE} PASSWORD '<password>'",
+        *surface_pg.role_spec_sql(ROLE, 32, 170000),
+    ]
+    assert "; ".join(admin) in reason and "CREATE ROLE" not in reason
+    assert postgres["conn"].sent == []
+
+
+async def test_a_superuser_sets_the_role_up_without_createrole(postgres: dict[str, Any]) -> None:
+    postgres["conn"] = _Conn(superuser=True, createrole=False)
+    assert await app.point(_fresh(), rotate=True) == OPEN
+    assert postgres["conn"].sent[0].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT")
 
 
 async def test_an_admins_role_is_checked_and_never_altered(
@@ -773,6 +826,15 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         ),
         (_state(member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
         (_state(attributes=("CREATEROLE",)), "it holds CREATEROLE"),
+        # A grant the tables' owner did not make names its grantor, who revokes it.
+        (
+            _state(
+                privileges=(*GOOD_ROLE["privileges"], "loom.sql_access SELECT"),
+                granted_by_others=(("loom.sql_access SELECT", "g"),),
+            ),
+            "it holds loom.sql_access SELECT (granted by g, who revokes it), beyond SELECT on "
+            "the three views",
+        ),
         # What `loom migrate` cannot reset comes before what it can.
         (_state(limit=40, member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
     ],
@@ -782,6 +844,51 @@ def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
 ) -> None:
     found = surface_pg.role_problem(state, 32, 170000)
     assert (problem in found) if problem else found == ""
+
+
+_WIDE = (*GOOD_ROLE["privileges"], "loom.sql_access SELECT")
+
+
+@pytest.mark.parametrize(
+    ("state", "left"),
+    [
+        (_state(), False),
+        (_state(limit=40, privileges=_WIDE), False),
+        (_state(member_of=("pg_read_all_data",)), True),
+        (_state(attributes=("CREATEDB",)), True),
+        (_state(privileges=(*GOOD_ROLE["privileges"], "public.other SELECT")), True),
+        # The owner's revoke leaves a grant another role made.
+        (_state(privileges=_WIDE, granted_by_others=(("loom.sql_access SELECT", "g"),)), True),
+        # Another role's SELECT on one of the three views is what the role holds anyway.
+        (_state(limit=40, granted_by_others=(("loom.sql_surface_scope SELECT", "g"),)), False),
+    ],
+)
+def test_what_migrate_leaves_in_a_role_loom_owns(state: surface_pg.RoleState, left: bool) -> None:
+    assert surface_pg.holds_beyond_setup(state) is left
+
+
+@pytest.mark.parametrize(
+    ("superuser", "createrole", "state", "why", "grant"),
+    [
+        # A superuser holds CREATEROLE's powers without the attribute.
+        (True, False, surface_pg.RoleState(False), "", ""),
+        (True, False, _state(), "", ""),
+        (False, True, surface_pg.RoleState(False), "", ""),
+        (False, True, _state(admin_option=True), "", ""),
+        # Postgres 16 and newer: CREATEROLE alters another role only with the ADMIN option,
+        # which the grant gives.
+        (False, True, _state(), _NO_ADMIN, _GRANT),
+        (False, False, surface_pg.RoleState(False), _CANNOT_CREATE, ""),
+        (False, False, _state(admin_option=True), _CANNOT_CREATE, ""),
+    ],
+)
+def test_loom_sets_the_role_up_as_postgres_lets_it(
+    superuser: bool, createrole: bool, state: surface_pg.RoleState, why: str, grant: str
+) -> None:
+    found = surface_pg.setup_problem(
+        ROLE, state, member="loom", superuser=superuser, createrole=createrole
+    )
+    assert found == (why, grant)
 
 
 @pytest.mark.parametrize(
@@ -1076,6 +1183,15 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(
             {"privileges": [*GOOD_ROLE["privileges"], "public.other SELECT"]},
             "it holds public.other SELECT, beyond SELECT on the three views",
         ),
+        # A grant in schema loom another role made, which `loom migrate`'s revoke leaves.
+        (
+            {
+                "privileges": [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"],
+                "granted_by_others": [["loom.sql_access SELECT", "loom_grantor"]],
+            },
+            "it holds loom.sql_access SELECT (granted by loom_grantor, who revokes it), beyond "
+            "SELECT on the three views",
+        ),
         # The limit `loom migrate` resets is not what the doctor names here.
         (
             {"conn_limit": 40, "member_of": ["pg_read_all_data"]},
@@ -1092,6 +1208,64 @@ async def test_the_doctor_sends_an_admin_to_what_migrate_leaves_in_a_role_loom_o
     text = (await app.doctor_checks(_doctored()))[0][2]
     assert text == f"the Postgres role {ROLE}: {problem}: {_ADMIN_FIX}"
     assert doctor["conn"].sent == []
+
+
+@pytest.mark.parametrize(
+    ("createrole", "why", "lead"),
+    [(False, _CANNOT_CREATE, ""), (True, _NO_ADMIN, _LEAD)],
+)
+@pytest.mark.parametrize(
+    ("change", "found"),
+    [
+        ({}, ""),
+        (
+            {"conn_limit": 40},
+            f"the Postgres role {ROLE}: its connection limit is 40, not "
+            "LOOM_SQL_SURFACE_PG_CONNECTIONS 32; ",
+        ),
+        # The admin's steps leave a membership in place, as `loom migrate` would.
+        (
+            {"member_of": ["pg_read_all_data"]},
+            f"the Postgres role {ROLE}: it is a member of pg_read_all_data: an admin fixes it; ",
+        ),
+    ],
+)
+async def test_when_loom_may_not_set_the_role_up_the_doctor_names_the_admins_steps(
+    doctor: dict[str, Any],
+    createrole: bool,
+    why: str,
+    lead: str,
+    change: dict[str, Any],
+    found: str,
+) -> None:
+    """Loom's Postgres role cannot create roles, or lacks the ADMIN option on the role that
+    exists: the next `loom migrate` refuses a role Loom owns before it reads it and closes
+    the surface, so the doctor fails a sound role too and gives the admin's steps in place
+    of `loom migrate`, led by the grant of the ADMIN option when that is all it lacks."""
+    role = {**GOOD_ROLE, "admin_option": False, **change}
+    doctor["conn"] = _Conn(createrole=createrole, roles=[role])
+    name, grade, text = (await app.doctor_checks(_doctored()))[0]
+    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        f"{found}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}, so the next `loom migrate` "
+        f"refuses and closes the surface: {lead}an admin runs {steps}; then set "
+        "LOOM_SQL_SURFACE_PG_PASSWORD to that password and run `loom migrate`"
+    )
+    assert doctor["conn"].sent == []
+
+
+async def test_the_doctor_passes_a_superuser_without_createrole(doctor: dict[str, Any]) -> None:
+    doctor["conn"] = _Conn(superuser=True, createrole=False, roles=[GOOD_ROLE])
+    assert (await app.doctor_checks(_doctored()))[0] == ("sql_surface", "PASS", "reads Postgres")
+
+
+async def test_an_admins_role_needs_no_createrole(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "sql_surface_pg_password", "the admin's")
+    doctor["conn"] = _Conn(createrole=False, roles=[GOOD_ROLE])
+    assert (await app.doctor_checks(_doctored()))[0] == ("sql_surface", "PASS", "reads Postgres")
 
 
 async def test_the_doctor_names_a_missing_grant_and_a_source_that_fails(
