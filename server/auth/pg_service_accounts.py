@@ -89,19 +89,21 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
     ]
 
 
-def refuse(row: Mapping[str, Any]) -> None:
-    """ValidationError (422) for a row holding text Postgres cannot store, before any
-    statement: `upsert` refuses it, and a caller before the governance journal records it."""
-    if pg.unstorable(_values(row)):
+def refuse(row: Mapping[str, Any]) -> list[Any]:
+    """The row's values as `upsert` writes them, or ValidationError (422) for text Postgres
+    cannot store. `upsert` runs it, and a governed write's caller runs it before
+    `governed_write`."""
+    values = _values(row)
+    if pg.unstorable(values):
         raise ValidationError("the token holds a NUL character or a lone surrogate")
+    return values
 
 
 async def upsert(row: dict[str, Any]) -> None:
     """Write `row` under its (org, name), every column, in place of the row the name held.
     Called under the name's claim."""
     await mode_steps.ready(STEP)
-    refuse(row)
-    values = _values(row)
+    values = refuse(row)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[2:])
     await pg.execute(
         f"INSERT INTO loom.service_accounts ({', '.join(COLUMNS)}) "

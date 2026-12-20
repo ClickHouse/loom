@@ -177,8 +177,10 @@ by effect:
 
 Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
 store (a NUL character or a lone surrogate, a 422) runs that refusal before
-`governed_write`, so no restrictive record names a change that never commits. ClickHouse
-stores such text, so ClickHouse-only has no such refusal.
+`governed_write`, so no restrictive record names a change that never commits. A write whose
+record goes in the write's own transaction (`pg_conn`) needs no early refusal: the refusal
+rolls the record back with the change. ClickHouse stores such text, so ClickHouse-only has
+no such refusal.
 
 One record covers one effect of one write in one filing place. Its body is always
 `{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the

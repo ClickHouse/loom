@@ -261,7 +261,8 @@ async def save_token(
         "saves_to": delegated.saves_to,
     }
     if pg.enabled():
-        pg_service_accounts.refuse(row)  # before the journal records a token never listed
+        # Before governed_write records a narrowing that never commits.
+        pg_service_accounts.refuse(row)
 
     async def write() -> None:
         if pg.enabled():

@@ -38,10 +38,12 @@ from server.core import (
     pg_registry,
 )
 from server.core.errors import ValidationError
-from server.identity.app import me_service_accounts
+from server.identity.api.models import NamespaceTypeConfig
+from server.identity.app import me_service_accounts, namespace
 from server.identity.domain.invites import Invite
 from server.identity.store import collections, grants, invites, pg_invites
 from server.knowledge.store import pg_sources, sources
+from server.memory.app.namespace_types import declared_row
 from tests.unit import test_knowledge_sources_ch_path as ch_path
 from tests.unit.ch_fake import RecordingCH
 
@@ -285,29 +287,34 @@ async def _maintainer(granted_by: str, ch: Any, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(grant_claims, "admins_change", _unclaimed)
     monkeypatch.setattr(grant_claims, "grant_change", _unclaimed)
     monkeypatch.setattr(maintainers, "_grant_row", no_row)
-    planned = [{**_grant(granted_by), "role": "admin"}]
+    planned = [{**_grant(granted_by), "role": "admin", "revoked_at": AT}]
     return await maintainers._write_under_claims(ch, ORG, planned, wanted, [], hold_repo=None)
 
 
-async def test_a_maintainer_sync(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_maintainer_revoke(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored(monkeypatch, {**_grant("repo-sync"), "role": "admin"})
     await _refused(postgres, _maintainer(NUL, NO_CH, monkeypatch))
     _head(monkeypatch, postgres, pg_grants, "write_versioned", 1)
     assert await _maintainer("repo-sync", NO_CH, monkeypatch) == 1
-    assert postgres == [("journal", "loom.namespace_grants"), ("head", "write_versioned")]
+    assert postgres == [
+        ("journal", "loom.namespace_grants"),
+        ("record", "restrictive"),
+        ("head", "write_versioned"),
+    ]
 
 
-async def test_clickhouse_only_writes_the_maintainer_grant(
+async def test_clickhouse_only_writes_the_maintainer_revoke(
     clickhouse: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert await _maintainer(NUL, clickhouse, monkeypatch) == 1
     (row,) = clickhouse.inserted("loom.namespace_grants")
-    assert row["granted_by"] == NUL
+    assert row["granted_by"] == NUL and row["revoked_at"] == AT
 
 
 # -- tokens, bots and links -----------------------------------------------------------------
 
 
-async def _token(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+async def _token(created_by: str, monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_lineage(org: str, name: str) -> None:
         return None
 
@@ -328,17 +335,21 @@ async def _token(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
         is_service_account=True,
     )
     await me_service_accounts.save_token(
-        name, f"sa:{name}-abc123", delegated, created_by="ann", now=AT.replace(tzinfo=None)
+        "ci", "sa:ci-abc123", delegated, created_by=created_by, now=AT.replace(tzinfo=None)
     )
 
 
 async def test_a_token(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The name held a revoked token with more roles: the new one narrows its roles and lifts
+    # the revocation.
+    stored = {"org": ORG, "name": "ci", "roles": ["reader", "writer"], "revoked_at": AT}
+    _stored(monkeypatch, {**stored, "namespaces": ["team"]})
     await _refused(postgres, _token(SURROGATE, monkeypatch))
     _head(monkeypatch, postgres, pg_service_accounts, "upsert")
-    await _token("ci", monkeypatch)
-    # A new token widens: its record follows the write.
+    await _token("ann", monkeypatch)
     assert postgres == [
         ("journal", "loom.service_accounts"),
+        ("record", "restrictive"),
         ("head", "upsert"),
         ("record", "widening"),
     ]
@@ -349,7 +360,7 @@ async def test_clickhouse_only_writes_the_token(
 ) -> None:
     await _token(SURROGATE, monkeypatch)
     (row,) = clickhouse.inserted("loom.service_accounts")
-    assert row["name"] == SURROGATE and row["version"] == 7
+    assert row["created_by"] == SURROGATE and row["version"] == 7
 
 
 def _bot(updated_by: str) -> Any:
@@ -434,6 +445,43 @@ async def test_a_namespace_row(postgres: Log, monkeypatch: pytest.MonkeyPatch) -
     ]
 
 
+class _Conn:
+    """The row's transaction, as the types' statement sees it."""
+
+    async def execute(self, *args: Any) -> str:
+        return "INSERT 0 1"
+
+
+def _types(memory_type: str) -> list[dict[str, Any]]:
+    return [declared_row(ORG, "team", NamespaceTypeConfig(memory_type=memory_type), AT)]
+
+
+async def _register(ch: Any, types: list[dict[str, Any]]) -> None:
+    await namespace._write_registered(ch, ORG, _namespace("the team"), types, rule_changed=False)
+
+
+async def test_a_namespace_registration(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def write(rows: Any, *, grants: bool = False, beside: Any = None) -> None:
+        postgres.append(("head", "write"))
+        await beside(_Conn())  # the types, in the row's transaction
+
+    monkeypatch.setattr(pg_registry, "write", write)
+    _stored(monkeypatch, {**_namespace("the team"), "classification": "standard"})
+    await _refused(postgres, _register(NO_CH, _types(NUL)))
+    await _register(NO_CH, _types("note"))
+    assert postgres == [
+        ("journal", "loom.namespaces"),
+        ("record", "restrictive"),
+        ("head", "write"),
+    ]
+
+
+async def test_clickhouse_only_writes_the_registered_row(clickhouse: RecordingCH) -> None:
+    # ClickHouse-only writes the types after the admin grant, in the handler.
+    await _register(clickhouse, _types(NUL))
+    assert clickhouse.inserted("loom.namespaces") == [_namespace("the team")]
+
+
 async def test_a_namespace_autoregistration(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
     await _refused(postgres, namespace_rows.write(ORG, [_namespace(NUL)], autoregister=True))
     _head(monkeypatch, postgres, pg_registry, "autoregister", [])
@@ -451,10 +499,15 @@ def _collection(owner: str) -> dict[str, Any]:
 
 
 async def test_a_collection_row(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stored(monkeypatch, _collection("ann"))
     await _refused(postgres, collections.write_rows([_collection(NUL)], ch=NO_CH))
     _head(monkeypatch, postgres, pg_groups, "write_collections")
-    await collections.write_rows([_collection("ann")], ch=NO_CH)
-    assert postgres == [("journal", "loom.collections"), ("head", "write_collections")]
+    await collections.write_rows([_collection("bob")], ch=NO_CH)  # re-owned
+    assert postgres == [
+        ("journal", "loom.collections"),
+        ("record", "restrictive"),
+        ("head", "write_collections"),
+    ]
 
 
 async def test_clickhouse_only_writes_the_collection_row(clickhouse: RecordingCH) -> None:

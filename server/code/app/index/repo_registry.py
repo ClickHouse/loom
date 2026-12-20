@@ -512,7 +512,7 @@ async def upsert_access(
     from server.core import pg_code_repos
 
     if current and pg.enabled():
-        # Refused before the journal records an access change that never commits.
+        # Before governed_write records a narrowing that never commits.
         pg_code_repos.refuse_access(
             cfg.org,
             cfg.namespace,

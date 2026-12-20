@@ -781,8 +781,8 @@ def storable(row: Mapping[str, Any]) -> bool:
 
 
 def refuse(row: Mapping[str, Any]) -> None:
-    """ValidationError (422) for a row holding text Postgres cannot store, before any
-    statement: `upsert` refuses it, and a caller before the governance journal records it."""
+    """ValidationError (422) for a row holding text Postgres cannot store. `upsert` runs it,
+    and a governed write's caller runs it before `governed_write`."""
     for col in _TEXT:
         if pg.unstorable(row.get(col)):
             raise ValidationError(

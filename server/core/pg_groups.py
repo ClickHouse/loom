@@ -108,8 +108,8 @@ def check_group(row: Mapping[str, Any]) -> None:
 
 
 def check_collection(row: Mapping[str, Any]) -> None:
-    """ValidationError for a tree row the head cannot store, for a caller that must refuse
-    it before its write begins."""
+    """ValidationError for a tree row the head cannot store. A governed write's caller runs
+    it before `governed_write`."""
     collection_values(row)
 
 

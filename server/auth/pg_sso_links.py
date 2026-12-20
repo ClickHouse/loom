@@ -211,9 +211,8 @@ def refuse(
     hosted_domain: str = "",
     issuer: str = "",
 ) -> None:
-    """ValidationError (422) for links holding text or a key Postgres cannot store, before
-    any statement: `write` refuses them, and a caller before the governance journal records
-    them."""
+    """ValidationError (422) for links holding text or a key Postgres cannot store. `write`
+    runs it, and a governed write's caller runs it before `governed_write`."""
     if pg.unstorable([by, hosted_domain, issuer]) or any(
         pg.unstorable_key((org, namespace, email)) for org, namespace in accounts
     ):

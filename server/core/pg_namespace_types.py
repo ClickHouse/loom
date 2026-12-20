@@ -79,7 +79,9 @@ def _columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Any]]:
     return [list(c) for c in zip(*values, strict=True)]
 
 
-def _refuse_unstorable(rows: Sequence[Mapping[str, Any]]) -> None:
+def refuse(rows: Sequence[Mapping[str, Any]]) -> None:
+    """ValidationError (422) for a type holding text Postgres cannot store. `put` and `add`
+    run it, and `namespace.register` runs it before `governed_write`."""
     for r in rows:
         pg.refuse_unstorable({k: r.get(k) or "" for k in ("memory_type", "conflict_policy")})
 
@@ -89,7 +91,7 @@ async def put(conn: Any, rows: Sequence[Mapping[str, Any]]) -> None:
     with the namespace's row). Of two rows of one type the last is kept, as ClickHouse keeps
     the last of one insert; text Postgres cannot store is refused (422) first."""
     last = {(r["org"], r["namespace"], r["memory_type"]): r for r in rows}
-    _refuse_unstorable(list(last.values()))
+    refuse(list(last.values()))
     if last:
         await conn.execute(_PUT, *_columns(list(last.values())))
 
@@ -107,7 +109,7 @@ async def add(rows: Sequence[Mapping[str, Any]]) -> int:
     first."""
     if not rows:
         return 0
-    _refuse_unstorable(rows)
+    refuse(rows)
     async with pg.transaction() as conn:
         return await _add(conn, rows)
 

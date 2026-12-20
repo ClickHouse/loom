@@ -555,8 +555,8 @@ async def land(owed: Mapping[str, Sequence[int]]) -> None:
 
 
 def refuse(rows: Sequence[Mapping[str, Any]]) -> None:
-    """ValidationError (422) for a row `write` or `autoregister` would refuse, before
-    anything is read: the caller refuses it before the governance journal records it."""
+    """ValidationError (422) for a row `write` or `autoregister` would refuse. A governed
+    write's caller runs it before `governed_write`."""
     for row in rows:
         head_values(row)
 
