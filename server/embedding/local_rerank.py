@@ -370,12 +370,9 @@ class LocalReranker:
         inference stops short of the budget's end (`score`). Only the inference is a
         provider wait. Raises Unready while the model is not loaded, Busy when the search,
         which addresses `org`, gets no turn at the slot, and TimeoutError when the budget
-        is spent before the search asks for the slot, or ends during a batch, which keeps
-        the slot until it ends. The caller's cut does not bound the inference
-        (`BudgetDeadline`)."""
+        ends during a batch, which keeps the slot until it ends. The caller's cut does not
+        bound the inference (`BudgetDeadline`)."""
         model = self.model()
-        if budget_s <= 0:
-            raise TimeoutError  # an inference started now would hold the slot for nothing
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
         sizes = _pair_sizes(query, passages, batch)

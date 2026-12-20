@@ -42,19 +42,20 @@ async def _rerank_stage(
     rerank_endpoint, top, chars, picker = plan
     if not rerank_endpoint:
         return ranked, frozenset()
-    # under a budget: skipped when what is left cannot pay for it, cut at what is left.
-    # builtin:local fits its head to what is left and keeps the order as busy when none
-    # fits, before or after its wait for the inference slot; a wait the deadline ends is
-    # cut here, as the request's deadline (`partial_reason`), not as a busy reranker.
+    # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
+    # builtin:local search, whose timeout is no longer than that (`_rerank_units`), still
+    # waiting for its inference slot is cut here too, as the request's deadline
+    # (`partial_reason`), not as a busy reranker.
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
+    left_s = None if left_ms is None else left_ms / 1000.0
     floor_ms = _RERANK_MIN_MS if picker is None else MODEL_LEG_MIN_MS
     if budget is not None and left_ms is not None and left_ms < floor_ms:
         budget.drop("rerank skipped")
         return ranked, frozenset()
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:
-            async with asyncio.timeout(None if left_ms is None else left_ms / 1000.0):
+            async with asyncio.timeout(left_s):
                 if picker is not None:
                     ranked, ordered, said = await _pick_units(picker, query, ranked)
                 else:
@@ -65,7 +66,7 @@ async def _rerank_stage(
                         org=org,
                         top=top,
                         excerpt_chars=chars,
-                        left_s=None if left_ms is None else left_ms / 1000.0,
+                        left_s=left_s,
                     )
                     said = ""
         except TimeoutError:
@@ -169,14 +170,14 @@ async def _rerank_units(
     from server.memory.app.rerank import RerankCandidate, rerank_scored
 
     # builtin:local fits the head it scores to its timeout and judges its turn at the
-    # inference slot by it, so that is the stage's cut when that comes first: judged by a
-    # later one, a search that the stage then cuts could take the wait from another. It
-    # counts the timeout from its own call, just after the stage's timer starts, so the
-    # stage cuts first, as it cuts the others.
+    # inference slot by it (`_Turns.admit`), so that is no later than the stage's cut:
+    # judged by a later one, a search that the stage then cuts could take the wait from
+    # another. The rerank counts the timeout from its call, before the checks it runs
+    # first, which can wait on a store read, and just after the stage's timer starts, so
+    # the stage cuts first, as it cuts the others.
     timeout_s = None
     if left_s is not None and local_rerank_alias(endpoint) is not None:
-        if left_s < settings.memory_search_rerank_timeout_s:
-            timeout_s = left_s
+        timeout_s = min(left_s, settings.memory_search_rerank_timeout_s)
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}

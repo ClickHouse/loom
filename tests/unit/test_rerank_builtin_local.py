@@ -1987,12 +1987,14 @@ async def test_a_switched_off_org_is_refused_not_kept_in_order(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("own_deadline", [False, True], ids=["memory.search", "own deadline"])
 async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inference(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, own_deadline: bool
 ) -> None:
     """The checks before the inference count against the rerank timeout, and when they
     spend it no inference starts, which would hold the slot for scores nobody reads: the
-    search keeps its order, with no provider failure when the timeout is its caller's."""
+    search keeps its order as a partial result, with no provider failure, since no
+    provider was waited on, whether the timeout is memory search's or its caller's."""
     await _loaded()
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
@@ -2006,11 +2008,13 @@ async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inferenc
         R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
     )
     degradations.begin()
-    out = await _local(_cands("a 1", "b 2"), timeout_s=1.0, own_deadline=True)
+    out = await _local(_cands("a 1", "b 2"), timeout_s=1.0, own_deadline=own_deadline)
     assert [c.content_excerpt for c in out] == ["a 1", "b 2"]
     assert stub_model.calls == [] and failures == []
     assert not local_rerank._turns().slot.locked()
-    assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
+    assert degradations.current() == [
+        "rerank:local: input_order_kept (timeout spent before inference)"
+    ]
 
 
 # ---- the searches ---------------------------------------------------------------------
@@ -2070,7 +2074,7 @@ async def test_code_search_deadline_cuts_a_wait_for_the_slot_as_a_stage(
 ) -> None:
     """A code.search `deadline_ms` that ends before the rerank timeout cuts a search
     waiting for the slot as it cuts any stage: named in the budget's cut, not as busy,
-    and the waiter count goes back to 0."""
+    and the seat is free again."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.deadline import Budget
     from server.code.domain.units import CodeUnit

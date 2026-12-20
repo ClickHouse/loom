@@ -409,12 +409,14 @@ async def _rerank_with_builtin_local(
     """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
     `LOCAL_RERANK_TOP` candidates, or the head of them its time fits, named in `degraded`:
     those by score, highest first, ties in input order, then the rest in input order. Each
-    reads the first `excerpt_chars` of its excerpt, as builtin:openai does. `timeout_s` None
-    takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an HTTP reranker's read does, counted from
-    this call; with `own_deadline` it is the caller's, and an inference it cuts counts no
-    provider failure. Fail-open: an alias this install does not serve (`local_rerankers`
-    does not list it, or fastembed is missing), a model still loading or that failed to
-    load, a busy slot, a timeout or an inference error keeps the input order."""
+    reads the first `excerpt_chars` of its excerpt, as builtin:openai does. `timeout_s`,
+    None for LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, counts from this call, the checks before
+    the inference included (`_rerank_units` says why); with `own_deadline` it is the
+    caller's, and an inference it cuts counts no provider failure. Fail-open: an alias
+    this install does not serve (`local_rerankers` does not list it, or fastembed is
+    missing), a model still loading or that failed to load, a busy slot, a timeout or an
+    inference error keeps the input order; a timeout the checks spent starts no inference
+    and counts no provider failure."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
@@ -430,14 +432,15 @@ async def _rerank_with_builtin_local(
     head, tail = candidates[:LOCAL_RERANK_TOP], candidates[LOCAL_RERANK_TOP:]
     passages = [c.content_excerpt[:excerpt_chars] for c in head]
     budget = settings.memory_search_rerank_timeout_s if timeout_s is None else timeout_s
+    left = budget - (asyncio.get_running_loop().time() - called)
+    if left <= 0:
+        # no provider was waited on: a kept order, not a failed call
+        _degradations.partial("rerank:local", "input_order_kept", "timeout spent before inference")
+        return Reranked(candidates, 0)
     try:
         with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
             try:
-                # The budget counts from the call, so a caller that cuts at its end
-                # (code.search's stage) is judged at the slot by no later deadline and
-                # cuts no inference fitted to it, however long the checks above took.
-                left = budget - (asyncio.get_running_loop().time() - called)
                 scores = await local_rerank.reranker(alias).scores(query, passages, left, org=org)
                 if span is not None:
                     span.set_attribute("scored", len(scores))
