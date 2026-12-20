@@ -177,6 +177,21 @@ class SeedCopyMixin(CodeRepoBase):
             )
         return [str(r["path"]) for r in rows]
 
+    async def seed_displaced(self, org: str, base: str) -> list[tuple[str, str]]:
+        """(path, owner) for each file of `base` with a chunk that holds a symbol whose one live
+        row (the key has no path) names another file, the owner."""
+        with sequential_reads():
+            rows = await self._ch.query_all(
+                "SELECT DISTINCT c.path AS path, s.path AS owner FROM"
+                f" (SELECT path, arrayJoin(symbol_ids) AS symbol_id FROM loom.code_chunks FINAL"
+                f" WHERE {_BASE}) AS c INNER JOIN"
+                f" (SELECT symbol_id, path FROM loom.code_symbols FINAL"
+                f" WHERE {_BASE} AND tier = 'treesitter') AS s USING symbol_id"
+                " WHERE c.path != s.path",
+                {"org": org, "base": base},
+            )
+        return [(str(r["path"]), str(r["owner"])) for r in rows]
+
     async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
         """The newest row version of `ns` in every table a build from it copies. Every
         writer stamps its rows with the time it writes them, so a mark that moved means

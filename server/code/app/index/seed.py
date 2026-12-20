@@ -469,7 +469,13 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     ceilings = dict(zip((t.table for t in seed_tables()), before[1], strict=True))
     await repo.seed_discard(org, ns)
     held = {p: b for p, _c, b in await repo.file_identities(org, base_ns)}
-    same = sorted(p for p, b in held.items() if b and wanted.get(p) == b)
+    same = {p for p, b in held.items() if b and wanted.get(p) == b}
+    # A file whose chunk holds a symbol the base's one row names for a file that stays out has
+    # the symbol in a full index but not in the copy; it stays out too, and so on.
+    displaced = await repo.seed_displaced(org, base_ns)
+    while gone := {p for p, owner in displaced if p in same and owner not in same}:
+        same -= gone
+    same = sorted(same)
     copied: dict[str, int] = {}
     try:
         for t in seed_tables():

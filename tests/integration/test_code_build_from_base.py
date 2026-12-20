@@ -458,6 +458,34 @@ async def test_a_commit_of_the_base_after_the_manifest_is_compared_is_not_copied
         assert not any("def later" in text for text in texts), table
 
 
+async def test_a_kept_file_whose_symbol_the_base_holds_for_a_file_that_stays_out_is_indexed(
+    env,
+) -> None:
+    """Two files define `Demo::work`; the base's one row names the last one written. The
+    branch removes that file: the one it keeps has the symbol in a full index, so it is
+    not copied with the manifest that says it is current."""
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    body = b"namespace Demo {\nint work() { return 1; }\n}\n"
+    main_sha = _commit(work, {"src/a.cpp": body, "src/z.cpp": body})
+    await _build_full(repo, base, main_sha)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, {}, gone=("src/z.cpp",))
+    await _build_full(repo, full, feat_sha)
+
+    steps = await _build_from_base(repo, seeded, base, feat_sha)
+
+    assert steps[-1]["stage"] in ("ready", "embedding")
+    from server.core.ch import get_client
+
+    ch = get_client()
+    for table in ("code_files", "code_symbols", "code_edges"):
+        assert await _rows(ch, table, seeded, _KEYS[table]) == await _rows(
+            ch, table, full, _KEYS[table]
+        ), table
+    assert await _rows(ch, "code_symbols", seeded, "path", "AND qualified_name LIKE '%work'")
+
+
 async def test_a_base_that_has_no_index_yet_is_refused_then_built_in_full(env, monkeypatch) -> None:
     from server.code.app import branch_base
     from server.code.app.index import seed
