@@ -24,11 +24,11 @@ text titles no section.
 
 Each chunk records where it starts (its first character and line), its section path,
 depth and ordinal, its token count and the document's content class in `meta`, which the
-ingest path stores as `chunk_metadata`. Its
-breadcrumb, with the document title and description, is the chunk's context
-(`chunk_context`, cut to at most half a window when it is longer): stored as the chunk's
-`context`, it heads the embedded text and is scored by the lexical leg. The stored
-`content` is the chunk text alone, so snippets read as plain text.
+ingest path stores as `chunk_metadata`. Its breadcrumb, with the document title and
+description, is the chunk's context (`chunk_context`, cut to at most half a window when
+it is longer): stored as the chunk's `context`, it heads the embedded text and is scored
+by the lexical leg. The stored `content` is the chunk text alone, so snippets read as
+plain text.
 
 Pure and I/O-free.
 """
@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import re
 import sys
-from bisect import bisect_left, bisect_right
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cache
@@ -47,6 +47,7 @@ from server.core.hashing import sha256_text
 from server.core.token_counter import TRUNCATION_MARK, TokenCounter, fit_text, longest_fit
 from server.knowledge.domain.content_class import ContentClass
 from server.knowledge.domain.discussion import TurnMap, speakers_of
+from server.knowledge.domain.doc_lines import line_feeds, line_of
 from server.knowledge.domain.hidden_text import blank_ranges
 from server.knowledge.domain.section_split import (
     SEPARATOR,
@@ -450,17 +451,6 @@ def window_plan(
     return out
 
 
-def _line_feeds(text: str) -> list[int]:
-    """The offsets of `text`'s line feeds, in order: the line of offset `at` is
-    `bisect_left(feeds, at) + 1`, as `doc_lines.split_lines` numbers them."""
-    feeds: list[int] = []
-    at = text.find("\n")
-    while at != -1:
-        feeds.append(at)
-        at = text.find("\n", at + 1)
-    return feeds
-
-
 def _windowed(
     chunks: list[Chunk],
     text: str,
@@ -473,7 +463,7 @@ def _windowed(
     feeds: Sequence[int],
 ) -> None:
     """Appends the chunks of `text[span]`, under section `sec` (None: no section), each
-    with its line from `feeds` (`_line_feeds`); at most one past `max_chunks` in all."""
+    with its line from `feeds` (`line_feeds`); at most one past `max_chunks` in all."""
     start, end = span
     path = sec.path if sec is not None else ()
     windows = window_plan(
@@ -495,7 +485,7 @@ def _windowed(
             section_depth=sec.depth if sec is not None else 0,
             section_idx=sec.idx if sec is not None else 0,
             char_start=start + w.start,
-            line_start=bisect_left(feeds, start + w.start) + 1,
+            line_start=line_of(feeds, start + w.start),
             context=w.header,
             tokens=w.tokens,
             content_class=spec.content_class,
@@ -521,11 +511,11 @@ def chunk_document(
     (`hidden_text.blank_ranges`): a chunk is wholly inside one or wholly outside all.
     `turns`: the text's turn spans, which snap the windows of the sections they reach to
     whole turns (`window_plan`). Chunk indices are dense and in document order, and each
-    records where it starts in `content` and on which line.
-    Chunking stops at the first chunk past `max_chunks`, which a caller that refuses such
-    a document passes so as not to plan the rest of it."""
+    records where it starts in `content` and on which line. Chunking stops at the first
+    chunk past `max_chunks`, which a caller that refuses such a document passes so as not
+    to plan the rest of it."""
     text = blank_markers(content)
-    feeds = _line_feeds(content)
+    feeds = line_feeds(content)
     shape = blank_ranges(text, apart)
     sections = detect_sections(shape)
     chunks: list[Chunk] = []

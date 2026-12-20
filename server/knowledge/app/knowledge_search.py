@@ -932,12 +932,13 @@ async def _rerank(
     top: int,
 ) -> tuple[list[_SearchHit], int]:
     """The first `top` fused hits in the reranker's order, each with the score it gave
-    (`rerank_score`), the rest after it, and how many leading hits the reranker ordered
-    (`scored_top`; 0 when it produced no order). Each candidate shows the chunk's context
-    (title, description, breadcrumb) before its text. A held or refused model call fails
-    the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
-    which keeps the fused order like a timeout or any other failure (the rerank service
-    hands back its input)."""
+    (`rerank_score`), the rest after it, and how many leading hits the reranker ordered:
+    through the last one it scored, else as many as it orders (`scored_top`); 0 when it
+    produced no order. Each candidate shows the chunk's context (title, description,
+    breadcrumb) before its text. A held or refused model call fails the search, except
+    one held for its endpoint's posture (`ModelEndpointInsecure`), which keeps the fused
+    order like a timeout or any other failure (the rerank service hands back its
+    input)."""
     from server.memory.app.rerank import RerankCandidate, rerank
     from server.memory.domain.rerank_names import scored_top
 
@@ -980,16 +981,19 @@ async def _rerank(
         degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
         return hits, 0
-    # The service hands back its input on a failure, or an order it could not read in
-    # input order: either way no reranker ordered the page.
-    if [c.memory_key for c in ordered] == [c.memory_key for c in candidates]:
+    # A reply puts the candidates it scored first and the ones it left out after them,
+    # unscored and in input order. On a failure, or an order it could not read, the
+    # service hands back its input unscored: then no reranker ordered the page. A scored
+    # reply that keeps the fused order still ordered it.
+    through = 1 + max((i for i, c in enumerate(ordered) if c.rank_score is not None), default=-1)
+    if not through and [c.memory_key for c in ordered] == [c.memory_key for c in candidates]:
         return hits, 0
     reranked = []
     for c in ordered:
         hit = head[int(c.memory_key)]
         hit.rerank_score = c.rank_score
         reranked.append(hit)
-    return reranked + tail, scored_top(endpoint, len(head))
+    return reranked + tail, through or scored_top(endpoint, len(head))
 
 
 @dataclasses.dataclass

@@ -47,6 +47,7 @@ def _row(
         "format": "text",
         "source_class": "imported" if actor == SYNC_WORKER_ACTOR else "asserted",
         "protected_by": "",
+        "revision": 2,
         "hidden_json": "",
         "hidden_visible": (),
     }
@@ -58,6 +59,7 @@ def _chunk(uri: str, *, at: int = 0, line: int | None = 1, **over: Any) -> Chunk
         "score": 0.8,
         "ingested_at": WRITTEN,
         "doc_version": 3,
+        "revision": 2,
         "char_start": at,
         "line_start": line,
         "matched": ("meaning", "words"),
@@ -145,8 +147,10 @@ async def test_a_stored_time_past_the_range_of_a_date_reads_null(
 
 async def test_a_hit_s_text_range_is_where_its_chunk_sits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a hit's range is not its chunk's place in the served text, when a chunk
-    that records no place gets one, or when a hidden passage the read leaves out before
-    the chunk does not null it."""
+    that records no place gets one, when a hidden passage the read leaves out before the
+    chunk does not null it, or when a chunk cut from another revision of the text than
+    the live row's (an older version's chunk not yet retired, a chunk that records no
+    revision) is placed in the live text."""
     at = TEXT.index("The wicks")
     passage = "Lamps"
     span = hidden_text.HiddenSpan(hidden_text.passage_sha256(passage), "tiny_font", "p1", 0, 5)
@@ -154,11 +158,15 @@ async def test_a_hit_s_text_range_is_where_its_chunk_sits(monkeypatch: pytest.Mo
         _row("docs/a.md", {}),
         _row("docs/b.md", {}),
         _row("docs/c.md", {}, hidden_json=hidden_text.spans_json([span], checked=True)),
+        _row("docs/d.md", {}, version=5, revision=3),
+        _row("docs/e.md", {}),
     ]
     chunks = [
         _chunk("docs/a.md", at=at, line=2),
         _chunk("docs/b.md", at=-1, line=None),
         _chunk("docs/c.md", at=at, line=2),
+        _chunk("docs/d.md", at=at, line=2),
+        _chunk("docs/e.md", at=at, line=2, revision=0),
     ]
     out = await _search(monkeypatch, rows, chunks)
     by_uri = {h.source_uri: h.text_range for h in out.results}
@@ -166,7 +174,20 @@ async def test_a_hit_s_text_range_is_where_its_chunk_sits(monkeypatch: pytest.Mo
     assert found is not None
     assert (found.char_start, found.char_end) == (at, len(TEXT))
     assert (found.line_start, found.line_end) == (2, 2)
-    assert by_uri["docs/b.md"] is None and by_uri["docs/c.md"] is None
+    assert [by_uri[f"docs/{n}.md"] for n in "bcde"] == [None] * 4
+
+
+async def test_a_row_written_again_over_the_same_text_keeps_its_chunks_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a chunk of the live revision loses its range because a write that left
+    the text alone (a metadata or access-list edit) put the row at a later version than
+    the chunk's."""
+    at = TEXT.index("The wicks")
+    rows = [_row("docs/a.md", {}, version=7)]
+    out = await _search(monkeypatch, rows, [_chunk("docs/a.md", at=at, line=2)])
+    found = out.results[0].text_range
+    assert found is not None and (found.char_start, found.line_start) == (at, 2)
 
 
 async def test_authority_is_the_source_s_grade(monkeypatch: pytest.MonkeyPatch) -> None:

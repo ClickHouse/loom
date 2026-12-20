@@ -1,8 +1,8 @@
 """What a `loom.chunks` row's `chunk_metadata` records about the chunk, read in one
-place: the section path the outline reads and its depth (and, for text, its
-section's index and the character and line the chunk starts on), the document revision
-and format the chunk was written as, and for a chunk of an extracted file its blocks'
-type and where it sits in the source (the locator a citation opens), and whether the section is
+place: the section path the outline reads and its depth (and, for text, its section's
+index and the character and line the chunk starts on), the document revision and format
+the chunk was written as, and for a chunk of an extracted file its blocks' type and
+where it sits in the source (the locator a citation opens), and whether the section is
 noise (`section_value`). Pure.
 
 A field the row does not carry reads empty: a chunk written before it was

@@ -71,6 +71,7 @@ def _row(
         "format": "text",
         "source_class": "imported",
         "protected_by": "",
+        "revision": 1,
         "hidden_json": "",
         "hidden_visible": (),
     }

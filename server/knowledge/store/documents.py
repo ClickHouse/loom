@@ -554,8 +554,8 @@ class PageDocument(TypedDict):
     its `metadata`, its version and content hash (which decide whether its parse record
     is current), its tags, format and source class (where its text is changed and how
     far to trust it, for a read that has no hit to carry them), who protected it, and its
-    hidden spans and the passages a person shows to agents (where a hit's text sits in the
-    text a read serves)."""
+    text's revision, hidden spans and the passages a person shows to agents (where a
+    hit's text, when cut from that revision, sits in the text a read serves)."""
 
     namespace: str
     source_uri: str
@@ -570,6 +570,7 @@ class PageDocument(TypedDict):
     format: str
     source_class: str
     protected_by: str  # who protected it; '' for none
+    revision: int
     hidden_json: str
     hidden_visible: tuple[str, ...]
 
@@ -591,7 +592,7 @@ async def page_documents(
         "SELECT namespace, source_uri, title, source_link, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
         "actor, metadata, version, content_sha256, tags, format, source_class, protected_by, "
-        "hidden_json, hidden_visible "
+        "revision, hidden_json, hidden_visible "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
@@ -614,6 +615,7 @@ async def page_documents(
             format=str(r.get("format") or ""),
             source_class=str(r.get("source_class") or ""),
             protected_by=str(r.get("protected_by") or ""),
+            revision=int(r.get("revision") or 0),
             hidden_json=str(r.get("hidden_json") or ""),
             hidden_visible=tuple(str(p) for p in r.get("hidden_visible") or ()),
         )

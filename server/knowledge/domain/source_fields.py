@@ -18,7 +18,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from server.core.errors import ValidationError
-from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
 
 LINK_KEY = "source_link"
 DATE_KEY = "source_modified_at"
@@ -119,17 +118,15 @@ def stamped(
 
 
 def origin_kind(
-    metadata: Mapping[str, Any], actor: str, *, worker_copy: bool = False, mcp_copy: bool = False
+    metadata: Mapping[str, Any], *, worker_copy: bool = False, mcp_copy: bool = False
 ) -> str:
-    """The kind of origin a copy came from, the one place that maps a copy's writer and
-    `metadata` to it: `mcp_mapped` for an MCP worker source's copy, the reader an assigned
-    source's worker ran (`source_reader`) for its upload (`worker_copy`), `repo_file` for
-    a repository's file, else the source kind its writer recorded (`source_kind`); '' when
-    it names none."""
+    """The kind of origin a sync's copy came from, by its row's `metadata`: `mcp_mapped`
+    for an MCP worker source's copy, the reader an assigned source's worker ran
+    (`source_reader`) for its upload (`worker_copy`), else the source kind the sync
+    recorded (`source_kind`); '' when it names none. A repository's file, which no sync
+    writes, is `REPO_FILE_KIND`."""
     if mcp_copy:
         return MCP_COPY_KIND
-    if actor == REPO_DOCUMENTS_ACTOR:
-        return REPO_FILE_KIND
     reader = metadata.get("source_reader") if worker_copy else None
     kind = reader if isinstance(reader, str) and reader else metadata.get("source_kind")
     return kind if isinstance(kind, str) else ""

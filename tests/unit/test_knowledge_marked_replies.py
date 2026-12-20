@@ -55,6 +55,7 @@ def _row(uri: str) -> PageDocument:
         version=1,
         content_sha256="sha",
         protected_by="",
+        revision=1,
         hidden_json="",
         hidden_visible=(),
     )

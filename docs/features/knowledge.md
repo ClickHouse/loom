@@ -4100,7 +4100,7 @@ documents](#searching-a-repositorys-documents)):
 | An MCP worker source's copy           | `mcp_mapped`                                | When a turn last read that resource's text and the copy matched it.                                       |
 | A chat source's thread or channel day | `slack`                                     | The channel's last listing of its recent days for an item in them, else the channel's last finished walk. |
 | Any other source's copy               | the source's kind (`gdrive`, `notion`, ...) | The end of the source's last turn that completed with no error.                                           |
-| A repository's file                   | `repo_file`                                 | `""`: no time of the last comparison is kept.                                                             |
+| A repository's file                   | `repo_file`                                 | `""`: unknown.                                                                                            |
 
 The copy's title and its link at the host are the hit's own `title` and `source_link`.
 For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
@@ -4123,9 +4123,11 @@ the sync recorded (`SOURCE_METADATA_LOCKED`). An address of a worker's copy
 `null`. The object is filled from the page's document read above and costs one read of
 the sources' sync state per namespace (a mirrored source's is under the mirror and the
 source's id), and none when the page holds no such hit. A copy at its item's own address
-finds its source's id in the namespace's live sources, which the search's coverage block
-reads anyway. When either read fails, `synced_at` is `""` and the response's `degraded`
-lists `knowledge: synced_at_unread`.
+finds its source's id in the namespace's live sources: the read the search's coverage
+block makes, which each server process keeps for `runtime_overrides_refresh_seconds`, so
+a search that makes no coverage read (one about another time) reads them at most once per
+namespace in that time. When either read fails, `synced_at` is `""` and the response's
+`degraded` lists `knowledge: synced_at_unread`.
 
 A copy's hit also says whether its source is syncing: `use_guidance.freshness.source`
 reads `unchanged`, `not_syncing` or `unknown`, from the same sync state and with no

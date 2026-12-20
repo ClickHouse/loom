@@ -131,6 +131,46 @@ async def test_each_reranked_hit_keeps_the_score_the_reranker_gave_it(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_a_scored_rerank_that_keeps_the_fused_order_still_ranked_the_page(
+    monkeypatch,
+) -> None:
+    """Fails when a reranker that scored every candidate and agreed with the fused order
+    is taken for a failed rerank: its scores dropped and its hits labelled `fusion`."""
+
+    async def _agreed(**kw: Any) -> list[Any]:
+        for c, score in zip(kw["candidates"], (0.9, 0.4), strict=True):
+            c.rank_score = score
+        return kw["candidates"]
+
+    monkeypatch.setattr(rerank_mod, "rerank", _agreed)
+    hits = [_hit("a.md"), _hit("b.md")]
+    out, ordered = await ks._rerank("builtin:cohere", "q", hits, 30)
+    assert ordered == 2
+    assert [(h.source_uri, h.rerank_score) for h in out] == [("a.md", 0.9), ("b.md", 0.4)]
+
+
+@pytest.mark.asyncio
+async def test_a_candidate_a_scored_reply_left_out_counts_as_unordered(monkeypatch) -> None:
+    """Fails when a candidate a scoring reranker's reply leaves out, which follows the
+    scored ones in fused order, counts as one the reranker ordered."""
+
+    async def _two_of_three(**kw: Any) -> list[Any]:
+        a, b, c = kw["candidates"]
+        b.rank_score, a.rank_score = 0.8, 0.3
+        return [b, a, c]
+
+    monkeypatch.setattr(rerank_mod, "rerank", _two_of_three)
+    hits = [_hit("a.md"), _hit("b.md"), _hit("c.md")]
+    out, ordered = await ks._rerank("https://rerank.example", "q", hits, 30)
+    assert ordered == 2
+    assert [(h.source_uri, h.rerank_score) for h in out] == [
+        ("b.md", 0.8),
+        ("a.md", 0.3),
+        ("c.md", None),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_builtin_local_orders_only_the_head_it_scores(monkeypatch) -> None:
     """Fails when a hit past the first `LOCAL_RERANK_TOP`, which builtin:local leaves in
     the fused order, counts as one it ordered."""

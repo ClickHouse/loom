@@ -11,15 +11,17 @@ sync's copy at its item's own address (a native kind's item, a crawled page) is 
 sync's row that names its source, whose state is under the source's name in the hit's
 namespace, or for a mirrored source's copy under the source's id in the mirror: its time
 is the kind's own clock (`KindSpec.synced_at`), else the source's last turn without an
-error. A repository's file is the code index's row; no time of its
-last comparison is kept, so its `synced_at` is ''.
+error. A repository's file is the code index's row, whose time is unknown ('').
 
 It is filled from the documents the page of hits already read (`hit_documents`), so it
 costs no document read of its own, and one read of the sync state of the sources the
-copies name per namespace, in the org and namespace that keep each state. A page with no
-such hit reads no state. A document another writer wrote, at a copy's address or with the
-same metadata keys, is no copy: only the writer's own row says where a copy came from,
-and no other writer may change what that row says of its source.
+copies name per namespace, in the org and namespace that keep each state. A copy at its
+item's own address finds its source's id in its namespace's live sources
+(`coverage_sources.live_sources`): the read a search's coverage makes and keeps, made
+here when no search kept it. A page with no such hit reads neither. A document another
+writer wrote, at a copy's address or with the same metadata keys, is no copy: only the
+writer's own row says where a copy came from, and no other writer may change what that
+row says of its source.
 """
 
 from __future__ import annotations
@@ -93,7 +95,7 @@ class _Copy[H: Hit]:
         return SyncedFrom(
             name=_text(meta.get("source_name")),
             kind=source_fields.origin_kind(
-                meta, SYNC_WORKER_ACTOR, worker_copy=True, mcp_copy=self.resource is not None
+                meta, worker_copy=True, mcp_copy=self.resource is not None
             ),
             document_id=_text(meta.get("source_document_id")),
             synced_at=self.synced_at(detail),
@@ -244,8 +246,9 @@ def _own_rows(
 
 async def _source_ids(org: str, namespaces: set[str]) -> dict[tuple[str, str], str]:
     """{(namespace, name): source id} of the live sources of `namespaces`, from the read
-    a search's coverage makes and keeps (`coverage_sources.live_sources`); {} when it
-    fails, noted, so the copies of those namespaces read no state."""
+    a search's coverage makes and keeps (`coverage_sources.live_sources`), made here when
+    no search kept it; {} when it fails, noted, so the copies of those namespaces read no
+    state."""
     if not namespaces:
         return {}
     try:
@@ -282,7 +285,7 @@ async def _written(
             _Written(
                 hit=h,
                 name=name,
-                kind=source_fields.origin_kind(meta, SYNC_WORKER_ACTOR),
+                kind=source_fields.origin_kind(meta),
                 document_id=_text(meta.get("source_document_id"))
                 or _text(meta.get("ingested_from")),
                 state=state,
@@ -329,7 +332,7 @@ async def fill(
     for h, actor, _meta in rows:
         if actor == REPO_DOCUMENTS_ACTOR and (found := repo_document_of(h.source_uri, h.tags)):
             h.synced_from = SyncedFrom(
-                name=REPO_PREFIX + found[0], kind=source_fields.origin_kind({}, actor)
+                name=REPO_PREFIX + found[0], kind=source_fields.REPO_FILE_KIND
             )
 
 

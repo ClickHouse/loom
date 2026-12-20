@@ -429,8 +429,11 @@ class _SearchHit(Evidence):
     # `paragraph`, `mixed`, ...) and where it sits in the source (`line_start`,
     # `line_end`, a key path, `page_start`/`page_end` for a PDF's pages or a deck's
     # slides, `sheet` and `row_start`/`row_end` for a sheet's, a CSV or a Parquet
-    # file's rows).
-    # '' and None for text a caller extracted.
+    # file's rows); '' and no place for text a caller extracted. The locator of any hit
+    # also names who wrote its text (`authors`, `authors_total`): one author per passage
+    # a chat or meeting hit cites (`discussion_hits.attach_discussion`), at most
+    # `knowledge_hit_authors_max`, else the item's author its source names. None when
+    # it holds neither.
     block_type: str = ""
     locator: dict[str, Any] | None = None
     # The query's identifier-shaped terms this chunk defines or reads (a table, a TOML

@@ -47,23 +47,25 @@ def fill(
 ) -> None:
     """Set on each of `hits` what its document row in `documents` (by stored address) and
     `lifecycles` say: `authority` from its source's card (`unrated` with no source, no
-    card or no lifecycle read), `text_range` from the chunk's place (null with no row,
-    whose hidden passages are unknown), and `next`. Run on the whole chunk text, before
-    any cut."""
+    card or no lifecycle read), `text_range` from the chunk's place, and `next`. The
+    range is null with no row, whose hidden passages are unknown, and for a chunk cut
+    from another revision of the text than the row's (an older version's chunk not yet
+    retired, one of several live versions), whose place in the row's text is unknown.
+    Each row's hidden spans are parsed once. Run on the whole chunk text, before any
+    cut."""
+    cuts = {
+        at: hit_range.first_cut(row["hidden_json"], row["hidden_visible"])
+        for at, row in documents.items()
+    }
     for hit in hits:
-        row = documents.get(stored_at(hit))
+        at = stored_at(hit)
+        row = documents.get(at)
         name = hit.synced_from.name if hit.synced_from else ""
         if lifecycles is not None and name:
             hit.authority = lifecycles.authority(hit.namespace, name)
         hit.text_range = (
-            hit_range.text_range(
-                hit._char_start,
-                hit.content,
-                hit._line_start,
-                row["hidden_json"],
-                row["hidden_visible"],
-            )
-            if row
+            hit_range.text_range(hit._char_start, hit.content, hit._line_start, cuts[at])
+            if row is not None and row["revision"] == hit.revision
             else None
         )
         hit.next = default_next(hit)

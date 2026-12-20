@@ -335,8 +335,9 @@ characters.
 
 Every document hit, from `knowledge.search` and from the document leg of `search.query`,
 carries the same evidence fields beside its text. They say where the hit came from and
-how far to rely on it. Each is computed from what the search already read: no field adds
-a statement, and none is filled with a guess. A value Loom does not know is `null`, and
+how far to rely on it. Each is computed from the reads the search makes for its page
+(its legs, the page's documents, the lifecycle and the sources' sync state), and none is
+filled with a guess. A value Loom does not know is `null`, and
 no time earlier than 1971 is served: an upstream that sends 0 for an unknown time, or a
 stored epoch, reads `null`.
 
@@ -379,7 +380,9 @@ kind, and a search ordered by date lists `words` when its query has words.
 `ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
 reranker ordered, and `null` on a search ordered by date (`order: "recent"`). A reranker
 orders the first `knowledge_search_rerank_top` hits, and `builtin:local` the first 30 of
-them; the hits after those keep the fused order and read `fusion`.
+them; the hits after those keep the fused order and read `fusion`. A reranker that scores
+its hits orders the ones it scored, even in the fused order, and a hit its reply leaves
+out follows them in the fused order and reads `fusion`.
 
 `text_range` counts code points of the default text from 0, `char_end` exclusive, and
 lines from 1, both ends inclusive: `line_end` is the line of the hit's last character.
@@ -394,7 +397,9 @@ lines from 1, both ends inclusive: `line_end` is the line of the hit's last char
 The default read leaves out the passages an original file hid from its readers. Each cut
 moves the text after it, so a hit keeps its range only while no such passage starts
 before the hit's end, and is `null` otherwise. It is `null` too for a chunk whose
-metadata records no `char_start`, for a chunk of an
+metadata records no `char_start`, for a chunk cut from another revision of the text than
+the one the read serves (an older version's chunk a search finds before it is retired,
+or a chunk that records no revision), for a chunk of an
 [ingested file](../features/knowledge.md#ingesting-files), whose `locator` places it in
 the source file instead, and for a hit whose document row was not read.
 
