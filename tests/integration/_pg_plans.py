@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -30,34 +31,39 @@ def record_statements(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[Statem
     return sent
 
 
-def _literal(value: str | int | Sequence[Any]) -> str:
-    """`value` as a SQL literal: text, a boolean, a bigint, or an array of text or of
-    bigint."""
+def _literal(value: str | int | datetime | Sequence[Any]) -> str:
+    """`value` as a SQL literal: text, a boolean, a bigint, a timestamptz, or an array of
+    text or of bigint."""
     if isinstance(value, str):
         return "'" + value.replace("'", "''") + "'"
     if isinstance(value, bool):  # before int, which bool is
         return str(value).lower()
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, datetime):
+        return f"'{value.isoformat()}'::timestamptz"
     if value and isinstance(value[0], int):
         return f"ARRAY[{', '.join(str(v) for v in value)}]::bigint[]"
     return f"ARRAY[{', '.join(_literal(v) for v in value)}]::text[]"
 
 
-def _type(value: str | int | Sequence[Any]) -> str:
+def _type(value: str | int | datetime | Sequence[Any]) -> str:
     if isinstance(value, str):
         return "text"
     if isinstance(value, bool):
         return "boolean"
     if isinstance(value, int):
         return "bigint"
+    if isinstance(value, datetime):
+        return "timestamptz"
     return "bigint[]" if value and isinstance(value[0], int) else "text[]"
 
 
 async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[str, Any]]:
     """Every node of the plan Postgres runs a sent `statement` with under `plan` (a
     `plan_cache_mode`), with its actual rows, loops and buffers, the root first. Its
-    arguments may be text, booleans, bigints, or arrays of text or of bigint."""
+    arguments may be text, booleans, bigints, timestamptz values, or arrays of text or of
+    bigint."""
     sql, args = statement
     await conn.execute(f"SET plan_cache_mode = {plan}")
     await conn.execute(f"PREPARE q({', '.join(_type(a) for a in args)}) AS {sql}")

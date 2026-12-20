@@ -1263,15 +1263,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue, the conversation threads, the messages' saved state and the knowledge
-   reports among them; a boot would do both under the startup probe's budget, and refuses
-   to copy more than 1,000,000 conversation thread rows or saved messages, naming
-   `loom migrate`. No sync state is read before their copy ends (rules 322, 370 and 561 of
-   [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
-   size the sync states, the learnings queue and the knowledge reports). The copy of the
-   working-memory blocks and the conflict allowlist pairs takes about five minutes for a
-   million live rows, and that of the similarity calibrations seconds; count the blocks and
-   pairs on ClickHouse with
+   learnings queue, the conversation threads, the messages' saved state, the knowledge
+   reports and the corrections among them; a boot would do both under the startup probe's
+   budget, and refuses to copy more than 1,000,000 conversation thread rows or saved
+   messages, naming `loom migrate`. No sync state is read before their copy ends (rules 322,
+   370, 561 and 572 of [rolling upgrades](../architecture/rolling-upgrades.md#the-rules)
+   give the queries that size the sync states, the learnings queue, the knowledge reports
+   and the corrections). The copy of the working-memory blocks and the conflict allowlist
+   pairs takes about five minutes for a million live rows, and that of the similarity
+   calibrations seconds; count the blocks and pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
    the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an
