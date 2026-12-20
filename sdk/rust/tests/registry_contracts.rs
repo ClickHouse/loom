@@ -6677,6 +6677,16 @@ fn knowledge_catalog() {
     );
 }
 #[test]
+fn knowledge_access_explain() {
+    let value: clickhouse_loom::KnowledgeAccessExplainInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"item\":\"sample\",\"principal\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeAccessExplainOutput =
+        serde_json::from_str("{\"reads\":false,\"codes\":[]}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn knowledge_source_import_archive() {
     let value: clickhouse_loom::KnowledgeSourceImportArchiveInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")

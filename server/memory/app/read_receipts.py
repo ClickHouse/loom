@@ -39,7 +39,7 @@ from typing import Any, Literal, Protocol
 
 from server.core import instances, request_work
 from server.core.ch import own_write_reads
-from server.core.diagnostics import public_diagnostics
+from server.core.diagnostics import codes_only, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
@@ -438,11 +438,12 @@ def _request_reader(input: Any) -> store.Reader:
     from server.auth import unmapped_person
     from server.auth.context import current_auth
     from server.core.logging_config import request_id_var
-    from server.observability.genai import current_operation, request_identity
+    from server.observability.genai import admitted_identity, current_operation
     from server.observability.run_context import ledger_run_for
 
     auth = current_auth()
-    named_to_transport = request_identity()
+    # A receipt under private work names no one from the transport's identity.
+    named_to_transport = {} if codes_only() else admitted_identity()
     subject = _caller_subject()
     user_id, session_id = _read_as(input, subject, named_to_transport)
     # A token's claim can hold a lone surrogate (a request that names its run, agent,

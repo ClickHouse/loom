@@ -306,6 +306,13 @@ operation.
   `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
+  a namespace admin asks why a person can or cannot read one item of the namespace's
+  shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
+  a source's details → Access → **Explain access**; with
+  `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
+  `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
+  ([explaining access](../architecture/access-lists.md#explaining-access)).
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,

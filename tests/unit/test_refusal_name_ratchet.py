@@ -95,7 +95,6 @@ BASELINE = {
     "server/core/org_admins.py": 2,
     "server/embedding/local_models.py": 1,
     "server/erasure/app/backends.py": 2,
-    "server/erasure/app/speaker_saga.py": 1,
     "server/erasure/domain/scopes.py": 1,
     "server/identity/app/account_admin.py": 12,
     "server/identity/app/agent_shares.py": 6,

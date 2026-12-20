@@ -129,16 +129,17 @@ def is_priced_for(model: str, *, embedding: bool) -> bool:
 # An unlisted model bills $0 (the table's .get() default). Each such model is
 # named once per process at WARNING so a week of $0 rows cannot pass for cheap.
 # Bounded: a model name can come from a request (`memory.ask`'s `mid_model`),
-# and past this many names the rest are not named.
+# and past this many names the rest are not named. Where diagnostics are not
+# public the line is dropped, so the model keeps no place here.
 _UNPRICED_SEEN: set[str] = set()
 _UNPRICED_NAMED_MAX = 64
 
 
 def _note_unpriced(model: str) -> None:
     model = _price_key(model)
-    from server.core.diagnostics import codes_only
+    from server.core.diagnostics import public_diagnostics
 
-    if codes_only():
+    if not public_diagnostics():
         return
     if not model or model in PRICE_PER_1K_TOKENS or model in _UNPRICED_SEEN:
         return

@@ -165,8 +165,8 @@ the list, and its pairs are linked to the new value.
 ### Entity types
 
 `namespace.register_ontology` with `kind: "entity_type"` and `status: "accepted"` registers a type and its description.
-Each replica caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds by
-default), so an accepted type reaches another replica's extraction and reads within that time. While a namespace has
+Each server process caches a namespace's accepted entries for `LOOM_NAMESPACE_ONTOLOGY_CARDINALITY_TTL_S` (60 seconds
+by default), so an accepted type reaches another process's extraction and reads within that time. While a namespace has
 accepted types, `memory.set_from_messages` offers the first 20 by name, each with the first 160 characters of its
 description, in its extraction prompt (not in a session capture's), beside the first 20 of the namespace's accepted
 verbs as preferred relation words for a relation the text states, read subject first. A relation the text denies, or

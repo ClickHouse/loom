@@ -8638,6 +8638,11 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "instance.transfer.delete": 200,
     "instance.bundle.put_part": 2000,
     "instance.bundle.get_part": 2000,
+    # The registry, the mirror and the item's rows, then for one item the person's
+    # directory rows, the namespace's classification and repository entry, the grant, the
+    # org's admin rows, and each copy's listing, registration, memberships and list owner:
+    # keyed reads, each with sequential consistency.
+    "knowledge.access.explain": 1000,
     # The source's claim (three Keeper round trips) and the head read again under it add
     # about 30 ms, 65 ms at p99, on a single-node ClickHouse
     # (tests/integration/test_source_claim_cost.py); the same holds for upsert and delete.
