@@ -40,6 +40,9 @@ const info: NamespaceInfo = {
   proposal_policy: { mode: "manual", min_passes: 2, max_fails: 0, reject_after_fails: 0 },
   curator_mode: "off",
   review_policy: "off",
+  archived_on: null,
+  preferred_namespaces: [],
+  attribution_opt_out: [],
   created_at: "",
   updated_at: "",
 };
@@ -99,8 +102,8 @@ describe("NamespaceSettingsDialog tabs", () => {
     });
   });
 
-  // Fails when Answers or Governance shows a control, the Vector search tab is not the
-  // method's control, or a tab switch reads a tab's settings again.
+  // Fails when Answers shows a control, Governance misses its rows, the Vector search tab
+  // is not the method's control, or a tab switch reads a tab's settings again.
   it("each tab holds its own body, and a tab switch reads nothing again", async () => {
     useStore.setState(roleState("admin"));
     const { baseElement } = render(dialog());
@@ -109,7 +112,7 @@ describe("NamespaceSettingsDialog tabs", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Answers" }));
     expect(panel("Answers")).toHaveTextContent("Nothing to set here yet.");
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
-    expect(panel("Governance")).toHaveTextContent("Nothing to set here yet.");
+    expect(within(panel("Governance")).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
     expect(await within(panel("Vector search")).findByLabelText("Vector search method")).toBeInTheDocument();
     expect(panel("General")).toHaveAttribute("data-state", "inactive");
@@ -130,6 +133,10 @@ describe("NamespaceSettingsDialog tabs", () => {
     // A repository's General keeps what it shows today: no cost cap.
     expect(screen.getByLabelText("How people join")).toBeInTheDocument();
     expect(screen.queryByLabelText("Daily cost cap (USD)")).toBeNull();
+    // Nor does it hold an archive or a meeting to govern.
+    expect(screen.queryByLabelText("Archived since")).toBeNull();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
+    expect(screen.getByRole("tabpanel", { name: "Governance" })).toHaveTextContent("Nothing to set here yet.");
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Vector search" }));
     expect(screen.getByRole("tabpanel", { name: "Vector search" })).toHaveTextContent("Nothing to set here yet.");
     expect(api.vectorSearchStatus).not.toHaveBeenCalled();

@@ -684,9 +684,9 @@ function turnsPart(block, seen, fits) {
 
 /**
  * Render the recall records the session has not seen, in pack order (the
- * taken-up namespaces' rows after the home planes), inside the
- * recalled-data block under one header line: at most `cap` planes, each under
- * its plane label unless memories answer alone, the memories under what a
+ * taken-up namespaces' rows after the home planes, under their own tag), inside the
+ * recalled-data block under one header line: each plane under its plane
+ * label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
  * records, each added while the text stays within `maxChars` (a record that
  * does not fit is left out, never cut between the others). A block's only
@@ -700,8 +700,6 @@ function turnsPart(block, seen, fits) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
- * `cap` counts the memory planes of the home namespace only: the taken-up
- * namespaces' rows follow them under their own tag, in the room they leave.
  * `accepted` names the sections to render (acceptedSections). The past-session
  * turns follow the records in the room they leave (turnsPart). A memories
  * block with no record, the line for each name of the prompt a person marked
@@ -717,7 +715,6 @@ export function renderRecall(
   res,
   seen,
   {
-    cap = 3,
     maxChars = DEFAULT_MAX_CHARS,
     holds = () => false,
     defer = () => "",
@@ -741,15 +738,12 @@ export function renderRecall(
   const parts = [];
   let first = null; // the first record a prompt would get, for when none fits
   let notes = null; // the lines of a memories block with no record
-  let planes = 0; // the home namespace's planes added, which `cap` counts
   // The pack puts the taken-up rows right after the memories: they fill the room the
   // home planes leave instead, so a team row never takes a home decision's place.
   const blocks = res.blocks || [];
   const home = blocks.filter((b) => b.section !== TAKEN_UP_SECTION);
   for (const b of [...home, ...blocks.filter((b) => b.section === TAKEN_UP_SECTION)]) {
     if (!RECORD_SECTIONS.includes(b.section) || !accepted.has(b.section)) continue;
-    const counted = b.section !== TAKEN_UP_SECTION;
-    if (counted && planes >= cap) continue;
     const { lead, cites, items } = blockItems(b);
     const memories = b.section === "memories";
     // A memories block of lines alone (one for each name of the prompt a person marked
@@ -789,10 +783,7 @@ export function renderRecall(
       shown(own);
       if (record.whole && record.cite) whole.push(record.cite);
     }
-    if (part.lines.length) {
-      parts.push(part);
-      if (counted) planes += 1;
-    }
+    if (part.lines.length) parts.push(part);
   }
   if (!parts.length && first) {
     const { text, cites, key, ...part } = first;

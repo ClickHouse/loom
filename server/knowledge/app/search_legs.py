@@ -41,7 +41,7 @@ class LegPools:
         the caller's serving rule judges the page first, and `read` then reads the
         rows of the hits it keeps."""
         if len(self.pools) == 1:
-            return next(iter(self.pools.values()))
+            return search.one_leg(*next(iter(self.pools.items())))
         self.rest = search.fuse_rrf(
             self.pools.get("semantic", []),
             self.pools.get("lexical", []),

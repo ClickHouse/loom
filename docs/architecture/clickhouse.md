@@ -3113,7 +3113,8 @@ ClickHouse Cloud replicas may lag and the HTTP pool spreads requests over replic
 adds `select_sequential_consistency = 1` where it matters:
 
 - **Point reads after the caller's own write** (working memory, a document, a memory by
-  key, a profile section) run inside `own_write_reads()`. A document read that takes
+  key, a profile section, a namespace's settings through `namespace.get`) run inside
+  `own_write_reads()`. A document read that takes
   `own_write` (`knowledge.citations.check`) does so only under the ClickHouse authority:
   under the Postgres authority the head answers for the write
   ([storage authority](storage-authority.md#knowledge-documents)).
@@ -3305,12 +3306,14 @@ built, tasks spawned inside it included, or sends `ch.decision_settings()` itsel
 funnels that do are the erasure residue census, the speaker erasure's census, the org
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
-snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
+snapshot and the keyed and outright revocation reads, the grant load, the reads of the
+restricted or closed directory rows of one org and of several, a mirror's per-row
 permission check and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the idempotency replay read and the keyed revision lookup of a memory
-update resend (`tests/unit/test_ch_decision_settings.py`, where a new decision statement
-adds its own).
+stored copies, the idempotency replay read, the keyed revision lookup of a memory
+update resend and the read of the instance transfers' org index a reconcile after a
+Postgres restore ends a transfer by (`tests/unit/test_ch_decision_settings.py`, where a new
+decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,

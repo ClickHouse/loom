@@ -44,6 +44,7 @@ from server.knowledge.store import sources as sources_store
 from server.memory.domain.context_layout import escape_data, label_part
 from server.memory.domain.served_label import TURN_SPEAKERS_SHOWN
 from server.observability import degradations
+from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.store.documents import DocumentRow, PageDocument
@@ -306,6 +307,22 @@ def _cited_ends(cited: Sequence[discussion.Turn]) -> tuple[discussion.Turn, ...]
     return tuple(cited[:1]) + tuple(cited[1:][-1:])
 
 
+def _cited(turn_map: discussion.TurnMap, span: CitedSpan) -> tuple[discussion.Turn, ...]:
+    """The turns the text `span` cites covers: its narrowed window's, else its own; none
+    for a text with no place in the document."""
+    lo, hi = span.narrow or (span.doc_start, span.doc_end)
+    return turn_map.overlapping(lo, hi) if span.doc_start >= 0 else ()
+
+
+def _with_authors(hit: _SearchHit, turn_map: discussion.TurnMap, span: CitedSpan, cap: int) -> None:
+    """`hit`'s `locator` naming one author per passage the hit cites (`authors_of`), the
+    first `cap`, and how many there are; unchanged for a hit that cites no turn."""
+    if cited := _cited(turn_map, span):
+        authors, total = discussion.authors_of(cited, cap)
+        listed = [a.model_dump() for a in authors]
+        hit.locator = {**(hit.locator or {}), "authors": listed, "authors_total": total}
+
+
 def hit_discussion(
     turn_map: discussion.TurnMap | None, span: CitedSpan, *, all_turns: bool, link_on: bool
 ) -> DiscussionHit:
@@ -321,7 +338,7 @@ def hit_discussion(
             kind=kind, title=span.title, item_time=span.item_time, time_precision="section"
         )
     lo, hi = span.narrow or (span.doc_start, span.doc_end)
-    cited = turn_map.overlapping(lo, hi) if span.doc_start >= 0 else ()
+    cited = _cited(turn_map, span)
     listed = cited[: discussion.MAX_HIT_TURNS] if all_turns else _cited_ends(cited)
     first = cited[0] if cited else None
     offset = ""
@@ -386,9 +403,10 @@ async def attach_discussion(
     address), then one keyed read of the turn maps of every cited revision, and when a
     recording source's map holds a link, the reads of `links_allowed`. A search hit with
     no link takes its document's (a Meet export's Drive file) and, a meeting's, its
-    recording's. With `narrow`, a narrowed search hit names the turns of its sentence
-    window. A failed read raises: an answer without its speakers would misstate who said
-    the text."""
+    recording's; a search hit's `locator` also names the author of each passage it cites,
+    up to `knowledge_hit_authors_max`. With `narrow`, a narrowed search hit names the
+    turns of its sentence window. A failed read raises: an answer without its speakers
+    would misstate who said the text."""
     placed = [(h, s) for h in hits if (s := _span_of(h, narrow=narrow)) is not None]
     if not placed:
         return
@@ -409,6 +427,7 @@ async def attach_discussion(
         if s.link_source is not None and tm is not None and tm.recording_link
     }
     links_on = await links_allowed(org, linked) if linked else frozenset()
+    cap = settings.knowledge_hit_authors_max
     for h, s, tm in mapped:
         h.discussion = hit_discussion(
             tm,
@@ -416,8 +435,11 @@ async def attach_discussion(
             all_turns=include_turns or s.narrow is not None,
             link_on=s.link_source is None or s.link_source in links_on,
         )
-        if isinstance(h, _SearchHit) and not h.source_link:
-            h.source_link = s.source_link or h.discussion.recording_link
+        if isinstance(h, _SearchHit):
+            if not h.source_link:
+                h.source_link = s.source_link or h.discussion.recording_link
+            if tm is not None:
+                _with_authors(h, tm, s, cap)
 
 
 def evidence_labels(

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from pydantic import AfterValidator, Field, StringConstraints
 from pydantic import ValidationError as ModelError
 
+from server.core.evidence import Authority
 from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
@@ -377,7 +378,8 @@ def caught_at_read(
     )
 
 
-SourceAuthority = Literal["primary", "authoritative", "corroborating", "unrated"]
+# The grade a hit's `authority` serves (`server.core.evidence`).
+SourceAuthority = Authority
 AUTHORITIES: tuple[SourceAuthority, ...] = get_args(SourceAuthority)
 AUTHORITY_DEFAULT: SourceAuthority = "unrated"
 

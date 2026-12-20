@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import pg, scan_slots
+from server.core import pg, pg_lease, scan_slots
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
@@ -65,7 +65,12 @@ from server.memory.app.kind_edges import (
     not_linked,
     write_status,
 )
-from server.memory.app.kind_records import checked_text, ensure_kind_schema, writer_heads
+from server.memory.app.kind_records import (
+    checked_text,
+    ensure_kind_schema,
+    set_kind_row,
+    writer_heads,
+)
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
@@ -95,6 +100,7 @@ from server.memory.store import (
     decision_record_versions,
     get_by_key,
     live_writer_record,
+    memory_rows_by_identity_keys,
     next_version,
     run_decision_records,
     tombstone_kind_records,
@@ -299,8 +305,13 @@ class WrittenDecision(NamedTuple):
 
     record_id: str
     # The memory row as stored, never empty: a decision never merges into a row under
-    # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it.
+    # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it. With `pending`,
+    # the row as Postgres holds it.
     row: Mapping[str, Any]
+    # Under Postgres, a 'high' row memory.set committed but did not publish: the
+    # PUBLICATION_PENDING naming the key and the record, which the op raises once its own
+    # writes are done.
+    pending: pg_lease.PublicationPending | None = None
 
 
 async def _write_decision(
@@ -328,14 +339,16 @@ async def _write_decision(
     conditional on the live row's hash (memory.set answers 409 PRECONDITION_FAILED
     otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
-    checked again before the row and before the record are written.
+    checked again before the row and before the record are written. A row whose publication
+    is pending (`set_kind_row`) still gets its record and is returned as Postgres holds it,
+    with `WrittenDecision.pending`; if it was deleted before that read, the call refuses
+    with 409 once its record is written and retired.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
     write, are sequential: the record write validates against the field rows a moment's
     evolution inserted, in this process or another."""
     from server.memory.app.records import write_record
-    from server.memory.app.write import handle_memory_set
 
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
@@ -362,7 +375,7 @@ async def _write_decision(
 
     await check_revised()
     conf = payload.get("confidence")
-    stored = await handle_memory_set(
+    stored = await set_kind_row(
         MemorySetInput(
             org=org,
             namespace=namespace,
@@ -405,16 +418,35 @@ async def _write_decision(
             retire_unless_live=True,
             raise_pending=False,
         )
-    if pg.enabled():
-        return WrittenDecision(str(rec_out.record_id), stored._row)
-    # Retire the record if the writer's row was deleted before the record landed.
-    try:
-        await tombstone_kind_records(
-            org, namespace, [key], schema=SCHEMA_NAME, version=next_version()
-        )
-    except Exception as e:  # noqa: BLE001 — the decision is written
-        log.warning("decision: closing record check failed for %s: %s", key, e)
-    return WrittenDecision(str(rec_out.record_id), stored._row)
+    record_id = str(rec_out.record_id)
+    if stored is None:
+        # The row as Postgres holds it: ClickHouse does not yet.
+        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
+        head = (await memory_rows_by_identity_keys([ident])).get(ident)
+        if head is None:
+            # Deleted meanwhile: the record write or the delete retired the record. It has
+            # the shape of memory.set's fence refusal for a delete, so callers handle both
+            # alike.
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "PRECONDITION_FAILED",
+                    "message": f"decision {key!r} was deleted while this call recorded it, "
+                    "and its record was retired; send the call again",
+                },
+            )
+        # What the call made, as memory.record.write's pending names its record.
+        pending = pg_lease.PublicationPending(memory_key=key, record_id=record_id)
+        return WrittenDecision(record_id, head.model_dump(), pending)
+    if not pg.enabled():
+        # Retire the record if the writer's row was deleted before the record landed.
+        try:
+            await tombstone_kind_records(
+                org, namespace, [key], schema=SCHEMA_NAME, version=next_version()
+            )
+        except Exception as e:  # noqa: BLE001 — the decision is written
+            log.warning("decision: closing record check failed for %s: %s", key, e)
+    return WrittenDecision(record_id, stored._row)
 
 
 def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
@@ -561,6 +593,8 @@ async def handle_decision_record(
             **fields,
         )
     supersede = await _supersede(input, key, written, revised)
+    if written.pending is not None:
+        raise written.pending  # committed, with its record, edges and supersedes
     changed = [*supersede.superseded_keys, *revised]
     resting = await _resting(input.org, input.namespace, changed)
     return DecisionRecordOutput(
@@ -815,7 +849,7 @@ async def rewrite_decision(
     When the decision took effect (a mined meeting decision: when it was said) stays, and
     so do its files, source and pin: the record holds none of them, so a rewrite of its
     text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
-    write through it. Returns what it wrote."""
+    write through it. Returns what it wrote, a pending publication included."""
     return await _write_decision(
         org=row.org,
         namespace=row.namespace,
@@ -877,7 +911,7 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
         raise _no_active_decision(input.org, input.namespace, input.memory_key)
     # Conditional on the row read with the record, so a delete since then is not written back.
     try:
-        await rewrite_decision(
+        written = await rewrite_decision(
             row,
             writer,
             payload,
@@ -886,7 +920,8 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
         )
     except HTTPException as e:
         # memory.set's hash mismatch, its write fence finding the key deleted since the
-        # check, or a pin since the read; the lease's busy PreconditionFailedError passes.
+        # check, a pin since the read, or a pending row found deleted after its record; the
+        # lease's busy PreconditionFailedError passes.
         mismatch = isinstance(e.detail, dict) and e.detail.get("code") == "PRECONDITION_FAILED"
         if not mismatch and _pin_refusal(e) is None:
             raise
@@ -926,6 +961,8 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
                 credited = int(getattr(out, "applied", 0) or 0) if input.success else len(used)
         except Exception as e:  # noqa: BLE001 — credit is additive
             log.warning("decision.outcome: run credit skipped for %s: %s", run_id, e)
+    if written.pending is not None:
+        raise written.pending  # committed, with its record and the run's credit
     # A new outcome changes what the documents resting on the decision rest on.
     after = outcome_digest(payload)
     before = outcome_digest(svc.parse_record_json(writer.record_json))

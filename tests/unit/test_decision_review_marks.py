@@ -19,11 +19,13 @@ from server.auth import fail_closed
 from server.core import request_work
 from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.pg_lease import PublicationPending
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import CorrectFields
 from server.memory.app import decision_review as dr
+from server.memory.app.decision import WrittenDecision
 from server.memory.domain.lineage import LineageEdge
-from server.memory.domain.review_copy import ERROR_COPY
+from server.memory.domain.review_copy import CHANGED, ERROR_COPY
 from server.memory.domain.review_state import reject_reason_text, standing_reject
 from server.memory.store import MemoryRow
 from server.memory.store.records import WriterRecord
@@ -57,6 +59,8 @@ class _Marks:
         self.rewrites: list[dict[str, Any]] = []
         self.fail_edges: list[Exception] = []
         self.fail_status: list[Exception] = []
+        # Under Postgres, the PublicationPending of a correction's row, committed.
+        self.pending: PublicationPending | None = None
         marks = self
 
         async def row_reach(org: str, ns: str, role: Any) -> bool | None:
@@ -133,7 +137,7 @@ class _Marks:
                     "updated_at": op.clock,
                 }
             )
-            return "rec-2"
+            return WrittenDecision("rec-2", op.world.heads[MID].model_dump(), marks.pending)
 
         monkeypatch.setattr(dr, "row_reach", row_reach)
         monkeypatch.setattr(dr.decision_sources, "edges_of_decisions", edges_of_decisions)
@@ -183,6 +187,47 @@ async def test_a_correction_writes_the_reviewers_version_and_confirms_it(m: _Mar
     assert (record.action, record.fields, record.sha256_before) == ("correct", ("outcome",), SHA)
     assert record.sha256_after == served_content_sha256(head.value) != SHA
     assert out.confirmation.state == "corrected" and out.content_sha256 == record.sha256_after
+
+
+async def test_a_correction_whose_row_is_pending_converges_and_answers_pending(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction whose row's publication is pending answers before its
+    `correct` record is in and its new head converged, or answers anything else."""
+    converged: list[tuple[int, list[str]]] = []
+    converge = dr.converge
+
+    async def recorded(head: MemoryRow, records: Any, edges: Any, **kw: Any) -> Any:
+        converged.append((int(head.version), [r.action for r in records]))
+        return await converge(head, records, edges, **kw)
+
+    monkeypatch.setattr(dr, "converge", recorded)
+    m.pending = PublicationPending()
+    with pytest.raises(PublicationPending):
+        await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert len(m.rewrites) == 1
+    (record,) = m.op.world.records
+    assert record.action == "correct"
+    assert record.sha256_after == served_content_sha256(m.op.head.value) != SHA
+    assert converged == [(int(m.op.head.version), ["correct"])]
+
+
+async def test_a_correction_whose_row_was_deleted_during_its_write_answers_changed(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction whose row was deleted while its version was written (the 409
+    of memory.set's fence, or of a pending row found gone) answers anything but the 409 that
+    the decision changed, or writes its `correct` record."""
+
+    async def deleted(row: Any, writer: Any, payload: Any, **kw: Any) -> Any:
+        m.op.world.heads.pop(MID)
+        raise HTTPException(409, detail={"code": "PRECONDITION_FAILED", "message": "deleted"})
+
+    monkeypatch.setattr(dr, "rewrite_decision", deleted)
+    with pytest.raises(PreconditionFailedError) as e:
+        await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert str(e.value) == CHANGED and e.value.to_detail()["current_sha256"] == ""
+    assert m.op.world.records == []
 
 
 async def test_a_correction_keeps_the_key_and_changes_something(m: _Marks) -> None:
