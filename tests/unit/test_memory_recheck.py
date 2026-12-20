@@ -1086,13 +1086,15 @@ class _Fleet:
     def __init__(self, *versions: int) -> None:
         self.rows = [{"schema_version": v} for v in versions]
         self.calls: list[tuple[Any, bool]] = []
-        self.down = False
+        self.down: bool | Exception = False
         self.older_age_s = 10**9
 
     async def read_live(self, ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
         self.calls.append((ch, all_deployments))
+        if isinstance(self.down, Exception):
+            raise self.down
         if self.down:
-            raise ConnectionError("ClickHouse is down")
+            raise ConnectionError("the heartbeat read failed")
         return list(self.rows)
 
     async def read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
@@ -1161,6 +1163,22 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
     _fleet.rows.append({"schema_version": recheck.MIGRATION - 1})
     await pg_publish.refuse_recheck_before_rollout([_timed()])
     assert len(_fleet.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_an_unavailable_postgres_answers_as_for_any_write_not_as_a_rollout(
+    _fleet: _Fleet,
+) -> None:
+    """Fails when the check reads a Postgres outage as an unfinished rollout: the live
+    processes are read from Postgres there, and every other write answers the outage
+    with 503 POSTGRES_UNAVAILABLE."""
+    from server.core.pg import PostgresUnavailableError
+    from server.memory.store import pg_publish
+
+    _fleet.down = PostgresUnavailableError("Postgres did not answer")
+    with pytest.raises(PostgresUnavailableError):
+        await pg_publish.refuse_recheck_before_rollout([_timed()])
+    assert pg_publish._recheck_kept_everywhere is False
 
 
 @pytest.mark.asyncio

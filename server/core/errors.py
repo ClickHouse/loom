@@ -1315,7 +1315,7 @@ class OverloadedError(LoomServerError):
     "rollout_incomplete"`, `retry_after_s` 30); a commit of a memory row with a recheck time
     under the Postgres authority while a live process lacks the recheck columns or one that
     lacks them beat within the live window and the shutdown drain budget, or when no live
-    process was read because Postgres did not answer or no server runs (`reason:
+    process was read because the read failed or no server runs (`reason:
     "rollout_incomplete"`, `retry_after_s` 30); `decision.review` while a live replica lacks
     the review records table (`retry_after_s` 30), while another review of the decision is
     being saved (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger

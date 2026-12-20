@@ -148,17 +148,18 @@ def _holds_recheck_time(row: Mapping[str, Any]) -> bool:
 async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
     """A build without the recheck columns stores a head as it builds it, so its next
     version of a row drops the row's recheck time, and its delivery worker cannot publish
-    a head that holds one. While a live process of any deployment beating into this Postgres
-    runs such a build, a commit of a row with a recheck time is refused (503, retry in
-    30 s), whichever write it is: a set, an update, a restore, an import, a copy, a
-    worker's version (docs/architecture/rolling-upgrades.md, rule 547). The live processes
-    are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from a host
-    `.env` has none); a read that fails, or finds no live process because none runs,
-    refuses too. A process of such a build that beat within `older_build_margin_s` may
-    still commit while its beats fail or in its shutdown drain, after its stop beat, so
-    the refusal holds until its newest beat is older (`instances.read_below`). Once a
-    process has seen every live process keep the columns, and no older build beat within
-    that margin, it checks no more."""
+    a head that holds one. While a live process of any deployment beating into this
+    Postgres runs such a build, a commit of a row with a recheck time is refused (503,
+    retry in 30 s), whichever write it is: a set, an update, a restore, an import, a copy,
+    a worker's version (docs/architecture/rolling-upgrades.md, rule 547). The live
+    processes are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from
+    a host `.env` has none); a read that fails, or finds no live process because none
+    runs, refuses too, but a Postgres that does not answer raises its own 503
+    `POSTGRES_UNAVAILABLE`, as for any other write. A process of such a build that beat
+    within `older_build_margin_s` may still commit while its beats fail or in its shutdown
+    drain, after its stop beat, so the refusal holds until its newest beat is older
+    (`instances.read_below`). Once a process has seen every live process keep the columns,
+    and no older build beat within that margin, it checks no more."""
     global _recheck_kept_everywhere
     if _recheck_kept_everywhere or not any(_holds_recheck_time(r) for r in rows):
         return
@@ -166,14 +167,16 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     try:
         live = await instances.read_live(ch, all_deployments=True)
         older_age_ms, _ = await instances.read_below(ch, recheck.MIGRATION)
+    except pg.PostgresUnavailableError:
+        raise  # an outage, answered as for any other write, not an unfinished rollout
     except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
         log.warning("recheck rollout check: the live processes were not read: %s", e)
         live, older_age_ms = [], 0
     if not live:
         raise RecheckRolloutRefused(
-            "no live Loom process was read (Postgres did not answer, or no server is "
-            "running), so whether every one keeps recheck times is unknown; retry once a "
-            "server of a build that keeps recheck times runs and Postgres answers",
+            "no live Loom process was read (the read failed, or no server is running), so "
+            "whether every one keeps recheck times is unknown; retry once a server of a "
+            "build that keeps recheck times runs",
             retry_after_s=30,
         )
     if any(int(r["schema_version"] or 0) < recheck.MIGRATION for r in live):

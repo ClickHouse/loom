@@ -11449,7 +11449,8 @@ in ClickHouse as before.
      so a refused write commits none of them; earlier writes stay, the landing stays
      unfinished, and a rerun resumes it. N reads the live processes before such a commit
      (`instances.read_live` over every deployment, so a CLI or the workers child reads
-     them as a replica does) and refuses it when the read fails or finds none, and while
+     them as a replica does) and refuses it when the read fails or finds none (a Postgres
+     that does not answer is 503 `POSTGRES_UNAVAILABLE`, as for any write), and while
      a process of N-1 beat within the live window and the shutdown drain budget
      (`instances.read_below`), since it may still commit while its beats fail or after
      its stop beat; once a process has seen every one keep the columns and no N-1 beat
