@@ -111,8 +111,9 @@ async def test_the_read_runs_the_callers_collection_scope(monkeypatch, active) -
     states = ch.statements("loom.code_index_state")
     [read] = ch.statements("loom.knowledge_source_stats")
     assert len(states) == 2
-    assert [s.params["col_readable"] for s in [read, *states]] == [["col-board"]] * 3
-    assert "startsWith(namespace, {col_prefix:String})" in read.sql
+    for statement in [read, *states]:
+        assert statement.params["col_readable"] == ["col-board"]
+        assert "startsWith(namespace, {col_prefix:String})" in statement.sql
 
 
 @pytest.mark.asyncio
