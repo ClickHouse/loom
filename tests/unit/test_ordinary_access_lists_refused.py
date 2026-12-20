@@ -66,7 +66,7 @@ def test_a_live_head_with_a_list_outside_a_mirror_refuses_the_run() -> None:
     with pytest.raises(RuntimeError) as refused:
         _check(_server(*rows, _row("team", "d", 1, access="")))
     text = str(refused.value)
-    assert "o/legal (1), o/team (2)" in text, text
+    assert "'o/legal' (1), 'o/team' (2)" in text, text
     assert "knowledge.delete" in text
 
 
