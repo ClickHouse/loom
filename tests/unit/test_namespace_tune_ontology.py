@@ -239,6 +239,9 @@ async def test_no_draft_reads_no_writers(world: World) -> None:
         # Registered by hand: blocks both the point write's and the extraction's form.
         ("founded_by", "found_by"),
         ("founded_by", "find_by"),
+        # A seed relation's name, stored by retiring the relation: an entry of the
+        # namespace's own, which blocks the stemmed form too.
+        ("blocks", "block"),
     ],
 )
 @pytest.mark.asyncio

@@ -7,8 +7,8 @@ each drafted in the stemmed form triples store it in (`managed by` is stored as
 namespace only, come from one model call over the entities the most rows state facts about
 that no accepted type labels, each with the relations it takes part in. A drafted name is one
 no entry of the namespace holds at any status, a verb compared in every form a write stores
-it in, so a name an admin rejected is not drafted again; nor is a seed relation's name, whose
-rejection would retire the relation for links. A type's name is no sampled entity, its
+it in, so a name an admin rejected is not drafted again; nor is a seed relation's own name,
+whose rejection would retire the relation for links. A type's name is no sampled entity, its
 members are names from the sample and its definition is ASCII and names none of them, so
 accepting a type draft stores no memory text in `loom.namespace_ontology`. A verb draft names
 a relation as the namespace's triples already store it.
@@ -29,7 +29,10 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from server.core.llm_free import reads_llm_free
-from server.identity.api.models_namespace_catalog import NamespaceListOntologyInput
+from server.identity.api.models_namespace_catalog import (
+    NamespaceListOntologyInput,
+    _OntologyEntry,
+)
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
     TuneApply,
@@ -159,9 +162,6 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     i = run.inp
     if i.max_ontology_proposals == 0:
         return []
-    # Seed relations included, each by its name alone: a namespace entry of a seed's name
-    # replaces the seed, so a rejected draft of one would retire it for links, while an
-    # entry of a stemmed form (`block` for `blocks`) leaves the seed as it is.
     listed = await run.guarded(
         "ontology",
         lambda: handle_namespace_list_ontology(
@@ -171,11 +171,7 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     )
     if listed is None:
         return []
-    taken = {
-        (e.kind, spelled)
-        for e in listed.entries
-        for spelled in (_spelled(e.kind, e.name) if e.origin == "namespace" else {e.name})
-    }
+    taken = {(e.kind, spelled) for e in listed.entries for spelled in _spelled(e)}
     drafts = await _verb_drafts(run, taken)
     if i.draft_entity_types:
         accepted = [
@@ -202,15 +198,21 @@ async def _extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
     return [str(r["agent"]) for r in writers], int(writers[0]["total"]) if writers else 0
 
 
-def _spelled(kind: str, name: str) -> set[str]:
-    """A registered name in every form a draft can spell it: a verb as written, as a point
-    write stores it and as extraction stores it, which stems it twice (`founded_by` is
-    `found_by` and then `find_by`); a type as its words (`Billing Service` and
-    `billing_service` are both `billing service`)."""
-    if kind != "relation_verb":
-        return {_words(name)}
-    once = lemma_relation(name)
-    return {canonical_relation(name).verb, once, lemma_relation(once)}
+def _spelled(e: _OntologyEntry) -> set[str]:
+    """The forms of an entry's name a draft is blocked in. The namespace's own entry blocks
+    every form a draft can spell it in: a verb as written, as a point write stores it and as
+    extraction stores it, which stems it twice (`founded_by` is `found_by` and then
+    `find_by`); a type as its words (`Billing Service` and `billing_service` are both
+    `billing service`). A seed relation the namespace stores no entry of blocks only its own
+    name: an entry of that name replaces the seed, so a rejected draft of it would retire
+    the relation for links, while an entry of a stemmed form (`block` for `blocks`) leaves
+    the relation as it is."""
+    if e.origin == "seed":
+        return {e.name}
+    if e.kind != "relation_verb":
+        return {_words(e.name)}
+    once = lemma_relation(e.name)
+    return {canonical_relation(e.name).verb, once, lemma_relation(once)}
 
 
 async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TuneProposal]:
