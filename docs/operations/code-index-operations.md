@@ -951,15 +951,19 @@ memory the workers process has. The full index of such a tree takes about an hou
   files it changed. Such a rebuild lists as deleted each tracked file it no longer
   compiles (one a tsconfig's `files` or `include` stopped naming), so its compiler rows
   are retired before the watermark moves: with no member list any such file, and under an umbrella
-  root one whose owning members (the most specific ones whose directory holds it) all ran
-  and none failed, or one no member owns. A file a member that did not run owns keeps its
+  root one whose owning members (the most specific ones whose directory holds it, and the
+  project whose compiler file list holds it, wherever it lies) all ran and none failed,
+  one no member owns, or one no compiler file list holds where each member whose
+  directory holds it has a config the pass read, as scip-typescript emits a document only
+  for a file of its project's list. A file a member that did not run owns keeps its
   rows, except in a rebuild of every member, which the worker applies as a full pass, as
   it does a rebuild of the whole tree with no member list: like a first run, it retires
   each live document the new index lacks but a failed member's files, which stay marked
   stale. A member whose config is gone owns nothing. A file it named belongs to the most
-  specific member above it if one is, such as `app` for `app/worker/build.json`: a window
-  that selects the gone member rebuilds `app` too, whatever the config was named, and
-  keeps the file's document while `app` compiles it. A rebuild, of every member or of
+  specific member above it if one is, such as `app` for `app/worker/build.json`, and to the
+  member whose compiler file list holds it: a window that selects the gone member rebuilds
+  those too, whatever the config was named, and keeps the file's document while one of
+  them compiles it. A rebuild, of every member or of
   fewer, lists a file no member is left to own as deleted itself, and an upload retires
   its rows too. A member a rebuild selects brings each member whose config shares its directory
   (`app/build.json` and `app/test.json`): a file there may be either's, so a file one

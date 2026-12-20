@@ -20,8 +20,8 @@ relative_path: every member's part names the same external package, and the
 merged index keeps one copy of each. An all-empty input list, or only empty
 files, writes a zero-byte output so the converter treats it as an empty index.
 From a candidate list it writes the paths a failed member would have given
-the merge (`owned_by`) and the paths the members a config change rebuilt
-alone can give it (`rebuilt_by`).
+the merge (`owned_by`) and the paths only the members the pass indexed whole
+can give it, or none can (`rebuilt_by`).
 
 The merge reads only the top-level records and each document's
 relative_path, and copies the records it keeps byte for byte. Documents
@@ -139,6 +139,7 @@ def rebuilt_by(
     failed: list[str],
     known_projects: list[str],
     owner_of: dict[str, str] | None = None,
+    parsed: frozenset[str] = frozenset(),
 ) -> list[str]:
     """The paths whose every preferred owner is one of `rebuilt` and none of `failed`: the
     merge takes a path's document from those owners alone, so when the merged index holds
@@ -149,15 +150,21 @@ def rebuilt_by(
     `known_projects`. A path a member that did not run owns, a sibling tsconfig sharing
     its scope included, keeps its rows. `owner_of` adds the project whose compiler file
     list holds the path (`ownership_of`), as the merge keeps its document wherever it
-    lies, the way `owned_by` reads it."""
+    lies, the way `owned_by` reads it. A path no compiler file list holds counts whatever
+    ran, where each member whose directory holds it has its config read (`parsed`):
+    scip-typescript emits a document only for a file of its project's list, so no build
+    compiles that path now, and a config that stopped naming it leaves rows that read as
+    current."""
     ran = {_member_id(member, known_projects) for member in rebuilt} - {
         _member_id(member, known_projects) for member in failed
     }
     out = []
     for path in paths:
-        owners = [
-            _member_id(owner, known_projects) for owner in _preferred_owners(known_projects, path)
-        ]
+        holders = _preferred_owners(known_projects, path)
+        if owner_of is not None and path not in owner_of and set(holders) <= parsed:
+            out.append(path)
+            continue
+        owners = [_member_id(owner, known_projects) for owner in holders]
         if owner_of and path in owner_of:
             owners.append(owner_of[path])
         if all(owner in ran for owner in owners):
@@ -333,7 +340,8 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         help="a member the pass indexed whole; with --paths, the paths whose every "
-        "preferred owner is one that did not fail are written to --rebuilt-paths",
+        "preferred owner, and the project whose compiler file list holds them, is one "
+        "that did not fail, or that no file list holds, are written to --rebuilt-paths",
     )
     parser.add_argument("--rebuilt-paths", type=Path, help="where the rebuilt members' paths go")
     parser.add_argument("indexes", nargs="+", type=Path)
@@ -362,11 +370,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.rebuilt_paths is not None:
         owners = known or args.rebuilt_project
         owner_of = _ts_projects.ownership_of(tree, args.checkout, owners) if tree else None
+        parsed = frozenset(_parsed_members(tree, args.checkout, owners)) if tree else frozenset()
         rebuilt = rebuilt_by(
-            candidates, args.rebuilt_project, args.failed_project, owners, owner_of
+            candidates, args.rebuilt_project, args.failed_project, owners, owner_of, parsed
         )
         _write_paths(args.rebuilt_paths, rebuilt)
     return 0
+
+
+def _parsed_members(tree: Any, checkout: Path, members: list[str]) -> list[str]:
+    """The members whose config the pass's tree read and parsed: a member indexed through a
+    config the harness generated, which the tree lacks, has a file list no one read."""
+    out = []
+    for member in members:
+        entry = tree.entry(_ts_projects._member_config(member, checkout))
+        if entry is not None and entry["parsed"]:
+            out.append(member)
+    return out
 
 
 def _write_paths(out: Path, paths: list[str]) -> None:

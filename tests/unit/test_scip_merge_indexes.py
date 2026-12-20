@@ -453,6 +453,22 @@ def test_a_rebuilt_member_does_not_speak_for_a_path_another_projects_file_list_h
     assert _MOD.rebuilt_by(paths, known, ["lib"], known, owner_of) == ["app/a.ts"]
 
 
+def test_a_path_no_compiler_file_list_holds_is_rebuilt_where_its_members_configs_were_read() -> (
+    None
+):
+    """scip-typescript emits a document only for a file of its project's list: `app/x.ts`,
+    which `lib` stopped listing and `app` never listed, is compiled by no build, so a rebuild
+    of `lib` alone retires its rows. `gen` is indexed through a config the harness
+    generated, which the tree did not read, so its unlisted file keeps its rows, as does a
+    listed one whose owner did not run."""
+    known = ["app", "lib", "gen"]
+    paths = ["app/x.ts", "app/a.ts", "gen/g.ts"]
+    owner_of = {"app/a.ts": "app"}
+    parsed = frozenset({"app", "lib"})
+    assert _MOD.rebuilt_by(paths, ["lib"], [], known, owner_of, parsed) == ["app/x.ts"]
+    assert _MOD.rebuilt_by(paths, ["lib"], [], known, owner_of) == []
+
+
 def test_the_rebuilt_paths_are_written_back_nul_separated(tmp_path: Path) -> None:
     """The merge writes the rebuilt members' paths beside the failed ones, from the same
     NUL-separated candidate list, a name holding a tab intact."""

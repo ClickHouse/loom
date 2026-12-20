@@ -399,29 +399,84 @@ def test_a_tree_past_its_bound_on_reached_configs_fails(
         discover_umbrella_projects(tmp_path)
 
 
-def test_an_explicit_member_reached_through_a_directory_link_keeps_its_name(
+def test_an_explicit_member_reached_through_a_directory_link_is_named_by_its_real_directory(
     tmp_path: Path,
 ) -> None:
-    """The root names `hubs/build.json`, and `hubs` links to `one`: the tree holds the
-    config by that name alone, as only a tsconfig is listed by its own, so the member keeps
-    it and the plan reads the config the tree holds, references included."""
+    """The root names `hubs/build.json`, and `hubs` links to `one`: the member is
+    `one/build.json`, the config at the path git tracks its files under, which the tree
+    reads there, so its compiler file list, the documents scip-typescript emits for it,
+    names `one/x.ts`, a tracked path."""
     _write(
         tmp_path,
         "tsconfig.json",
         json.dumps({"files": [], "references": [{"path": "hubs/build.json"}, {"path": "c"}]}),
     )
-    _write(
-        tmp_path, "one/build.json", json.dumps({"include": ["."], "references": [{"path": "../c"}]})
-    )
+    _write(tmp_path, "one/build.json", json.dumps({"include": ["."]}))
     _write(tmp_path, "one/x.ts", "export const x = 1;\n")
     _write(tmp_path, "c/tsconfig.json", json.dumps({"include": ["."]}))
     _write(tmp_path, "c/c.ts", "export const c = 1;\n")
     (tmp_path / "hubs").symlink_to("one")
     _git(tmp_path, "init", "-q")
     _git(tmp_path, "add", "-A")
+    assert discover_umbrella_projects(tmp_path) == ["one/build.json", "c"]
+    assert _MOD.load_tree(tmp_path).entry("one/build.json")["fileNames"] == ["one/x.ts"]
+
+
+def _workspace(root: Path, packages: list[str]) -> None:
+    """A pnpm workspace whose root tsconfig names `packages/a` alone, and `packages`, each a
+    named package beside a tsconfig: discovery adds each as a member of its own."""
+    _write(root, "pnpm-workspace.yaml", 'packages:\n  - "packages/*"\n')
+    _write(root, "package.json", json.dumps({"name": "root", "private": True}))
+    root_config = {"files": [], "references": [{"path": "packages/a"}]}
+    _write(root, "tsconfig.json", json.dumps(root_config))
+    for name in packages:
+        _write(
+            root, f"packages/{name}/package.json", json.dumps({"name": name, "version": "1.0.0"})
+        )
+        _write(root, f"packages/{name}/tsconfig.json", json.dumps({"include": ["."]}))
+        _write(root, f"packages/{name}/{name}.ts", f"export const {name} = 1;\n")
+
+
+@pytest.mark.parametrize("change", ["tsconfig-deleted", "tsconfig-added", "name-dropped", "edit"])
+def test_a_window_that_adds_or_drops_a_workspace_member_keeps_the_full_set(
+    tmp_path: Path, change: str
+) -> None:
+    """A workspace package is a member for its named `package.json` beside a
+    `tsconfig.json`, which no umbrella config names: a window that deletes `b`'s tsconfig,
+    adds `d`'s or drops `b`'s package name moves the member list, and the files of a member
+    that went are compiled by no build, so every member at the head rebuilds. A window that
+    edits `c`'s version moves none, and rebuilds `c` alone."""
+    _workspace(tmp_path, ["a", "b", "c"])
+    _write(tmp_path, "packages/d/package.json", json.dumps({"name": "d"}))
+    _write(tmp_path, "packages/d/d.ts", "export const d = 1;\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD").strip()
+    path, listed_as = {
+        "tsconfig-deleted": ("packages/b/tsconfig.json", "--deleted-file-list"),
+        "tsconfig-added": ("packages/d/tsconfig.json", "--changed-file-list"),
+        "name-dropped": ("packages/b/package.json", "--changed-file-list"),
+        "edit": ("packages/c/package.json", "--changed-file-list"),
+    }[change]
+    if change == "tsconfig-deleted":
+        (tmp_path / path).unlink()
+    elif change == "tsconfig-added":
+        _write(tmp_path, path, json.dumps({"include": ["."]}))
+    elif change == "name-dropped":
+        _write(tmp_path, path, json.dumps({"version": "1.0.0"}))
+    else:
+        _write(tmp_path, path, json.dumps({"name": "c", "version": "1.0.1"}))
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "head")
     members = discover_umbrella_projects(tmp_path)
-    assert members == ["hubs/build.json", "c"]
-    assert _MOD.load_tree(tmp_path).entry("hubs/build.json")["projectReferences"] == ["c"]
+    assert _MOD.workspace_moved(tmp_path, base, [path]) is (change != "edit")
+    out = _run(
+        "filter", tmp_path, path, "--umbrella", "--base", base, "--", *members, listed_as=listed_as
+    )
+    assert out.returncode == 0, out.stderr
+    selected = [p for p in out.stdout.decode().split("\0") if p]
+    assert selected == (["packages/c"] if change == "edit" else members)
 
 
 def test_a_deleted_member_selects_the_member_whose_file_list_holds_its_files(

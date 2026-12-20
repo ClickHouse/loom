@@ -339,7 +339,8 @@ def load_tree(checkout: Path, extra_configs: list[str] | None = None) -> _Tree:
     see them whatever their name. So does a directory reference's `tsconfig.json`
     that git lists under no name, one a directory link leads to (`hubs` -> `one/`):
     the pass reads it at the path the reference reaches it by, where tsc reads its
-    references from. More than `MAX_REACHED_CONFIGS` of those fail the pass.
+    references from, and at the real path a leaf member is named by (`_real_member`).
+    More than `MAX_REACHED_CONFIGS` of those fail the pass.
     `extra_configs` seeds the scan with configs
     the caller named explicitly (`SCIP_TS_PROJECTS=app/build.json`): the tree
     scan never sees one no tsconfig references, and an owner map without it
@@ -368,6 +369,10 @@ def load_tree(checkout: Path, extra_configs: list[str] | None = None) -> _Tree:
             if entry["parsed"]
             for target in [
                 *(_member_config(ref, checkout) for ref in entry["projectReferences"]),
+                *(
+                    _member_config(_real_member(checkout, ref), checkout)
+                    for ref in entry["projectReferences"]
+                ),
                 *entry["extendedSourceFiles"],
             ]
             if target.endswith(".json") and target not in configs and (checkout / target).is_file()
@@ -1616,7 +1621,7 @@ def _expand_references(disc: _Discovery, config: str, seen: set[str]) -> None:
             if held is not None and _is_solution_entry(held):
                 continue  # a hub reached again through a link, expanded where it is read
             if held is None and (disc.checkout / _member_config(real)).exists():
-                real = project  # a config the tree holds by the reference's name alone
+                real = project  # unread at its real path: the tree holds it by this name
         disc.add(real)
 
 
@@ -1750,6 +1755,51 @@ def hubs_at(
         if is_umbrella_tsconfig(config):
             held.update(names)
     return held
+
+
+def workspace_moved(checkout: Path, commit: str, paths: Iterable[str]) -> bool:
+    """Whether the window from `commit` adds or drops a workspace member, a package
+    directory discovery names for its named `package.json` beside a `tsconfig.json`
+    (`_workspace_package_dirs`): one of `paths` is either file of a directory that is a
+    member at one end and not at the other. Such a member is named by no umbrella config,
+    so no hub change names the move, and a member that went has files no build compiles.
+    At the base a link counts as the file, unread. A workspace root that turns into one or
+    out of one changes a shared file (`is_shared_change`)."""
+    files = ("tsconfig.json", "package.json")
+    dirs = {
+        directory
+        for path in paths
+        if PurePosixPath(path).name in files
+        and (directory := posix_path(str(PurePosixPath(path).parent))) != "."
+        and not any(part == "node_modules" or part.startswith(".") for part in directory.split("/"))
+    }
+    if not dirs or not _is_workspace(checkout):
+        return False
+    tree = _tree_at(checkout, commit, {f"{d}/{name}" for d in dirs for name in files})
+    held = {name for names in tree.asked.values() for name in names} | tree.links.keys()
+    manifests = {
+        oid: found
+        for oid, names in tree.asked.items()
+        if (found := [name for name in names if name.endswith("/package.json")])
+    }
+    named = {name for name in tree.links if name.endswith("/package.json")}
+    for oid, data in _read_blobs(checkout, list(manifests)):
+        if _names_a_package(data):
+            named.update(manifests[oid])
+    base = {d for d in dirs if f"{d}/tsconfig.json" in held and f"{d}/package.json" in named}
+    head = set(_workspace_package_dirs(checkout))
+    return any((d in head) != (d in base) for d in dirs)
+
+
+def _names_a_package(data: bytes) -> bool:
+    """Whether a `package.json`'s bytes hold a non-empty `name`, read as
+    `scip_ts_paths.workspace_packages` reads one."""
+    try:
+        manifest = json.loads(data.decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return False
+    name = manifest.get("name") if isinstance(manifest, dict) else None
+    return isinstance(name, str) and bool(name)
 
 
 class _CommitTree(NamedTuple):
@@ -2807,9 +2857,10 @@ def main(argv: list[str] | None = None) -> int:
                 hubs = umbrella_configs(args.checkout, args.tree)
                 if args.base:
                     hubs |= hubs_at(args.checkout, args.base, changed, args.projects)
+                    moved = workspace_moved(args.checkout, args.base, changed)
             if args.checkout:
                 changed = _with_links(changed, manifest_links(args.checkout, args.projects))
-                if args.workspace_paths:
+                if args.workspace_paths and not moved:
                     moved = exports_moved(args.checkout, args.base, changed) or sources_moved(
                         args.checkout, args.base, edited, deleted, args.projects
                     )
