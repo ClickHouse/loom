@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import replace
@@ -178,25 +177,6 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 
 
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
-
-
-async def _unfinished_erasure(org: str, namespace: str) -> str:
-    """The id of an unfinished erasure that names `namespace`, or ""."""
-    from server.erasure.app import ledger_reads
-    from server.erasure.domain.scopes import names_namespace
-
-    rows = await ledger_reads.unfinished_since(
-        org, int(time.time()), ledger_reads.LEDGER_CLOCK_MARGIN_S
-    )
-    return next(
-        (
-            str(r["erasure_id"])
-            for r in rows
-            if r["state"] != "completed"
-            and names_namespace(str(r["scope_type"]), str(r["scope_value"]), namespace)
-        ),
-        "",
-    )
 
 
 async def _namespace_taken(org: str, namespace: str) -> bool:
@@ -656,10 +636,11 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     first, to be erased with the namespace (`_take_back_card`)."""
     # Not behind the code switch: a retirement only deletes, so a maintainer can
     # remove an index on a deployment that has code intelligence off.
-    from server.code.app.index import retire
+    from server.code.app.index import erasing, retire
     from server.code.domain.index.repos import repo_for_namespace
     from server.core.ch import get_client
     from server.erasure.app.namespace_purge import erase_namespaces_detached
+    from server.erasure.domain.scopes import names_namespace
 
     _require_same_org(input.org)
     if input.confirm.strip() != input.namespace:
@@ -671,7 +652,15 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         # Retired, its erasure not finished: repeating the removal names that erasure.
-        if erasure_id := await _unfinished_erasure(input.org, input.namespace):
+        rows = await erasing.reaching(input.org, input.namespace)
+        if row := next(
+            (
+                r
+                for r in rows
+                if names_namespace(str(r["scope_type"]), str(r["scope_value"]), input.namespace)
+            ),
+            None,
+        ):
             return CodeRepoRemoveOutput(
                 org=input.org,
                 namespace=input.namespace,
@@ -680,7 +669,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
                 registry_deactivated=False,
                 directory_deactivated=False,
                 purged_tables=0,
-                erasure_id=erasure_id,
+                erasure_id=str(row["erasure_id"]),
             )
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)

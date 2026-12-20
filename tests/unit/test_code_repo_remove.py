@@ -205,28 +205,23 @@ def plane(monkeypatch):
 def _erasures(monkeypatch, rows: list[dict[str, Any]]) -> None:
     from server.erasure.app import ledger_reads
 
-    async def _unfinished(org: str, since_s: int, margin_s: int, **_: Any) -> list[dict[str, Any]]:
+    async def _reaching(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
         return rows
 
-    monkeypatch.setattr(ledger_reads, "unfinished_since", _unfinished)
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", _reaching)
 
 
-def _erasure(erasure_id: str, state: str, namespace: str = "code-gone") -> dict[str, Any]:
+def _erasure(erasure_id: str, namespace: str = "code-gone") -> dict[str, Any]:
     scope = json.dumps({"namespaces": [namespace], "external": False})
-    return {
-        "erasure_id": erasure_id,
-        "scope_type": "namespace_list",
-        "scope_value": scope,
-        "state": state,
-    }
+    return {"erasure_id": erasure_id, "scope_type": "namespace_list", "scope_value": scope}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["in_progress", "failed"])
 async def test_a_repeated_remove_names_the_unfinished_erasure_of_a_retired_entry(
-    plane, monkeypatch, state
+    plane, monkeypatch
 ) -> None:
-    _erasures(monkeypatch, [_erasure("era-7", state), _erasure("era-8", "in_progress", "code-x")])
+    user = {"erasure_id": "era-6", "scope_type": "user_id", "scope_value": "bob"}
+    _erasures(monkeypatch, [user, _erasure("era-8", "code-x"), _erasure("era-7")])
     out = await admin.handle_code_repo_remove(
         CodeRepoRemoveInput(org=ORG, namespace="code-gone", confirm="code-gone")
     )
@@ -235,10 +230,11 @@ async def test_a_repeated_remove_names_the_unfinished_erasure_of_a_retired_entry
 
 
 @pytest.mark.asyncio
-async def test_a_remove_of_a_name_with_no_unfinished_erasure_is_not_a_repo(
+async def test_a_remove_of_a_name_no_unfinished_erasure_names_is_not_a_repo(
     plane, monkeypatch
 ) -> None:
-    _erasures(monkeypatch, [_erasure("era-7", "completed"), _erasure("era-8", "failed", "code-x")])
+    user = {"erasure_id": "era-6", "scope_type": "user_id", "scope_value": "bob"}
+    _erasures(monkeypatch, [user, _erasure("era-8", "code-x")])
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_remove(
             CodeRepoRemoveInput(org=ORG, namespace="code-gone", confirm="code-gone")

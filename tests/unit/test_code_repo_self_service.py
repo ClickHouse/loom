@@ -784,6 +784,7 @@ async def test_code_repo_add_branch_inherits_the_repository(plane) -> None:
 def _erasing(plane: Any, namespace: str) -> None:
     plane.erasing.append(
         {
+            "erasure_id": "era-9",
             "scope_type": "namespace_list",
             "scope_value": json.dumps({"namespaces": [namespace], "external": False}),
         }
@@ -799,7 +800,7 @@ async def test_an_add_over_an_unfinished_erasure_is_refused_before_anything_is_w
     plane,
 ) -> None:
     _erasing(plane, "code-widgets")
-    with pytest.raises(ErasureRunningError):
+    with pytest.raises(ErasureRunningError, match="erasure era-9"):
         await admin.handle_code_repo_add(
             CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main", join_policy="open")
         )
@@ -818,7 +819,7 @@ async def test_an_extra_branch_over_an_unfinished_erasure_is_skipped_with_the_er
     )
     assert out.namespace == "code-widgets" and out.also == []
     assert [s["branch"] for s in out.skipped] == ["dev"]
-    assert "being erased" in out.skipped[0]["reason"]
+    assert "being erased (erasure era-9)" in out.skipped[0]["reason"]
     rows = [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
     assert [r["git_branch"] for r in rows] == ["main"]
 
