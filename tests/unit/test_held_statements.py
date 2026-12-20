@@ -9,8 +9,9 @@ those of them the user's own upload records name, the filter of a run beside a h
 and the census gives them to the Postgres count, a user's scope with no user id is refused,
 a user's erasable originals are their own that no held version names, their Postgres
 upload records among them, the held heads not yet published are read before the stored
-versions, and past one filter the originals run as pages of their own, before the pages
-of documents."""
+versions, the count of a user's upload records leaves out those of an original such a
+head names, and past one filter the originals run as pages of their own, before the
+pages of documents."""
 
 from __future__ import annotations
 
@@ -775,6 +776,78 @@ def test_a_users_census_leaves_out_only_the_originals_a_held_version_names() -> 
         f"({kept}) OR (namespace, toString(sha256)) NOT IN ({erasable})))"
     )
     assert _OF_HEADS in kept and _OF_HEADS in erasable
+
+
+_UNPUBLISHED = "(namespace, toString(sha256)) IN {held_unpublished:Array(Tuple(String, String))}"
+
+
+class _Counting(_Recording):
+    """A recording client whose counts answer zero."""
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> dict[str, int]:
+        self.statements.append((sql, dict(params or {})))
+        return {"n": 0}
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_users_census_leaves_out_the_upload_record_of_an_original_an_unpublished_held_head_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ClickHouse count of a user's upload records leaves out the records of the
+    originals a held head committed in Postgres and not yet published names, any
+    writer's, beside those the stored versions of the held documents name: the kept
+    originals of the user's step, which `held_scope` unites the same way. The heads are
+    read before the first count, and no other count of the census binds them into its
+    statement."""
+    from server.erasure.store import census
+
+    fresh, artifact, theirs = "a" * 64, "b" * 64, "c" * 64
+    heads = steps_held.Unpublished(
+        [(NS, "doc://fresh.md", "", fresh, artifact)], [(NS, "doc://theirs.md", "", theirs, "")]
+    )
+    ch = _Counting(_one_held_namespace)
+    reads_at: list[int] = []
+
+    async def unpublished(org: str, held_ns: Any, spellings: Any, **_: Any) -> Any:
+        assert (org, list(held_ns), tuple(spellings)) == (ORG, [NS], ())
+        reads_at.append(sum(sql.startswith("SELECT count()") for sql, _ in ch.statements))
+        return heads
+
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    asyncio.run(census.table_residue(ORG, "user_id", "ana", spellings=["ana"], ch=ch))  # type: ignore[arg-type]
+
+    counts = [(sql, params) for sql, params in ch.statements if sql.startswith("SELECT count()")]
+    [(uploads, bound)] = [c for c in counts if " FROM loom.blob_uploads WHERE " in c[0]]
+    kept = steps_held.held_rows_sql("blob", user=True, unpublished=_UNPUBLISHED)
+    assert uploads.endswith(f" AND NOT ({kept})")
+    stored = steps_held._originals_sql(held=True, stored=True)
+    assert kept == (
+        "(namespace IN {held_ns:Array(String)} AND ((namespace, toString(sha256)) IN "
+        f"({stored}) OR {_UNPUBLISHED}))"
+    )
+    assert bound["held_unpublished"] == [(NS, fresh), (NS, artifact), (NS, theirs)]
+    assert set(bound["held_unpublished"]) == steps_held._named_originals((), heads)
+    assert reads_at == [0]
+    assert [sql for sql, _ in counts if "held_unpublished" in sql] == [uploads]
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_count_that_reads_no_upload_record_reads_no_unpublished_held_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A count of a user's scope that reaches no upload record binds the held namespaces
+    alone: it sends no read of the held heads not yet published, which only the count
+    of the user's upload records leaves out by a list."""
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a count with no upload record read the unpublished heads")
+
+    monkeypatch.setattr(steps_held, "_unpublished", unread)
+    params: dict[str, Any] = {}
+    ch = _Recording(_one_held_namespace)
+    assert asyncio.run(steps_held.bind_held(params, ORG, "user_id", "ana", ch=ch)) == ""  # type: ignore[arg-type]
+    assert params == {"org": ORG, "held_ns": [NS], "held_mirrors": []}
+    assert "held_unpublished" not in steps_held.held_exclusion("loom.blob_uploads", "user_id", [NS])
 
 
 def test_a_users_release_reads_the_originals_of_every_stored_version() -> None:

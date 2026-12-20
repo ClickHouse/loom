@@ -1908,8 +1908,11 @@ async def table_residue(
         # Where the count of the user's read receipts and code calls stops
         # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
         params["recorded_at"] = recorded_at()
-    # The rows a legal hold keeps are not residue: the document steps skipped them.
-    await steps_held.bind_held(params, org, scope_type, scope_value, ch=ch)
+    # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
+    # user's upload records, those of an original a held head not yet published names too.
+    unpublished = await steps_held.bind_held(
+        params, org, scope_type, scope_value, uploads=True, ch=ch
+    )
     out: dict[str, int] = {}
     for sub in _CENSUS:
         pred = sub.predicate(scope_type)
@@ -1924,7 +1927,9 @@ async def table_residue(
             row = await ch.query_one(
                 f"SELECT count() AS n FROM {sub.table} WHERE org = {{org:String}} AND {pred}"
                 + (f" AND NOT ({sub.not_residue})" if sub.not_residue else "")
-                + steps_held.held_exclusion(sub.table, scope_type, params.get("held_ns")),
+                + steps_held.held_exclusion(
+                    sub.table, scope_type, params.get("held_ns"), unpublished=unpublished
+                ),
                 params=params,
             )
         out[sub.table] = int((row or {}).get("n") or 0)

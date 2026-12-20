@@ -19,7 +19,7 @@ from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.ch import sequential_reads
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, one_of
 from server.core.naming import is_mirror_name
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.held_scope import (
@@ -64,6 +64,7 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.document_drafts",
 )
 _HELD_NS = "{held_ns:Array(String)}"
+_UNPUBLISHED = "held_unpublished"  # the parameter of `bind_held`'s list of originals
 _UIDS = "lowerUTF8(user_id) IN {uids:Array(String)}"
 _LINK_USER = f"({_UIDS} OR lowerUTF8(target_user_id) IN {{uids:Array(String)}})"
 # The user's rows of a table beyond its writer column, as the user's steps reach them: a
@@ -234,13 +235,29 @@ async def bind_held(
     scope_type: str,
     scope: str | Sequence[str],
     *,
+    uploads: bool = False,
     ch: _CHClient | None = None,
-) -> None:
+) -> str:
     """Binds the hold parameters of the scope's held namespaces, when it has any, for
-    `held_exclusion`: the count of a scope no hold reaches keeps its statement."""
+    `held_exclusion`: the count of a scope no hold reaches keeps its statement. With
+    `uploads`, for the counts of a user's scope that reach the user's upload records:
+    also binds the originals the held heads not yet published name, any writer's, read
+    here, before the counts, as `held_scope` reads them before the stored versions, and
+    returns the term that reads them, `held_exclusion`'s `unpublished`. The list is bound
+    whole, in as many parameters as it needs (`one_of`). '' with no held namespace, for
+    a namespace's scope and without `uploads`."""
     held, owners = await scope_holders(org, scope_type, scope, ch=ch)
-    if held:
-        params |= held_params(org, held, owners=owners)
+    if not held:
+        return ""
+    params |= held_params(org, held, owners=owners)
+    if not (uploads and _user(scope_type)):
+        return ""
+    named = _named_originals((), await _unpublished(org, held, (), owners=owners, ch=ch))
+    term, bound = one_of(
+        "(namespace, toString(sha256))", sorted(named), _UNPUBLISHED, of="Tuple(String, String)"
+    )
+    params |= bound
+    return term
 
 
 async def held_sets(
@@ -430,13 +447,15 @@ async def _unpublished(
     return out
 
 
-def held_rows_sql(kind: Kind, *, user: bool = False) -> str:
+def held_rows_sql(kind: Kind, *, user: bool = False, unpublished: str = "") -> str:
     """The rows of a table of `kind` a legal hold keeps, as a condition for a census count
     (binds `{org}`, `{held_ns}`). A chunk-term row by its version: a posting row stores
     `source_uri = ''`, and only `version_id` ties it to a document. An original's row of
-    a user's scope only where a stored version of a held document names the original, so
-    the count holds every other upload record of the user's in a held namespace; of a
-    namespace's scope, every row but those only erasable heads name."""
+    a user's scope only where a stored version of a held document names the original,
+    or with `unpublished`, the term `bind_held` answers, a held head not yet published
+    does: the originals the user's step keeps, so the count holds every other upload
+    record of the user's in a held namespace; of a namespace's scope, every row but
+    those only erasable heads name."""
     if kind == "doc":
         return f"(namespace, source_uri) IN ({HELD_DOCUMENTS_SQL})"
     if kind == "version":
@@ -446,10 +465,9 @@ def held_rows_sql(kind: Kind, *, user: bool = False) -> str:
             f"AND (namespace, source_uri) IN ({HELD_DOCUMENTS_SQL}))"
         )
     if kind == "blob" and user:
-        return (
-            f"(namespace IN {_HELD_NS} AND (namespace, toString(sha256)) IN "
-            f"({_originals_sql(held=True, stored=True)}))"
-        )
+        stored = f"(namespace, toString(sha256)) IN ({_originals_sql(held=True, stored=True)})"
+        named = f"({stored} OR {unpublished})" if unpublished else stored
+        return f"(namespace IN {_HELD_NS} AND {named})"
     if kind == "blob":
         return (
             f"(namespace IN {_HELD_NS} AND ((namespace, toString(sha256)) IN "
@@ -459,15 +477,19 @@ def held_rows_sql(kind: Kind, *, user: bool = False) -> str:
     return "0"
 
 
-def held_exclusion(table: str, scope_type: str, held_ns: Sequence[str] | None) -> str:
+def held_exclusion(
+    table: str, scope_type: str, held_ns: Sequence[str] | None, *, unpublished: str = ""
+) -> str:
     """` AND NOT (<the rows a legal hold keeps>)` for a document table of a scope with
-    held namespaces (binds `{org}`, `{held_ns}`), else ''."""
+    held namespaces (binds `{org}`, `{held_ns}`), else ''. `unpublished`: the term
+    `bind_held` answered for a census that counts a user's upload records."""
     from server.erasure.store.mutations import DOC_FILTER_KINDS
 
     kind = DOC_FILTER_KINDS.get(table)
     if not held_ns or kind is None or kind == "pending" or scope_type == "session":
         return ""
-    return f" AND NOT ({held_rows_sql(kind, user=_user(scope_type))})"
+    kept = held_rows_sql(kind, user=_user(scope_type), unpublished=unpublished)
+    return f" AND NOT ({kept})"
 
 
 def _named_originals(

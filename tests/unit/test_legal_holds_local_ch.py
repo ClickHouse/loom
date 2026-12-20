@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core import ch_params
 from server.knowledge.domain import legal_holds as d
 from server.knowledge.domain.legal_holds import Target, target_key
 from server.knowledge.store import legal_holds as store
@@ -450,14 +451,24 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
             steps_held.held_scope(ORG, "user_id", "ana", user_id="ana", spellings=["ana"], ch=ch)  # type: ignore[arg-type]
         )
 
-    def counted() -> list[str]:
-        """The user's upload records a census of their scope counts, by original."""
+    def counted(*unpublished: tuple[str, str]) -> list[str]:
+        """The user's upload records a census of their scope counts, by original, where
+        the held heads not yet published name the originals `unpublished`: the term and
+        the list `bind_held` gives the count of a user's upload records."""
+        term, bound = ch_params.one_of(
+            "(namespace, toString(sha256))",
+            sorted(unpublished),
+            "held_unpublished",
+            of="Tuple(String, String)",
+        )
         rows = asyncio.run(
             ch.query_all(
                 f"SELECT toString(sha256) AS sha FROM loom.blob_uploads WHERE {ORG_UID}"
-                + steps_held.held_exclusion("loom.blob_uploads", "user_id", ["team"])
+                + steps_held.held_exclusion(
+                    "loom.blob_uploads", "user_id", ["team"], unpublished=term
+                )
                 + " ORDER BY sha",
-                {**d.held_params(ORG, ["team"], owners={}), "uid": "ana"},
+                {**d.held_params(ORG, ["team"], owners={}), "uid": "ana", **bound},
             )
         )
         return [str(r["sha"]) for r in rows]
@@ -468,6 +479,8 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
     assert held.erasable_blobs == erasable
     assert [held.keeps_object(*o) for o in (*kept, *erasable)] == [True] * 3 + [False] * 3
     assert counted() == [sha for _, sha in erasable]
+    # An original only a held head not yet published names is kept, and not counted.
+    assert counted(("team", _o("r")), ("other", _o("f"))) == [_o("f"), _o("u")]
     asyncio.run(ch.execute("OPTIMIZE TABLE loom.documents FINAL"))
     assert _rows(ch) == 5  # the first version of docs://free merged away
     held = scope()

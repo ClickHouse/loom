@@ -554,9 +554,10 @@ kept original the user wrote while the step ran, and counts one of any other ori
 the erasure then fails, and its next run runs the step again, which erases that original
 and deletes the record. A replay runs with every server and worker stopped. For a user
 with no upload record in a held namespace the census sends no read of the kept originals
-for the Postgres count. The ClickHouse count of `loom.blob_uploads` reads the stored
-versions alone: under the Postgres authority a `loom.blob_uploads` row of an original
-only a head not yet published names is counted until the head is published. A
+for the Postgres count. The ClickHouse count of `loom.blob_uploads` leaves out the
+records of the same kept originals: those the stored versions name by that statement,
+and those the held heads not yet published name by a list the census reads from Postgres
+before its counts and binds whole (`bind_held`). A
 namespace's erasure keeps every original of a held namespace but those an erasable head
 names and no held head does.
 
