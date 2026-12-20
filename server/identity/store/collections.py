@@ -62,7 +62,11 @@ async def write_rows(
     moved: tuple[Mapping[str, Any], Mapping[str, Any]] | None = None,
 ) -> None:
     """Tree rows: under Postgres in one transaction, under ClickHouse-only one insert
-    each in their order."""
+    each in their order. Under Postgres a row the head cannot store is refused before the
+    governance journal reads or records anything."""
+    if pg.enabled():
+        for row in rows:
+            pg_groups.check_collection(row)
 
     async def run() -> None:
         if pg.enabled():

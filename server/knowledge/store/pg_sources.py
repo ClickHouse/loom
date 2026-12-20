@@ -780,7 +780,9 @@ def storable(row: Mapping[str, Any]) -> bool:
     return not any(pg.unstorable(row.get(col)) for col in _TEXT)
 
 
-def _refuse_unstorable(row: Mapping[str, Any]) -> None:
+def refuse(row: Mapping[str, Any]) -> None:
+    """ValidationError (422) for a row holding text Postgres cannot store, before any
+    statement: `upsert` refuses it, and a caller before the governance journal records it."""
     for col in _TEXT:
         if pg.unstorable(row.get(col)):
             raise ValidationError(
@@ -818,7 +820,7 @@ async def upsert(row: Mapping[str, Any], *, conn: Any = None) -> None:
     inside its transaction when given. It never replaces an active source with another (a
     new source id): that name is taken, and the write answers SOURCE_EXISTS, whatever the
     caller's checks read."""
-    _refuse_unstorable(row)
+    refuse(row)
     args = (*_values(row), org_cursor(str(row["org"])))
     written = await (pg.fetchval(_UPSERT, *args) if conn is None else conn.fetchval(_UPSERT, *args))
     if written is None:
@@ -846,4 +848,14 @@ async def copy(conn: Any, found: Sequence[Mapping[str, Any]]) -> int:
     return len(inserted)
 
 
-__all__ = ["ASSIGNED", "COLUMNS", "TABLE", "copy", "org_cursor", "rows", "storable", "upsert"]
+__all__ = [
+    "ASSIGNED",
+    "COLUMNS",
+    "TABLE",
+    "copy",
+    "org_cursor",
+    "refuse",
+    "rows",
+    "storable",
+    "upsert",
+]

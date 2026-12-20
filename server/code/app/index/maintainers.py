@@ -525,6 +525,9 @@ async def _write_subject(
             if write is not None:
                 wanted.append(write)
         if wanted:
+            if pg.enabled():
+                # Before the journal records a lowering that never commits.
+                pg_grants.refuse(wanted, versioned=True)
             await governance_journal.governed_write(
                 "loom.namespace_grants", wanted, lambda: _write_grants(client, org, subject, wanted)
             )

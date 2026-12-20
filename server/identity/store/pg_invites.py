@@ -54,15 +54,24 @@ def _expiry(invite: Invite) -> datetime:
     return datetime.fromtimestamp(invite.expires_at, UTC)
 
 
+def _values(invite: Invite) -> list[Any]:
+    row = {**invite.row(), "expires_at": _expiry(invite)}
+    return [row[c] for c in COLUMNS]
+
+
+def refuse(invite: Invite) -> None:
+    """ValidationError (422) for an invitation holding text Postgres cannot store, before any
+    statement: `put` refuses it, and a caller before the governance journal records it."""
+    if pg.unstorable(_values(invite)):
+        raise ValidationError("the invitation holds a NUL character or a lone surrogate")
+
+
 async def put(invite: Invite) -> None:
     """Write the invitation's state in place of the one its key held. Called under the
     invitation's claim."""
     await mode_steps.ready(STEP)
-    row = {**invite.row(), "expires_at": _expiry(invite)}
-    values = [row[c] for c in COLUMNS]
-    if pg.unstorable(values):
-        raise ValidationError("the invitation holds a NUL character or a lone surrogate")
-    await pg.execute(_UPSERT, *values)
+    refuse(invite)
+    await pg.execute(_UPSERT, *_values(invite))
 
 
 async def get(org: str, namespace: str, invite_id: str) -> Invite | None:

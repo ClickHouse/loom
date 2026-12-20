@@ -47,6 +47,8 @@ async def write(
         return await pg_registry.change_all(
             org, namespaces, edit, grants=grants, journal=_journalled
         )
+    if pg.enabled():
+        pg_registry.refuse(whole)  # before the journal records a change that never commits
 
     async def run() -> None:
         if not pg.enabled():

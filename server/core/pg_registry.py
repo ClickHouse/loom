@@ -554,6 +554,13 @@ async def land(owed: Mapping[str, Sequence[int]]) -> None:
         await pg_mirrors.landed(org, seqs)
 
 
+def refuse(rows: Sequence[Mapping[str, Any]]) -> None:
+    """ValidationError (422) for a row `write` or `autoregister` would refuse, before
+    anything is read: the caller refuses it before the governance journal records it."""
+    for row in rows:
+        head_values(row)
+
+
 async def put(
     w: grant_cache.Writing, rows: Sequence[Mapping[str, Any]], *, grants: bool = False
 ) -> dict[str, list[int]]:

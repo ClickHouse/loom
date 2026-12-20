@@ -512,6 +512,14 @@ async def upsert_access(
     from server.core import pg_code_repos
 
     if current and pg.enabled():
+        # Refused before the journal records an access change that never commits.
+        pg_code_repos.refuse_access(
+            cfg.org,
+            cfg.namespace,
+            classification=classification,
+            join_policy=join_policy,
+            created_by=created_by,
+        )
         changed = await governance_journal.governed_write(
             "loom.code_repos",
             [current],

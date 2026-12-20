@@ -9,7 +9,7 @@ copy's refuses until the step that copies the table has passed (`mode_steps.read
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -67,11 +67,8 @@ async def get(org: str, name: str) -> dict[str, Any] | None:
     return None if row is None else _naive(row)
 
 
-async def upsert(row: dict[str, Any]) -> None:
-    """Write `row` under its (org, name), every column, in place of the row the name held.
-    Called under the name's claim."""
-    await mode_steps.ready(STEP)
-    values = [
+def _values(row: Mapping[str, Any]) -> list[Any]:
+    return [
         row["org"],
         row["name"],
         row["sa_subject"],
@@ -90,8 +87,21 @@ async def upsert(row: dict[str, Any]) -> None:
         list(row.get("lineage") or []),
         row.get("saves_to") or "",
     ]
-    if pg.unstorable(values):
+
+
+def refuse(row: Mapping[str, Any]) -> None:
+    """ValidationError (422) for a row holding text Postgres cannot store, before any
+    statement: `upsert` refuses it, and a caller before the governance journal records it."""
+    if pg.unstorable(_values(row)):
         raise ValidationError("the token holds a NUL character or a lone surrogate")
+
+
+async def upsert(row: dict[str, Any]) -> None:
+    """Write `row` under its (org, name), every column, in place of the row the name held.
+    Called under the name's claim."""
+    await mode_steps.ready(STEP)
+    refuse(row)
+    values = _values(row)
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[2:])
     await pg.execute(
         f"INSERT INTO loom.service_accounts ({', '.join(COLUMNS)}) "

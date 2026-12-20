@@ -131,13 +131,19 @@ def _columns(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def refuse(row: dict[str, Any]) -> None:
+    """ValidationError (422) for a bot holding text Postgres cannot store, before any
+    statement: `save` refuses it, and a caller before the governance journal records it."""
+    if pg.unstorable(_columns(row)):
+        raise ValidationError("the bot holds a NUL character or a lone surrogate")
+
+
 async def save(row: dict[str, Any]) -> None:
     """Write bot `row` in place under (org, name), after deleting the name's row in any
     other org: a replace that moves a bot leaves one row. Called under the name's claim."""
     await mode_steps.ready(STEP)
+    refuse(row)
     stored = _columns(row)
-    if pg.unstorable(stored):
-        raise ValidationError("the bot holds a NUL character or a lone surrogate")
     updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[2:])
     async with pg.transaction() as conn:
         await conn.execute(

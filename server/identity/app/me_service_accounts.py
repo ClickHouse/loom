@@ -260,6 +260,8 @@ async def save_token(
         "lineage": sorted(lineage),
         "saves_to": delegated.saves_to,
     }
+    if pg.enabled():
+        pg_service_accounts.refuse(row)  # before the journal records a token never listed
 
     async def write() -> None:
         if pg.enabled():
