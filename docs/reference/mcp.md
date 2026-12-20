@@ -696,9 +696,14 @@ keeps one in the namespace the search addressed leaves out its `namespace`, whic
 chat's `discussion` leaves out each field at its default, in the block and in each cited
 turn, and a `title` equal to the hit's; its `speakers` and `turn_count` stay, so a client
 that fills a missing field from the default `outputSchema` declares reads no wrong value.
-`ref`, `matched_by` and `text_range` always stay. `explain: true` keeps
-every one of these fields and the default `next`. HTTP and the SDKs carry every field on
-every hit, each passage's author with its time and link.
+`ref`, `matched_by` and `text_range` always stay. A `loom_search` memory hit of a
+decision leaves out each `confirmation` value but `state` at its default, each value of its
+`quote` at its default, the `offset_start_ms` the quote's `offset_text` says, and its
+`source_resource_id` when that citation names the document the quote's `next` reads and
+its section heading is empty or the quote has an `offset_text`; the quote's
+`recording_file` stays. `explain: true` keeps every one of these fields and the
+default `next`. HTTP and the SDKs carry every field on every hit, each passage's author
+with its time and link.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where

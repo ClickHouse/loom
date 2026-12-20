@@ -127,6 +127,10 @@ class TrustFields:
     origin: str  # meeting | chat | document | recorded
     check_flags: list[CheckFlagOut] = field(default_factory=list)
     quote: QuoteOut | None = None  # the outcome quote (the edge's first) with its turn
+    # The quoted document's title and address, set only where the read of its facts found
+    # it and the caller may read it: what a search hit names of where the quote was said.
+    source_title: str = ""
+    quote_source: DocAddress | None = None
     source_gone: bool = False  # an edge kept with a removal cause: its document is gone
     confirmation: Confirmation = field(default_factory=Confirmation)
     reviews: list[ReviewEntry] | None = None  # only for a read with include_reviews
@@ -876,19 +880,17 @@ async def _read_round(
 def _edge_fields(
     edge: LineageEdge, facts: Mapping[DocAddress, ItemFacts], readable: set[str]
 ) -> TrustFields:
-    """The trust fields an extractor row's own edge gives."""
-    quote = (
-        quote_out(
-            edge.origin,
-            edge.section,
-            edge.quotes[0],
-            facts.get(edge.address),
-            doc_readable=edge.doc_namespace in readable,
-        )
-        if edge.quotes
-        else None
-    )
-    return TrustFields(origin=edge.origin, quote=quote, source_gone=source_gone_of(edge))
+    """The trust fields an extractor row's own edge gives: with a quote, the quoted
+    document's title and address when its facts were read and the caller may read it."""
+    t = TrustFields(origin=edge.origin, source_gone=source_gone_of(edge))
+    if not edge.quotes:
+        return t
+    doc = facts.get(edge.address)
+    doc_readable = edge.doc_namespace in readable
+    t.quote = quote_out(edge.origin, edge.section, edge.quotes[0], doc, doc_readable=doc_readable)
+    if doc is not None and doc_readable:
+        t.source_title, t.quote_source = doc.title, edge.address
+    return t
 
 
 def source_gone_of(edge: LineageEdge | None) -> bool:

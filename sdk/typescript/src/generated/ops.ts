@@ -20148,7 +20148,21 @@ export interface SearchSection {
 export interface SearchSectionHit {
   use_guidance?: UseGuidance | null;
   discussion?: DiscussionHit | null;
+  /** Where a mined decision's quote was said; first page only, absent at another time, for an unreadable document or past the guidance bound; memory.get reads it. */
+  quote?: DecisionQuoteHit | null;
   [key: string]: unknown;
+}
+
+export interface DecisionQuoteHit {
+  source_title?: string;
+  speaker?: string;
+  said_at?: string | null;
+  offset_start_ms?: number | null;
+  recording_file?: number;
+  offset_text?: string;
+  link?: string;
+  link_kind?: "recording" | "transcript" | "chat" | "";
+  next?: NextCall | null;
 }
 
 export interface SearchQueryOutput {

@@ -6490,6 +6490,19 @@ type DecisionPrecedentsOutput struct {
 	EmbeddingModel *string            `json:"embedding_model,omitempty"`
 }
 
+// DecisionQuoteHit is a model used by Loom operations.
+type DecisionQuoteHit struct {
+	SourceTitle   *string            `json:"source_title,omitempty"`
+	Speaker       *string            `json:"speaker,omitempty"`
+	SaidAt        Optional[string]   `json:"said_at,omitempty"`
+	OffsetStartMs Optional[int64]    `json:"offset_start_ms,omitempty"`
+	RecordingFile *int64             `json:"recording_file,omitempty"`
+	OffsetText    *string            `json:"offset_text,omitempty"`
+	Link          *string            `json:"link,omitempty"`
+	LinkKind      *string            `json:"link_kind,omitempty"`
+	Next          Optional[NextCall] `json:"next,omitempty"`
+}
+
 // DecisionRecordInput is the request to decision.record.
 type DecisionRecordInput struct {
 	Org              string             `json:"org"`
