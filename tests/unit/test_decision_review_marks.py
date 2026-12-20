@@ -25,7 +25,7 @@ from server.memory.api.models_decision import CorrectFields
 from server.memory.app import decision_review as dr
 from server.memory.app.decision import WrittenDecision
 from server.memory.domain.lineage import LineageEdge
-from server.memory.domain.review_copy import ERROR_COPY
+from server.memory.domain.review_copy import CHANGED, ERROR_COPY
 from server.memory.domain.review_state import reject_reason_text, standing_reject
 from server.memory.store import MemoryRow
 from server.memory.store.records import WriterRecord
@@ -210,6 +210,24 @@ async def test_a_correction_whose_row_is_pending_converges_and_answers_pending(
     assert record.action == "correct"
     assert record.sha256_after == served_content_sha256(m.op.head.value) != SHA
     assert converged == [(int(m.op.head.version), ["correct"])]
+
+
+async def test_a_correction_whose_row_was_deleted_during_its_write_answers_changed(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction whose row was deleted while its version was written (the 409
+    of memory.set's fence, or of a pending row found gone) answers anything but the 409 that
+    the decision changed, or writes its `correct` record."""
+
+    async def deleted(row: Any, writer: Any, payload: Any, **kw: Any) -> Any:
+        m.op.world.heads.pop(MID)
+        raise HTTPException(409, detail={"code": "PRECONDITION_FAILED", "message": "deleted"})
+
+    monkeypatch.setattr(dr, "rewrite_decision", deleted)
+    with pytest.raises(PreconditionFailedError) as e:
+        await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert str(e.value) == CHANGED and e.value.to_detail()["current_sha256"] == ""
+    assert m.op.world.records == []
 
 
 async def test_a_correction_keeps_the_key_and_changes_something(m: _Marks) -> None:

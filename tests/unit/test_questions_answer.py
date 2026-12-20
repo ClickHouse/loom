@@ -251,11 +251,12 @@ async def test_a_pending_decision_deleted_since_leaves_the_question_open(
     asked = await ask()
 
     async def deleted(input: Any, *, provenance: Any) -> Any:
-        raise PreconditionFailedError("decision 'k' was deleted while this call wrote it")
+        raise HTTPException(409, detail={"code": "PRECONDITION_FAILED", "message": "deleted"})
 
     monkeypatch.setattr(questions, "handle_decision_record", deleted)
-    with pytest.raises(PreconditionFailedError):
+    with pytest.raises(HTTPException) as refused:
         await answer(asked.question_id, "a")
+    assert refused.value.status_code == 409
     assert world.fake.tasks[asked.question_id]["status"] == "blocked"
 
 

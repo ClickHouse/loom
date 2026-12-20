@@ -450,13 +450,15 @@ def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, m
     """Fails when a pending row deleted before its head is read skips its record (which the
     record write retires), links and supersedes behind no row, or answers anything but a
     409: a pending would tell its caller that the decision stands."""
-    from server.core.errors import PreconditionFailedError
+    from fastapi import HTTPException
 
     ch, calls, h = env
     _publication_pending(monkeypatch, h, {})
-    with pytest.raises(PreconditionFailedError) as refused:
+    with pytest.raises(HTTPException) as refused:
         asyncio.run(h.handle_decision_record(record_input(supersedes=["decision:" + "a" * 32])))
-    assert "was deleted while this call wrote it" in str(refused.value)
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "PRECONDITION_FAILED"
+    assert refused.value.detail["message"].endswith("record it again")
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == []
 
@@ -486,6 +488,35 @@ def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited
     rec = calls["record"][-1]
     assert len(calls["record"]) == 2 and rec.fields["success"].value is True
     assert [c.memory_keys for c in calls["outcome_run"]] == [["ci:flaky-runner"]]
+
+
+def test_under_postgres_an_outcome_whose_pending_row_was_deleted_answers_404(
+    env, monkeypatch
+) -> None:
+    """Fails when an outcome whose pending row was deleted before its head was read answers
+    anything but the 404 of a decision gone, as for a delete memory.set's fence sees, or
+    credits the run: its record, written, was retired."""
+    from server.core.errors import NotFoundError
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    _publication_pending(monkeypatch, h, {})
+    read = h.get_by_key
+
+    async def deleted_by_the_write(identity, memory_key, **kw):
+        # The row reads live until the outcome's write, which the delete overtakes.
+        return None if len(calls["set"]) > 1 else await read(identity, memory_key, **kw)
+
+    monkeypatch.setattr(h, "get_by_key", deleted_by_the_write)
+    ch.run_used = ["ci:flaky-runner"]
+    outcome = DecisionOutcomeInput(
+        org="o", namespace="n", memory_key=d.memory_key, realized_outcome="x", success=True
+    )
+    with pytest.raises(NotFoundError) as gone:
+        asyncio.run(h.handle_decision_outcome(outcome))
+    assert str(gone.value).startswith(f"no active decision {d.memory_key!r}")
+    assert len(calls["record"]) == 2 and calls["outcome_run"] == []
 
 
 def test_a_scenario_without_latin_letters_records_under_its_own_key(env) -> None:
