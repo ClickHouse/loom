@@ -208,9 +208,10 @@ side by side and none meets the Lite on `~/.loom/lite`.
 - The supervisor removes the directory when it stops: on Ctrl-C, on a termination
   signal (during the model download and the server's start too), when the server exits
   and when the start fails. A stop signal during the removal is ignored, so a repeated
-  stop request leaves no half of the directory. Two instants stay open, and a stop
-  signal in either leaves the directory: just as the directory is made, and just
-  before the removal begins.
+  stop request leaves no half of the directory. Read-only entries go with it: a
+  clone's pack files, a Go module cache. Two instants stay open: a stop signal just as
+  the directory is made leaves it, and one just before the removal begins leaves the
+  removal to the exit of the process.
 - A termination signal during the model download ends the download, which can leave
   its unfinished `.partial` file in the model directory. A supervisor that is killed
   removes nothing and stops no child.
@@ -245,7 +246,10 @@ application holds and in a session of its own:
 - A Lite still running 60 s after the pipe closed (it downloads the model) is sent
   a termination signal, and is killed 60 s after that. On Windows the termination is
   a kill: the supervisor ends at once, its children stop as their pipes close, and
-  the directory stays.
+  the directory stays. So does the application's temporary directory while a child
+  still holds Lite's output file open.
+- A Lite that fails while the block runs is a `RuntimeWarning` as the block ends,
+  with the end of Lite's output.
 - `uvx` runs the Lite of the SDK's release, and the newest published Lite for a
   candidate SDK. A Lite older than these flags, whether `uvx` ran it or
   `clickhouse-loom-lite` is installed, refuses `--ephemeral`, and

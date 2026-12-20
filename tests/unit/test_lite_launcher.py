@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -1138,8 +1139,8 @@ def _ephemeral(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """The directory the next ephemeral start makes."""
     scratch = tmp_path / "loom-lite-ephemeral"
 
-    def mkdtemp(prefix: str) -> str:
-        assert prefix == "loom-lite-"
+    def mkdtemp(suffix: str | None = None, prefix: str = "", dir: str | None = None) -> str:
+        assert (suffix, prefix, dir) == (None, "loom-lite-", None)
         scratch.mkdir(mode=0o700)
         return str(scratch)
 
@@ -1265,14 +1266,14 @@ def test_a_signal_during_the_removal_of_an_ephemeral_directory_is_ignored(
     scratch = _ephemeral(monkeypatch, tmp_path)
     stops = (signal.SIGINT, *lite._TERMINATION)
     before = {s: signal.getsignal(s) for s in stops}
-    real = lite.shutil.rmtree
+    real = lite._remove
     during: list[Any] = []
 
-    def rmtree(path: Path) -> None:
+    def remove(made: tempfile.TemporaryDirectory[str]) -> None:
         during.extend(signal.getsignal(s) for s in stops)
-        real(path)
+        real(made)
 
-    monkeypatch.setattr(lite.shutil, "rmtree", rmtree)
+    monkeypatch.setattr(lite, "_remove", remove)
     _, _, code = _lite(monkeypatch, scratch, health=[None, _UP], flags=_EPHEMERAL)
     assert code == 0 and during == [signal.SIG_IGN] * len(stops) and not scratch.exists()
     assert {s: signal.getsignal(s) for s in stops} == before
@@ -1302,12 +1303,35 @@ def test_a_stop_request_repeated_as_the_removal_begins_is_dropped(
 def test_an_ephemeral_directory_that_cannot_be_removed_is_named(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def rmtree(path: Path) -> None:
-        raise PermissionError(13, "in use", str(path))
+    scratch = tempfile.TemporaryDirectory(dir=tmp_path)
+    with monkeypatch.context() as held:
+        in_use = PermissionError(13, "in use", scratch.name)
+        held.setattr(scratch, "cleanup", Mock(side_effect=in_use))
+        lite._remove(scratch)
+    scratch.cleanup()
+    assert f"! could not remove {scratch.name}: [Errno 13] in use" in capsys.readouterr().err
 
-    monkeypatch.setattr(lite.shutil, "rmtree", rmtree)
-    lite._remove(tmp_path)
-    assert f"! could not remove {tmp_path}" in capsys.readouterr().err
+
+def test_an_ephemeral_directory_is_removed_with_its_read_only_entries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+
+    class Caching(_Proc):
+        """A server that leaves a read-only file in a read-only directory, as a Go
+        module cache holds them; a clone's pack files are read-only too."""
+
+        def __init__(self, argv: list[str], env: dict[str, str], polls: int) -> None:
+            super().__init__(argv, env, polls)
+            if "server.cli" in argv:
+                cache = scratch / "var" / "gocache"
+                cache.mkdir(parents=True)
+                (cache / "go.mod").write_text("module example\n")
+                (cache / "go.mod").chmod(0o444)
+                cache.chmod(0o555)
+
+    _, _, code = _lite(monkeypatch, scratch, health=[None, _UP], proc=Caching, flags=_EPHEMERAL)
+    assert code == 0 and not scratch.exists()
 
 
 def test_the_ready_file_names_the_server_and_its_directory_while_it_serves(

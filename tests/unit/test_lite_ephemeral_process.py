@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -45,7 +46,7 @@ class Probes(BaseHTTPRequestHandler):
 
 
 server = HTTPServer(("127.0.0.1", int(sys.argv[1])), Probes)
-print("stand-in up", flush=True)
+print(f"stand-in up {os.getpid()}", flush=True)
 server.serve_forever()
 """
 
@@ -228,7 +229,9 @@ def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Pat
     lite = run.start(run.lite, "--ephemeral", "--stop-on-stdin-close", "--ready-file", str(ready))
     try:
         # Its server is up and never ready: the supervisor waits, its directory made.
-        run.until("the server did not start", lambda: "stand-in up" in run.said(), lite)
+        up = run.until(
+            "the server did not start", lambda: re.search(r"stand-in up (\d+)", run.said()), lite
+        )
         (data,) = run.directories()
         assert (data / "loom.key").exists() and not ready.exists()
         assert lite.stdin is not None
@@ -236,6 +239,8 @@ def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Pat
         assert lite.wait(_WAIT_S) == 0, run.said()
         assert list(run.tmp.iterdir()) == [] and list(run.home.iterdir()) == []
         assert not ready.exists() and "Standard input closed" in run.said()
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(up[1]), 0)
     finally:
         _end(lite)
 
@@ -252,8 +257,8 @@ def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path
         assert launched.stdin is not None
         launched.stdin.close()
         assert launched.wait(_WAIT_S) == 0, run.said()
-        assert list(run.tmp.iterdir()) == [] and not ready.exists()
-        assert not _answers(known["url"])
+        assert list(run.tmp.iterdir()) == [] and list(run.home.iterdir()) == []
+        assert not ready.exists() and not _answers(known["url"])
     finally:
         _end(launched)
 

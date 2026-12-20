@@ -21,7 +21,6 @@ import contextlib
 import json
 import os
 import secrets
-import shutil
 import signal
 import socket
 import subprocess
@@ -562,14 +561,14 @@ def run(args: argparse.Namespace) -> int:
     if not getattr(args, "ephemeral", False):
         return _start(args)
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
-    scratch: Path | None = None
+    scratch: tempfile.TemporaryDirectory[str] | None = None
     try:
         # A termination signal stops an ephemeral start while it fetches the model or
         # waits for the server too, so its directory goes with it.
         for signum in _TERMINATION:
             signal.signal(signum, _interrupted)
-        scratch = Path(tempfile.mkdtemp(prefix="loom-lite-"))  # 0700
-        return _start(argparse.Namespace(**{**vars(args), "path": str(scratch)}))
+        scratch = tempfile.TemporaryDirectory(prefix="loom-lite-")  # 0700
+        return _start(argparse.Namespace(**{**vars(args), "path": scratch.name}))
     except KeyboardInterrupt:
         return 130
     finally:
@@ -594,11 +593,13 @@ def _ignore_stop_signals() -> None:
             continue
 
 
-def _remove(scratch: Path) -> None:
+def _remove(scratch: tempfile.TemporaryDirectory[str]) -> None:
     try:
-        shutil.rmtree(scratch)
+        # Read-only entries go too: a clone's pack files, which Windows does not
+        # unlink as they are, and the directories of a Go module cache.
+        scratch.cleanup()
     except OSError as e:
-        print(f"! could not remove {scratch}: {e}", file=sys.stderr)
+        print(f"! could not remove {scratch.name}: {e}", file=sys.stderr)
 
 
 def _start(args: argparse.Namespace) -> int:

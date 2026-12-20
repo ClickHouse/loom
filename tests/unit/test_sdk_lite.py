@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -326,6 +327,35 @@ def test_ephemeral_stops_lite_when_its_block_raises(monkeypatch: pytest.MonkeyPa
         1 / 0  # noqa: B018 — the block fails
     assert started[0].asked == ["its pipe", "wait 60"]
     assert not started[0].ready.parent.exists()
+
+
+def test_ephemeral_warns_with_lites_output_when_it_fails_during_the_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started = _ephemeral(monkeypatch)
+    said = "exited with 3 during the block:\n✗ the reason Lite gave"
+    with pytest.warns(RuntimeWarning, match=said), lite.ephemeral():
+        started[0].returncode = 3
+
+
+def test_ephemeral_leaves_a_directory_it_cannot_remove_and_raises_what_the_block_raised(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A killed Lite's child can still hold its output file open, and Windows removes
+    no open file."""
+    started = _ephemeral(monkeypatch)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    real = os.unlink
+
+    def unlink(path: Any, **how: Any) -> None:
+        if str(path).endswith(lite.LOG_FILE):
+            raise PermissionError(13, "in use", str(path))
+        real(path, **how)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    with pytest.raises(RuntimeError, match="the block's own"), lite.ephemeral():
+        raise RuntimeError("the block's own")
+    assert (started[0].ready.parent / lite.LOG_FILE).exists()
 
 
 def test_ephemeral_raises_with_lites_output_when_it_exits_without_serving(

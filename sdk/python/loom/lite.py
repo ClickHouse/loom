@@ -32,6 +32,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import warnings
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -227,8 +228,13 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
     by default `~/.loom/models`), so only the first start on a machine downloads it.
     Raises RuntimeError when Lite exits instead of serving (one from an older release,
     as under `start`, refuses `--ephemeral`) and TimeoutError past `timeout_s`, each
-    with the end of Lite's output."""
-    with tempfile.TemporaryDirectory(prefix="loom-lite-sdk-") as scratch:
+    with the end of Lite's output. A Lite that fails during the block is a
+    RuntimeWarning with the end of its output as the block ends."""
+    # A Lite that was killed can still hold its output file open as the block ends,
+    # and Windows removes no open file: the directory then stays.
+    with tempfile.TemporaryDirectory(
+        prefix="loom-lite-sdk-", ignore_cleanup_errors=True
+    ) as scratch:
         ready, log = Path(scratch, "ready.json"), Path(scratch, LOG_FILE)
         argv = [*command(), "--ephemeral", "--stop-on-stdin-close"]
         argv += ["--port", str(port), "--ready-file", str(ready)]
@@ -259,6 +265,14 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
                         f"Loom Lite did not serve within {timeout_s:g} s:\n{_tail(log)}"
                     )
                 time.sleep(_POLL_S)
-            yield url
+            try:
+                yield url
+            finally:
+                if proc.poll():  # it failed while the block ran; its output is removed next
+                    warnings.warn(
+                        f"Loom Lite exited with {proc.returncode} during the block:\n{_tail(log)}",
+                        RuntimeWarning,
+                        stacklevel=3,
+                    )
         finally:
             _stop(proc)
