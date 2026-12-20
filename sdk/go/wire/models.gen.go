@@ -3150,6 +3150,13 @@ type CodeRepoDocuments struct {
 	Paths             *[]string `json:"paths,omitempty"`
 	LinkTemplate      *string   `json:"link_template,omitempty"`
 	Namespace         *string   `json:"namespace,omitempty"`
+	Collection        *string   `json:"collection,omitempty"`
+	LinkStripPrefix   *string   `json:"link_strip_prefix,omitempty"`
+	LinkExtension     *string   `json:"link_extension,omitempty"`
+	LinkIndexNames    *[]string `json:"link_index_names,omitempty"`
+	PathTagSegments   *int64    `json:"path_tag_segments,omitempty"`
+	Unavailable       *string   `json:"unavailable,omitempty"`
+	Leaving           *bool     `json:"leaving,omitempty"`
 	Count             *int64    `json:"count,omitempty"`
 	Head              *string   `json:"head,omitempty"`
 	LeftOut           *int64    `json:"left_out,omitempty"`
@@ -3354,6 +3361,11 @@ type CodeRepoSetDocumentsInput struct {
 	Enabled           bool                        `json:"enabled"`
 	Paths             *[]string                   `json:"paths,omitempty"`
 	LinkTemplate      *string                     `json:"link_template,omitempty"`
+	Collection        Optional[string]            `json:"collection,omitempty"`
+	LinkStripPrefix   Optional[string]            `json:"link_strip_prefix,omitempty"`
+	LinkExtension     Optional[string]            `json:"link_extension,omitempty"`
+	LinkIndexNames    Optional[[]string]          `json:"link_index_names,omitempty"`
+	PathTagSegments   Optional[int64]             `json:"path_tag_segments,omitempty"`
 	AutoAnchors       Optional[bool]              `json:"auto_anchors,omitempty"`
 	AutoAnchorExclude Optional[[]string]          `json:"auto_anchor_exclude,omitempty"`
 	BodyMarks         Optional[string]            `json:"body_marks,omitempty"`
@@ -3382,6 +3394,16 @@ type CodeRepoSetDocumentsOutput struct {
 	PreviousAutoAnchorExclude *[]string                   `json:"previous_auto_anchor_exclude,omitempty"`
 	BodyMarks                 *string                     `json:"body_marks,omitempty"`
 	PreviousBodyMarks         *string                     `json:"previous_body_marks,omitempty"`
+	Collection                *string                     `json:"collection,omitempty"`
+	PreviousCollection        *string                     `json:"previous_collection,omitempty"`
+	LinkStripPrefix           *string                     `json:"link_strip_prefix,omitempty"`
+	PreviousLinkStripPrefix   *string                     `json:"previous_link_strip_prefix,omitempty"`
+	LinkExtension             *string                     `json:"link_extension,omitempty"`
+	PreviousLinkExtension     *string                     `json:"previous_link_extension,omitempty"`
+	LinkIndexNames            *[]string                   `json:"link_index_names,omitempty"`
+	PreviousLinkIndexNames    *[]string                   `json:"previous_link_index_names,omitempty"`
+	PathTagSegments           *int64                      `json:"path_tag_segments,omitempty"`
+	PreviousPathTagSegments   *int64                      `json:"previous_path_tag_segments,omitempty"`
 	Card                      Optional[SourceCardSummary] `json:"card,omitempty"`
 }
 

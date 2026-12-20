@@ -11348,7 +11348,43 @@ in ClickHouse as before.
      `tests/unit/test_catalog_probe.py` check N's side; the mixed-version gate does not
      check this rule.
 
-545. **The `Server-Timing` header of a request that reads below the whole namespace has
+545. **A repository's documents in a collection, with site links, path facets and
+     creation dates** (`303_repo_documents_collection.sql`, which appends `placed` to
+     `loom.document_parses.scope_via`; `REPO_DOCUMENTS_COLLECTION_MIGRATION`). N-1 reads
+     the `repo_documents` option by the keys it knows: given a collection it would write
+     the documents into the trunk while N writes them into the collection, and it fills
+     no `{doc_path}`, takes no link rule and writes no `path:` tags, so the two builds
+     would rewrite each other's documents at every pass. N-1 also reads no `placed`
+     parse. So N stores an option with a collection, a link rule, path facets or
+     `{doc_path}` in its template only once `machines.fleet_at` says every live process
+     runs the migration: until then `code.repo.set_documents` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing
+     (`machines.require_fleet`). A call that reaches N-1 with those fields stores the
+     rest and names them in `ignored_args`. Only the pass's own documents in a
+     collection parse as `placed`, and the pass writes there only once the option names
+     a collection, so no `placed` row exists while N-1 serves. An option at its
+     defaults is not gated: N writes the new keys only when they differ from their
+     defaults, so its selection and digest are the bytes N-1 computes and neither build
+     reads the other's option as changed. N records `source_created_at` (and
+     `repo_path_segments` with path facets) on every document it writes, and a document
+     stored without a date is stale to N once: during the overlap N writes again each
+     document N-1 wrote, once, while N-1 reads N's documents as current, since it
+     compares only the revision and the link. The head row's new keys (`namespace`,
+     `leaving`, `unavailable`, `dated`) are written only when set; N-1 rewrites the row
+     without them, which costs N one more comparison. `code.repos` and
+     `code.repo.set_documents` answer additive fields, and `code.repo.remove` and
+     `code.repo.remove_all` refuse with the new code `DOCUMENTS_PLACED` only a
+     repository whose documents are in a collection, which exists only once the gate
+     is open. Rolled back to N-1, the option's collection is ignored: N-1 writes the
+     documents into the trunk, leaves the collection's documents where they are, and
+     removes the repository without them, and a read of a `placed` parse row fails. So
+     before a rollback, set `collection` to `""` (or turn the documents off) and wait
+     until `code.repos` shows `documents.leaving` false.
+     `tests/unit/test_repo_admin_set_documents.py` checks the gate and
+     `tests/unit/test_repo_documents.py` the digest at defaults; the mixed-version gate
+     does not check this rule.
+
+546. **The `Server-Timing` header of a request that reads below the whole namespace has
      no `ch` and no `pg` part** (no migration, no stored form, no wire field): N leaves
      the two parts out for a request whose token is pinned to a user, whose read scope is
      `own_user` or `own_session` by its token or its body, or whose scope does not

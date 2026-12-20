@@ -814,7 +814,8 @@ A document has a Purpose, then Entry points (50 at most), Public symbols (60, or
 "None found in the index.". Every fact line ends in its `path:line` or `path:start-end` at
 the indexed head, and is written only once the citation verifier resolves it there; a line
 whose citation fails is dropped and counted in `citations_dropped`. With a repository
-link template (`code.repo.set_documents`) each citation links to the indexed commit.
+link template (`code.repo.set_documents`) each citation links to the indexed commit; a
+template with `{doc_path}` links the documentation site, not a commit, and gives none.
 
 Decisions lists the decided decisions of the trunk whose files or code links touch the
 scope, as a pull request's Loom block shows them: none kept for one person, session or

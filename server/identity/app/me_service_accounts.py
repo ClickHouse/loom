@@ -260,6 +260,9 @@ async def save_token(
         "lineage": sorted(lineage),
         "saves_to": delegated.saves_to,
     }
+    if pg.enabled():
+        # Before governed_write records a narrowing that never commits.
+        pg_service_accounts.refuse(row)
 
     async def write() -> None:
         if pg.enabled():
