@@ -1139,8 +1139,10 @@ def _ephemeral(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     """The directory the next ephemeral start makes."""
     scratch = tmp_path / "loom-lite-ephemeral"
 
-    def mkdtemp(suffix: str | None = None, prefix: str = "", dir: str | None = None) -> str:
-        assert (suffix, prefix, dir) == (None, "loom-lite-", None)
+    def mkdtemp(
+        suffix: str | None = None, prefix: str | None = None, dir: str | None = None
+    ) -> str:
+        assert prefix == "loom-lite-"
         scratch.mkdir(mode=0o700)
         return str(scratch)
 

@@ -2,7 +2,11 @@
 for the server it starts, is stopped by its pipe closing, by a termination signal, and
 by the death of the application that started it through `loom.lite.ephemeral`. Each
 time Lite leaves no directory, no ready file and no server. A killed application
-leaves its own temporary directory, which holds Lite's output."""
+leaves its own temporary directory, which holds Lite's output.
+
+Each case takes a few seconds, most of it the supervisor's imports. They stay in the
+unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
+test sends a real signal or closes a real pipe on the supervisor."""
 
 from __future__ import annotations
 
@@ -51,8 +55,9 @@ server.serve_forever()
 """
 
 # `clickhouse-loom-lite <flags>` from this tree, its server child replaced by the stand-in.
+# Told to, it takes a stop signal in the instant before an ephemeral directory's removal.
 _LITE = """
-import subprocess, sys
+import os, subprocess, sys
 from server.cli import app, lite
 
 
@@ -64,7 +69,13 @@ def child(module, args, env, **kwargs):
     )
 
 
+def interrupted():
+    raise KeyboardInterrupt
+
+
 lite._child = child
+if os.environ.get("STAND_IN_SIGNAL_BEFORE_REMOVAL"):
+    lite._ignore_stop_signals = interrupted
 raise SystemExit(app.main(["lite", *sys.argv[2:]]))
 """
 
@@ -241,6 +252,25 @@ def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Pat
         assert not ready.exists() and "Standard input closed" in run.said()
         with pytest.raises(ProcessLookupError):
             os.kill(int(up[1]), 0)
+    finally:
+        _end(lite)
+
+
+def test_a_stop_signal_just_before_the_removal_leaves_it_to_the_exit_of_the_process(
+    tmp_path: Path,
+) -> None:
+    run = _Run(tmp_path)
+    run.env["STAND_IN_SIGNAL_BEFORE_REMOVAL"] = "1"
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--stop-on-stdin-close", "--ready-file", str(ready))
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        assert run.directories() == [Path(known["path"])]
+        assert lite.stdin is not None
+        lite.stdin.close()
+        # The signal ends the process as an interrupt does, and the directory goes as it exits.
+        assert lite.wait(_WAIT_S) == -signal.SIGINT, run.said()
+        assert run.directories() == [] and not _answers(known["url"])
     finally:
         _end(lite)
 

@@ -240,7 +240,9 @@ application holds and in a session of its own:
   pipe too, so Lite stops then as well. What stays is the application's own temporary
   directory, which holds Lite's output.
 - A process forked from the application closes its copy of the pipe, so a worker
-  that outlives the application does not keep Lite running.
+  that outlives the application does not keep Lite running. A forked process that
+  leaves the block stops nothing and removes nothing: Lite and its output stay the
+  application's.
 - A terminal's Ctrl-C reaches Lite as the block ends, so code in the block can use
   Lite until then.
 - A Lite still running 60 s after the pipe closed (it downloads the model) is sent
@@ -254,7 +256,8 @@ application holds and in a session of its own:
   candidate SDK. A Lite older than these flags, whether `uvx` ran it or
   `clickhouse-loom-lite` is installed, refuses `--ephemeral`, and
   `loom.lite.start(port=0)` on it ends at its timeout: that Lite serves a port it does
-  not name.
+  not name. It stays up and holds the directory, so the next start there fails until
+  its process is stopped.
 
 ```python
 import pytest

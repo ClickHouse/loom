@@ -140,7 +140,8 @@ def start(
 
     Port 0 needs a Loom Lite that takes `--port 0`. One from an older release (an
     installed `clickhouse-loom-lite`, or the newest published one, which `uvx` runs for
-    a candidate SDK) serves a port it does not name, so the call ends at `timeout_s`."""
+    a candidate SDK) serves a port it does not name, so the call ends at `timeout_s`.
+    That Lite stays up and holds the directory: stop its process before the next start."""
     data = Path(path or os.environ.get("LOOM_CHDB_PATH") or DEFAULT_PATH).expanduser().resolve()
     log = data / LOG_FILE
     proc: subprocess.Popen[bytes] | None = None
@@ -183,11 +184,11 @@ def _ready(file: Path) -> dict[str, Any]:
     return known if isinstance(known, dict) else {}
 
 
-def _tail(log: Path, lines: int = 20) -> str:
+def _tail(log: Path) -> str:
     """The end of Lite's output, for an error raised after its directory is gone."""
     try:
         text = log.read_text(encoding="utf-8", errors="replace")  # Lite writes UTF-8
-        return "\n".join(text.splitlines()[-lines:])
+        return "\n".join(text.splitlines()[-20:])
     except OSError:
         return ""
 
@@ -229,13 +230,13 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
     Raises RuntimeError when Lite exits instead of serving (one from an older release,
     as under `start`, refuses `--ephemeral`) and TimeoutError past `timeout_s`, each
     with the end of Lite's output. A Lite that fails during the block is a
-    RuntimeWarning with the end of its output as the block ends."""
-    # A Lite that was killed can still hold its output file open as the block ends,
-    # and Windows removes no open file: the directory then stays.
-    with tempfile.TemporaryDirectory(
-        prefix="loom-lite-sdk-", ignore_cleanup_errors=True
-    ) as scratch:
-        ready, log = Path(scratch, "ready.json"), Path(scratch, LOG_FILE)
+    RuntimeWarning with the end of its output as the block ends. A process forked from
+    the block that leaves it stops nothing and removes nothing."""
+    owner = os.getpid()
+    scratch = tempfile.mkdtemp(prefix="loom-lite-sdk-")
+    ready, log = Path(scratch, "ready.json"), Path(scratch, LOG_FILE)
+    proc: subprocess.Popen[bytes] | None = None
+    try:
         argv = [*command(), "--ephemeral", "--stop-on-stdin-close"]
         argv += ["--port", str(port), "--ready-file", str(ready)]
         with log.open("ab") as out:
@@ -253,26 +254,30 @@ def ephemeral(*, port: int = 0, timeout_s: float = 600.0) -> Iterator[str]:
             )
         if proc.stdin is not None:
             _PIPES.add(proc.stdin)
+        deadline = time.monotonic() + timeout_s
+        while not (url := str(_ready(ready).get("url", ""))):
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"Loom Lite exited with {proc.returncode} without serving:\n{_tail(log)}"
+                )
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Loom Lite did not serve within {timeout_s:g} s:\n{_tail(log)}")
+            time.sleep(_POLL_S)
         try:
-            deadline = time.monotonic() + timeout_s
-            while not (url := str(_ready(ready).get("url", ""))):
-                if proc.poll() is not None:
-                    raise RuntimeError(
-                        f"Loom Lite exited with {proc.returncode} without serving:\n{_tail(log)}"
-                    )
-                if time.monotonic() >= deadline:
-                    raise TimeoutError(
-                        f"Loom Lite did not serve within {timeout_s:g} s:\n{_tail(log)}"
-                    )
-                time.sleep(_POLL_S)
-            try:
-                yield url
-            finally:
-                if proc.poll():  # it failed while the block ran; its output is removed next
-                    warnings.warn(
-                        f"Loom Lite exited with {proc.returncode} during the block:\n{_tail(log)}",
-                        RuntimeWarning,
-                        stacklevel=3,
-                    )
+            yield url
         finally:
-            _stop(proc)
+            if proc.poll():  # it failed while the block ran; its output is removed next
+                warnings.warn(
+                    f"Loom Lite exited with {proc.returncode} during the block:\n{_tail(log)}",
+                    RuntimeWarning,
+                    stacklevel=3,
+                )
+    finally:
+        # Lite and this directory belong to the process that started them, not to one
+        # forked from the block, which can leave the block too.
+        if os.getpid() == owner:
+            if proc is not None:
+                _stop(proc)
+            # A Lite that was killed can still hold its output file open, and Windows
+            # removes no open file: the directory then stays.
+            shutil.rmtree(scratch, ignore_errors=True)

@@ -262,6 +262,12 @@ class _Ephemeral:
         return self.returncode
 
 
+@pytest.fixture(autouse=True)
+def _temporary_files_under_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`lite.ephemeral` keeps Lite's output under the system's temporary directory."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+
 def _ephemeral(monkeypatch: pytest.MonkeyPatch, **how: Any) -> list[_Ephemeral]:
     """Fake Popen and clock for `lite.ephemeral`; the Lites it started."""
     started: list[_Ephemeral] = []
@@ -315,6 +321,18 @@ def test_a_process_forked_from_the_application_closes_its_copy_of_each_pipe(
         assert (first.asked, second.asked) == (["its pipe"], ["its pipe"])
 
 
+def test_a_process_forked_from_the_block_that_leaves_it_stops_and_removes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker that ends by an exception or `sys.exit` unwinds through the block."""
+    started = _ephemeral(monkeypatch)
+    worker = os.getpid() + 1
+    with monkeypatch.context() as forked, lite.ephemeral():
+        (proc,) = started
+        forked.setattr(lite.os, "getpid", lambda: worker)
+    assert proc.asked == [] and (proc.ready.parent / lite.LOG_FILE).exists()
+
+
 def test_ephemeral_on_a_named_port_asks_lite_for_it(monkeypatch: pytest.MonkeyPatch) -> None:
     started = _ephemeral(monkeypatch)
     with lite.ephemeral(port=7790):
@@ -344,7 +362,6 @@ def test_ephemeral_leaves_a_directory_it_cannot_remove_and_raises_what_the_block
     """A killed Lite's child can still hold its output file open, and Windows removes
     no open file."""
     started = _ephemeral(monkeypatch)
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     real = os.unlink
 
     def unlink(path: Any, **how: Any) -> None:

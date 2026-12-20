@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from pathlib import Path
@@ -50,6 +51,12 @@ async def test_lite_smoke_requires_the_written_memory_and_ingested_document(
         ingest_file.assert_awaited_once_with(lite_smoke.DOCUMENT, timeout_s=300)
     else:
         ingest_file.assert_not_awaited()
+
+
+@pytest.fixture(autouse=True)
+def _temporary_files_under_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The ephemeral pair runs under a directory it makes in the system's temporary one."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 def _pair(
