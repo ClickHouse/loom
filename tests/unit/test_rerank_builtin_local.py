@@ -1041,32 +1041,36 @@ async def _held_with_seat(
     return held, waiting
 
 
-@pytest.mark.asyncio
-async def test_a_search_from_another_org_takes_the_seat_from_the_slot_holders_org(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
+def test_a_search_from_another_org_takes_the_seat_from_the_slot_holders_org(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
 ) -> None:
     """While org a's inference holds the slot and another search of a waits, a search of
     org b takes the seat: a's waiter keeps its order as busy at once, not at the end of its
     slice, and b runs after a's inference. The seat is one, b's, throughout."""
-    await _loaded()
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    turns = local_rerank._turns()
-    stub_model.hold = threading.Event()
-    try:
-        held, same = await _held_with_seat(reranker, "a", "a")
-        other = asyncio.create_task(reranker.scores("q", ["o 1"], 30, org="b"))
-        with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(same, 5)
-        seat = turns.seat
-        assert seat is not None and seat.org == "b" and not other.done()
-        await asyncio.sleep(0)
-        assert turns.seat is seat  # the displaced search left b's seat as it was
-    finally:
-        stub_model.hold.set()
-    assert await held == [1.0] and await other == [1.0]
-    assert [docs for _, docs in stub_model.calls] == [["h 1"], ["o 1"]]
-    assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
+
+    async def _case() -> None:
+        await _loaded()
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        stub_model.hold = threading.Event()
+        try:
+            held, same = await _held_with_seat(reranker, "a", "a")
+            other = asyncio.create_task(reranker.scores("q", ["o 1"], 30, org="b"))
+            with pytest.raises(local_rerank.Busy):
+                await asyncio.wait_for(same, 5)
+            seat = turns.seat
+            assert seat is not None and seat.org == "b" and not other.done()
+            await asyncio.sleep(0)
+            assert turns.seat is seat  # the displaced search left b's seat as it was
+        finally:
+            stub_model.hold.set()
+        assert await held == [1.0] and await other == [1.0]
+        assert [docs for _, docs in stub_model.calls] == [["h 1"], ["o 1"]]
+        assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
+
+    _on_loop(loop_kind, _case)
 
 
 @pytest.mark.asyncio
@@ -1098,44 +1102,51 @@ async def test_a_seat_is_taken_only_from_the_slot_holders_org_by_another_org(
     assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
 
 
-@pytest.mark.asyncio
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
 @pytest.mark.parametrize("cancelled", ["displaced", "displacing"])
-async def test_a_cancelled_displaced_or_displacing_search_holds_no_slot_or_seat(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, cancelled: str
+def test_a_cancelled_displaced_or_displacing_search_holds_no_slot_or_seat(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    cancelled: str,
+    loop_kind: str,
 ) -> None:
     """The search whose seat was taken, cancelled before it resumes, leaves the seat to the
     one that took it; that one, cancelled while it waits, leaves the seat empty. Either way
     the slot is free once the held inference ends, and the next search takes it at once."""
-    await _loaded()
-    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
-    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
-    turns = local_rerank._turns()
-    loop = asyncio.get_running_loop()
-    stub_model.hold = threading.Event()
-    try:
-        held, same = await _held_with_seat(reranker, "a", "a")
-        # runs until it waits, so the seat is taken before the displaced search resumes
-        other = asyncio.eager_task_factory(loop, reranker.scores("q", ["o 1"], 30, org="b"))
-        assert cast(Any, turns.seat).org == "b"
-        if cancelled == "displaced":
-            same.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await same
+
+    async def _case() -> None:
+        await _loaded()
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        loop = asyncio.get_running_loop()
+        stub_model.hold = threading.Event()
+        try:
+            held, same = await _held_with_seat(reranker, "a", "a")
+            # runs until it waits, so the seat is taken before the displaced search resumes
+            other = asyncio.eager_task_factory(loop, reranker.scores("q", ["o 1"], 30, org="b"))
             assert cast(Any, turns.seat).org == "b"
-        else:
-            with pytest.raises(local_rerank.Busy):
-                await same
-            other.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await other
-            assert turns.seat is None
-    finally:
-        stub_model.hold.set()
-    assert await held == [1.0]
-    if cancelled == "displaced":
-        assert await other == [1.0]
-    assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
-    assert await asyncio.wait_for(reranker.scores("q", ["n 2"], 5, org="c"), 1) == [2.0]
+            if cancelled == "displaced":
+                same.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await same
+                assert cast(Any, turns.seat).org == "b"
+            else:
+                with pytest.raises(local_rerank.Busy):
+                    await same
+                other.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await other
+                assert turns.seat is None
+        finally:
+            stub_model.hold.set()
+        assert await held == [1.0]
+        if cancelled == "displaced":
+            assert await other == [1.0]
+        assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
+        assert await asyncio.wait_for(reranker.scores("q", ["n 2"], 5, org="c"), 1) == [2.0]
+
+    _on_loop(loop_kind, _case)
 
 
 @pytest.mark.asyncio
@@ -1407,6 +1418,51 @@ def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
         assert not turns.slot.locked() and turns.holder is None and turns.seat is None
         assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 5) == [1.0]
         assert not turns.slot.locked()
+
+    _on_loop(loop_kind, _case)
+
+
+@pytest.mark.parametrize("loop_kind", _LOOP_KINDS)
+def test_a_displacing_search_cancelled_before_the_waiter_resumes_leaves_the_slot_free(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, loop_kind: str
+) -> None:
+    """A search of another org takes the seat as the running inference ends and is
+    cancelled, in the callback of the release that wakes the waiter it displaced, before
+    that waiter resumes. The waiter's slice ends first, so it keeps its order as busy, and
+    the turn it was woken for passes on (`Semaphore.acquire`) to nobody, as the cancelled
+    search has left the queue: no inference runs, the slot ends free with no holder or
+    seat, and a later search takes it at once."""
+
+    async def _case() -> None:
+        await _loaded()
+        monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+        reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+        turns = local_rerank._turns()
+        loop = asyncio.get_running_loop()
+        await turns.slot.acquire()  # the running inference, of org a
+        turns.holder = "a"
+        waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+        displacing: list[asyncio.Task[list[float]]] = []
+        seated: list[str | None] = []
+        handed: list[bool] = []
+
+        def displace_cancel_release() -> None:
+            search = reranker.scores("q", ["d 1"], 30, org="b")
+            displacing.append(asyncio.eager_task_factory(loop, search))
+            seated.append(None if turns.seat is None else turns.seat.org)
+            displacing[0].cancel()
+            turns.release()  # wakes the displaced waiter, first in the slot's queue
+            handed.append(turns.slot.locked())  # the turn is the waiter's now
+
+        loop.call_soon(displace_cancel_release)
+        with pytest.raises(local_rerank.Busy):
+            await asyncio.wait_for(waiter, 1)
+        with pytest.raises(asyncio.CancelledError):
+            await displacing[0]
+        assert seated == ["b"] and handed == [True] and stub_model.calls == []
+        assert (turns.seat, turns.holder, turns.slot.locked()) == (None, None, False)
+        assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 1) == [1.0]
+        assert stub_model.calls == [("q", ["l 1"])] and not turns.slot.locked()
 
     _on_loop(loop_kind, _case)
 
