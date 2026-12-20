@@ -11768,7 +11768,21 @@ in ClickHouse as before.
      and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version
      gate checks the filters and `phrase` across both builds (`literal_filters_across`).
 
-561. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+561. **Knowledge reports have a Postgres table under the Postgres authority**
+     (`loom.knowledge_reports`, Postgres migration `131_knowledge_reports.sql`): N holds the
+     table and its erasure step `pg_reports.delete`, which deletes a namespace's reports and
+     a user's filed reports, and clears the user's name and words from the reports they
+     maintained, a page per transaction under the org's report lock. No report write of N
+     commits a row there: under the Postgres authority a report write inserts into
+     ClickHouse as N-1 does, and the step finds nothing. N is the first release after 1.4,
+     whose upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
+     authority N sends the statements N-1 sends. A rollback is the full stop's restore: N-1
+     ignores the Postgres table. `tests/unit/test_pg_reports.py`,
+     `tests/unit/test_pg_reports_erasure.py` and
+     `tests/integration/test_pg_reports_erasure.py` check the paths; the mixed-version gate
+     does not check this rule.
+
+562. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
      `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
      replaces a document under another address; no migration, no stored form): N's write

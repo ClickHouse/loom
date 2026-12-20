@@ -214,6 +214,12 @@ async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_pg_reports_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the reports the user filed, and the user's name and
+    words on those they maintained, under any of the user's spellings."""
+    return await pg_steps.delete_pg_reports_by_user(org, await folded_spellings(org, user_id))
+
+
 async def _step_delete_corrections_by_user(org: str, user_id: str) -> int:
     """The corrections that rest on the user, and the user's name on those they decided."""
     return await ledger_steps.delete_corrections_by_user(org, await folded_spellings(org, user_id))
@@ -1224,6 +1230,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
     ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
+    # Under the Postgres authority, the reports' heads.
+    ("pg_reports.delete", pg_steps.delete_pg_reports_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_namespace),
@@ -1259,6 +1267,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),
+    ("pg_reports.delete", _step_delete_pg_reports_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
@@ -1307,6 +1316,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_groups.remove_member",
         "pg_personal.retire",
         "pg_collections.forget_owner",
+        "pg_reports.delete",
     }
 )
 

@@ -428,7 +428,7 @@ def test_the_exclusion_copy_keeps_each_list_with_its_time_a_page_of_bytes(
     # The lists' lengths fill a page at the second: the third starts the next page.
     keys = [
         state_copies.StateKey(ORG, NS, prefix + "docs", 2),
-        state_copies.StateKey(ORG, NS, prefix + "wiki", state_copies.PAGE_BYTES - 2),
+        state_copies.StateKey(ORG, NS, prefix + "wiki", mode_steps.PAGE_BYTES - 2),
         state_copies.StateKey(ORG, NS, prefix + names[2], 1),
     ]
     rows = {
