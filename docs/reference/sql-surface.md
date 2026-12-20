@@ -440,8 +440,9 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   Each `loom migrate` writes every key it has a value for into the collection again, the
   DSN's database included, so a Postgres restored under another database name is read from
   then on. A key it no longer has a value for, an `sslmode` the DSN dropped or a CA neither
-  source names, stays in the collection until an admin drops the collection and runs
-  `loom migrate` again.
+  source names, stays in the collection until an admin deletes it, with
+  `ALTER NAMED COLLECTION <database>_sql_surface DELETE sslmode` (or `sslrootcert_pem`),
+  and runs `loom migrate` again, which makes the three tables again from the collection.
 - Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
   `loom sql-access` refuses), which holds the six views and no scope row, and reads each
   view: an error or a row fails the setup. When the probe cannot run (`LOOM_CH_USER` lacks
