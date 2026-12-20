@@ -11870,7 +11870,7 @@ in ClickHouse as before.
      does not check this rule.
 
 565. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
-     `131_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
+     `132_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
      migration, no wire field): under the Postgres authority every hold write of N
      inserts its ClickHouse row and then records it in Postgres, the higher version kept,
      and every hold read stays on ClickHouse. N's first boot runs the step
@@ -11908,7 +11908,7 @@ in ClickHouse as before.
      does not check this rule.
 
 567. **The time of a knowledge head's first commit** (`first_committed_at` on
-     `loom.knowledge_heads`, Postgres migration `132_knowledge_head_first_commit.sql`):
+     `loom.knowledge_heads`, Postgres migration `133_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head
      either build inserts takes the column's default, the time of that insert, and no
      commit of either build sets it; a head stored before the column reads the time the
