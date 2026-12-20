@@ -405,7 +405,8 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     with caplog.at_level(logging.WARNING, logger=ep.__name__):
         with _not_public(kind):
-            assert (genai.admitted_org(), genai.cache_org() == "") == (ORG, kind == "private_work")
+            assert genai.admitted_org() == ORG
+            assert genai.cache_org() == ("" if kind == "private_work" else ORG)
             await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held
         traced_before = [s.name for s in spans.get_finished_spans()]
         assert ORG not in caplog.text and MIRROR not in caplog.text
