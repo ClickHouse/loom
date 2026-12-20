@@ -412,10 +412,9 @@ async def _rerank_with_builtin_local(
     reads the first `excerpt_chars` of its excerpt, as builtin:openai does. `timeout_s` None
     takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an HTTP reranker's read does, counted from
     this call; with `own_deadline` it is the caller's, and an inference it cuts counts no
-    provider failure.
-    Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
-    fastembed is missing), a model still loading or that failed to load, a busy slot, a
-    timeout or an inference error keeps the input order."""
+    provider failure. Fail-open: an alias this install does not serve (`local_rerankers`
+    does not list it, or fastembed is missing), a model still loading or that failed to
+    load, a busy slot, a timeout or an inference error keeps the input order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
@@ -436,8 +435,8 @@ async def _rerank_with_builtin_local(
             # not provider_health.recording: it would count a loading model as a failure
             try:
                 # The budget counts from the call, so a caller that cuts at its end
-                # (code.search's stage) cuts no inference fitted to it, however long the
-                # checks above took.
+                # (code.search's stage) is judged at the slot by no later deadline and
+                # cuts no inference fitted to it, however long the checks above took.
                 left = budget - (asyncio.get_running_loop().time() - called)
                 scores = await local_rerank.reranker(alias).scores(query, passages, left, org=org)
                 if span is not None:

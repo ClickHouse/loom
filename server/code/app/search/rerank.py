@@ -168,9 +168,11 @@ async def _rerank_units(
     `left_s` is what the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, rerank_scored
 
-    # builtin:local fits the head it scores to its timeout, the stage's cut when that comes
-    # before LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S. It counts that from its own call, just
-    # after the stage's timer starts, so the stage cuts it first, as it cuts the others.
+    # builtin:local fits the head it scores to its timeout and judges its turn at the
+    # inference slot by it, so that is the stage's cut when that comes first: judged by a
+    # later one, a search that the stage then cuts could take the wait from another. It
+    # counts the timeout from its own call, just after the stage's timer starts, so the
+    # stage cuts first, as it cuts the others.
     timeout_s = None
     if left_s is not None and local_rerank_alias(endpoint) is not None:
         if left_s < settings.memory_search_rerank_timeout_s:

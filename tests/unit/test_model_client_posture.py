@@ -248,7 +248,7 @@ async def test_a_memory_search_rerank_is_judged_by_the_namespace_of_each_hit(rer
 
     def ctx(hits: list[object]) -> SimpleNamespace:
         return SimpleNamespace(
-            input=SimpleNamespace(org="o", query="q", namespace="open", search_mode="semantic"),
+            input=SimpleNamespace(org=ORG, query="q", namespace="open", search_mode="semantic"),
             endpoint="lab",
             prompt_template="",
             all_hits=hits,
