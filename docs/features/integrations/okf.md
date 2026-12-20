@@ -34,19 +34,22 @@ them. Every flag is in the [CLI reference](../../reference/cli.md).
 
 ## Export
 
-`loom export` is read-only. It pages every live row of the namespace (all agents)
-through `memory.list`, fetches full values with `memory.bulk_get`, and writes the planned
-files under `--out`, overwriting a file whose text changed. An export that read every row
-(one the root index marks `loom.complete: true`) also removes the files an earlier export
-wrote there for rows that have left: concept files that carry `loom.memory_key`, and raw
-chunks and session digests when it carries evidence, with the index of a directory that
-leaves empty. So a directory exported into again, such as a git checkout, holds the
-namespace and nothing it no longer holds. Only files at the paths an export writes are
-candidates: a file without Loom's frontmatter, a file in a deeper subfolder, and the
-concept file of another namespace stay, and `--dry-run` lists what it would remove. When
-a namespace holds more than the 2,000 session digests the server serves, the export says
-so and removes no session digest file.
-The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested); `server/cli/okf.py` is the transport and the file system.
+`loom export` writes nothing to Loom. It pages every live row of the namespace (all
+agents) through `memory.list`, fetches full values with `memory.bulk_get`, and writes the
+planned files under `--out`, overwriting a file whose text changed. An export that read
+every row (one the root index marks `loom.complete: true`) also removes the files an
+earlier export wrote there that this one no longer writes, such as the file of a deleted
+row: concept files, and raw chunks and session digests when it carries evidence, with the
+index of a type directory that leaves empty. So a directory exported into again, such as
+a git checkout, holds the namespace and nothing it no longer holds. A concept file counts
+as an earlier export's only when its `loom:` block names this namespace and a memory type
+whose directory holds it, so a file you add by hand, a file in another folder or a deeper
+subfolder, and a file without Loom's frontmatter stay. `--dry-run` lists what it would
+remove. When a namespace holds more than the 2,000 session digests the server serves, the
+export says so and removes no session digest file.
+
+The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested);
+`server/cli/okf.py` is the transport and the file system.
 
 | Memory                             | Concept                                                                                                                                                                                                                                                                                                                                                        |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -317,9 +320,10 @@ keeps its folder until you delete it.
 holds the bundle:
 
 1. Copy it into that repository as `.github/workflows/okf-lint.yml`.
-2. Set `LOOM_REF` to a 40-character Loom commit SHA. The job refuses any other value
-   (the file ships with it empty): the rules are versioned with Loom, and a branch or tag
-   can move under a green check.
+2. Set `LOOM_REF` to a 40-character Loom commit SHA, of the release this page comes from
+   or a later one (older ones name the command `loom okf-lint`). The job refuses any other
+   value (the file ships with it empty): the rules are versioned with Loom, and a branch or
+   tag can move under a green check.
 3. Set `OKF_ROOT` to the bundle directory, the one holding the root `index.md` (default
    `.`): one namespace's bundle, or a matrix over the namespaces the repository holds.
 
@@ -328,7 +332,7 @@ The job checks out Loom at `LOOM_REF` beside the bundle and runs the lint with
 one set of rules and one set of dependencies. It runs the lint with `--json`, prints the
 summary and the first forty findings (sorted by severity, id and path) into the job log,
 uploads `okf-lint.json` as an artifact, and fails on exit 2 or on a lint that did not run
-(any other exit code). Warnings pass, with the report kept for the reviewer.
+(any other exit code, or no report). Warnings pass, with the report kept for the reviewer.
 
 Every action is pinned to a full commit SHA, with its version in a comment. The workflow
 asks for `contents: read` only, and neither checkout keeps the token in the git config

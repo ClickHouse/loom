@@ -53892,7 +53892,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there for rows that have left",
+       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there that this one no longer writes",
        "metavar": null
       },
       {
@@ -60934,7 +60934,7 @@
        "nargs": "?",
        "type": null,
        "required": false,
-       "help": "Write the token to PATH (default ~/.loom/token — the file the SDK, `loom import-*`, `loom okf` and the Claude Code hooks read) with mode 0600, creating ~/.loom as 0700, and print the path instead of the token.",
+       "help": "Write the token to PATH (default ~/.loom/token — the file the SDK, `loom export`, `loom import`, `loom import-*` and the Claude Code hooks read) with mode 0600, creating ~/.loom as 0700, and print the path instead of the token.",
        "metavar": "PATH"
       },
       {

@@ -41,9 +41,10 @@ refuses on a critical finding unless `--force-import`.
 
 1. Copy `okf-lint.yml` into the bundle repository as
    `.github/workflows/okf-lint.yml`.
-2. Set `LOOM_REF` to a 40-character Loom commit SHA. The job refuses any other
-   value: the rules are versioned with Loom, and a branch or tag can move
-   under a green check.
+2. Set `LOOM_REF` to a 40-character Loom commit SHA, of the release this file
+   comes from or a later one (older ones name the command `loom okf-lint`). The
+   job refuses any other value: the rules are versioned with Loom, and a branch
+   or tag can move under a green check.
 3. Set `OKF_ROOT` to the bundle directory (the one holding the root
    `index.md`): one namespace's bundle, or run the job in a matrix over the
    namespaces the repository holds.
