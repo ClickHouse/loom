@@ -53,6 +53,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.listed_names import quoted_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy
 from server.knowledge.app import code_drafts, document_rules
@@ -216,24 +217,35 @@ async def _refuse_without_as_of(call: _Call) -> NoReturn:
     """`index_as_of` answers no block both for a trunk with no indexed head and for a read
     that failed, so the head is read to tell them apart: no head yet is a 409, a failed read
     a 503 that the call may be resent after, since nothing was drafted."""
-    unread = BackendUnavailableError(
-        "The repository's index could not be read; nothing was drafted. Retry shortly.",
-        operation="code.draft_doc",
-        reason="index_unread",
-        retryable=True,
-    )
     try:
         head = await call.repo.get_state(call.org, call.trunk, "git_head")
     except Exception as e:  # any failed read is resent, never "not indexed yet"
-        logger.warning(
-            "code.draft_doc %s/%s: head read failed: %s", call.org, call.trunk, error_summary(e)
+        raise _index_unread(call, f"failed ({error_summary(e)})") from e
+    if not head:
+        raise PreconditionFailedError(
+            f"{call.repo_label} has no indexed head yet; drafting works once indexing finishes.",
+            reason="index_not_ready",
         )
-        raise unread from e
-    if head:  # the block's own read failed
-        raise unread
-    raise PreconditionFailedError(
-        f"{call.repo_label} has no indexed head yet; drafting works once indexing finishes.",
-        reason="index_not_ready",
+    # the block's own read failed
+    raise _index_unread(call, f"answered {head[:12]}")
+
+
+def _index_unread(call: _Call, head_read: str) -> BackendUnavailableError:
+    """The 503 for an index that could not be read, logged first: neither the error answer
+    nor the ledger row carries the notes in which `index_as_of` keeps its failure."""
+    logger.warning(
+        "code.draft_doc %s/%s: index unread; head read %s; notes: %s",
+        call.org,
+        call.trunk,
+        head_read,
+        "; ".join(degradations.current()) or "none",
+    )
+    return BackendUnavailableError(
+        f"The index of {quoted_name(call.repo_label)} could not be read; nothing was drafted. "
+        "Retry shortly.",
+        operation="code.draft_doc",
+        reason="index_unread",
+        retryable=True,
     )
 
 
