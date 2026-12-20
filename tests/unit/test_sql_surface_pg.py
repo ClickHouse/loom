@@ -50,10 +50,12 @@ _SCOPE_OPTION = "loom.sql_surface_scope SELECT WITH GRANT OPTION"
 # A column grant the role made through that option, which the option's revoke leaves, and
 # what role_problem says of it.
 _MADE = "loom.sql_surface_scope.user_name SELECT to PUBLIC"
-_GRANTED = (
-    f"it granted {_MADE}; the table's owner grants it the privilege WITH GRANT OPTION again if "
-    "it lost the option, then it revokes what it granted"
+# The owner's step, which clears the grants whatever the role holds on the table.
+_OWNERS_STEP = (
+    "for each grant, the owner of the table grants the role that privilege on the column WITH "
+    "GRANT OPTION, then revokes it from the role with CASCADE"
 )
+_GRANTED = f"it granted {_MADE}; {_OWNERS_STEP}"
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
 ON_CLICKHOUSE = {
@@ -958,12 +960,10 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         ),
         # A column grant the role made is named before the option `loom migrate` resets.
         (_state(privileges=(*GOOD_ROLE["privileges"], _SCOPE_OPTION), made=(_MADE,)), _GRANTED),
-        # Without the option, as a revoke of it leaves the grants, the owner grants it first.
+        # Two grants, by a role a revoke of the option left them with: one list, one step.
         (
             _state(made=(_MADE, "loom.sql_surface_scope.org SELECT to g")),
-            f"it granted {_MADE}, loom.sql_surface_scope.org SELECT to g; the table's owner "
-            "grants it the privilege WITH GRANT OPTION again if it lost the option, then it "
-            "revokes what it granted",
+            f"it granted {_MADE}, loom.sql_surface_scope.org SELECT to g; {_OWNERS_STEP}",
         ),
         # What `loom migrate` cannot reset comes before what it can.
         (_state(limit=40, member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),

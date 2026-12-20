@@ -356,8 +356,8 @@ async def test_a_column_grant_the_role_made_is_left_to_an_admin(ch: Any, public:
     """A column grant the role made through the owner's grant option on the table sits in
     the column's ACL, which the setup's cascading revoke of that option does not reach: the
     doctor names an admin, and the setup refuses the role before it alters it. A revoke of
-    the option leaves the grant, so the owner grants the option again, as the refusal says,
-    and the role revokes its grant."""
+    the option leaves the grant; the owner's step the refusal gives clears it without acting
+    as the role."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role = surface_pg.role_name(await pg_profile.deployment_id())
     grantee = "PUBLIC" if public else f"loom_test_grantee_{uuid.uuid4().hex[:12]}"
@@ -365,12 +365,16 @@ async def test_a_column_grant_the_role_made_is_left_to_an_admin(ch: Any, public:
     option = f"{scope} SELECT WITH GRANT OPTION"
     made = f"{scope}.user_name SELECT to {grantee}"
     problem = (
-        f"the Postgres role {role}: it granted {made}; the table's owner grants it the "
-        "privilege WITH GRANT OPTION again if it lost the option, then it revokes what it "
-        "granted"
+        f"the Postgres role {role}: it granted {made}; for each grant, the owner of the table "
+        "grants the role that privilege on the column WITH GRANT OPTION, then revokes it from "
+        "the role with CASCADE"
     )
     grant = f"GRANT SELECT (user_name) ON {scope} TO {grantee}"
-    revoke = f"REVOKE SELECT (user_name) ON {scope} FROM {grantee}"
+    # The refusal's step; Postgres runs a superuser's GRANT and REVOKE as the owner's.
+    owners_step = [
+        f"GRANT SELECT (user_name) ON {scope} TO {role} WITH GRANT OPTION",
+        f"REVOKE SELECT (user_name) ON {scope} FROM {role} CASCADE",
+    ]
     async with pg.dedicated() as conn:
         if not public:
             await conn.execute(f"CREATE ROLE {grantee} NOLOGIN")
@@ -399,21 +403,15 @@ async def test_a_column_grant_the_role_made_is_left_to_an_admin(ch: Any, public:
             assert option not in state.privileges and state.made == (made,)
         assert (await sql_surface_pg.point(ch, rotate=True)).closed == closed
         async with pg.dedicated() as conn:
-            await conn.execute(f"GRANT SELECT ON {scope} TO {role} WITH GRANT OPTION")
-            async with conn.transaction():
-                await conn.execute(f"SET LOCAL ROLE {role}")
-                await conn.execute(revoke)
-        # The option is the owner's, which `loom migrate` takes back.
+            for sql in owners_step:
+                await conn.execute(sql)
         assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
         async with pg.dedicated() as conn:
             assert await conn.fetchval(_GRANTS_BY, role) == 0
     finally:
-        # The role revokes its grant only while it holds the option, so it gets it back.
         async with pg.dedicated() as conn:
-            await conn.execute(f"GRANT SELECT ON {scope} TO {role} WITH GRANT OPTION")
-            async with conn.transaction():
-                await conn.execute(f"SET LOCAL ROLE {role}")
-                await conn.execute(revoke)
+            for sql in owners_step:
+                await conn.execute(sql)
             await conn.execute(f"REVOKE GRANT OPTION FOR SELECT ON {scope} FROM {role} CASCADE")
             if not public:
                 await conn.execute(f"DROP ROLE {grantee}")

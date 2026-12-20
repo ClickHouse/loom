@@ -235,11 +235,12 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
     if state.attributes:
         return f"it holds {', '.join(state.attributes)}"
     if state.made:
-        # The role revokes its grant only while it holds the option on the table, which the
-        # setup's revoke and an admin's take back.
+        # The owner's revoke of the column option it grants first cascades to these grants,
+        # whatever the role holds on the table, and needs nobody to act as the role.
         return (
-            f"it granted {', '.join(state.made)}; the table's owner grants it the privilege "
-            "WITH GRANT OPTION again if it lost the option, then it revokes what it granted"
+            f"it granted {', '.join(state.made)}; for each grant, the owner of the table "
+            "grants the role that privilege on the column WITH GRANT OPTION, then revokes "
+            "it from the role with CASCADE"
         )
     if extra := sorted(set(state.privileges) - _WANTED):
         held = ", ".join(_granted(state, privilege) for privilege in extra)
@@ -269,8 +270,8 @@ def _granted(state: RoleState, privilege: str) -> str:
 def holds_beyond_setup(state: RoleState) -> bool:
     """Whether the role has what `role_spec_sql` cannot reset, which the setup refuses before
     it alters the role: a membership, an attribute, a privilege outside schema loom, an
-    object it owns, a privilege in schema loom, beyond its USAGE and the three SELECTs, that
-    a role other than the owner granted, or a grant it made on a column, which the revoke of
+    object it owns; a privilege in schema loom, beyond its USAGE and the three SELECTs, that
+    a role other than the owner granted; or a grant it made on a column, which the revoke of
     an option on the table does not reach."""
     outside = any(not p.startswith(("loom.", "loom ")) for p in state.privileges)
     others = any(p not in _WANTED for p, _ in state.granted_by_others)
