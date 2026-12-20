@@ -12267,21 +12267,27 @@ in ClickHouse as before.
 574. **A remote names its host, owner and name whatever its scheme is called, and a
      `:` ends the host only before the first `/`** (no migration, no stored form): N
      reads three terms of the reduction of a remote or a reference as git reads them.
-     A scheme is any name of letters, digits, `+`, `.` and `-` before `://`, and no
-     part of the reduction: `x-proto://host/owner/name.git` names `host/owner/name`.
+     A scheme is a name of letters, digits, `+`, `.` and `-` before `://` that starts
+     with a letter, a digit or a `+`, and no part of the reduction:
+     `x-proto://host/owner/name.git` names `host/owner/name`.
      A `:` ends the host only in the text before the first `/` that follows the host,
      and only the first `:` of that text does; a port is read there. A `:` after that
      `/` stays in the owner or the name it stands in: `https://host/acme:team/api.git`
      names `host/acme:team/api`, `https://host:8443/acme/api:v2` names
      `host/acme/api:v2`, and the `host/owner/name` a client sends for such a
      repository reads as itself. A URL that ends with its port (`https://host:8443`)
-     has its host alone, so no owner and name. Four kinds of value can so reduce to
+     has its host alone, so no owner and name. A reference with nothing before the
+     `:` that ends its host part has no identity where the first part of its
+     reduction then holds a `:` outside a host in brackets that it starts with
+     (`https://:host:8443/owner/name`): no host stands before that `:`. Four kinds of
+     value can so reduce to
      other parts on N than on N-1, the build before this rule: one with a scheme whose
      name holds a digit, a `.` or a `-`; one with a `:` after the first `/` that
      follows its host; one with a second `:` before that `/`; and a URL that ends with
      its port. A `login@host:path` or a `host:path` that holds no `:/` and no
      `:<digits>/` reduces alike on both builds, a `:` in its path included:
-     `git@host:acme/api:v2` names `host/acme/api:v2` on N and on N-1. For the first
+     `git@host:acme/api:v2` names `host/acme/api:v2` on N and on N-1, while the text
+     `host/acme/api:v2` is itself a value of the second kind. For the first
      three kinds the two builds can derive two `host/owner/name` and two ids, or one
      build an id and the other none; the last has an id on neither build, and an
      `owner/name` on N-1 alone. Every other value reduces alike on both builds, among
@@ -12311,16 +12317,18 @@ in ClickHouse as before.
      on each build by its own reduction, so the key of an entry whose owner or name
      holds a `:` holds that `:` on N. A client with the rule names a checkout of such
      a repository by the same two parts. A client without it names the checkout by
-     the two parts N-1 derives: where they are not N's, N matches them to no such
-     entry and the checkout is read as one this server does not index until the client
-     carries the rule. An `owner/name` whose owner holds a `:` has no host before that
-     `:` when it is written alone, so both builds read it as a host and a path, or as
-     a host and a port. With the client and the server on N, a lookup by name
-     (`code.repos` from the coding-agent plugins, `loom doctor` and the `loom docs`
-     commands) so reads a checkout of a repository whose owner holds a `:` as one this
-     server does not index: such a repository is named by its `host/owner/name`, its
-     `repo:<id>` or its code namespace. One whose name alone holds the `:` is found by
-     its `owner/name`. A memory that a hook, `loom ingest-transcript` or
+     the two parts N-1 derives: where they are not N's, N matches them to the entry
+     that holds that key, where there is one, and to none where there is none, until
+     the client carries the rule. An `owner/name` whose owner holds a `:` has no host
+     before that `:` when it is written alone, so both builds read it as a host and a
+     path, or as a host and a port. With the client and the server on N, a repository
+     whose owner holds a `:` is so not found by its `owner/name`: a lookup by that
+     text (`code.repos` from the coding-agent plugins and `loom doctor`) is answered
+     the entry that holds the key the text reads as, where there is one, and a
+     `loom docs` command, which keeps the rows of the reference's id or key, reads the
+     checkout as one this server does not index. Such a repository is named by its
+     `host/owner/name`, its `repo:<id>` or its code namespace. One whose name alone
+     holds the `:` is found by its `owner/name`. A memory that a hook, `loom ingest-transcript` or
      `loom import-native-memory` tagged keeps its tags: one captured by a client
      without the rule carries the id N-1 derives and stays in that id's scope, or,
      where N-1 derives none, its `project:` tag and no `repo:` tag; a capture by a
@@ -12330,10 +12338,13 @@ in ClickHouse as before.
      `repository:<remote>` stores the id its build derives and keeps holding the rows
      under it: where the ids differ, an operator places it again on N by the remote or
      by `repo:<id>`; where one build alone derives an id, the other refuses the
-     remote. A command of the Python SDK with the rule sends the host and path of such
-     a remote (`--repo`, the repository options of `loom holds`), which a replica of
-     N-1 reads by its own reduction: until every replica runs N, name such a
-     repository to those commands by its `repo:<id>`. A run begun with such a remote,
+     remote. A `--repo` of a command of the Python SDK with the rule sends the host
+     and path of such a remote, which a replica of N-1 reads by its own reduction:
+     until every replica runs N, name such a repository to those commands by its
+     `repo:<id>`. A repository option of `loom holds` sends that host and path only
+     where it holds no `:` after its host, a text both builds read alike: a value
+     whose host and path holds one is sent as read, which each build reads by its own
+     reduction, and is sent nowhere where it holds an `@`. A run begun with such a remote,
      or with the `host/owner/name` a client sends for it, as its `repo`, for a
      repository the registry does not name for the caller, keeps the `repo_id` and the
      name its begin stored. For a document whose `loom-repo:` is such a remote, a
@@ -12346,7 +12357,12 @@ in ClickHouse as before.
      rewritten, and the passes above write and retire the documents. After a rollback
      N-1 derives its own values again: its next pass retires the documents written
      under N's id or brings them back under its own, a source's documents take its tag
-     again, and a memory keeps the tag a plugin with the rule stamped.
+     again, and a memory keeps the tag a plugin with the rule stamped. The rows
+     written under N's id keep it: a memory's tag, a run's `repo_id` with its links
+     and a legal hold placed by that id. A hold covers the documents whose address
+     holds the id it stored: one placed under N's id covers those written under it,
+     and one placed under the id N-1 derives covers the documents N-1's pass brings
+     back.
      `tests/unit/test_checkout.py`, `tests/unit/test_code_repos_key.py`,
      `tests/unit/test_repo_ref.py` and `tests/unit/test_cli_holds.py` check N's side,
      and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` and
