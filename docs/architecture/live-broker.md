@@ -252,18 +252,41 @@ raises, makes every leg read `unavailable: reach_unverified`, and no upstream is
 
 ## Private work
 
-A request that reads a mirrored or connected source runs as private work, which keeps
-what it read out of logs, spans and metrics ([the mirror](document-sources.md#the-mirror)).
-Every connected source's native search runs so. A leg run under private work records no
-metric, opens no span, sends no `traceparent`, and its failure and breaker log lines are
-dropped. Its `live.leg` audit row is its only record, and it names the registration and
-the operation alone. The leg's state, reason, counts and time say what a person's own
-account answered: [the mirror rule](document-sources.md#access-follows-the-source) keeps a
-marked request's work figures and outcome from every reader of the namespace, an
-administrator included, so the row holds none of them, and the breaker's transitions,
-which say the same, leave no row. What the row keeps is what readers already see: the
-actor and time a marked request's own event row shows, and the source, which
-`knowledge.source.list` lists to every reader of its namespace.
+Work that reads a mirrored or connected source, or a person's own account, runs as
+private work, which keeps what it read out of logs, spans and metrics ([the
+mirror](document-sources.md#the-mirror)). This is all of it
+(`server.core.diagnostics.private_work`, and `private_sync.scope` for the sync pass):
+
+- a read of a namespace that holds an active mirrored source, whose plan source access
+  marks: `knowledge.search`, `get`, `outline`, `list`, `download`, `synthesize`,
+  `knowledge.inspect`, `knowledge.catalog` and `knowledge.source.inspect`, the
+  `search.query` sections, `memory.ask`'s source context, `memory.stack`, `context.pack`
+  and the repository docs, with source access's own reads of the mirrors and their
+  publication checks;
+- a mirrored source's private sync pass, its retirement and its turn backfill, and
+  `loom rechunk` over a mirror's documents;
+- a connected source: adding, checking and updating it, every native search of it, and a
+  fresh re-read of a mirrored copy or of a connected account;
+- connecting an account: the OAuth callback and the source worker's finish step;
+- the [MCP source worker](mcp-source-worker.md)'s enrollment, setup, credential,
+  authorization, approval and read operations;
+- a crawl source's operations;
+- the owner and access checks the `knowledge.source` ops make of a mirrored or connected
+  source;
+- the native assistant's answer whose token reads mirrored sources, and its admission
+  check;
+- the commit of a marked request's own event row.
+
+A leg run under private work records no metric, opens no span, sends no `traceparent`, and
+its failure and breaker log lines are dropped. Its `live.leg` audit row is its only
+record, and it names the registration and the operation alone. The leg's state, reason,
+counts and time say what a person's own account answered: [the mirror
+rule](document-sources.md#access-follows-the-source) keeps a marked request's work figures
+and outcome from every reader of the namespace, an administrator included, so the row
+holds none of them, and the breaker's transitions, which say the same, leave no row. What
+the row keeps is what readers already see: the actor and time a marked request's own event
+row shows, and the source, which `knowledge.source.list` lists to every reader of its
+namespace.
 
 A model call made under private work skips the embedding, query-entity and verb-synonym
 caches and is otherwise judged as the request's: [the switch, the customer and the
