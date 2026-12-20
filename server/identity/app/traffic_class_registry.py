@@ -8,7 +8,7 @@ two views of the cache:
 * `cached_class(org, namespace)` — synchronous, cache only. The HTTP
   transport's rate-limit check runs BEFORE authorization (an anonymous
   request must 401 without touching a tenant's bucket), so it may not read
-  ClickHouse; it takes what the cache holds, and the request's hint
+  the registry; it takes what the cache holds, and the request's hint
   otherwise. From the second request on the class is the row's.
 * `registry_class(org, namespace)` — the point read, after authorization,
   filling the cache. Best-effort: a registry failure yields '' (no row) and
@@ -81,9 +81,10 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
     heard = _cache.heard(org)
     try:
         if pg.enabled():
-            consent = capture_consent.before_read(org)
-            row = await pg_registry.row(org, namespace, ("kind", "tags", "capture_generation_io"))
-            capture_consent.keep_row(org, namespace, row, consent)
+            consent_before = capture_consent.before_read(org)
+            columns = ("kind", "tags", *capture_consent.COLUMNS)
+            row = await pg_registry.row(org, namespace, columns)
+            capture_consent.keep_row(org, namespace, row, consent_before)
         else:
             if ch is None:
                 from server.core.ch import get_client

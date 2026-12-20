@@ -39,7 +39,8 @@ ROWS: list[dict[str, Any]] = [
     {"org": ORG, "namespace": "tagged", "tags": ["traffic_class:interactive"]},
     {"org": ORG, "namespace": "kcurve-0", "kind": "bench"},
 ]
-# The fan-out's names: 34 rows of each answer in turn, and 4 names with no row.
+# The fan-out's names: 34, the first 30 with a row cycling through true, false and unset,
+# and 4 with no row.
 FAN_OUT = [f"fan-{i}" for i in range(34)]
 FAN_OUT_ROWS = [
     {"org": ORG, "namespace": ns, **({} if i % 3 == 2 else {"capture_generation_io": i % 3 == 0})}

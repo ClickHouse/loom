@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core import pg, pg_registry
 from server.core.registry_snapshots import NamedEntries
@@ -56,6 +56,18 @@ _cache: NamedEntries[bool | None] = NamedEntries(
 # Capture levels, least to most permissive: a read spanning several namespaces
 # captures at the first of these any one of them resolves to.
 LEVELS = ("off", "query", "all")
+
+# The registry columns consent is read from. A reader that keeps consent from its own read
+# of the row (`keep_row`) selects them: a row read without them would inherit the operator's
+# level.
+COLUMNS = ("capture_generation_io",)
+
+
+class ReadStamp(NamedTuple):
+    """Taken before a read of an org's registry rows, for keeping what it reads."""
+
+    heard: int  # the org's notice count: a notice during the read voids what it read
+    started: float  # when the read began: the TTL of what it read counts from here
 
 
 def global_default() -> str:
@@ -92,23 +104,21 @@ async def resolve(org: str, namespace: str) -> str:
     return _level_for(override)
 
 
-def before_read(org: str) -> tuple[int, float]:
-    """What a read of `org`'s head rows takes before it starts, for `keep_row`: the count of
-    the org's notices and the read's start."""
-    return _cache.heard(org), time.monotonic()
+def before_read(org: str) -> ReadStamp:
+    """The stamp to take just before reading `org`'s registry rows and to hand to `keep_row`
+    with the row read."""
+    return ReadStamp(_cache.heard(org), time.monotonic())
 
 
-def keep_row(
-    org: str, namespace: str, row: dict[str, Any] | None, before: tuple[int, float]
-) -> None:
-    """Keep the consent of a head row another reader read (`registry_class`), unless a
-    notice of its org arrived since `before`; it lives the TTL from that read's start."""
+def keep_row(org: str, namespace: str, row: dict[str, Any] | None, before: ReadStamp) -> None:
+    """Keep the consent of a head row another reader read with `COLUMNS` (`registry_class`),
+    unless a notice of its org arrived since `before`; it lives the TTL from that read's
+    start."""
     _keep((org, namespace), _override(row), before)
 
 
-def _keep(key: tuple[str, str], override: bool | None, before: tuple[int, float]) -> None:
-    heard, started = before
-    _cache.put(key, override, heard, started=started)
+def _keep(key: tuple[str, str], override: bool | None, before: ReadStamp) -> None:
+    _cache.put(key, override, before.heard, started=before.started)
 
 
 async def resolve_or_off(org: str, namespace: str) -> str:
@@ -168,7 +178,7 @@ async def level_uncached(org: str, namespace: str) -> str:
 
 async def _read(org: str, namespace: str) -> bool | None:
     if pg.enabled():
-        return _override(await pg_registry.row(org, namespace, ("capture_generation_io",)))
+        return _override(await pg_registry.row(org, namespace, COLUMNS))
     from server.core.ch import get_client
 
     row = await get_client().query_one(
@@ -198,7 +208,7 @@ async def _load_many(org: str, namespaces: list[str]) -> dict[str, bool | None]:
     before = before_read(org)
     try:
         rows = await pg_registry.select(
-            ("namespace", "capture_generation_io"),
+            ("namespace", *COLUMNS),
             "org = $1 AND namespace = ANY($2::text[])",
             org,
             namespaces,
@@ -217,10 +227,10 @@ async def _load_many(org: str, namespaces: list[str]) -> dict[str, bool | None]:
 async def _load(org: str, namespace: str) -> bool | None:
     """The namespace's stored override, or None to inherit.
 
-    A lookup failure returns False — not None — so an unreachable store means
-    "do not capture" rather than "fall back to the permissive global". This is the
-    one place in this package that fails closed, and the reason is that the cost of
-    the two failure directions is not symmetric: failing closed loses some
+    A lookup failure returns False — not None — so an unreachable store means "do not
+    capture" rather than "fall back to the permissive global". The consent reads (this and
+    `_load_many`) are the one place in this package that fails closed, and the reason is
+    that the cost of the two failure directions is not symmetric: failing closed loses some
     debugging detail, failing open publishes text a user may have declined.
     """
     try:
@@ -254,7 +264,9 @@ def status() -> dict[str, Any]:
 
 
 __all__ = [
+    "COLUMNS",
     "LEVELS",
+    "ReadStamp",
     "before_read",
     "global_default",
     "invalidate",
