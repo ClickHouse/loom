@@ -320,8 +320,8 @@ columns of `FollowRow` (`server/code/domain/anchor_rows.py`) with these names an
 The engine asks it for:
 
 - the rows to recheck: every row of a code namespace, the rows on some paths, the rows
-  last checked at some commits, the rows lost for some days, and a page of the rows no
-  pass has covered;
+  last checked at some commits, the rows that became lost at most some days ago, and a
+  page of the rows no pass has covered;
 - what each file anchor reads at the head (`FileRead`): the fingerprint of the lines
   that hold a name its subject cites, and the definitions that replace it;
 - the moves still current: a move of a row its writer replaced since the engine read it
