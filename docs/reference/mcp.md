@@ -950,14 +950,15 @@ cause and fix, is in the [errors reference](./errors.md).
 - **Rate limit**: the same buckets as HTTP. Because MCP clients do not retry, a
   limited call whose wait hint is at most `LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S`
   (default 2 s) sleeps that long once and checks the same buckets again; a
-  longer hint or a second refusal answers `RATE_LIMITED` with `retry_after_s`
+  longer hint or a second refusal answers `RATE_LIMITED` with `retry_after_s` and
+  `tier`, the bucket that refused it
   (`LOOM_MCP_RATELIMIT_RETRY_MAX_WAIT_S=0` never waits). An `initialize` sent with a
   verified token draws a slot of the caller's own and its org's bucket in the `default`
   class ([rate limits](./http-api.md#rate-limits)), once for each `initialize` entry of
   a batch, before a session id is assigned, an agent kept or the caller's profile read.
   Past the limit it is refused at once, with no wait: a JSON-RPC error whose `data`
-  holds `code: "RATE_LIMITED"`, `retry_after_s` and `status: 429`. It keeps no agent
-  and files no ledger row. The other entries of its batch keep their answers and run
+  holds `code: "RATE_LIMITED"`, `retry_after_s`, `tier` (`slot` or `org`) and
+  `status: 429`. It keeps no agent and files no ledger row. The other entries of its batch keep their answers and run
   without the session the handshake would have opened. An `initialize` sent with no
   verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.

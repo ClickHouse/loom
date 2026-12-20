@@ -182,6 +182,7 @@ class _World:
 
     async def _upsert(self, body: KnowledgeUpsertInput, **kw: Any) -> None:
         """Embeds the body's windows as the write path does, through the reuse lookup."""
+        assert kw["rewrite"]  # a stored text, screened under its source's policy
         self.upserts.append({"body": body, **kw, "customer": customer.attribution().namespace})
         head = self.docs[body.source_uri]
         plan = writes.rewrite_plan(body, head, kw["turn_map"], self.embedder)

@@ -513,6 +513,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("delete_revisions", "DELETE FROM", "{TABLE}"): 1,
     },
     "server/knowledge/store/document_drafts.py": {("delete", "DELETE FROM", "{TABLE}"): 1},
+    # The held values a document's new revision no longer holds, and those a write whose
+    # document row did not land put in.
+    "server/knowledge/store/held_items.py": {
+        ("restore", "DELETE FROM", "{TABLE}"): 1,
+        ("retire_absent", "DELETE FROM", "{TABLE}"): 1,
+    },
     "server/knowledge/store/gaps.py": {
         ("delete_miss", "DELETE FROM", "{MISSES}"): 1,
         ("delete_build", "DELETE FROM", "{GAPS}"): 1,

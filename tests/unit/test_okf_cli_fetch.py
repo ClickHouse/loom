@@ -628,11 +628,12 @@ def test_an_export_whose_read_fails_prints_the_notes_of_the_reads_before_it(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when an export stopped by a refused read drops the note of the read answered
-    before it, counts the refusal, or no longer raises the refusal."""
+    before it, counts the refusal, or ends in a traceback rather than one line and exit 1."""
     args = _export_command(tmp_path, monkeypatch)
     answered = okf_client_over(monkeypatch, _FakeClient(), NOTED, refuse_from=2)
-    with pytest.raises(RuntimeError, match="HTTP 500 INTERNAL"):
-        args.func(args)
+    assert args.func(args) == 1
     printed = capsys.readouterr()
     assert len(answered) == 1 and printed.out == ""
-    assert printed.err == run_notes_of(answered)
+    refusal, _, notes = printed.err.partition("\n")
+    assert refusal.startswith("could not export ns: ") and "HTTP 500 INTERNAL" in refusal
+    assert notes == run_notes_of(answered)

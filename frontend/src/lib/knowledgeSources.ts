@@ -122,6 +122,13 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
+  /** Credential-shaped values the last turn masked. Absent from an older server. */
+  secrets_masked?: number;
+  /** Credential-shaped values the last turn held apart behind a placeholder. */
+  secrets_held?: number;
+  /** Documents the last turn did not write because the source's secret policy refuses
+   *  a document that holds a credential-shaped value. */
+  documents_refused?: number;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -426,6 +433,11 @@ export interface KnowledgeSource {
   /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on
    *  any other kind, absent from an older server. */
   optout_reaction?: string;
+  /** What the source's document writes do with a credential-shaped value; "" follows the
+   *  deployment default. Absent from an older server. */
+  secret_policy?: string;
+  /** How many allow patterns the source keeps; the patterns are not answered. */
+  secret_allow_pattern_count?: number;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -2048,6 +2060,10 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
   if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
+  if (sync.secrets_masked)
+    parts.push(`${sync.secrets_masked} ${sync.secrets_masked === 1 ? "secret" : "secrets"} masked`);
+  if (sync.secrets_held) parts.push(`${sync.secrets_held} ${sync.secrets_held === 1 ? "secret" : "secrets"} held`);
+  if (sync.documents_refused) parts.push(`${sync.documents_refused} refused for a secret`);
   return parts.join(" · ");
 }
 
@@ -3041,7 +3057,29 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   kind_options: "the source's options",
   archived_on: "the archive date",
   preferred_sources: "the preferred sources",
+  secret_policy: "the secret policy",
+  secret_allow_patterns: "the allow patterns",
 };
+
+/** The secret policies a namespace admin picks from, in the order the dialog lists them. */
+export const SECRET_POLICY_OPTIONS = [
+  { value: "", label: "Deployment default", hint: "The policy the deployment sets for every source." },
+  { value: "redact", label: "Mask", hint: "The value is replaced with [secret removed: kind]." },
+  {
+    value: "hold",
+    label: "Hold apart",
+    hint: "The value is kept sealed apart behind a placeholder, out of search and fetch.",
+  },
+  { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
+] as const;
+
+/** The allow patterns a textarea holds: one per line, blank lines dropped. */
+export function allowPatterns(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
 
 /** An add's words: it sends the mining switch only to turn mining off. */
 export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {

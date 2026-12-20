@@ -929,10 +929,10 @@ def test_a_restricted_namespaces_text_goes_to_its_keyless_classifier_only_when_a
     """The post off the gateway carries no key: a restricted namespace keeps its type and
     sends nothing unless the host is allowed with a reason (`endpoint_posture`)."""
     from server.auth import directory as directory_mod
-    from tests.unit.test_endpoint_posture import _Directory
+    from tests.unit.posture_world import RestrictedDirectory
 
     kept = directory_mod._directory
-    directory_mod.use_directory(_Directory(frozenset({"ns"})))  # type: ignore[arg-type]
+    directory_mod.use_directory(RestrictedDirectory(frozenset({"ns"})))  # type: ignore[arg-type]
     try:
         degradations.begin()
         assert _classify("https://classifier.example/c") == "" and client.seen == []

@@ -10251,7 +10251,9 @@ in ClickHouse as before.
      `egress_pending`. N-1 answers `ops.capabilities` without `egress`, which N's SDKs
      read as `off`. A call N reports or refuses writes a `loom.agent_events` row in
      columns N-1 has (org and namespace `''`, kind `egress`), at most one a minute per
-     host, component and mode in each N process, and none under `off`. Every per-org read
+     host, component and mode in each N process, none under `off`, and none for a call
+     made under [private work](live-broker.md#private-work) or later in a [marked
+     request](live-broker.md#marked-requests). Every per-org read
      filters by org, every view over the table keeps to requests, tenant rows, priced
      calls or a token's calls, and N's reads across orgs leave kind `egress` out. N-1's do
      not: until the rollout ends, N-1's `fleet.cost` counts these rows as calls of org
@@ -12239,6 +12241,28 @@ in ClickHouse as before.
      `tests/unit/test_pg_corrections_erasure.py` and
      `tests/integration/test_pg_corrections_erasure.py` check the paths; the mixed-version
      gate does not check this rule.
+
+573. **Document writes screen secrets and hidden markup** (`309_document_screening.sql`;
+     `source_controls.SCREEN_MIGRATION`): the migration adds `knowledge_held_items`,
+     `knowledge_hold_key`, and `secret_policy` and `secret_allow_patterns` on
+     `knowledge_source_controls`. N screens every document write before it chunks or
+     embeds the text; N-1 screens none, so a document N-1 writes while both serve holds
+     its text as sent. N-1 rewrites a controls row without the two columns, which resets
+     them, so N changes a source's `secret_policy` or `secret_allow_patterns` only once
+     `machines.fleet_at` says every live replica runs the migration: until then
+     `knowledge.source.update` answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+     `retry_after_s` 30) and writes nothing; N-1 names both fields in `ignored_args`.
+     Until the gate N also writes nothing N-1 cannot read: `hold` masks as `redact`
+     does, no hidden span of the new reasons (`markup_comment`, `invisible_markup`,
+     `secret_held`) is stored, a residue the re-reads still find masks its whole line,
+     and a detector error refuses the write with 503 `OVERLOADED` (`screen_failed`,
+     retried) instead of holding the text. So no held row exists while N-1 serves, and
+     N-1's erasure, which does not know `knowledge_held_items`, never runs beside one. A
+     rollback leaves the tables and columns: N-1 serves a held chunk's placeholder text,
+     which holds no value, as a hidden chunk, embeds it on a rebuild, and resets a
+     source's secret policy on its next controls write.
+     `tests/unit/test_writes_screening.py` checks the gate; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 

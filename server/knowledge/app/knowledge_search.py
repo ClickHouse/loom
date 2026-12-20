@@ -1410,6 +1410,7 @@ def _as_search_hits(
                 keys_matched=list(h.keys_matched),
                 noise=h.noise,
                 hidden=h.hidden,
+                hidden_spans=h.hidden_spans,
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
@@ -1465,7 +1466,12 @@ async def _narrow_spans(
                 await proofs.check()
             return vectors
 
-        with traced("embed.compute.spans", n=len(top)):
+        # The windows are the hits' text: the call is judged by the namespace storing each
+        # hit, a mirror's included, as the rerank is.
+        with (
+            traced("embed.compute.spans", n=len(top)),
+            endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in top),
+        ):
             spans = await best_spans(query_vec, [h.content for h in top], _embed_many)
         for hit, sp in zip(top, spans, strict=False):
             if sp is not None:

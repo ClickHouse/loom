@@ -870,6 +870,9 @@ export interface KnowledgeDocument {
   properties?: Record<string, string> | null;
   /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
   hidden_passages?: HiddenPassage[];
+  /** How many bidirectional control characters `content` holds, which can make text read
+   *  in another order than it displays; absent at 0 and from an older server. */
+  bidi_controls?: number;
   /** To a writer of its namespace, every author's drafts of the document from the last 30
    *  days, open first, without their text; null to another reader. */
   drafts?: Draft[] | null;

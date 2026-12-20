@@ -30,6 +30,7 @@ import time
 from typing import Any
 
 from server.clients import _http
+from server.core.diagnostics import public_diagnostics
 from server.observability.worker_queue import LoopBoundQueue
 from server.settings import settings
 
@@ -374,8 +375,11 @@ def post_score(
     One live-API quirk worth recording: a score posted against a trace id that
     does not exist returns 200 with an id and is then never queryable. It is
     silently dropped, so callers must pass a real trace id.
+
+    Where diagnostics are not public no score is posted: the span processor exports
+    none of that trace's spans, so the score would name a trace Langfuse never gets.
     """
-    if not enabled() or not trace_id or not name:
+    if not enabled() or not trace_id or not name or not public_diagnostics():
         return False
     body: dict[str, Any] = {
         "traceId": trace_id,

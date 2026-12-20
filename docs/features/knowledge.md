@@ -306,6 +306,13 @@ operation.
   `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `knowledge.access.explain` ([reference](../reference/operations/knowledge.md#knowledgeaccessexplain)):
+  a namespace admin asks why a person can or cannot read one item of the namespace's
+  shared sources, and a platform admin of any item: in the dashboard, Library → Sources →
+  a source's details → Access → **Explain access**; with
+  `loom call knowledge.access.explain item=<address> principal=<email>`; over MCP, through
+  `loom_op`. The answer is reason codes only, and the dashboard shows nothing else of it
+  ([explaining access](../architecture/access-lists.md#explaining-access)).
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
   in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
   Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
@@ -4623,6 +4630,97 @@ passages marked, or, when the extracted text differs from the live revision, fai
 checked, and one deleted after it was listed is counted as `gone`. A count the server
 could not read is said, never printed as zero, and the command then exits 1. With
 `--json` it prints one JSON object per namespace, and every other line on standard error.
+
+### Secret screening
+
+Every document write screens its text before anything chunks or embeds it:
+`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, an ingest job, a source sync, a
+source worker's write, a draft's publish, and a new title or description from
+`knowledge.update_metadata`. The screen, in order:
+
+- removes Unicode tag characters, except inside an emoji flag sequence;
+- drops the signature parameters (`X-Store-Signature`, `sig`, `token` and the like)
+  from each link whose signature the detector reads as a credential, so a stored link
+  grants nothing by itself and keeps its path and its other parameters; a link whose
+  signature values the detector does not read as a credential, such as a word, a
+  template or a value too short for its patterns, is kept as written;
+- finds credential-shaped values with the detector memory writes use, keeping a value
+  one of the source's allow patterns matches whole;
+- applies the policy to each value it finds;
+- reads the result again, up to three times, since a masked value can join its
+  neighbours into a new shape;
+- marks HTML and Markdown comments and elements their markup hides (`hidden`,
+  `aria-hidden="true"`, `display:none`, a zero font size or opacity) as
+  [hidden text](#hidden-text), with the reasons `markup_comment` and
+  `invisible_markup`;
+- counts bidirectional control characters, which `knowledge.get` answers in
+  `bidi_controls` and the dashboard notes under the document.
+
+The policy is one of:
+
+| Policy   | What the stored text holds                               | The value                                                                                        |
+| -------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `redact` | `[secret removed: <kind>]`                               | dropped                                                                                          |
+| `hold`   | `[secret held: <kind> <ref>]`, in a chunk never embedded | sealed in `knowledge_held_items`, keyed by an HMAC under the deployment's hold key, out of reads |
+| `refuse` | nothing: the write is refused                            | not stored                                                                                       |
+
+A title, a description, and an uploaded file's table cells, column names and the
+headings of the section path each chunk carries into its context, metadata and embedding
+have no hidden form: a value in one is masked under every policy, `refuse` included, and
+the write goes on; a value the source's allow patterns match whole is kept there too. An
+uploaded file's heading block is masked where `hold` would hold it. A write held as a
+draft masks the values its policy holds, so a draft keeps no held value. A refused write
+answers 422 `SECRET_REFUSED` with the kinds it found in `detail.kinds`, and for
+`knowledge.bulk_add` the entry in `detail.entry`; a source worker's put answers 422
+`VALIDATION_FAILED` with `reason: "secret_refused"` and the kinds, which every worker
+build counts against that one document; an ingest job fails `secret_refused`. A held
+placeholder is a hidden passage with the reason `secret_held` that agents never read and
+no person shows to them (`hidden_visible` refuses it with 422 `hidden_passage_unknown`);
+a search hit counts in `hidden_spans` the passages of its document that reads leave out
+and the tag-character runs the write removed. In an uploaded file, a block that holds a
+comment or a hidden element is left out of agent reads whole, as its chunk is. When the
+screen masks or holds a value or drops a link's signature, the write keeps no uploaded
+original, since its bytes still hold what the text no longer does.
+
+`<ref>` is eight hex characters of a hash of the value's key and the document's address,
+which name its held row and no value: the same value has another `<ref>` in every other
+document, so no placeholder links two documents' values. A later revision whose text
+keeps the placeholder, such as a speaker erasure's rewrite or a rechunk, keeps the held
+value, its preview cut again from the new text, and `knowledge.move` takes the held values
+to where the document goes; a held value whose placeholder the text no longer holds is
+deleted with its sealed copy and preview.
+The held rows of a write whose document row does not land are taken back with it.
+
+`knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
+every write that names no source. A namespace admin sets one source's policy with
+`knowledge.source.update` and `secret_policy` (`redact`, `hold`, `refuse`, or `''` for
+the deployment default), and its allow patterns with `secret_allow_patterns`, RE2
+patterns for identifiers that look like credentials and are not (at most 50, each at
+most 200 characters; `[]` clears them). Both are sent with no other change, over HTTP
+only, and in the dashboard from the source's Privacy and retention… dialog.
+`knowledge.source.inspect` and `knowledge.source.list` answer `secret_policy` and
+`secret_allow_pattern_count`, never the patterns, and `loom sources show` prints them. A
+sync turn counts in `secrets_masked` and `secrets_held` the values of the documents it
+stores, a link that lost a credential's signature as one masked value and none for an
+item it writes again unchanged, and in `documents_refused` the items its policy refuses;
+a refused item is given up on its revision, as any write the store refuses, and tried
+again when it changes. The server's own sync turns fill these three; a source worker's
+turn reports the counts the worker sends, in which a put the policy refuses is a failed
+document. A speaker erasure's rewrite, `loom rechunk`,
+`knowledge.update_metadata` with `reindex=true`, a hidden-text recheck and
+`loom instance import` screen a document under the policy of the source its `source:` tag
+names, its allow patterns included, and mask where that policy refuses: they move or cut
+text the deployment already stores. A recheck screens the text it extracts again before
+it compares it with the stored text. The metric `loom.knowledge.secrets` counts by
+`action` each value a stored revision masked or held, a source worker's included, each
+refusal and each detector error.
+
+Until every replica runs the build that added the screen, `hold` masks as `redact` does,
+a detector error refuses the write with 503 `OVERLOADED` (`reason: "screen_failed"`,
+retried: a sync tries the item again on its next pass, and the write holds the text once
+every replica can), and a policy change answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`). Held values are erased with their
+document, and `loom secrets reseal` reseals them and the hold key.
 
 ## Browsing documents like files
 

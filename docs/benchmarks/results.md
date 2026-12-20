@@ -2563,6 +2563,96 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg perm
 
 A published run commits its JSON as `bench/results/documents_scale_permissioned.json`.
 
+#### Load mix
+
+`bench/documents_scale_load.py` sends a documents deployment's read mix to the loaded
+corpus, open loop: each request is sent at its scheduled time whatever earlier ones are
+doing, with at most `--max-in-flight` in flight in each stream (the main schedule, the
+peak namespace's searches and the back-fill), and a send due while that many run is
+skipped and counted. Each consumer class sends under its own token and the deployment's
+rate limits stay in force: the harness never raises them, retries nothing, and counts
+every 429 under the tier that refused it (`detail.tier`), or under its code when it names
+no tier (`SERVER_BUSY`, or a `RATE_LIMITED` admission limit), over HTTP and MCP alike. No
+run is published.
+
+**Schedule.** Searches arrive at `--search-rate` a second (3) for `--sustain-s` (2,400
+s), with a burst at `--burst-rate` (10) for `--burst-s` (60 s) from each `--bursts`
+offset (600 and 1,200 s). Searches are 60% of the mix, so the whole mix arrives at the
+search rate over 0.6. Beside it namespace `b` takes `--peak-rate` searches a second (3)
+under its own token, and a back-fill writes `knowledge.bulk_add` batches of 50 documents
+at `--backfill-docs-per-hour` (100,000) in namespace `backfill`.
+
+**The mix.** Arrivals take entries in shuffled blocks of 100, from a generator seeded by
+`--seed`, each block holding every entry's exact share. Searches rerank as the deployment
+does, so the bars include its reranker. A bar is on the entry's p95 unless the row names
+another quantile:
+
+| Entry                 | Share | Request                                                         | Class        | Bar                                      |
+| --------------------- | ----: | --------------------------------------------------------------- | ------------ | ---------------------------------------- |
+| `search.plain`        |    9% | `search.query` in `a`                                           | `bot`        | 1,500 ms; p99 3,000 ms                   |
+| `search.permissioned` |    9% | `loom_search` over MCP in the grouped mirror, as a tenth reader | `mcp_user`   | 2,000 ms                                 |
+| `search.source`       |   15% | `search.query` in one source (`uri_prefix`)                     | `bot`        | 1,500 ms                                 |
+| `search.date`         |   15% | `search.query` since a dated time (`since`)                     | `answer_app` | 1,500 ms                                 |
+| `search.literal`      |   12% | `search.query` for a planted literal (`literal: "auto"`)        | `bot`        | 1,500 ms                                 |
+| `fetch.one`           |    8% | `knowledge.get` of one document                                 | `bot`        | 300 ms                                   |
+| `fetch.twenty`        |    3% | `knowledge.get` of 20 `items`                                   | `answer_app` | 800 ms                                   |
+| `links.depth1`        |    3% | `loom_fetch` over MCP with its links, one hop                   | `mcp_user`   | 300 ms                                   |
+| `links.walk3`         |    1% | `knowledge.get` with its links, three hops                      | `bot`        | 1,000 ms                                 |
+| `catalog`             |    5% | `knowledge.catalog`                                             | `answer_app` | 500 ms                                   |
+| `list`                |    3% | `knowledge.list`, 50 a page                                     | `bot`        | 500 ms                                   |
+| `facet.counts`        |    2% | `search.query` in `facets` with a facet filter and its counts   | `bot`        | 1,000 ms                                 |
+| `insights.query`      |    4% | `insights.query` over one source's documents                    | `answer_app` | 4,000 ms                                 |
+| `facet.aggregate`     |    1% | `knowledge.query` counts by two facets                          | `bot`        | 3,000 ms                                 |
+| `assistant.ask`       |    5% | `assistant.ask` of a replayed question                          | `answer_app` | 60,000 ms; p50 30,000 ms; p99 100,000 ms |
+| `live.query`          |    5% | `live.query` of a live source                                   | `bot`        | none                                     |
+
+Searches are 60% of the mix (half of them filtered by source or date, a fifth literal),
+fetches 15%, catalogue reads 10%, insights 5%, assistant answers 5% and live reads 5%.
+
+**Verdicts.** Every row ends with `pass`, `fail`, `unresolved` or `withheld`, and the
+run's verdict is the worst: `withheld`, then `fail`, `unresolved` and `pass`. An entry's
+bars are judged on its answered calls in the sustained segments; bursts are reported
+with no bar. A quantile is judged by its 95% interval from order statistics: `pass` when
+the interval's high end is within the bar, `fail` when its low end is past it,
+`unresolved` when the bar is inside it. Too few answered calls leave the high end
+unbounded, and then no bar passes: a p95 bar needs at least 110 answered calls, a p99
+bar 563. The 1% entries (`links.walk3`, `facet.aggregate`) reach 110 calls, and the 5%
+`assistant.ask` 563, only once the sustained segments hold about 11,260 arrivals: at the
+default rates that takes the default `--sustain-s` of 2,400 s. A `--sustain-s` or
+`--search-rate` that leaves any bar short of its calls refuses the setup and names the
+`--sustain-s` that is enough. More than 1% of an entry's calls failing other than with a 429 fails it.
+The run rows:
+
+- `rate`: each segment's and side stream's scheduled and achieved rate, dispatch lag and
+  skipped sends;
+- `refusals`: 429s by tier and consumer class over every stream; any one fails it;
+- `answers`: tokens per answer at p50, p95 and p99 over the replayed answers' runs
+  (`loom.agent_events`); an answer refused for its token budget or context bound fails
+  it;
+- `links`, `facets` and `core`: the worst verdict of the entries that read links, of
+  those that read facets, and of the other entries with a bar.
+
+Each op's statements are reported beside them (`system.query_log`): statements, MiB read
+and ClickHouse CPU a call, failed statements, and the largest statement's memory.
+
+**Withheld** means the run is no evidence either way, and the reasons say why:
+
+- _not built_: before the schedule each entry's request is sent once, and an entry whose
+  op the build does not serve, whose request field it refuses or names in
+  `ignored_args`, or whose answer is empty where the entry reads it is not built. Its
+  slots of the schedule stay empty, its row is withheld, and so is the run. A request
+  refused for its token refuses the setup instead;
+- a segment whose sends started more than 5% below its schedule, which withholds every
+  row: the client, not the server, set the pace;
+- the spend cap (`--spend-cap-usd`): the provider spend of the org's calls since the
+  start is read every 30 s, and at the cap, or at a reading that fails, no further
+  request starts;
+- a server with auth off, where the consumer classes' buckets are not exercised.
+
+Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
+token, an input file or the schedule refuses the setup, 3 for a withheld run. How to run it, with its tokens
+and limits files: [running](./running.md#documents-load-mix).
+
 ### Graph read cost
 
 `bench/graph_read_cost.py` writes four namespaces straight into ClickHouse with the row

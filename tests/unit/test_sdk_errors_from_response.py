@@ -27,6 +27,7 @@ from loom.errors import (
     PreconditionFailed,
     RateLimited,
     SchemaPending,
+    SecretRefused,
     ValidationError,
     WrongCell,
     from_response,
@@ -232,6 +233,7 @@ _SERVER_CODE_CLASSES: dict[str, type[LoomError]] = {
     "DEFINITION_NAME_TAKEN": PreconditionFailed,  # a 409 with no SDK class: mapped by status
     "DEFINITION_PROMOTION_REFUSED": ValidationError,  # a 422 with no SDK class
     "SENSITIVE_DEFINITION_REFUSED": ValidationError,  # a 422 with no SDK class
+    "SECRET_REFUSED": SecretRefused,
     "ERASURE_RUNNING": PreconditionFailed,  # a 409 the server names retryable
     "WRONG_CELL": WrongCell,
     "ORG_SUSPENDED": AuthInsufficient,  # a 403 with no SDK class: mapped by status

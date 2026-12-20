@@ -28,6 +28,7 @@ from tenacity import AsyncRetrying, RetryCallState
 
 from server.clients._http_errors import configuration_refusal, permanent_refusal, status_text
 from server.core import gcra
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import ProviderUnavailableError, RetryBudgetExhaustedError
 
 log = logging.getLogger(__name__)
@@ -242,7 +243,8 @@ def take_retry(upstream: str) -> int | None:
         if retries + 1 <= max(RETRY_FLOOR, ratio * firsts):
             share.add(second, retries=1)
             return second
-        warn = now - share.warned_at >= SHARE_WINDOW_S
+        # Where diagnostics are not public the line is dropped: it takes no minute.
+        warn = public_diagnostics() and now - share.warned_at >= SHARE_WINDOW_S
         if warn:
             share.warned_at = now
     if warn:
