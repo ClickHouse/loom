@@ -2093,14 +2093,15 @@ for entity type drafts when an admin presses its **Draft entity types**.
   a registered name blocks the draft of each form: a registered `founded_by` keeps both
   `found_by` and `find_by` from being drafted. A seed relation's own name, such as
   `member_of`, is not drafted: rejecting it would retire the relation for links. Extraction
-  reads only the namespace's own entries, so `member_of` joins its accepted verbs once
-  registered with `namespace.register_ontology`. While the namespace holds no entry of a
-  seed's name, a form triples store the seed in, such as `block` for `blocks`, is drafted,
-  since an entry of another name leaves the relation as it is. An entry of the seed's name,
-  which Settings → Structure stores on a retire, a restore or an edit, blocks each form as
-  any registered name does. Extraction compares a fact's verb, stemmed once, with the
-  accepted names as written, so an accepted `find_by` still draws an `ontology_warnings`
-  entry for `founded by`.
+  reads only the namespace's own entries, so `member_of` is among the namespace's accepted
+  verbs only once registered with `namespace.register_ontology`; send the seed's
+  `description` to keep it on the entry. While the namespace holds no entry of a seed's
+  name, a form triples store the seed in, such as `block` for `blocks`, is drafted, since
+  an entry of another name leaves the relation as it is. An entry of the seed's name, which
+  Settings → Structure stores on a retire, a restore or an edit, blocks each form as any
+  registered name does. Extraction compares a fact's verb, stemmed once, with the accepted
+  names as written, so an accepted `find_by` still draws an `ontology_warnings` entry for
+  `founded by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
   admin of the namespace: one model call over the 200 entities the most rows state facts
   about (as the subject or object of a stated triple), leaving out those the facts reads
