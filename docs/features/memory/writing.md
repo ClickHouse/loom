@@ -455,6 +455,33 @@ recorded by then) from the version history, with what the answer covers
 ([past-time reads](./past-time-reads.md)). On `memory.search` and `memory.ask`,
 `as_of_basis: "knowledge_time"` reads `as_of` as a record time.
 
+### End or reopen a memory's validity
+
+`memory.update` and `memory.update_by_id` take `valid_at`, `valid_to` and
+`clear_valid_to`. A bound a call leaves out keeps the row's own, so a call that sends
+only `valid_to` ends the memory and changes nothing else. Leave `value` out to keep the
+text: the call writes a new version with the same text and hash, and the earlier versions
+stay readable. Use it to end a memory on the day its successor takes effect.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/memory.update" \
+  -H "Authorization: Bearer $LOOM_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"org":"dev","namespace":"local","memory_key":"plan/pricing",
+       "valid_to":"2026-07-01T00:00:00Z"}'
+```
+
+`valid_to` is exclusive: a read with `as_of` before it serves the memory, and a read at
+`valid_to` or later answers `ended` ([past-time reads](./past-time-reads.md)). A
+`valid_to` in the future is allowed; a search drops the row once the time passes.
+`clear_valid_to: true` reopens the memory, so the new version has no end; send it or
+`valid_to`, not both (422).
+
+A time with an offset is converted to UTC, and a time without one is read as UTC. The
+row stores whole seconds, so fractions of a second are cut. A time before 1970 or from
+2106 on answers 422, and so does a span that is empty, where the resulting `valid_to` is
+not after the resulting `valid_at`; the message names both instants and nothing is
+written. A call that sends none of the three fields keeps both bounds as they are.
+
 ## Tags, entities and files
 
 - `tags` filter recall: any one of them, or every one with `tags_every`; `exclude_tags`

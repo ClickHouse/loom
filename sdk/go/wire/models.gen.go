@@ -16098,6 +16098,9 @@ type MemoryUpdateByIDInput struct {
 	Revive        *bool              `json:"revive,omitempty"`
 	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
+	ValidAt       Optional[string]   `json:"valid_at,omitempty"`
+	ValidTo       Optional[string]   `json:"valid_to,omitempty"`
+	ClearValidTo  *bool              `json:"clear_valid_to,omitempty"`
 }
 
 // MemoryUpdateByIDOutput is the response from memory.update_by_id.
@@ -16144,6 +16147,9 @@ type MemoryUpdateInput struct {
 	Revive        *bool              `json:"revive,omitempty"`
 	Entities      Optional[[]string] `json:"entities,omitempty"`
 	Relations     *[][3]string       `json:"relations,omitempty"`
+	ValidAt       Optional[string]   `json:"valid_at,omitempty"`
+	ValidTo       Optional[string]   `json:"valid_to,omitempty"`
+	ClearValidTo  *bool              `json:"clear_valid_to,omitempty"`
 }
 
 // MemoryUpdateOutput is the response from memory.update.

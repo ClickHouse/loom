@@ -21,12 +21,13 @@ from server.auth.machines import fleet_at
 from server.code.app.member_writes import assert_own_row
 from server.core import idempotency, pg, pg_lease, request_work
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import fits_datetime_column, naive_utc_now, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
     ChecksRequiredError,
     IdempotentConflictError,
     PreconditionFailedError,
+    ValidationError,
 )
 from server.core.hashing import served_content_sha256
 from server.core.hashing import sha256_value as _content_sha256
@@ -501,8 +502,8 @@ def _update_embedding_row(
 ) -> dict[str, Any]:
     """The loom.memory_embeddings row mirroring an update's version row `memory_row`.
 
-    Each column the version row decides (value, run, confidence, tags, concepts, status,
-    provenance, attestation) is read from it; the rest are carried from `existing`, else
+    Each column the version row decides (value, run, confidence, tags, concepts, validity,
+    status, provenance, attestation) is read from it; the rest are carried from `existing`, else
     FINAL surfaces zeroed columns over the prior real values."""
     import server.memory.store as memory_repo
     from server.memory.domain.trust import CONFIRMED_STATES, verification_state
@@ -526,8 +527,8 @@ def _update_embedding_row(
         confidence=float(memory_row["confidence"]),
         tombstoned_at=None,
         created_at=naive_utc_now(),
-        valid_at=getattr(existing, "valid_at", None),
-        valid_to=getattr(existing, "valid_to", None),
+        valid_at=memory_row["valid_at"],
+        valid_to=memory_row["valid_to"],
         expires_at=getattr(existing, "expires_at", None),
         tags=memory_row["tags"],
         entities=list(memory_row["entities"]),
@@ -687,13 +688,15 @@ def _revised_tags(input: Any, existing: MemoryRow) -> list[str]:
 def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, list[str], list[str]]:
     """The revision's value (serialized and hashed), tags and concepts; a field
     the input leaves None keeps the row's own. Raises the 422 of a write where the value
-    to keep is a string the row does not hold (`serves_unread_text`)."""
+    to keep is a string the row does not hold (`serves_unread_text`), and of a value past
+    the char cap (`enforce_char_limit`)."""
     # A tags/concepts-only rewrite keeps the value; the row is still
     # re-emitted whole (never an in-place ALTER).
     if input.value is None and serves_unread_text(existing):
         raise nested_value_refusal()
     new_value = existing.value if input.value is None else input.value
     serialized_value = json.dumps(new_value)
+    enforce_char_limit(input.char_limit, serialized_value)
     new_sha = _content_sha256(new_value)
     new_tags = _revised_tags(input, existing)
     new_concepts = (
@@ -702,6 +705,34 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
         else [str(c).strip() for c in input.concepts if str(c).strip()]
     )
     return new_value, serialized_value, new_sha, new_tags, new_concepts
+
+
+def revised_validity(input: Any, existing: MemoryRow) -> dict[str, datetime | None]:
+    """The `valid_at` and `valid_to` a revision of `existing` writes, as row overrides: a
+    bound the input sends, else the row's own, and no end when it sends `clear_valid_to`. A
+    bound is stored as a DateTime column holds it (naive UTC, to the second). 422 for a bound
+    outside the column's range and for a span that is empty (`valid_to` not after
+    `valid_at`). An input that sends none of the three leaves both exactly as the row has
+    them."""
+    sent = [t for t in (input.valid_at, input.valid_to) if t is not None]
+    if not sent and not input.clear_valid_to:
+        return {"valid_at": existing.valid_at, "valid_to": existing.valid_to}
+    if not all(fits_datetime_column(t) for t in sent):
+        raise ValidationError("valid_at and valid_to must fall between 1970 and 2106")
+
+    def bound(sent_at: datetime | None, held: datetime | None) -> datetime | None:
+        at = held if sent_at is None else sent_at
+        return None if at is None else to_naive_utc_second(at)
+
+    valid_at = bound(input.valid_at, existing.valid_at)
+    valid_to = None if input.clear_valid_to else bound(input.valid_to, existing.valid_to)
+    if valid_at is not None and valid_to is not None and valid_to <= valid_at:
+        raise ValidationError(
+            f"the span is empty: valid_to ({valid_to.isoformat()}Z) must be after "
+            f"valid_at ({valid_at.isoformat()}Z)",
+            field="valid_to",
+        )
+    return {"valid_at": valid_at, "valid_to": valid_to}
 
 
 def enforce_char_limit(char_limit: int | None, serialized_value: str) -> None:
@@ -1397,18 +1428,17 @@ async def _write_revision(
     new_version = version_over(existing)
     new_confidence = getattr(input, "confidence", None)
     new_value, serialized_value, new_sha, new_tags, new_concepts = _revised_fields(input, existing)
-    enforce_char_limit(input.char_limit, serialized_value)
+    span = revised_validity(input, existing)
 
     # Refuse a blacklisted value as memory.set does, so an edit cannot smuggle one in.
     policy = await refuse_blacklisted(input.org, existing.namespace, serialized_value)
 
-    # The new value meets the namespace the way a memory.set value does — same semantic
-    # conflict check, same verdicts — and it runs BEFORE the version is written so a pinned
-    # contradiction never lands. check_on_commit excludes the row's own key, so the row's
-    # earlier versions are never their own peer. Skipped for non-searchable types (no
-    # embedding to compare) and when the flag is off.
-    # The new value is labelled as memory.set labels one, never below the row's own
-    # label: a value that now holds a high shape is 'high' and is not embedded.
+    # The new value meets the namespace the way a memory.set value does — same semantic conflict
+    # check, same verdicts — and it runs BEFORE the version is written so a pinned contradiction
+    # never lands. check_on_commit excludes the row's own key, so the row's earlier versions are
+    # never their own peer. Skipped for non-searchable types (no embedding to compare) and when
+    # the flag is off. The new value is labelled as memory.set labels one, never below the row's
+    # own label: a value that now holds a high shape is 'high' and is not embedded.
     sensitivity, new_tags = await update_sensitivity(existing, serialized_value, new_tags)
     # The list the revision declares, or the row's entities its new value still names.
     declared = input.entities is not None
@@ -1454,6 +1484,7 @@ async def _write_revision(
         tombstoned_at=None,
         char_limit=input.char_limit,
         content_sha256=new_sha,
+        **span,
         **(
             memory_repo.capture_columns(app_provenance.capture_origin(), new_sha)
             if existing.content_sha256 != new_sha

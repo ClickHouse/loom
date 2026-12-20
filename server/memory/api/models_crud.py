@@ -1424,6 +1424,20 @@ class MemoryGetByIdOutput(PastTimeItem, DecisionTrustOptional, KindStateOptional
     use_guidance: UseGuidance | None = None
 
 
+# The validity fields of memory.update and memory.update_by_id. A bound left out keeps the
+# row's own; an offset is converted to UTC and the time cut to the second.
+_VALID_AT_UPDATE = (
+    "ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it."
+)
+_VALID_TO_UPDATE = "ISO 8601 time it stops holding, exclusive; omitted keeps it."
+_CLEAR_VALID_TO_UPDATE = "Reopen by dropping the end, not with `valid_to`; default false."
+
+
+def _refuse_end_and_clear(valid_to: datetime | None, clear_valid_to: bool) -> None:
+    if valid_to is not None and clear_valid_to:
+        raise ValueError("pass `valid_to` or `clear_valid_to: true`, not both")
+
+
 class MemoryUpdateByIdInput(BaseModel):
     """Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes during the call.
     That refusal writes no memory version; read the current row before retrying."""
@@ -1455,6 +1469,14 @@ class MemoryUpdateByIdInput(BaseModel):
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
+    valid_at: datetime | None = Field(default=None, description=_VALID_AT_UPDATE)
+    valid_to: datetime | None = Field(default=None, description=_VALID_TO_UPDATE)
+    clear_valid_to: bool = Field(default=False, description=_CLEAR_VALID_TO_UPDATE)
+
+    @model_validator(mode="after")
+    def _validity(self) -> MemoryUpdateByIdInput:
+        _refuse_end_and_clear(self.valid_to, self.clear_valid_to)
+        return self
 
 
 class MemoryUpdateByIdOutput(BaseModel):
@@ -1601,6 +1623,14 @@ class MemoryUpdateInput(BaseModel):
     relations: list[Fact] = Field(
         default_factory=list, max_length=MAX_TRIPLES_PER_ROW, json_schema_extra=MCP_HIDDEN
     )
+    valid_at: datetime | None = Field(default=None, description=_VALID_AT_UPDATE)
+    valid_to: datetime | None = Field(default=None, description=_VALID_TO_UPDATE)
+    clear_valid_to: bool = Field(default=False, description=_CLEAR_VALID_TO_UPDATE)
+
+    @model_validator(mode="after")
+    def _validity(self) -> MemoryUpdateInput:
+        _refuse_end_and_clear(self.valid_to, self.clear_valid_to)
+        return self
 
 
 class MemoryUpdateCandidate(BaseModel):

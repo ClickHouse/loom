@@ -1046,6 +1046,69 @@ async def test_a_revisions_audit_rows_name_its_caller(
     assert len(events) == 1 and "deleter" in events[0][0]
 
 
+async def test_an_update_that_ends_a_memory_commits_its_span_and_reads_half_open(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """memory.update with only `valid_to` ends the memory on the authority: the committed head
+    and its journal row hold the new end beside the kept start and value, ClickHouse's search
+    document holds the same span, and a past-time read serves it before the end and answers
+    `ended` at it. `clear_valid_to` then reopens it."""
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    start, end = "2026-01-01T00:00:00Z", "2026-07-01T00:00:00Z"
+    w = await call("memory.set", _set(ns, "plan", "pricing is per seat", valid_at=start))
+    assert w.status_code == 200, w.text
+    r = await call("memory.update", {"namespace": ns, "memory_key": "plan", "valid_to": end})
+    assert r.status_code == 200, r.text
+    assert "valid_to" not in r.json().get("ignored_args", [])
+    version = r.json()["new_version"]
+
+    head = await pg_conn.fetchrow(
+        "SELECT row->>'value' AS value, row->>'valid_at' AS valid_at, "
+        "row->>'valid_to' AS valid_to, version "
+        "FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    assert head["version"] == version
+    assert "per seat" in head["value"]
+    assert head["valid_at"].startswith("2026-01-01T00:00:00")
+    assert head["valid_to"].startswith("2026-07-01T00:00:00")
+    journal = await pg_conn.fetchval(
+        "SELECT payload->'row'->>'valid_to' FROM loom.memory_journal "
+        "WHERE org = $1 AND namespace = $2 AND version = $3",
+        org,
+        ns,
+        version,
+    )
+    assert journal.startswith("2026-07-01T00:00:00")
+    docs = ch_client.query(
+        "SELECT valid_at, valid_to FROM loom.memory_embeddings FINAL "
+        "WHERE org = {o:String} AND namespace = {n:String} AND version = {v:UInt64}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org, "n": ns, "v": version},
+    ).result_rows
+    assert [(str(a), str(t)) for a, t in docs] == [("2026-01-01 00:00:00", "2026-07-01 00:00:00")]
+
+    key = {"namespace": ns, "agent": "a", "memory_key": "plan"}
+    before = await call("memory.get", {**key, "as_of": "2026-06-30T23:59:59Z"})
+    assert before.status_code == 200 and before.json()["value"] == "pricing is per seat", (
+        before.text
+    )
+    at_end = await call("memory.get", {**key, "as_of": end})
+    assert at_end.status_code == 200 and at_end.json()["verdict"] == "ended", at_end.text
+
+    r = await call("memory.update", {"namespace": ns, "memory_key": "plan", "clear_valid_to": True})
+    assert r.status_code == 200, r.text
+    reopened = await pg_conn.fetchrow(
+        "SELECT row->>'valid_at' AS valid_at, row->>'valid_to' AS valid_to "
+        "FROM loom.memory_current WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    assert reopened["valid_at"].startswith("2026-01-01T00:00:00")
+    assert reopened["valid_to"] is None
+
+
 async def test_two_updates_from_one_read_land_once(call: Any, pg_conn: Any) -> None:
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     first = (await call("memory.set", _set(ns, "k", "version one"))).json()

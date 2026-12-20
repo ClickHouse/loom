@@ -30529,6 +30529,9 @@ class MemoryUpdateInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateBody(TypedDict, total=False):
@@ -30551,6 +30554,9 @@ class MemoryUpdateBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateOutput(TypedDict, total=False):
@@ -30589,6 +30595,9 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateByIdBody(TypedDict, total=False):
@@ -30604,6 +30613,9 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    valid_at: NotRequired[Optional[str]]
+    valid_to: NotRequired[Optional[str]]
+    clear_valid_to: NotRequired[bool]
 
 
 class MemoryUpdateByIdOutput(TypedDict, total=False):

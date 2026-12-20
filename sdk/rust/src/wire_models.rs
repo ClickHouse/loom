@@ -79653,6 +79653,24 @@ pub struct MemoryUpdateInput {
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_valid_to: Option<bool>,
 }
 impl MemoryUpdateInput {
     pub fn new(memory_key: impl Into<String>) -> Self {
@@ -79674,6 +79692,9 @@ impl MemoryUpdateInput {
             revive: None,
             entities: None,
             relations: None,
+            valid_at: None,
+            valid_to: None,
+            clear_valid_to: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -79758,6 +79779,26 @@ impl MemoryUpdateInput {
     }
     pub fn relations(mut self, relations: Vec<(String, String, String)>) -> Self {
         self.relations = Some(relations);
+        self
+    }
+    pub fn valid_at(mut self, valid_at: impl Into<String>) -> Self {
+        self.valid_at = Some(Some(valid_at.into()));
+        self
+    }
+    pub fn valid_at_null(mut self) -> Self {
+        self.valid_at = Some(None);
+        self
+    }
+    pub fn valid_to(mut self, valid_to: impl Into<String>) -> Self {
+        self.valid_to = Some(Some(valid_to.into()));
+        self
+    }
+    pub fn valid_to_null(mut self) -> Self {
+        self.valid_to = Some(None);
+        self
+    }
+    pub fn clear_valid_to(mut self, clear_valid_to: bool) -> Self {
+        self.clear_valid_to = Some(clear_valid_to);
         self
     }
     pub async fn send(
@@ -79845,6 +79886,24 @@ pub struct MemoryUpdateByIdInput {
         deserialize_with = "present_value"
     )]
     pub relations: Option<Vec<(String, String, String)>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_at: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub valid_to: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clear_valid_to: Option<bool>,
 }
 impl MemoryUpdateByIdInput {
     pub fn new(memory_id: impl Into<String>) -> Self {
@@ -79859,6 +79918,9 @@ impl MemoryUpdateByIdInput {
             revive: None,
             entities: None,
             relations: None,
+            valid_at: None,
+            valid_to: None,
+            clear_valid_to: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -79911,6 +79973,26 @@ impl MemoryUpdateByIdInput {
     }
     pub fn relations(mut self, relations: Vec<(String, String, String)>) -> Self {
         self.relations = Some(relations);
+        self
+    }
+    pub fn valid_at(mut self, valid_at: impl Into<String>) -> Self {
+        self.valid_at = Some(Some(valid_at.into()));
+        self
+    }
+    pub fn valid_at_null(mut self) -> Self {
+        self.valid_at = Some(None);
+        self
+    }
+    pub fn valid_to(mut self, valid_to: impl Into<String>) -> Self {
+        self.valid_to = Some(Some(valid_to.into()));
+        self
+    }
+    pub fn valid_to_null(mut self) -> Self {
+        self.valid_to = Some(None);
+        self
+    }
+    pub fn clear_valid_to(mut self, clear_valid_to: bool) -> Self {
+        self.clear_valid_to = Some(clear_valid_to);
         self
     }
     pub async fn send(

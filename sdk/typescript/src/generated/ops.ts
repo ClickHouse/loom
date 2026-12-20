@@ -16537,6 +16537,12 @@ export interface MemoryUpdateInput {
   revive?: boolean;
   entities?: string[] | null;
   relations?: Array<[string, string, string]>;
+  /** ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it. */
+  valid_at?: string | null;
+  /** ISO 8601 time it stops holding, exclusive; omitted keeps it. */
+  valid_to?: string | null;
+  /** Reopen by dropping the end, not with `valid_to`; default false. */
+  clear_valid_to?: boolean;
 }
 
 export interface MemoryUpdateCandidate {
@@ -16573,6 +16579,12 @@ export interface MemoryUpdateByIdInput {
   revive?: boolean;
   entities?: string[] | null;
   relations?: Array<[string, string, string]>;
+  /** ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it. */
+  valid_at?: string | null;
+  /** ISO 8601 time it stops holding, exclusive; omitted keeps it. */
+  valid_to?: string | null;
+  /** Reopen by dropping the end, not with `valid_to`; default false. */
+  clear_valid_to?: boolean;
 }
 
 export interface MemoryUpdateByIdOutput {

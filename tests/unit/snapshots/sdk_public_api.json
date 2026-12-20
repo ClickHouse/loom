@@ -4364,7 +4364,10 @@
           "entities",
           "relations",
           "revive",
-          "run_id"
+          "run_id",
+          "valid_at",
+          "valid_to",
+          "clear_valid_to"
         ],
         "update_by_id": [
           "memory_id",
@@ -4375,7 +4378,10 @@
           "concepts",
           "entities",
           "relations",
-          "revive"
+          "revive",
+          "valid_at",
+          "valid_to",
+          "clear_valid_to"
         ],
         "verify": [
           "memory_key",

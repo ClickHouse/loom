@@ -8,19 +8,22 @@ takes the update_by_id write path, none answers not_found, several answer
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import HTTPException
 
 from server.core import pg_lease
+from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
-from server.memory.api.models_crud import MemoryUpdateInput
+from server.memory.api.models_crud import MemoryUpdateByIdInput, MemoryUpdateInput
 from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
+from server.memory.domain.past_time import decide
 from server.memory.store import MemoryRow
 from tests.unit.memory_store import one_holder
 
@@ -836,3 +839,146 @@ async def test_a_pipeline_revision_under_a_keyed_request_names_no_key(wired, key
     assert out.updated and keyed["asked"] == []
     [written] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
     assert written["client_op_id"] == ""
+
+
+# The span a revision writes: memory.update (by key) and memory.update_by_id (by id) alike.
+_START = datetime(2024, 1, 1, 12, 0, 0)
+_END = datetime(2025, 6, 1, 0, 0, 0)
+_VALUE = "Deploys happen on Tuesday"
+_BOTH_OPS = pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+
+
+async def _revise(by_id: bool, **sent: Any) -> Any:
+    if by_id:
+        return await update_mod.handle_memory_update_by_id(
+            MemoryUpdateByIdInput(org="test", memory_id=_ID_A, **sent)
+        )
+    return await update_mod.handle_memory_update(
+        MemoryUpdateInput(org="test", namespace="personal", memory_key="deploy_day", **sent)
+    )
+
+
+def _written(ch: _StubCH) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The one version row and the one search document a revision wrote."""
+    [version] = [r for t, rs in ch.inserts if t == "loom.memory" for r in rs]
+    [document] = [r for t, rs in ch.inserts if t == "loom.memory_embeddings" for r in rs]
+    return version, document
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_metadata_only_call_closes_the_span_and_keeps_the_rest(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    out = await _revise(by_id, valid_to=_END, tags=["closed"])
+    assert out.updated
+    version, document = _written(ch)
+    for row in (version, document):
+        assert (row["valid_at"], row["valid_to"]) == (_START, _END)
+        assert row["content_sha256"] == update_mod._content_sha256(_VALUE)
+    assert version["value"] == f'"{_VALUE}"' and out.content_sha256 == version["content_sha256"]
+    assert version["tags"] == ["closed"] and version["memory_id"] == _ID_A
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_call_sets_the_start_and_keeps_the_end(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=datetime(2020, 1, 1), valid_to=_END))
+    assert (await _revise(by_id, valid_at=_START)).updated
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, _END)] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_clear_valid_to_reopens_the_row(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START, valid_to=_END))
+    assert (await _revise(by_id, clear_valid_to=True)).updated
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, None)] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_an_offset_bound_is_written_as_the_utc_instant(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    sent = datetime(2025, 6, 1, 2, 0, 0, 999_999, tzinfo=timezone(timedelta(hours=2)))
+    assert (await _revise(by_id, valid_to=sent)).updated
+    version, document = _written(ch)
+    assert version["valid_to"] == document["valid_to"] == _END
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_call_that_sends_no_validity_writes_the_row_s_own(wired, by_id: bool) -> None:
+    held = _row(valid_at=_START, valid_to=_END)
+    ch = wired([_cand(_ID_A)], held)
+    assert (await _revise(by_id, tags=["still-open"], value="Deploys happen on Thursday")).updated
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, _END)] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_an_empty_span_is_refused_and_writes_nothing(wired, by_id: bool) -> None:
+    ch = wired([_cand(_ID_A)], _row(valid_at=_START))
+    with pytest.raises(ValidationError, match="the span is empty"):
+        await _revise(by_id, valid_to=_START)
+    with pytest.raises(ValidationError, match="between 1970 and 2106"):
+        await _revise(by_id, valid_to=datetime(2200, 1, 1))
+    assert ch.inserts == []
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_closed_row_reads_half_open_through_the_past_time_rule(wired, by_id: bool) -> None:
+    held = _row(valid_at=_START)
+    ch = wired([_cand(_ID_A)], held)
+    out = await _revise(by_id, valid_to=_END)
+    closed = SimpleNamespace(**_written(ch)[0])
+    rows = [held, closed]
+
+    def ask(record_ns: int, world: datetime) -> Any:
+        return decide(rows, record_ns, world, served=None, ends_apply=False)
+
+    after = out.new_version
+    second = timedelta(seconds=1)
+    before_end = ask(after, _END - second)
+    assert (before_end.verdict, before_end.row) == ("value", closed)
+    at_end = ask(after, _END)
+    assert (at_end.verdict, at_end.row) == ("ended", closed)
+    # Read as recorded before the close, the row had no end.
+    unclosed = ask(after - 1, _END)
+    assert (unclosed.verdict, unclosed.row) == ("value", held)
+
+
+@pytest.mark.asyncio
+async def test_a_pipeline_revision_keeps_the_row_s_span(wired) -> None:
+    # revise_as_pipeline (and apply_everywhere, the decision extractor and the user
+    # corrections, which build the update inputs) send none of the validity fields.
+    ch = wired([], _row(valid_at=_START, valid_to=_END))
+    out = await update_mod.revise_as_pipeline(
+        "test",
+        "personal",
+        _ID_A,
+        "Deploys happen on Thursday",
+        if_match_sha256=served_content_sha256(_VALUE),
+        if_match_files=[],
+    )
+    assert out.updated
+    version, document = _written(ch)
+    assert [(r["valid_at"], r["valid_to"]) for r in (version, document)] == [(_START, _END)] * 2
+
+
+@_BOTH_OPS
+@pytest.mark.asyncio
+async def test_a_value_past_the_char_limit_is_refused_and_writes_nothing(
+    wired, by_id: bool
+) -> None:
+    ch = wired([_cand(_ID_A)], _row())
+    with pytest.raises(HTTPException) as refused:
+        await _revise(by_id, value="Deploys happen on Thursday", char_limit=10)
+    assert refused.value.status_code == 422
+    assert refused.value.detail["code"] == "CHAR_LIMIT_EXCEEDED"
+    assert ch.inserts == []
+    # A limit the new value fits writes it.
+    assert (await _revise(by_id, value="Thursday", char_limit=20)).updated

@@ -3050,6 +3050,9 @@ Update a fact by key; retryable 503 `ADMISSION_CONTENDED` if the row changes dur
 | `revive` | `bool` | `False` | Allow updating an expired row (else 409 EXPIRED); the update clears its expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
+| `valid_at` | `datetime \| None` | `None` | ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it. |
+| `valid_to` | `datetime \| None` | `None` | ISO 8601 time it stops holding, exclusive; omitted keeps it. |
+| `clear_valid_to` | `bool` | `False` | Reopen by dropping the end, not with `valid_to`; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -3083,6 +3086,9 @@ Update a row by id; retryable 503 `ADMISSION_CONTENDED` if the row changes durin
 | `revive` | `bool` | `False` | An expired row answers 409 EXPIRED unless the caller says revive=True, which also clears the expiry. |
 | `entities` | `list[str] \| None` | `None` | Entities the new value names: [] names none, and unset keeps the row's entities the new value still names. |
 | `relations` | `list[tuple[str, str, str]]` | *(computed)* | The facts the new value states, as MemorySetInput.relations; [] states none. |
+| `valid_at` | `datetime \| None` | `None` | ISO 8601 time the memory starts to hold (no offset means UTC); omitted keeps it. |
+| `valid_to` | `datetime \| None` | `None` | ISO 8601 time it stops holding, exclusive; omitted keeps it. |
+| `clear_valid_to` | `bool` | `False` | Reopen by dropping the end, not with `valid_to`; default false. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

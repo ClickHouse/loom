@@ -688,7 +688,7 @@ def test_roster_sizes_derive_from_the_registry():
 
 # ---------------------------------------------------------------- budget
 
-# The most the coding and compact listings may reach: 704 and 352 tokens over 9,800
+# The most the coding and compact listings may reach: 808 and 352 tokens over 9,800
 # and 3,700. The working ceilings below rise toward these as tools land, never past
 # them; the reply size hint's 24 coding tokens, the 18 of code.callers' pointer to
 # code.diagram, the 16 of code.impact's count and code.rename_plan's 285 coding and 202
@@ -696,11 +696,12 @@ def test_roster_sizes_derive_from_the_registry():
 # description adds net on coding: the text that tells a client how to keep a standing fact,
 # the 118 of the sentence on unconfirmed meeting and chat decisions, the 44 of the
 # `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
-# sentences on what its coverage says of an empty answer, and the 9 of the clause that ends
-# its `contains` description.
-CODING_CEILING_END = 10_504
+# sentences on what its coverage says of an empty answer, the 9 of the clause that ends
+# its `contains` description, and the 104 of memory.update's `valid_at`, `valid_to`
+# and `clear_valid_to` and the sentence on ending a fact.
+CODING_CEILING_END = 10_608
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_462
+CODING_CEILING = 10_566
 COMPACT_CEILING = 4_034
 
 
@@ -764,13 +765,19 @@ def test_listing_budget_chars_over_four():
     # `loom_search`'s `contains` description ends with the clause that the sections which
     # cannot match text are skipped (9 tokens), on every listing here: an agent must tell
     # that `contains` leaves out the memory, profile, tracker and live sections.
-    assert _tok({"tools": _listing("core", True)}) <= 8_621
+    # memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending
+    # a fact (104 tokens): an agent ends a fact when its successor takes effect, and reopens
+    # one it ended by mistake.
+    assert _tok({"tools": _listing("core", True)}) <= 8_725
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
+    # Its `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending a fact
+    # (104 tokens) are there too: an agent ends a fact when its successor takes effect, and
+    # reopens one it ended by mistake.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_153
+    assert _tok({"tools": _listing("core", False)}) <= 5_257
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -1152,7 +1159,10 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # memory.set's `proposed` and `namespace` field descriptions (44 tokens).
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens).
     # The clause that ends `loom_search`'s `contains` description (9 tokens).
-    assert _tok({"tools": union}) <= 13_242
+    # memory.update's `valid_at`, `valid_to` and `clear_valid_to` and the sentence on ending
+    # a fact (104 tokens): an agent ends a fact when its successor takes effect, and reopens
+    # one it ended by mistake.
+    assert _tok({"tools": union}) <= 13_346
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
