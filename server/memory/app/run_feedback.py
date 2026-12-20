@@ -21,7 +21,6 @@ from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
 from server.memory.app import ops as memory_ops
-from server.memory.app import procedure as procedure_handlers
 from server.memory.app import write as write_mod
 from server.memory.app.provenance import label_actor
 from server.memory.store import usage as usage_store
@@ -231,7 +230,10 @@ async def record_procedure_run(
     """One row in the procedure's run ledger. The path is empty and the step
     and token counts zero: a run report knows how the run ended and its wall
     clock, not which steps were visited."""
-    await procedure_handlers.handle_procedure_record_run(
+    # Importing the procedure stack during erasure setup re-enters memory.for_file.
+    from server.memory.app.procedure import handle_procedure_record_run
+
+    await handle_procedure_record_run(
         ProcedureRecordRunInput(
             org=org,
             namespace=namespace,
