@@ -15,6 +15,7 @@ from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Envelope, SourceState
 from server.knowledge.domain.catalog_card import (
     DESCRIPTION_MAX,
+    EXAMPLES_MAX,
     ITEM_CARD_ENTRIES_MAX,
     ITEM_DESCRIPTION_MAX,
     ITEM_KEY_MAX,
@@ -22,6 +23,8 @@ from server.knowledge.domain.catalog_card import (
     REPO_ITEM_KEY_RE,
     TAG_CHARS_MAX,
     TAGS_MAX,
+    CardExample,
+    ProbeOutcome,
     SourceAuthority,
     hidden_char,
 )
@@ -80,8 +83,8 @@ class SourceCardSummary(BaseModel):
     # Item tags by item key; inspect, to a namespace admin only.
     item_tags: dict[str, list[str]] | None = None
     # Findings on the stored card, and this call's advice; to a namespace admin only. A
-    # list names the description's alone; inspect and a card write add the item
-    # descriptions'.
+    # list names the description's and the examples' alone; inspect and a card write add
+    # the item descriptions'.
     card_lint: list[CardLintFinding] | None = None
     # The admin's grade of the source: primary, authoritative, corroborating or unrated.
     authority: SourceAuthority = "unrated"
@@ -91,6 +94,9 @@ class SourceCardSummary(BaseModel):
     # inspect answer it for a source shown to every reader of its namespace; None for a
     # mirrored source, in a card write's answer and when it could not be read.
     tags_pending: bool | None = None
+    # Questions the source answers, which the catalogue runs as a plain reader of the
+    # namespace on a change and daily; one a refusing lint finding holds now is left out.
+    examples: list[CardExample] = Field(default_factory=list)
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -126,6 +132,15 @@ ItemTagsField = Annotated[
         fail_fast=True,
         description="An item's tags by item key such as channel:<id>, at most 8 each; [] "
         "removes an item's and null keeps all.",
+    ),
+]
+ExamplesField = Annotated[
+    list[CardExample] | None,
+    Field(
+        max_length=EXAMPLES_MAX,
+        fail_fast=True,
+        description="Questions the source answers, at most 5, each run as a plain reader of "
+        "the namespace on a change and daily; [] clears them and null keeps them.",
     ),
 ]
 AuthorityField = Annotated[
@@ -269,6 +284,26 @@ class CatalogItem(BaseModel):
     content_state: str | None = None
 
 
+class ExampleResult(BaseModel):
+    # The example's place in the list the card shows, from 0.
+    example: int
+    # ok (it found a copy), no_hit (it found none, which flags the card) or unknown (the
+    # probe could not run it, which flags nothing).
+    outcome: ProbeOutcome
+    # Why it is unknown: an error's kind, or `partial` for a search that found nothing while
+    # it noted a part it could not read; '' otherwise.
+    reason: str = ""
+
+
+class ProbeView(BaseModel):
+    # When the probe ran.
+    ran_at: datetime
+    # Whether it flags the card: an example found nothing, or `missing_fields` names one.
+    failing: bool
+    # Each example's outcome, in the card's order.
+    examples: list[ExampleResult] = Field(default_factory=list)
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: Literal["source", "repository_set", "registration"] = "source"
@@ -319,6 +354,16 @@ class CatalogCard(BaseModel):
     tags_pending: bool | None = None
     # Findings on the stored card, to a namespace admin who asked with `lint`.
     card_lint: list[CardLintFinding] | None = None
+    # Questions the source answers, as the card stores them, less one a refusing lint
+    # finding holds now; [] when `fields` leaves `probe` out.
+    examples: list[CardExample] = Field(default_factory=list)
+    # The last run of the examples, each as a plain reader of the namespace; null before
+    # the examples shown first ran or when `fields` leaves `probe` out.
+    probe: ProbeView | None = None
+    # Fields the examples rely on that the source's last complete listing did not
+    # provide, which flag the card; [] before a complete listing was read, for a mirrored
+    # source, or when `fields` leaves `probe` out.
+    missing_fields: list[str] = Field(default_factory=list)
 
 
 class KnowledgeCatalogInput(BaseModel):

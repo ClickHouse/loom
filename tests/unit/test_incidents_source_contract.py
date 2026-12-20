@@ -1,6 +1,7 @@
 """ops.incidents' `source_contract` incidents: a source whose newest clocks row says its
-deletion clock is past twice its bound, read with the failing sources, for a caller who
-reads the org whole, in the collections it reaches, of active sources only."""
+deletion clock is past twice its bound, or whose newest probe row flags its card, read
+with the failing sources, for a caller who reads the org whole, in the collections it
+reaches, of active sources only."""
 
 from __future__ import annotations
 
@@ -64,6 +65,29 @@ async def test_a_deletion_lag_is_one_source_contract_incident(monkeypatch, activ
     assert read.params["org"] == "acme" and "'deletion_incident_at'" in read.sql
     assert "namespace = home_namespace" in read.sql  # never a mirror's row
     assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_a_failing_card_probe_is_one_incident_with_the_probes_line(
+    monkeypatch, active
+) -> None:
+    """Fails when a failing probe raises no incident, or its detail is the row's body
+    rather than a line that names what failed."""
+    body = (
+        '{"examples_sha256":"d","examples":[{"example":0,"outcome":"no_hit","reason":""},'
+        '{"example":1,"outcome":"ok","reason":""}],"missing_fields":["severity"],"failing":true}'
+    )
+    probe = {**LAG, "reason": "card_probe_failing", "detail": body}
+    ch = _ch(monkeypatch, contract=[LAG, probe])
+
+    out = await _incidents()
+
+    assert [i.detail for i in out.incidents] == [
+        "deletion_lag: no complete listing within twice its 259200 s deletion bound",
+        "card_probe_failing: 1 of 2 examples found nothing; fields missing: severity",
+    ]
+    [read] = ch.statements("loom.knowledge_source_stats")
+    assert "'card_probe_failing'" in read.sql and "JSONExtractBool(body, 'failing')" in read.sql
 
 
 @pytest.mark.asyncio

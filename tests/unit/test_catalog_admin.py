@@ -5,6 +5,7 @@ write that keeps what it does not change."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -602,3 +603,84 @@ async def test_a_repository_set_writes_its_card_keyed_by_the_repository(world: C
     assert (row["card_key"], row["source_id"]) == ("repo:r1", "")
     assert card.tags == ["team:a"]
     assert world.leases == [NS]
+
+
+# ---- examples ----
+
+
+@pytest.fixture
+def probes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The sources whose examples a write started a probe of."""
+    from server.knowledge.app import catalog_probe
+
+    started: list[str] = []
+    monkeypatch.setattr(catalog_probe, "start", lambda s: started.append(s.name))
+    return started
+
+
+async def test_changed_examples_are_stored_whole_and_probed_once(
+    world: CardWorld, probes: list[str]
+) -> None:
+    """Fails when the examples are stored in another shape, when a write that changes them
+    starts no probe, or when one that leaves them as stored starts one."""
+    sent = [{"query": "open incidents", "tags": ["state:open"]}]
+    out = await catalog_admin.update_card(world.sources["team-chat"], update(examples=sent))
+    (row,) = world.written()
+    assert row["examples"] == '[{"query":"open incidents","tags":["state:open"],"fields":[]}]'
+    assert probes == ["team-chat"]
+    assert out.card is not None and [e.query for e in out.card.examples] == ["open incidents"]
+    await catalog_admin.update_card(world.sources["team-chat"], update(examples=sent))
+    await catalog_admin.update_card(world.sources["team-chat"], update(description="Holds it"))
+    assert probes == ["team-chat"]
+    await catalog_admin.update_card(world.sources["team-chat"], update(examples=[]))
+    assert world.cards[(NS, "team-chat", "s_1")]["examples"] == "[]"
+    assert probes == ["team-chat", "team-chat"]
+
+
+@pytest.mark.parametrize(
+    ("example", "rule", "field"),
+    [
+        ({"query": "what knowledge.search finds"}, "registry_name", "examples[0].query"),
+        ({"query": "x", "tags": ["source:team-chat"]}, "reserved_prefix", "examples[0].tags[0]"),
+        ({"query": "x", "tags": ["Bad"]}, "tag_syntax", "examples[0].tags[0]"),
+    ],
+)
+def test_an_example_takes_the_refusing_lint_and_the_tag_syntax(
+    example: dict[str, Any], rule: str, field: str
+) -> None:
+    """Fails when an example's question or tag passes a refusing rule, or when a refusal
+    names another field."""
+    sent = catalog_admin.card_fields_sent(update(examples=[example]))
+    with pytest.raises(ValidationError) as e:
+        catalog_admin.check_card(sent, origins=())
+    assert [(f["rule"], f["field"]) for f in e.value.extra["findings"]] == [(rule, field)]
+
+
+def test_an_example_may_filter_by_a_facet_loom_writes_and_takes_no_advice() -> None:
+    sent = catalog_admin.card_fields_sent(
+        update(examples=[{"query": "Use this for open bugs", "tags": ["label:bug", "state:open"]}])
+    )
+    assert catalog_admin.check_card(sent, origins=()) == []
+
+
+def test_an_example_field_is_a_tag_prefix_and_none_of_loom_marks() -> None:
+    for fields in (["Severity"], ["source"], ["a" * 65]):
+        with pytest.raises(PydanticValidationError):
+            update(examples=[{"query": "q", "fields": fields}])
+    with pytest.raises(PydanticValidationError):
+        update(examples=[{"query": "q", "why": "an unknown key"}])
+    with pytest.raises(PydanticValidationError):
+        update(examples=[{"query": f"q{i}"} for i in range(6)])
+
+
+def test_a_caught_example_is_left_out_and_named_to_an_admin() -> None:
+    """Fails when an example a phrase now catches is shown, or is not named to an admin."""
+    stored = json.dumps([{"query": "You must read this first"}, {"query": "open incidents"}])
+    fields = catalog_admin._fields(dict(CARD_DEFAULTS, examples=stored))
+    assert [e.query for e in catalog_admin.summary_for(fields, admin=False).examples] == [
+        "open incidents"
+    ]
+    shown = catalog_admin.summary_for(fields, admin=True)
+    assert [(f.rule, f.field) for f in shown.card_lint or ()] == [
+        ("agent_phrase", "examples[0].query")
+    ]

@@ -2341,6 +2341,35 @@ def test_absent_is_refused_outside_a_full_complete_turn(
     assert library.copies(src.source_id) == [kept]
 
 
+def test_a_whole_listings_last_commit_reads_the_sources_fields(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit before the turn's end, a partial listing or an incremental turn
+    reads the fields a card's examples are checked against, or when the last commit of a
+    full, complete listing does not."""
+    recorded: list[tuple[str, int]] = []
+
+    def record_fields(src: KnowledgeSource, *, read: int) -> None:
+        recorded.append((src.name, read))
+
+    monkeypatch.setattr(turns.catalog_probe, "record_fields", record_fields)
+    world.assign(**LISTED)
+    claim = _claim().claim
+    _commit(claim, 1, listing="complete", counts={"listed": 3})
+    _done(claim, 2, listing="partial", counts={"listed": 3})
+    assert recorded == []
+    world.tick(INTERVAL)
+    turn = _claim()
+    assert turn.source.full  # the partial listing finished no full listing
+    _done(turn.claim, counts={"listed": 3})
+    assert recorded == [("notes", 3)]
+    world.tick(INTERVAL)
+    turn = _claim()
+    assert not turn.source.full
+    _done(turn.claim, counts={"listed": 1})
+    assert recorded == [("notes", 3)]
+
+
 def test_a_commit_holds_observations_to_the_retirement_bound(
     world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
 ) -> None:

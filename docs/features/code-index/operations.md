@@ -858,13 +858,14 @@ agent's call before any model is asked: a tree passes it over and reports
 document's `paths` entry cannot hold is passed over with `paths_refused_skipped`, and a
 one-path call on it answers 422.
 
-Refusals: a repository the caller cannot read answers as missing (404); a path that is
-not indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed
-paths; a repository with no indexed head answers 409 with `reason: index_not_ready`; a
-caller who may not write the target answers 403 with `reason: namespace_role`, in
-maintainer words on a trunk. Until every replica runs a build that reads drafts of new
-documents, the op answers 503 with `retry_after_s`
-([rolling upgrades](../../architecture/rolling-upgrades.md), rule 350).
+Refusals: a repository the caller cannot read answers as missing (404); a path that is not
+indexed answers 404 with `reason: path_not_indexed`, the head and the closest indexed paths;
+a repository with no indexed head answers 409 with `reason: index_not_ready`, and one whose
+index could not be read answers a retryable 503 with `reason: index_unread`; a caller who
+may not write the target answers 403 with `reason: namespace_role`, in maintainer words on a
+trunk. Until every replica runs a build that reads drafts of new documents, the op answers
+503 with `retry_after_s` ([rolling upgrades](../../architecture/rolling-upgrades.md), rule
+350).
 
 `code.draft_targets` is the read behind the dashboard's draft buttons: for one indexed
 file of the repository's trunk it lists the file's directory and, when the file sits
