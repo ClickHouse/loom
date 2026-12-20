@@ -10520,6 +10520,12 @@ export interface KnowledgeSourceInspectOutput {
   rate?: KnowledgeSourceRate | null;
   /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
   archive_imports?: KnowledgeSourceArchiveImport[];
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  access_missing?: number | null;
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
+  access_stale?: number | null;
+  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  withheld_n1?: number | null;
 }
 
 export interface KnowledgeSourceListInput {
@@ -10613,6 +10619,12 @@ export interface KnowledgeSourceEntry {
   card?: SourceCardSummary | null;
   /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
   rate?: KnowledgeSourceRate | null;
+  /** Documents the source's last turn could not store for want of a usable access list (mirrored sources); namespace admins only. */
+  access_missing?: number | null;
+  /** Copies whose access list is past the source's bound now, so no reader is shown them (mirrored sources; 0 for a namespace source); namespace admins only, and lef */
+  access_stale?: number | null;
+  /** Documents the worker kept back in its last turn because the server stored no access lists; namespace admins only. */
+  withheld_n1?: number | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -11480,6 +11492,8 @@ export interface KnowledgeSourceWorkerAssignInput {
   permission_lag_bound_s?: number | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
+  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
+  preview_sha256?: string;
 }
 
 export interface KnowledgeSourceWorkerAssignOutput {
@@ -11487,6 +11501,8 @@ export interface KnowledgeSourceWorkerAssignOutput {
   source_id: string;
   created?: boolean;
   changed?: boolean;
+  /** How this call switched who reads the source's copies: `narrow` (namespace to mirrored) or `widen` (mirrored to namespace); '' for no switch. The copies at the p */
+  switch?: "" | "narrow" | "widen";
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewInput {
@@ -11522,6 +11538,8 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   permission_lag_bound_s?: number | null;
   /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
   discover_org_wide?: boolean | null;
+  /** Required when the call widens who reads the copies (mirrored to namespace): the preview_sha256 of knowledge.source.worker_assign_preview for the switch, which h */
+  preview_sha256?: string;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
@@ -11536,6 +11554,16 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   permission_lag_bound_min_s?: number;
   permission_lag_bound_max_s?: number;
   permission_lag_bound_default_s?: number;
+  /** How the assignment switches a held source's access: `narrow` (namespace to mirrored: the copies stop being shown to every reader at once, and each document is s */
+  switch?: "" | "narrow" | "widen";
+  /** With a switch: the source's live copies now, where they live now. */
+  copies?: number;
+  /** With a switch of a mirrored source: of `copies`, those whose access list is past the source's bound now; 0 otherwise. */
+  access_stale?: number;
+  /** With a widening: the live grants made on the namespace itself, whose holders then read the copies; 0 otherwise. Readers by another path (a group's members, a gr */
+  readers?: number;
+  /** With a widening: send it with knowledge.source.worker_assign to confirm the switch; '' otherwise. It covers the source, its version, the access it takes and the */
+  preview_sha256?: string;
 }
 
 export interface KnowledgeSourceWorkerCapabilitiesInput {

@@ -183,6 +183,7 @@ CACHE_NAMES = frozenset(
         "knowledge.body_marks",
         "knowledge.catalog_tags",
         "knowledge.copy_stamps",
+        "knowledge.copy_stamps_changed",
         "knowledge.coverage_sources",
         "knowledge.coverage_sources_over_bound",
         "knowledge.index_skips",

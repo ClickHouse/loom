@@ -22097,6 +22097,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
+    access_missing: NotRequired[Optional[int]]
+    access_stale: NotRequired[Optional[int]]
+    withheld_n1: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -22384,6 +22387,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     cascade: NotRequired[Optional["CascadeCounts"]]
     card: NotRequired[Optional["SourceCardSummary"]]
     rate: NotRequired[Optional["KnowledgeSourceRate"]]
+    access_missing: NotRequired[Optional[int]]
+    access_stale: NotRequired[Optional[int]]
+    withheld_n1: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -23289,6 +23295,7 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceAssignedItem(TypedDict, total=False):
@@ -23314,6 +23321,7 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
@@ -23321,6 +23329,7 @@ class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
     source_id: Required[str]
     created: NotRequired[bool]
     changed: NotRequired[bool]
+    switch: NotRequired[Literal["", "narrow", "widen"]]
 
 
 class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
@@ -23342,6 +23351,7 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -23363,6 +23373,7 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
     permission_lag_bound_s: NotRequired[Optional[int]]
     discover_org_wide: NotRequired[Optional[bool]]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
@@ -23377,6 +23388,11 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     permission_lag_bound_min_s: NotRequired[int]
     permission_lag_bound_max_s: NotRequired[int]
     permission_lag_bound_default_s: NotRequired[int]
+    switch: NotRequired[Literal["", "narrow", "widen"]]
+    copies: NotRequired[int]
+    access_stale: NotRequired[int]
+    readers: NotRequired[int]
+    preview_sha256: NotRequired[str]
 
 
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):

@@ -47031,6 +47031,7 @@
                 "paused",
                 "access",
                 "permission_lag_bound_s",
+                "preview_sha256",
                 "dry_run"
                ]
               }
@@ -47312,7 +47313,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound",
+               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound. Another access switches the source: its copies are retired and every document is sent again; a switch to namespace needs --preview-sha256",
                "metavar": null
               },
               {
@@ -47329,6 +47330,21 @@
                "required": false,
                "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
                "metavar": "SECONDS"
+              },
+              {
+               "option_strings": [
+                "--preview-sha256"
+               ],
+               "dest": "preview_sha256",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Confirms a switch to --access namespace: the preview_sha256 its --dry-run printed. Without it the switch is refused, and its preview is printed with the command that confirms it",
+               "metavar": "HASH"
               },
               {
                "option_strings": [

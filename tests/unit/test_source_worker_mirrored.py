@@ -127,6 +127,28 @@ def test_an_upload_without_a_usable_list_stores_nothing(
     assert library.writes == writes and mirror.made == 0
 
 
+def test_a_whole_upload_with_a_list_past_the_bound_is_counted_and_a_refused_one_is_not(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an upload sent with a list already past the source's bound is stored
+    without being counted `acl_stale`, or when one its payload check refuses is counted."""
+    counted: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        turns.metrics, "record_access_withheld", lambda reason, n: counted.append((reason, n))
+    )
+    _mirrored(world, bound=7200)
+    claim = ops._claim().claim
+    stale = ops._upload(access=_list(age=timedelta(hours=3)))
+    ops._refused(lambda: ops._put(claim, {**stale, "text_sha256": "0" * 64}), "VALIDATION_FAILED")
+    assert counted == []
+    assert ops._put(claim, stale).status == "stored"
+    assert counted == [("acl_stale", 1)]
+
+
 def test_a_list_sent_to_a_namespace_source_is_refused(
     world: ops._World, library: ops._Library, claims: Any
 ) -> None:

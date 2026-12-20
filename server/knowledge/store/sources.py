@@ -39,7 +39,7 @@ import json
 import logging
 import os
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal, NamedTuple
 
@@ -1155,7 +1155,8 @@ class AssignedRow(NamedTuple):
     """An active assigned source as the copy age scan reads it: its identity, when it
     was created, its org's SHA-256 in hex, which the scan orders and resumes by (an org
     is up to 2,048 bytes, a worker's resume cursor 512 characters), whether its
-    assignment is paused, and its `access`."""
+    assignment is paused, its `access`, and the `permission_lag_bound_s` its assignment
+    states, 0 for none."""
 
     org: str
     namespace: str
@@ -1165,6 +1166,7 @@ class AssignedRow(NamedTuple):
     org_cursor: str
     paused: bool
     access: str = NAMESPACE_ACCESS
+    stated_bound_s: int = 0
 
 
 async def assigned_sources_page(
@@ -1172,11 +1174,11 @@ async def assigned_sources_page(
 ) -> list[AssignedRow]:
     """The active sources assigned to a worker subject, of every org, past `after` (an
     org's hash, a namespace, a name) in that order, ASSIGNED_PAGE_SIZE at most: the
-    retirement worker's discovery, which reads the assignment's pause flag and no other
-    part of the config, no item and no subject."""
+    retirement worker's discovery, which reads the assignment's pause flag and stated
+    bound and no other part of the config, no item and no subject."""
     if pg.enabled():
         found = await pg_sources.assigned_page(after, limit=ASSIGNED_PAGE_SIZE)
-        rows = [{**r, "paused": _paused(str(r["config_json"]))} for r in found]
+        rows = [{**r, **_assignment_terms(str(r["config_json"]))} for r in found]
     else:
         rows = await _assigned_sources_page(after, ch)
     return [
@@ -1189,20 +1191,25 @@ async def assigned_sources_page(
             str(r["org_cursor"]),
             bool(r["paused"]),
             str(r["access"]),
+            int(r["stated_bound_s"]),
         )
         for r in rows
     ]
 
 
-def _paused(config_json: str) -> bool:
-    """The assignment's pause flag, as ClickHouse reads it:
-    `JSONExtractBool(JSONExtractString(config_json, ASSIGNMENT), 'paused')`."""
+def _assignment_terms(config_json: str) -> dict[str, Any]:
+    """The assignment's pause flag and stated bound, as ClickHouse reads them:
+    `JSONExtractBool` of `paused` and `JSONExtractUInt` of `permission_lag_bound_s` in
+    `JSONExtractString(config_json, ASSIGNMENT)`."""
     try:
         outer = json.loads(config_json)
         inner = json.loads(outer[ASSIGNMENT]) if isinstance(outer, dict) else None
     except (ValueError, KeyError, TypeError, RecursionError):
-        return False
-    return isinstance(inner, dict) and inner.get("paused") is True
+        inner = None
+    terms = inner if isinstance(inner, dict) else {}
+    bound = terms.get("permission_lag_bound_s")
+    stated = isinstance(bound, int) and not isinstance(bound, bool) and bound > 0
+    return {"paused": terms.get("paused") is True, "stated_bound_s": bound if stated else 0}
 
 
 # A stored bound counts only in the shape the reader takes (`assigned_config`): a JSON
@@ -1235,7 +1242,8 @@ async def _assigned_sources_page(
     return await (ch or _default_client()).query_all(
         "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, "
         "JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused, "
-        f"access FROM {TABLE} FINAL "
+        "JSONExtractUInt(JSONExtractString(config_json, {key:String}), "
+        f"'permission_lag_bound_s') AS stated_bound_s, access FROM {TABLE} FINAL "
         f"WHERE active AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
         "AND worker_subject != '' "
         "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
@@ -2654,12 +2662,18 @@ async def count_assigned_copies(
 _COUNT_SOURCES = 500  # not a setting: follows ClickHouse's default limit of form fields
 
 
-async def count_copies_by_source(
-    org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+async def _count_by_source(
+    org: str,
+    namespace: str,
+    source_ids: list[str],
+    aggregate: str,
+    bind: Callable[[list[str]], Mapping[str, Any]],
+    ch: _CHClient | None,
 ) -> dict[str, int]:
-    """How many live copies each assigned source of `source_ids` owns
-    (`assigned_copies`), by source id, grouped by the source id each copy address
-    names. A source that owns none is absent.
+    """`aggregate`, an expression over one source's live copies (`assigned_copies`) that
+    may read `copy_source`, for each assigned source of `source_ids` that owns a copy, by
+    the source id each copy address names. `bind(ids)` answers the parameters
+    `aggregate` reads for one statement's ids.
 
     Each asked source is held by its own start of the sort key, so the statement reads
     the granules the asked sources' key ranges lie in, not the rest of the namespace's
@@ -2668,11 +2682,11 @@ async def count_copies_by_source(
     Its planning grows with the sources asked, not with the copies the namespace holds.
     One statement for up to `_COUNT_SOURCES` sources, and one more for each further
     such list."""
-    ids = sorted(set(source_ids))
     client = ch or _default_client()
     counts: dict[str, int] = {}
-    for at in range(0, len(ids), _COUNT_SOURCES):
-        ranges = [assigned_prefix(source_id) for source_id in ids[at : at + _COUNT_SOURCES]]
+    for at in range(0, len(source_ids), _COUNT_SOURCES):
+        some = source_ids[at : at + _COUNT_SOURCES]
+        ranges = [assigned_prefix(source_id) for source_id in some]
         params: dict[str, Any] = {
             "org": org,
             "ns": namespace,
@@ -2680,18 +2694,58 @@ async def count_copies_by_source(
             "prefix": os.path.commonprefix(ranges),
             "actor": SYNC_WORKER_ACTOR,
             "limit": len(ranges),
+            **bind(some),
         }
         params.update({f"range{n}": start for n, start in enumerate(ranges)})
         asked = " OR ".join(
             f"startsWith(source_uri, {{range{n}:String}})" for n in range(len(ranges))
         )
         rows = await client.query_all(
-            f"SELECT {copy_source_sql(params)} AS copy_source, count() AS n {_ASSIGNED_COPIES} "
-            f"AND ({asked}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
+            f"SELECT {copy_source_sql(params)} AS copy_source, {aggregate} AS n "
+            f"{_ASSIGNED_COPIES} AND ({asked}) GROUP BY copy_source LIMIT {{limit:UInt32}}",
             params=params,
         )
         counts.update({str(r["copy_source"]): int(r["n"]) for r in rows})
     return counts
+
+
+async def count_copies_by_source(
+    org: str, namespace: str, source_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """How many live copies each assigned source of `source_ids` owns
+    (`assigned_copies`), by source id, each held to its key range (`_count_by_source`).
+    A source that owns none is absent."""
+    return await _count_by_source(
+        org, namespace, sorted(set(source_ids)), "count()", lambda _ids: {}, ch
+    )
+
+
+# A copy's time its access list was read, in epoch milliseconds; 0 for none, or for one
+# that does not parse, which the read plan judges no evidence either.
+_LIST_CHECKED_MS = (
+    "ifNull(toUnixTimestamp64Milli(parseDateTime64BestEffortOrNull("
+    "JSONExtractString(access_json, 'checked_at'), 3, 'UTC')), 0)"
+)
+
+
+async def count_stale_lists(
+    org: str, mirror: str, cutoffs: Mapping[str, datetime], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """For each assigned source id in `cutoffs` that owns a copy in `mirror`, its live
+    copies whose access list was read before the source's cutoff, holds no time it was
+    read, or one that does not parse, each source held to its key range
+    (`_count_by_source`). A source that owns no copy is absent."""
+
+    def bind(ids: list[str]) -> dict[str, Any]:
+        # Parallel arrays: each id's cutoff, in epoch milliseconds.
+        cuts = [int(as_aware_utc(cutoffs[source_id]).timestamp() * 1000) for source_id in ids]
+        return {"ids": ids, "cuts": cuts}
+
+    stale = (
+        f"countIf({_LIST_CHECKED_MS} < "
+        "{cuts:Array(Int64)}[indexOf({ids:Array(String)}, copy_source)])"
+    )
+    return await _count_by_source(org, mirror, sorted(cutoffs), stale, bind, ch)
 
 
 __all__ = [
@@ -2715,6 +2769,7 @@ __all__ = [
     "assigned_stored_at",
     "copies_at",
     "count_assigned_copies",
+    "count_stale_lists",
     "count_copies_by_source",
     "count_documents",
     "deleted_copies",

@@ -1422,7 +1422,7 @@ HTTP 409, raised as `server.core.errors.SourceReplacedError`. 409 — the docume
 
 #### `SOURCE_RETIRING`
 
-HTTP 409, raised as `server.core.errors.SourceRetiringError`. 409 — the retirement of a removed source assigned to a worker subject is still pending, so no source takes its name yet. Category `input`, retryable: no.
+HTTP 409, raised as `server.core.errors.SourceRetiringError`. 409 — the copies of a source assigned to a worker subject are still being retired. Category `input`, retryable: no.
 
 #### `SOURCE_TAGS_LOCKED`
 
