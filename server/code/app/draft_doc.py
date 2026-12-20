@@ -226,7 +226,7 @@ async def _refuse_without_as_of(call: _Call) -> NoReturn:
             f"{call.repo_label} has no indexed head yet; drafting works once indexing finishes.",
             reason="index_not_ready",
         )
-    # the block's own read failed
+    # The block's own read failed, or indexing stored the head after it; a resend drafts.
     raise _index_unread(call, f"answered {head[:12]}")
 
 

@@ -417,6 +417,7 @@ async def test_a_failed_read_of_the_index_answers_a_retryable_503(
     common.invalidate_index_as_of("acme", TRUNK)
     world.index.state_error = ConnectionError("the store did not answer")
     caplog.set_level("WARNING", logger=handler.logger.name)
+    caplog.set_level("WARNING", logger=common.logger.name)
     with pytest.raises(BackendUnavailableError) as block_unread:
         await _call(path="svc")
     world.index.head_error = ConnectionError("the store did not answer")
@@ -432,8 +433,11 @@ async def test_a_failed_read_of_the_index_answers_a_retryable_503(
     assert world.index.head_reads == 2
     assert world.drafts.writes == []
     note = "code_index: as_of_unread (ConnectionError)"
+    block_read = f"code index freshness of acme/{TRUNK} unread: ConnectionError"
     assert [r.getMessage() for r in caplog.records] == [
+        block_read,
         f"code.draft_doc acme/{TRUNK}: index unread; head read answered {HEAD[:12]}; notes: {note}",
+        block_read,
         f"code.draft_doc acme/{TRUNK}: index unread; head read failed (ConnectionError); "
         f"notes: {note}",
     ]

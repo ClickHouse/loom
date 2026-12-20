@@ -19,6 +19,7 @@ from server.code.app.spans import (
     set_code_span_attributes,
 )
 from server.core.background import create_deferred_task
+from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError, caller_text
 from server.core.relative_paths import without_dot_slashes
 from server.core.ttl_cache import TtlCache
@@ -343,6 +344,8 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         _AS_OF_CACHE.put((org, ns), (block, lag_failure))
         return dict(block)
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
+        # The note keeps a non-Loom error's type alone; its code is in this line or nowhere.
+        logger.warning("code index freshness of %s/%s unread: %s", org, ns, error_summary(err))
         degradations.partial("code_index", "as_of_unread", err)
         return {}
 
