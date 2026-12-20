@@ -52,6 +52,8 @@ RESTRICTED_TABLE = "sql_surface_restricted_pg"
 LINK_TABLE = "sql_surface_link_pg"
 # The Postgres views the role reads, and nothing else.
 PG_VIEWS = tuple(sorted(view for view, _ in TABLES.values()))
+# The role's privileges as `RoleState` names them.
+_WANTED = frozenset(f"loom.{view} SELECT" for view in PG_VIEWS)
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
 CLOSED_SCOPE = "SELECT '' AS user_name, '' AS org, '' AS namespace WHERE 0"
@@ -125,8 +127,9 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
 
 
 def role_access_sql(role: str, version_num: int) -> list[str]:
-    """The role's bounds and its SELECT on the three views, with every other privilege on a
-    relation in schema loom revoked."""
+    """The role's bounds and its SELECT on the three views. The revoke takes back only the
+    privileges on relations in schema loom that the role running it granted (Postgres
+    revokes no other grantor's), and the setup refuses a role left holding any other."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
@@ -145,8 +148,11 @@ def role_spec_sql(role: str, limit: int, version_num: int) -> list[str]:
     return [f"ALTER ROLE {role} CONNECTION LIMIT {limit}", *role_access_sql(role, version_num)]
 
 
-def admin_role_sql(role: str, limit: int, version_num: int) -> list[str]:
-    """What an admin runs to make the role when Loom's own cannot."""
+def admin_role_sql(role: str, limit: int, version_num: int, *, exists: bool) -> list[str]:
+    """What an admin runs when Loom's own role cannot create roles: make the role, or give
+    the one that `exists` a password and set it as `role_spec_sql` does."""
+    if exists:
+        return [password_role_sql(role, "<password>"), *role_spec_sql(role, limit, version_num)]
     return [create_role_sql(role, "<password>", limit), *role_access_sql(role, version_num)]
 
 
@@ -173,6 +179,8 @@ class RoleState:
     # The roles it is a member of, and its attributes beyond LOGIN.
     member_of: tuple[str, ...] = ()
     attributes: tuple[str, ...] = ()
+    # Those of `privileges` in schema loom that a role other than Loom's granted.
+    granted_by_others: tuple[str, ...] = ()
 
 
 def seconds(value: str) -> float | None:
@@ -206,10 +214,9 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
         return f"it is a member of {', '.join(state.member_of)}"
     if state.attributes:
         return f"it holds {', '.join(state.attributes)}"
-    wanted = {f"loom.{view} SELECT" for view in PG_VIEWS}
-    if extra := sorted(set(state.privileges) - wanted):
+    if extra := sorted(set(state.privileges) - _WANTED):
         return f"it holds {', '.join(extra)}, beyond SELECT on the three views"
-    if missing := sorted(wanted - set(state.privileges)):
+    if missing := sorted(_WANTED - set(state.privileges)):
         return f"it lacks {', '.join(missing)}"
     if state.limit != limit:
         return f"its connection limit is {state.limit}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}"
@@ -224,9 +231,11 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
 
 def holds_beyond_setup(state: RoleState) -> bool:
     """Whether the role holds what `role_spec_sql` leaves in place: a membership, an
-    attribute or a privilege on a relation outside schema loom."""
+    attribute, a privilege on a relation outside schema loom, or one in schema loom beyond
+    the three SELECTs that another role granted."""
     outside = any(not p.startswith("loom.") for p in state.privileges)
-    return bool(state.member_of or state.attributes or outside)
+    others = set(state.granted_by_others) - _WANTED
+    return bool(state.member_of or state.attributes or outside or others)
 
 
 @dataclass(frozen=True)

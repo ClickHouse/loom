@@ -434,14 +434,16 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 - When Loom's own Postgres role may create roles, it creates the surface's role, or gives it
   a new password, and sets the role's limit, bounds and grants. Postgres receives the
   password as a SCRAM verifier, and only the collection holds it, out of `system.query_log`.
-  Otherwise an admin creates the role with the statements `loom migrate` prints and sets
-  `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then checks that role and never
-  changes it. `loom doctor` checks the role as Postgres holds it now, so a limit or grant
-  changed in Postgres since the last `loom migrate` fails it. For a role Loom owns,
-  `loom migrate` resets its limit, its bounds and its grants in schema `loom`, and the
-  doctor names `loom migrate` when one of those differs. The setup refuses any other
-  difference, or an admin's role that differs, and closes the surface, so for those the
-  doctor asks an admin to fix the role first.
+  Otherwise an admin creates the role, or gives the one that exists a password, with the
+  statements `loom migrate` prints and sets `LOOM_SQL_SURFACE_PG_PASSWORD` to its password;
+  Loom then checks that role and never changes it. `loom doctor` checks the role as Postgres
+  holds it now, so a limit or grant changed in Postgres since the last `loom migrate` fails
+  it. For a role Loom owns, `loom migrate` resets its limit, its bounds and the grants
+  Loom's role made in schema `loom`: Postgres revokes no grant another role made. The setup
+  refuses any other difference, or an admin's role that differs, and closes the surface. The
+  doctor names `loom migrate` only when that run would open the surface; otherwise it asks
+  an admin to fix the role first, and it does so for a sound role too once Loom's own role
+  can no longer create roles.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

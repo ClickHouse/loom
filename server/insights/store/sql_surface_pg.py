@@ -22,6 +22,11 @@ SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
              aclexplode(c.relacl) a
         WHERE a.grantee = r.oid ORDER BY 1) AS privileges,
+  ARRAY(SELECT n.nspname || '.' || c.relname || ' ' || a.privilege_type
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+             aclexplode(c.relacl) a
+        WHERE a.grantee = r.oid AND n.nspname = 'loom'
+          AND pg_get_userbyid(a.grantor) <> current_user ORDER BY 1) AS granted_by_others,
   ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
         WHERE m.member = r.oid ORDER BY 1) AS member_of,
   array_remove(ARRAY[
@@ -203,6 +208,7 @@ async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
         tuple(row["privileges"]),
         tuple(row["member_of"]),
         tuple(row["attributes"]),
+        tuple(row["granted_by_others"]),
     )
 
 
