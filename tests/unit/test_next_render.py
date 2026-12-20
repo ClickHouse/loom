@@ -85,13 +85,26 @@ def test_an_unknown_op_renders_nothing() -> None:
 def test_continuations_sit_where_the_output_models_declare_them() -> None:
     """Fails when an op whose output model types a field as a `NextCall` (a document hit's
     `next`, a cut's `next` and `next_live`) is not rendered there, when `loom_search`'s
-    knowledge section, a `knowledge.search` answer its model leaves open, is not, or
-    when an answer that declares none (a task's, a write's) is walked at all."""
+    knowledge section, whose answer is a `knowledge.search` answer, is not, when its
+    memory hits' typed dict is not walked to a decision quote's `next`, or when an answer
+    that declares none (a task's, a write's) is walked at all."""
     hit = {"results": {"next": {}}}
     assert continuation_places("knowledge.search") == hit
     assert continuation_places("knowledge.catalog") == {"cut": {"next": {}, "next_live": {}}}
-    assert continuation_places("search.query") == {"knowledge": hit}
+    assert continuation_places("search.query") == {
+        "memory": {"results": {"quote": {"next": {}}}},
+        "knowledge": hit,
+    }
     assert continuation_places("task.pull") == continuation_places("memory.set") == {}
+
+
+def test_every_ops_output_is_walked_and_only_these_hold_continuations() -> None:
+    """Fails when an op's output model or typed dict holds an annotation the walk cannot
+    resolve, which would fail that op's first MCP reply instead of this test, or when an
+    op other than these gains or loses a continuation place."""
+    places = {name: continuation_places(name) for name in OPERATIONS_BY_NAME}
+    held = {name for name, at in places.items() if at}
+    assert held == {"knowledge.catalog", "knowledge.search", "search.query"}
 
 
 def test_a_section_whose_op_declares_no_continuation_is_no_place(
@@ -205,6 +218,29 @@ def test_the_assistant_calls_a_memory_search_continuation_by_its_tool() -> None:
     assert on_assistant["cut"]["next"]["tool"] == tool
     on_core = render_nexts(reply, PLACES, lambda: mcp_listing("core", None))
     assert "next" not in on_core["cut"]
+
+
+@pytest.mark.parametrize("toolset", MCP_TOOLSETS)
+def test_a_decision_quotes_read_names_a_tool_the_listing_shows(toolset: str) -> None:
+    """Fails when the read of a decision hit's quoted document, in `loom_search`'s memory
+    section, goes out as the op answered it, or names a tool `tools/list` on `toolset`
+    does not show: it is `knowledge.get`'s own tool, `loom_op` routing it, or dropped
+    with the rest of the quote kept."""
+    read = {"op": "knowledge.get", "arguments": {"source_uri": "doc://a", "namespace": "team"}}
+    quote = {"speaker": "Ben", "next": read}
+    reply = {"memory": {"results": [{"memory_key": "ship-day", "quote": quote}]}}
+    listing = mcp_listing(toolset, None)
+    out = render_nexts(reply, continuation_places("search.query"), lambda: listing)
+    served = out["memory"]["results"][0]["quote"]
+    shown, tool = _shown(toolset), OPERATIONS_BY_NAME["knowledge.get"].mcp_tool_name
+    assert reply["memory"]["results"][0]["quote"] == quote
+    if tool in shown:
+        assert served == {"speaker": "Ben", "next": {"tool": tool, "arguments": read["arguments"]}}
+    elif LOOM_OP_TOOL_NAME in shown:
+        expected = {"op": "knowledge.get", "arguments": read["arguments"]}
+        assert served["next"] == {"tool": LOOM_OP_TOOL_NAME, "arguments": expected}
+    else:
+        assert served == {"speaker": "Ben"}
 
 
 def test_a_write_continuation_on_a_read_only_listing_is_dropped() -> None:

@@ -400,7 +400,7 @@ class ReadPlan:
         # A group read past the bound is kept with its time under `keeps_stale`:
         # `current` leaves it out and `readable` counts it.
         for row in rows:
-            if _member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale):
+            if member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale):
                 key = (row["namespace"], row["source_id"])
                 found.setdefault(key, {})[row["group"]] = row["read_at"]
         return found
@@ -411,7 +411,7 @@ def _address(item: Admitted) -> tuple[str, str]:
     return item.candidate["namespace"], item.candidate["source_uri"]
 
 
-def _member_evidence(
+def member_evidence(
     row: dict[str, Any],
     requested: set[tuple[str, str, str]],
     emails: frozenset[str],
@@ -455,7 +455,7 @@ async def current_access_admits(
                 groups = frozenset(
                     row["group"]
                     for row in await store.group_members(org, sorted(wanted))
-                    if _member_evidence(row, wanted, identity.emails, at)
+                    if member_evidence(row, wanted, identity.emails, at)
                 )
     except Exception:  # noqa: BLE001 — unreadable access evidence admits nobody
         return False

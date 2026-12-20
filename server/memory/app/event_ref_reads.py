@@ -375,7 +375,7 @@ async def _coverage_tags(
     entries = code.trunk_entries(org)  # first: an unread registry raises before any read
     named = await store.code_namespaces_of(org, ns, limit=_COVERAGE_REPOS)
     tag_of_trunk = {
-        cfg.namespace: remote.repo_tag(cfg.git_remote or cfg.repo) for cfg in entries.values()
+        cfg.namespace: remote.entry_tag(cfg.git_remote, cfg.repo) for cfg in entries.values()
     }
     tags = [repo_tag] if repo_tag else []
     for cns in named:

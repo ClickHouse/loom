@@ -1175,6 +1175,11 @@ module ClickHouse
       CODE = "SCOPE_TOO_LARGE"
     end
 
+    # `SECRET_REFUSED`: HTTP 422. 422 — a document write's text holds a credential-shaped value and the secret policy that applies to it (its source's, else `knowledge_secret_policy_default`) is `refuse`; nothing was stored.
+    class SecretRefused < Error
+      CODE = "SECRET_REFUSED"
+    end
+
     # `SECTION_NOT_FOUND`: Server code
     class SectionNotFound < Error
       CODE = "SECTION_NOT_FOUND"
@@ -1661,6 +1666,7 @@ module ClickHouse
       "SCHEMA_PENDING" => SchemaPending,
       "SCHEMA_REQUIRES_KEY" => SchemaRequiresKey,
       "SCOPE_TOO_LARGE" => ScopeTooLarge,
+      "SECRET_REFUSED" => SecretRefused,
       "SECTION_NOT_FOUND" => SectionNotFound,
       "SECTION_NOT_STRING" => SectionNotString,
       "SELF_LINK" => SelfLink,

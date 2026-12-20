@@ -55,6 +55,7 @@ ADDRESS_TABLES: tuple[str, ...] = (
     "loom.document_link_targets",
     "loom.datasets",
     "loom.dataset_rows",
+    "loom.knowledge_held_items",
     "loom.discussion_turns",
     "loom.document_drafts",
 )

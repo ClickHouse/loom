@@ -578,7 +578,8 @@ def concept_to_memory(
         "memory_type": memory_type,
         "value": value,
         "tags": tags,
-        "confidence": float(loom.get("confidence", 1.0) or 1.0),
+        # A stored 0.0 is a confidence too.
+        "confidence": 1.0 if loom.get("confidence") in (None, "") else float(loom["confidence"]),
     }
     if origin:
         # The provenance class the ranking term already knows: trusted, and known not to be

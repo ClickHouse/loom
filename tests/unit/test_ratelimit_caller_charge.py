@@ -169,6 +169,7 @@ def test_charge_route_refuses_with_rate_limited(limiter: Limiter) -> None:
     with pytest.raises(RateLimitedError) as caught:
         ratelimit.charge_route("task.watch", _auth())
     assert caught.value.code == "RATE_LIMITED"
+    assert caught.value.to_detail()["tier"] == "org"  # a tie with the subject reads as the org
 
 
 def test_the_shared_table_refunds_the_org_token(settings_override: Any, tmp_path: Path) -> None:

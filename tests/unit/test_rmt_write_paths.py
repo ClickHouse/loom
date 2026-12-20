@@ -87,6 +87,12 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
         "insert_once",
         "one constant row (id 0) that every write inserts whole; the key collapses repeats",
     ),
+    "knowledge_held_items": ("builder", "test_held_items.py"),
+    "knowledge_hold_key": (
+        "insert_once",
+        "one row (id 0) drawn by the first write that holds a value, under the key's lease; "
+        "a reseal re-inserts it whole at a higher version",
+    ),
     "analysis_secrets": (
         "insert_once",
         "one row written by the first boot under the analysis lease; a reseal re-inserts it "

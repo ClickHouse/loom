@@ -555,7 +555,11 @@ def _charge(
             call,
             429,
             error_code="RATE_LIMITED",
-            detail={"message": f"{op.name} rate limit exceeded", "retry_after_s": wait},
+            detail={
+                "message": f"{op.name} rate limit exceeded",
+                "retry_after_s": wait,
+                "tier": charge.tier,
+            },
             headers={"Retry-After": str(wait), **headers},
         )
     return charge
@@ -658,6 +662,7 @@ def _rate_limit(op: Operation, response: Response, call: _HttpCall, target: gate
             detail={
                 "message": gates.rate_limited_message(op, target),
                 "retry_after_s": wait,
+                "tier": rl.tier,
             },
             headers={"Retry-After": str(wait), **headers},
         )

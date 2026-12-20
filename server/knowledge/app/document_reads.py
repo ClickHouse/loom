@@ -20,6 +20,7 @@ from datetime import datetime
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
+from server.core import invisible_chars
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -1402,6 +1403,7 @@ def _get_output(
         source_modified_at=date,
         hidden_omitted=s.omitted,
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
+        bidi_controls=len(invisible_chars.BIDI.findall(content)),
         hidden_passages=[
             HiddenPassageOut(
                 passage_sha256=p.passage_sha256,

@@ -414,7 +414,7 @@ async def test_a_user_erasure_leaves_what_the_clickhouse_step_leaves(admin: Any)
         " WHERE org = ANY($1::text[])",
         [org, other_org],
     )
-    actual = {(r["org"], r["report_id"]): pg_reports._out(r) for r in rows}
+    actual = {(r["org"], r["report_id"]): pg_reports.HEADS.out(r) for r in rows}
     assert actual == expected
     assert set(actual) == {
         (org, r)
@@ -464,23 +464,32 @@ FROM generate_series(1, 100000) AS i,
 """
 
 
-async def test_a_users_page_reads_only_the_reports_that_name_the_user(admin: Any) -> None:
-    """Its generic plan, which a cached statement may move to, reads the GIN index: over
-    100,000 reports of which 100 name the user, and 100,000 of another org filed under the
-    same user id, the page reads 100 rows."""
+@pytest.mark.parametrize("every", [1_000, 2])
+async def test_a_users_page_reads_only_the_reports_that_name_the_user(
+    admin: Any, every: int
+) -> None:
+    """Planned with the user's keys under the step's settings, it reads the GIN index alone:
+    over 100,000 reports of which every `every`th names the user, and 100,000 of another org
+    filed under the same user id, the index reads the user's rows and the page up to its row
+    bound. On a user named on a quarter of the table, a custom plan alone scans the
+    table."""
     org, other_org = unique_org("pg-reports"), unique_org("pg-reports")
     at = NOW.replace(tzinfo=UTC)
-    await admin.execute(_SEED_MANY, org, "-", 1_000, at)
+    await admin.execute(_SEED_MANY, org, "-", every, at)
     await admin.execute(_SEED_MANY, other_org, "u-1", 10**9, at)
     await admin.execute("ANALYZE loom.knowledge_reports")
     keys = person_keys(org, ["u-1"])
-    statement = (steps_pg._REPORTS_USER_PAGE, (org, keys, settings.pg_erasure_page_rows))
-    async with pg.dedicated() as conn:  # a session of its own: the plan sets session state
-        nodes = await plan_nodes(conn, statement, "force_generic_plan")
-    scans = [n for n in nodes if n["Node Type"] == "Bitmap Index Scan"]
-    assert [n["Index Name"] for n in scans] == ["knowledge_reports_person_keys"]
-    heap = next(n for n in nodes if n["Node Type"] == "Bitmap Heap Scan")
-    assert heap["Actual Rows"] == 100
+    limit = settings.pg_erasure_page_rows
+    statement = (steps_pg._REPORTS_USER_PAGE, (org, keys, limit))
+    # a session of its own, as the plan sets session state
+    async with pg.dedicated() as conn, conn.transaction():
+        await conn.execute(steps_pg._GIN_ONLY)
+        nodes = await plan_nodes(conn, statement, "force_custom_plan")
+    assert [n["Node Type"] for n in nodes] == ["Limit", "Bitmap Heap Scan", "Bitmap Index Scan"]
+    _, heap, scan = nodes
+    named = 100_000 // every
+    assert (scan["Index Name"], scan["Actual Rows"]) == ("knowledge_reports_person_keys", named)
+    assert heap["Actual Rows"] == min(named, limit)
 
 
 async def test_the_census_and_the_failover_guard_count_what_the_step_changes(

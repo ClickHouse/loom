@@ -36,6 +36,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_sql,
     of_revision_sql,
 )
+from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.domain.section_value import is_noise
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import chunk_terms
@@ -81,7 +82,8 @@ _LIVE_INPUTS_SQL = (
     "SELECT source_uri, arrayMap(c -> c.2, arraySort(groupUniqArray((chunk_idx,"
     " embed_input_sha256)))) AS inputs FROM loom.chunks"
     " WHERE org = {org:String} AND namespace = {ns:String} AND embedding_model = {em:String}"
-    f" AND {_LISTED} AND embedding_dim = {{dim:UInt16}}"
+    f" AND {_LISTED}"
+    " AND (embedding_dim = {dim:UInt16} OR startsWith(embed_last_error, {held:String}))"
     f" AND {live_chunk_sql(namespace='ns', model='em', addresses=_LISTED)}"
     " GROUP BY source_uri LIMIT {n:UInt32}"
 )
@@ -156,6 +158,8 @@ class ChunkInsertRow(TypedDict):
     hidden_reason: str
     hidden_passage: str
     hidden: int
+    # `screen.HELD_UNEMBEDDED` for a chunk that holds a held value's placeholder, else ''.
+    embed_last_error: str
 
 
 def build_chunk_rows(
@@ -177,6 +181,7 @@ def build_chunk_rows(
     now: datetime,
     author: Mapping[str, str],
     hidden: Sequence[hidden_text.ChunkMark] | None = None,
+    hidden_spans: int = 0,
 ) -> list[ChunkInsertRow]:
     """One ingestion's loom.chunks rows, every column set: each chunk with its
     context (`chunk_context`) and vector, the sha256 of the text the vector was
@@ -188,9 +193,14 @@ def build_chunk_rows(
     returns and filters on. A noise section's `chunk_metadata` also carries its
     `section_value` label, judged by the sections alone for a document whose title Loom
     wrote (`discussion.loom_titled`). `hidden`: each chunk's hidden-text mark, aligned
-    with `chunks` (None: every chunk visible)."""
+    with `chunks` (None: every chunk visible). A chunk marked as holding a held value's
+    placeholder is stored with no vector, no keys and no content hash, its
+    `embed_last_error` saying why (`screen.HELD_UNEMBEDDED`), so no rebuild embeds it and
+    no duplicate count matches it. `hidden_spans`: the passages of the document default
+    reads leave out, which each chunk's metadata records when there are any."""
     marks = hidden if hidden is not None else [hidden_text.VISIBLE] * len(chunks)
     labels = _noise_labels(title, chunks, loom_titled=loom_titled(json_object(metadata)))
+    counted: dict[str, object] = {"hidden_spans": hidden_spans} if hidden_spans > 0 else {}
     return [
         {
             "org": org,
@@ -202,30 +212,32 @@ def build_chunk_rows(
             "tags": tags,
             "doc_metadata": metadata,
             "chunk_metadata": json.dumps(
-                {**chunk.meta, "revision": revision, "format": doc_format, **label},
+                {**chunk.meta, "revision": revision, "format": doc_format, **label, **counted},
                 sort_keys=True,
             ),
             "ingested_at": now,
             "doc_superseded_at": None,
             "doc_version": doc_version,
             "embedding_model": embedding_model,
-            "embedding_dim": embedding_dim,
-            "embedding": embedding,
+            "embedding_dim": 0 if held else embedding_dim,
+            "embedding": [] if held else embedding,
             "created_at": now,
-            "content_sha256": sha256_document_text(chunk.text),
+            "content_sha256": "" if held else sha256_document_text(chunk.text),
             "agent": author["agent"],
             "user_id": author["user_id"],
             "session_id": author["session_id"],
             "source_class": author["source_class"],
-            "keys": list(chunk.keys),
+            "keys": [] if held else list(chunk.keys),
             "embed_input_sha256": embed_input_digest(embedding_text(context, chunk.text)),
             "hidden_reason": mark.reason,
             "hidden_passage": mark.passage,
             "hidden": mark.hidden,
+            "embed_last_error": HELD_UNEMBEDDED if held else "",
         }
         for chunk, context, embedding, label, mark in zip(
             chunks, contexts, embeddings, labels, marks, strict=True
         )
+        for held in (mark.reason == hidden_text.HELD,)
     ]
 
 
@@ -877,14 +889,22 @@ async def live_inputs(
     """source_uri -> the embedding-input digests (`embed_input_sha256`) of its live chunks
     under `embedding_model`, in chunk order, in one statement that reads digests and no
     text; an address with none is absent. A chunk without an `embedding_dim` vector is
-    left out, so a document with one does not read as embedded. Keyed by address, not by
+    left out, so a document with one does not read as embedded, unless it holds a held
+    value's placeholder (`screen.HELD_UNEMBEDDED`), which no write embeds: its digest is
+    the one a cut of the same text plans. Keyed by address, not by
     document version: a metadata edit stores a new version and keeps serving the chunks
     of the one before. The addresses travel as an external table, so none is written
     into the query log."""
     if not source_uris:
         return {}
     ch = ch or _default_client()
-    params = {"org": org, "ns": namespace, "em": embedding_model, "dim": embedding_dim}
+    params = {
+        "org": org,
+        "ns": namespace,
+        "em": embedding_model,
+        "dim": embedding_dim,
+        "held": HELD_UNEMBEDDED,
+    }
     rows = await ch.query_all(
         _LIVE_INPUTS_SQL,
         params={**params, "n": len(source_uris)},

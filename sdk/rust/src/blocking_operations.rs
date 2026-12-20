@@ -2343,6 +2343,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeCatalogOutput>, crate::CallFailure> {
         self.call("knowledge.catalog", &request, options)
     }
+    /// Call `knowledge.access.explain`.
+    pub fn knowledge_access_explain(
+        &self,
+        request: crate::KnowledgeAccessExplainInput,
+    ) -> Result<crate::KnowledgeAccessExplainOutput, crate::Error> {
+        self.knowledge_access_explain_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.access.explain` with per-request options and metadata.
+    pub fn knowledge_access_explain_with_options(
+        &self,
+        request: crate::KnowledgeAccessExplainInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeAccessExplainOutput>, crate::CallFailure> {
+        self.call("knowledge.access.explain", &request, options)
+    }
     /// Call `knowledge.source.import_archive`.
     pub fn knowledge_source_import_archive(
         &self,

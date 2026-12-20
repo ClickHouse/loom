@@ -379,7 +379,7 @@ def test_a_checkout_whose_repositories_the_server_refuses_to_list_reads_a_source
 @pytest.mark.parametrize(
     "documents",
     [
-        {"repo_id": ""},  # its remote names no host, owner and name
+        {"repo_id": ""},  # its entry names no host, owner and name
         {"enabled": False},  # an older server's row, which serves no id
     ],
 )
@@ -401,7 +401,7 @@ def test_a_checkout_of_a_repository_with_no_document_address_reads_a_source_uri(
 @pytest.mark.parametrize(
     ("documents", "listed"),
     [
-        ({"repo_id": ""}, None),  # its remote names no host, owner and name
+        ({"repo_id": ""}, None),  # its entry names no host, owner and name
         ({"enabled": False}, "widgets"),  # an older server's row, which serves no id
     ],
 )
@@ -414,7 +414,7 @@ def test_stale_in_a_checkout_lists_the_namespace_only_for_an_empty_repository_id
     listed: str | None,
 ) -> None:
     """`stale --refresh` in a checkout whose repository the server lists. A row with an
-    empty id is a repository whose remote names no host, owner and name: `knowledge.list`
+    empty id is a repository whose entry names no host, owner and name: `knowledge.list`
     is sent no `repo` and no `code.refresh` is sent. A row with no id is one of a server
     that serves none: its namespace is sent as `repo` and is refreshed, which fails when
     an absent id is read as an empty one."""
@@ -498,7 +498,7 @@ def test_a_repository_whose_remote_names_no_host_has_no_document_address(
     assert docs(capsys, "confirm", *args, "--note", "x") == (
         2,
         "",
-        "loom docs confirm: widgets: its remote names no host, owner and name, so its files "
+        "loom docs confirm: widgets: its entry names no host, owner and name, so its files "
         "have no document address\n",
     )
     assert server.sent("knowledge.get") == []

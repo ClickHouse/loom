@@ -30,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.code.app.index.pass_budget import PassBudget
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import configured_repos, repo_members
 from server.core.background import bounded_gather
 from server.core.ch import sequential_reads
@@ -176,7 +176,7 @@ def trunk_repo_tag(src: KnowledgeSource) -> str:
     members = repo_members(cfg.org, cfg.repo, entries)
     if members[0].namespace != src.namespace:
         return ""
-    return repo_tag(cfg.git_remote or cfg.repo)
+    return entry_tag(cfg.git_remote, cfg.repo)
 
 
 def _card_part(row: Mapping[str, Any] | None) -> Wanted:

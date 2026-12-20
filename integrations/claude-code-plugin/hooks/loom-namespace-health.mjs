@@ -26,10 +26,12 @@
 // does. It needs no call but the suggestion count where no prompt read it.
 //
 // Fail-open everywhere: no token, no scope, server down or slower than the
-// hook's bound, a healthy namespace, a stop this hook caused — the agent
-// stops as normal and nothing is printed. LOOM_NAMESPACE_HEALTH=off disables
-// the audit; the count and the capture-review line run wherever the memory
-// plane does, and the count only where the offer can go out (`interactive`).
+// hook's bound, an audit the server refuses (a token narrowed to one user or
+// session gets none), a healthy namespace, a stop this hook caused — the
+// agent stops as normal and nothing is printed. LOOM_NAMESPACE_HEALTH=off
+// disables the audit; the count and the capture-review line run wherever the
+// memory plane does, and the count only where the offer can go out
+// (`interactive`).
 
 import {
   checkoutAt,

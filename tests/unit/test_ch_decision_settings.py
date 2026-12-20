@@ -33,12 +33,14 @@ from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import namespace_classification
 from server.identity.store import instance_transfers
-from server.knowledge.app import source_access, source_search
+from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
+from server.knowledge.app import access_explain, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
+    held_items,
     source_controls,
     source_governance,
     source_retirements,
@@ -201,6 +203,55 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
     assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
 
 
+async def _access_explanation(client: _SettingsRecorder) -> None:
+    """An admin's explanation of why a person can or cannot read an item: the registry,
+    the namespace's mirror, the copy, the person's verified identity, grant and org admin
+    row, the source's listing and its group evidence."""
+    record = client.query_all
+    mirror = "acl-" + "1" * 24
+    answers = {
+        "FROM loom.knowledge_sources": {
+            "namespace": "docs",
+            "name": "notes",
+            "credential_mode": "shared",
+            "source_id": "s1",
+            "owner_subject": "",
+            "worker_subject": "",
+        },
+        "FROM loom.knowledge_mirrors": {"mirror": mirror, "namespace": "docs"},
+        "FROM loom.documents": {
+            "namespace": mirror,
+            "source_uri": "kb://acme/notes.md#s1",
+            "superseded_at": None,
+            "access_json": to_json(AccessList(groups=("eng@example.com",))),
+        },
+        "s.hosted_domain": {
+            "namespace": "ada",
+            "owner_email": "ada",
+            "contact_email": "ada@example.com",
+            "password_hash": "",
+            "hosted_domain": "",
+            "issuer": "",
+        },
+    }
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return [row for marker, row in answers.items() if marker in sql] or rows
+
+    body = KnowledgeAccessExplainInput(
+        org="acme", namespace="docs", item="kb://acme/notes.md", principal="ada"
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr("server.core.org_admins.get_client", lambda: client)
+        await access_explain.handle_knowledge_access_explain(body)
+    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any("loom.org_admins" in sql for sql, _ in client.sent)
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded."""
 
@@ -337,6 +388,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
+    "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "removal copy page": lambda c: source_governance.stored_addresses(
@@ -419,6 +471,34 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live spec headers": lambda c: live_specs.headers(
         "acme",
         [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A document write lets a value back into its text by a person's decision, and keeps
+    # the held rows whose placeholders its text still holds.
+    "held value decisions": lambda c: held_items.decisions_for(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held values a text keeps": lambda c: held_items.held_by_ref(
+        "acme",
+        "docs",
+        "kb://acme/notes.md",
+        ["0123abcd"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A write that does not land puts these back; a move copies these where it goes.
+    "held rows a write replaces": lambda c: held_items.stored_rows(
+        "acme",
+        "docs",
+        [("kb://acme/notes.md", "0123abcd")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held rows a move copies": lambda c: held_items.rows_of(
+        "acme",
+        "docs",
+        "kb://acme/notes.md",
         ch=c,  # type: ignore[arg-type]
     ),
     # A person erasure judges each decision by these two.
