@@ -1123,13 +1123,15 @@ class _Session:
 
 
 def _route(monkeypatch: pytest.MonkeyPatch, session: _Session) -> None:
-    """Every dedicated session is `session`, and ClickHouse holds every report."""
+    """Every dedicated session is `session`, and the reports' table holds every report."""
 
     @contextlib.asynccontextmanager
     async def dedicated(**_: Any) -> AsyncIterator[_Session]:
         yield session
 
-    async def held_reports(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def held_reports(
+        _conn: Any, org: str, pairs: list[tuple[str, str]]
+    ) -> set[tuple[str, str]]:
         return set(pairs)
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
