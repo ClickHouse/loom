@@ -31,7 +31,6 @@ from pydantic import (
 )
 
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     KnowledgeSource,
     WorkerSourceHistory,
@@ -39,6 +38,7 @@ from server.knowledge.domain.sources import (
     json_object,
     mirror_uri_suffix,
     stored_items,
+    stored_uri,
 )
 from server.settings import settings
 
@@ -192,11 +192,10 @@ def assigned_uri(source_id: str, document_id: str) -> str:
 
 
 def copy_uri(src: KnowledgeSource, document_id: str) -> str:
-    """Where `src` stores its copy of `document_id`: `assigned_uri`, and for a mirrored
-    source with the mirror suffix after it, so the address names the source id its
-    `source-id:` tag names (`document_access.source_id`)."""
-    uri = assigned_uri(src.source_id, document_id)
-    return uri + mirror_uri_suffix(src.source_id) if src.access == MIRRORED_ACCESS else uri
+    """Where `src` stores its copy of `document_id`: `assigned_uri` as `src` stores it
+    (`stored_uri`), so a mirrored copy's address names the source id its `source-id:`
+    tag names (`document_access.source_id`)."""
+    return stored_uri(src, assigned_uri(src.source_id, document_id))
 
 
 def copy_end(src: KnowledgeSource, uri: str) -> str:
@@ -252,9 +251,9 @@ class AssignedSourceConfig(BaseModel):
     max_documents: Annotated[int, Field(ge=1)]
     paused: bool
     # Seconds a copy's access list is trusted after its `checked_at`; None for the
-    # deployment's knowledge_source_acl_stale_seconds. Only a mirrored assignment holds
-    # one. The deployment's ceiling is checked where it is set and applied where it is read
-    # (`lag_bound_s`).
+    # deployment's default (`default_bound_s`). Only a mirrored assignment holds one. The
+    # deployment's floor and ceiling are checked where it is set, and the ceiling is
+    # applied where it is read (`lag_bound_s`).
     permission_lag_bound_s: Annotated[int, Field(ge=60, le=604_800)] | None = None
 
 
@@ -265,11 +264,27 @@ def lag_bound_s(config: AssignedSourceConfig, *, default_s: int, max_s: int) -> 
     return min(config.permission_lag_bound_s or default_s, max_s)
 
 
+def bound_floor_s() -> int:
+    """The least `permission_lag_bound_s` an assignment may set: twice the sync interval,
+    so each list is read again before it expires."""
+    return 2 * int(settings.knowledge_source_sync_interval_seconds)
+
+
+def default_bound_s() -> int:
+    """The bound of a mirrored assignment that sets none:
+    knowledge_source_acl_stale_seconds, raised to the floor so a list outlives the turn
+    that reads it again (`bound_floor_s`), and never above the ceiling."""
+    return min(
+        max(int(settings.knowledge_source_acl_stale_seconds), bound_floor_s()),
+        int(settings.knowledge_source_permission_lag_max_seconds),
+    )
+
+
 def assigned_bound_s(config: AssignedSourceConfig) -> int:
     """`lag_bound_s` under the deployment's settings, read on every call."""
     return lag_bound_s(
         config,
-        default_s=int(settings.knowledge_source_acl_stale_seconds),
+        default_s=default_bound_s(),
         max_s=int(settings.knowledge_source_permission_lag_max_seconds),
     )
 
@@ -406,11 +421,13 @@ __all__ = [
     "assigned_config",
     "assigned_prefix",
     "assigned_uri",
+    "bound_floor_s",
     "copy_end",
     "copy_source_id",
     "copy_source_sql",
     "copy_uri",
     "decode_assigned_source",
+    "default_bound_s",
     "encode_assigned_source",
     "is_copy_address",
     "lag_bound_s",

@@ -53166,6 +53166,15 @@ pub struct KnowledgeSourceWorkerItem {
     pub id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerTurnAccess {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "mirrored")]
+    Mirrored,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerTurn {
@@ -53189,7 +53198,7 @@ pub struct KnowledgeSourceWorkerTurn {
     #[serde(default = "default_knowledge_source_worker_turn_excluded")]
     pub excluded: Vec<String>,
     #[serde(default = "default_knowledge_source_worker_turn_access")]
-    pub access: String,
+    pub access: KnowledgeSourceWorkerTurnAccess,
     #[serde(default = "default_knowledge_source_worker_turn_permission_lag_bound_s")]
     pub permission_lag_bound_s: Integer,
 }
@@ -117230,7 +117239,7 @@ fn default_knowledge_source_worker_turn_remaining_documents() -> Integer {
 fn default_knowledge_source_worker_turn_excluded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_knowledge_source_worker_turn_access() -> String {
+fn default_knowledge_source_worker_turn_access() -> KnowledgeSourceWorkerTurnAccess {
     serde_json::from_str("\"namespace\"").expect("schema default")
 }
 fn default_knowledge_source_worker_turn_permission_lag_bound_s() -> Integer {

@@ -2526,8 +2526,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
         description="Seconds a copy's access list is trusted after the worker read it: at "
         "least twice the sync interval and at most "
         "LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. Sent only with access=mirrored; "
-        "access=mirrored without it resets the bound to LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS, "
-        "and a call that leaves access out keeps the held source's bound.",
+        "access=mirrored without it resets the bound to the deployment's default, "
+        "LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS raised to twice the sync interval, and a "
+        "call that leaves access out keeps the held source's bound.",
     )
 
 

@@ -11067,7 +11067,7 @@ export interface KnowledgeSourceWorkerTurn {
   checkpoint?: string;
   remaining_documents?: number;
   excluded?: string[];
-  access?: string;
+  access?: "namespace" | "mirrored";
   permission_lag_bound_s?: number;
 }
 

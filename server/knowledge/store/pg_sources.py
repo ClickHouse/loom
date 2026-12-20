@@ -67,10 +67,11 @@ _TYPED = {
 _TEXT = tuple(c for c in COLUMNS if c not in _TYPED)
 _SELECT = ", ".join("source_id::text AS source_id" if c == "source_id" else c for c in COLUMNS)
 
-# The active sources assigned to a worker subject (`sources._ASSIGNED_WHERE`).
+# The active sources assigned to a worker subject (`sources._ASSIGNED_WHERE`): the predicate
+# of the walk's index word for word (`131_knowledge_sources_assigned_walk.sql`).
 ASSIGNED = (
-    f"active AND credential_mode = 'worker' "
-    f"AND access IN ('{NAMESPACE_ACCESS}', '{MIRRORED_ACCESS}') AND worker_subject <> ''"
+    "active AND credential_mode = 'worker' "
+    f"AND (access = '{NAMESPACE_ACCESS}' OR access = '{MIRRORED_ACCESS}') AND worker_subject <> ''"
 )
 # A connection id no worker account can vouch for (`WORKER_UNVERIFIABLE`): no owner, or not
 # the canonical text of a UUID other than zero.

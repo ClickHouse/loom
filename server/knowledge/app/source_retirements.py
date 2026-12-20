@@ -950,9 +950,16 @@ def _aged(item: queue.Retirement) -> bool:
     return age.total_seconds() > bound
 
 
-async def _settled(item: queue.Retirement) -> bool:
-    """Whether nothing of the source is left to retire. The caller holds the sources
-    lease and reads sequentially."""
+def _uploaded(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
+    """Whether the copies `item` retires are a worker's uploads: the registration of its
+    source id, `current`, is an assignment, mirrored or not."""
+    return current is not None and current.source_id == item.source_id and is_assigned(current)
+
+
+async def _settled(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
+    """Whether nothing of the source is left to retire; `current` is the latest
+    registration of its name. The caller holds the sources lease and reads
+    sequentially."""
     if item.assigned:
         # An empty range alone does not clear the entry: an upload in flight at the
         # removal lands after it, so the entry also outlives a sync turn. Under the
@@ -962,6 +969,10 @@ async def _settled(item: queue.Retirement) -> bool:
         if not _aged(item) or await _owed(item, "", 1, tombstones=True):
             return False
         return not await store.assigned_copies(item.org, item.namespace, item.source_id, "", 1)
+    # A mirrored assignment's copies are uploads too, each a request of its own, which
+    # the turn's lease does not hold: the entry outlives a sync turn as above.
+    if _uploaded(item, current) and item.queued_at and not _aged(item):
+        return False
     if await store.count_documents(item.org, *home(item.source())):
         return False
     if await documents.publications_owed(item.org, item.home, mirror_uri_suffix(item.source_id)):
@@ -979,7 +990,7 @@ async def _finish(item: queue.Retirement) -> None:
             current = await store.latest_source(item.org, item.namespace, item.name)
             if _blocks_retirement(item, current):
                 return
-            if not await _settled(item):
+            if not await _settled(item, current):
                 return
         if current is not None and current.source_id == item.source_id and current.pending_delete:
             await store.insert_source(dataclasses.replace(current, pending_delete=False))

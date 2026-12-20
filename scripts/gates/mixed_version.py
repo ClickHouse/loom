@@ -1609,10 +1609,12 @@ class Scenario:
 
     def access_lists_wait_for_the_fleet(self) -> None:
         """N reports `access_lists: pending` and refuses a mirrored assignment, its
-        preview included, 503 with a 30-second retry, while N-1 serves: N-1 reads a
-        copy's access list as unread and drops it on its next rewrite. Nothing is
-        written, so neither build lists a source of the name. A base build that carries
-        the gate migration is no such replica."""
+        preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
+        serves: N-1 reads a copy's access list as unread and drops it on its next
+        rewrite. Nothing is written, so N lists no source of the name. N-1 does not read
+        `access`: the same call stores a source every reader of the namespace reads and
+        names `access` in `ignored_args`, and that source is removed after the check. A
+        base build that carries the gate migration is no such replica."""
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_access_lists_gate.sql")):
             print("  skip  access=mirrored: N-1 stores access lists")
@@ -1635,16 +1637,39 @@ class Scenario:
             "access": "mirrored",
         }
         for op in ("knowledge.source.worker_assign_preview", "knowledge.source.worker_assign"):
-            status, retry = self.refusal("N", op, body)
+            status, detail = self.answer("N", op, body)
+            refused = (status, detail.get("retry_after_s"), detail.get("reason"))
             self.check(
-                (status, retry) == (503, 30),
-                f"N refuses {op} with access=mirrored while N-1 serves ({status} {retry})",
+                refused == (503, 30, "rollout_incomplete"),
+                f"N refuses {op} with access=mirrored while N-1 serves {refused}",
             )
         listed = self.call("N", "knowledge.source.list", scope)
         self.check(
             all(s.get("name") != "gate-lists" for s in listed.get("sources") or []),
             "N lists no source of a refused mirrored assignment",
         )
+        op = "knowledge.source.worker_assign"
+        try:
+            old = self.call("N-1", op, body)
+        except AssertionError as refusal:
+            if _no_such_op(refusal, op):
+                print(f"  note  N-1 serves no {op}")
+            else:
+                first = str(refusal).partition(chr(10))[0][:200]
+                self.check(False, f"N-1 stores a mirrored assignment namespace-wide ({first})")
+            return
+        try:
+            self.check(
+                "access" in (old.get("ignored_args") or []),
+                "N-1 names access in ignored_args of the assignment it stores namespace-wide",
+            )
+        finally:
+            # The later checks run with no assigned source of the name in the store.
+            self.call(
+                "N-1",
+                "knowledge.source.remove",
+                {**scope, "name": "gate-lists", "confirm": "gate-lists"},
+            )
 
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""

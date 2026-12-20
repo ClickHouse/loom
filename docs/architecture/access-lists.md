@@ -71,8 +71,9 @@ source. A list from a future clock, or one with no `checked_at`, is no evidence.
 `permission_lag_bound_s` is set where the source is assigned: at least twice the sync
 interval, so each list is read again before it expires, and at most
 `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`. Left out, it is
-`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`. A bound stored before the ceiling was lowered
-is read as the ceiling. A mirrored source's turn comes every sync interval and lists
+`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, raised to twice the sync interval when that is
+longer, and never above the ceiling. A bound stored before the ceiling was lowered is
+read as the ceiling. A mirrored source's turn comes every sync interval and lists
 every document, so each list is read again; an upload whose text, revision and list are
 the copy's writes nothing, and one whose list differs, or whose stored list is past half
 the bound, writes the document row alone with the new list and keeps the chunks.
@@ -106,7 +107,9 @@ live process, in every deployment, to run the migration (`machines.fleet_at` of
   `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, and write nothing.
 - A claim offers no mirrored source, and counts none as waiting, until then.
 - A claim names `access_lists` among its `server_features` once every process stores
-  lists; a worker sends a list only to a server that names it.
+  lists, so a worker can tell a server that stores them. No source worker release sends
+  a list yet, so a mirrored source's uploads are answered `access_missing` and it stores
+  no copy until one does.
 - `ops.capabilities` answers `access_lists: enforced` then, and `pending` before.
 
 The dashboard offers the mirrored choice only while `ops.capabilities` answers
@@ -125,7 +128,32 @@ unchanged beside the new one.
 
 A mirrored assignment's copies are retired as every mirrored source's are: its removal
 queues the retirement under the mirror, and the retirement worker removes the documents
-the source's `source-id:` tag names there. A turn that reports revoked access, observes
+the source's `source-id:` tag names there. Its entry is cleared only once it is older
+than a sync turn's bound, as a namespace assignment's is: each upload is a request of
+its own, which the turn's lease does not hold, so one in flight at the removal can land
+after the copies are gone and is retired by the next pass. A turn that reports revoked access, observes
 a document gone or meets an erasure's keep-out retires the copies at the mirror, under
 the turn's lease. The copy age scan reads the copies at the mirror, and the namespace's
-erasure erases the mirror with the namespace.
+erasure erases the mirror with the namespace. Under the Postgres authority the walk of
+the assigned sources reads an index built for both accesses
+(`131_knowledge_sources_assigned_walk.sql`).
+
+## A person's erasure
+
+A speaker erasure neither searches nor changes a mirrored assignment's copies: they are
+kept apart for the readers each copy's list admits, as a mirrored Drive source's files
+are. The preview names such a source among what it could not check, with no count, and
+says so. A worker's upload carries no turns, so its later uploads are stored as sent: an
+upload is kept out only where an erasure removed the same document of the namespace
+whole, read from the namespace's entries under the document's namespace address, as the
+exclusion list names it. Removing the source, or erasing the namespace, removes its
+copies.
+
+## What a reader of the namespace is shown
+
+`knowledge.source.list` and `knowledge.source.inspect` show every reader of the
+namespace a mirrored assignment's schedule (its status, when it last synced and was
+verified, when its next turn is due, when its copies are withheld and deleted) and none
+of its counts: no documents seen, changed, removed or refused, no copies held back, no
+reader counts and no held puts, since each describes documents only some readers may
+know of. A native mirrored source's counts are shown to none either.

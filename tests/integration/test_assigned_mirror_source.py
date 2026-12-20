@@ -1,12 +1,14 @@
 """A source assigned to a worker subject with mirrored access, against a real ClickHouse
 and a running server: each upload's access list is stored beside the copy in the
 namespace's mirror, an upload without one is stored nowhere, a list where none belongs is
-refused, and the source's removal retires the mirror's copies.
+refused, and the source's removal or the namespace's erasure retires the mirror's copies.
 
-Who a stored list admits is a read-time check of a deployment that requires sign-in; its
-cases are `tests/unit/test_assigned_mirror_read_plan.py`. Here a namespace read, which
-never reads a mirror on a deployment without sign-in, proves no copy reached the
-namespace itself."""
+Who a stored list admits is a read-time check of a deployment that requires sign-in. The
+cases that read as signed-in people (`tests/integration/fixtures/access.py`) skip on a
+server without sign-in and run in CI's auth-on step; the lookups a running server cannot
+be made to fail are `tests/unit/test_assigned_mirror_read_plan.py`. Without sign-in a
+namespace read, which never reads a mirror there, proves no copy reached the namespace
+itself."""
 
 from __future__ import annotations
 
@@ -15,9 +17,18 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 import pytest
 
-from tests.integration._resources import unique_org
+from tests.integration._resources import auth_on_sync, unique_org
+from tests.integration.fixtures.access import READER as LISTED
+from tests.integration.fixtures.access import (
+    Principal,
+    Probe,
+    access,
+    assert_invisible,
+    leak_probe,
+)
 from tests.integration.test_assigned_source_ch import _aged, _scan_from
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
@@ -399,3 +410,157 @@ def test_the_copy_address_is_the_namespace_address_and_the_source(
     digest = hashlib.sha256("page/7 ü".encode()).hexdigest()
     assert put["source_uri"] == f"{assigned_uri(source_id, 'page/7 ü')}#{source_id}"
     assert put["source_uri"].endswith(f"{digest}#{source_id}")
+
+
+def _signed_in(base: str) -> None:
+    """Skips a case of who reads a copy where the server requires no sign-in, since its
+    namespace reads never read a mirror there."""
+    if not auth_on_sync(base):
+        pytest.skip("who reads a mirrored copy is checked only where sign-in is required")
+
+
+def _search(probe: Probe, principal: Principal) -> dict[str, Any]:
+    found = probe.read(
+        principal,
+        "knowledge.search",
+        {"query": f"{probe.word} beacon reef", "coverage": "full"},
+    )
+    assert found.status_code == 200, found.text[:300]
+    return dict(found.json())
+
+
+def _finds(probe: Probe, principal: Principal) -> bool:
+    return probe.word in json.dumps(_search(probe, principal)["results"])
+
+
+def test_the_probe_is_invisible_to_every_other_principal(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when anyone but the one reader a copy's list names finds it, its address or
+    its title through any read, or reads a count the copy changed, or when that reader
+    cannot find it and read it whole."""
+    _signed_in(control_plane_url)
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    assert _finds(probe, LISTED)
+    got = probe.read(LISTED, "knowledge.get", {"source_uri": probe.address}).json()
+    assert got["found"] and probe.word in got["content"], got
+    assert_invisible(
+        probe,
+        [
+            Principal("ben", ("writer",)),
+            Principal("cy"),
+            Principal("dee", ("admin",)),
+            Principal("eve", ("admin",), foreign=True),
+        ],
+    )
+
+
+def test_a_list_older_than_the_bound_is_withheld_and_counted(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a copy whose list was read longer ago than the source's bound is served
+    to the reader it names, is not counted `acl_stale` once for that reader alone, or
+    when the same list read again serves it without writing a chunk."""
+    _signed_in(control_plane_url)
+    old = datetime.now(UTC) - timedelta(hours=2)
+    probe = leak_probe(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        listed=access(LISTED.email, checked_at=old),
+    )
+    held = _search(probe, LISTED)
+    assert probe.word not in json.dumps(held["results"])
+    assert held["coverage"]["withheld"] == {"acl_stale": 1}, held["coverage"]
+    assert "acl_stale" not in _search(probe, Principal("ben"))["coverage"]["withheld"]
+
+    (row,) = _rows(ch_client, probe.org, uri=probe.copy_uri)
+    versions = _live_chunk_versions(ch_client, probe.org, row["namespace"], probe.copy_uri)
+    document_id = probe.title.removeprefix("Page ")
+    text = f"The {probe.word} beacon marks the reef at the harbour mouth."
+    again = probe.worker.put(document_id, text, access=access(LISTED.email))
+    assert (again["status"], again["source_uri"]) == ("unchanged", probe.copy_uri)
+    assert _finds(probe, LISTED)
+    assert _live_chunk_versions(ch_client, probe.org, row["namespace"], probe.copy_uri) == (
+        versions
+    )
+
+
+def test_a_groups_only_list_admits_nobody(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a copy whose list names only an upstream group is found by anyone, the
+    namespace's administrator included, or is counted in a reader's coverage."""
+    _signed_in(control_plane_url)
+    probe = leak_probe(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        listed=access(groups=["team-x"]),
+    )
+    for principal in (LISTED, Principal("ben"), Principal("dee", ("admin",))):
+        searched = _search(probe, principal)
+        assert probe.word not in json.dumps(searched["results"]), principal
+        assert searched["coverage"]["withheld"] == {}, (principal, searched["coverage"])
+
+
+def test_a_widened_list_admits_the_reader_it_adds(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when a reader a copy's list leaves out finds it, or does not find it once
+    the same text is uploaded again with a list that names them."""
+    _signed_in(control_plane_url)
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    ben = Principal("ben")
+    assert not _finds(probe, ben)
+    document_id = probe.title.removeprefix("Page ")
+    text = f"The {probe.word} beacon marks the reef at the harbour mouth."
+    widened = probe.worker.put(document_id, text, access=access(LISTED.email, ben.email))
+    assert widened["status"] == "unchanged", widened
+    assert _finds(probe, ben) and _finds(probe, LISTED)
+
+
+@pytest.mark.asyncio
+async def test_erasing_the_namespace_leaves_no_copy_in_its_mirror(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """Fails when an erasure of the namespace leaves a live document or chunk of a
+    mirrored source's copy in the namespace's mirror."""
+    org, worker, turn = _mirrored(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "mirror-erased"
+    )
+    put = _put(
+        control_plane_url,
+        worker,
+        turn,
+        {**_upload("page-1", "The breakwater lamp burns whale oil."), "access": _access(READER)},
+    )
+    assert put["status"] == "stored", put
+    (row,) = _rows(ch_client, org, uri=put["source_uri"])
+    mirror = row["namespace"]
+    assert _live_chunk_versions(ch_client, org, mirror, put["source_uri"])
+    # The turn ends first: the saga waits out a source whose turn is running.
+    ended = _post(
+        control_plane_url,
+        worker,
+        "knowledge.source.worker.commit",
+        {**turn, "seq": 1, "done": True, "listing": "complete", "counts": {"listed": 1}},
+    )
+    assert ended.status_code == 200, ended.text[:300]
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["admin"], subject="olga")
+    asked = {
+        "org": org,
+        "scope_type": "namespace",
+        "scope_value": HOME,
+        "requester": "ops@example.com",
+    }
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=180) as client:
+        erased = await client.post(
+            "/v1/erasure.request", json=asked, headers={"Authorization": f"Bearer {admin}"}
+        )
+    assert erased.status_code == 200 and erased.json()["status"] == "completed", erased.text[:400]
+    assert erased.json()["residue_count"] == 0, erased.json()["residue"]
+    assert _rows(ch_client, org, uri=put["source_uri"]) == []
+    assert _live_chunk_versions(ch_client, org, mirror, put["source_uri"]) == []

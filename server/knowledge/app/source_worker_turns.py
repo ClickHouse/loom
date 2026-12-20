@@ -83,9 +83,9 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import agents, authz, machines
+from server.auth import agents, authz
 from server.auth.context import current_auth, current_caller
-from server.core import ch, leases, request_work, source_context
+from server.core import leases, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import (
@@ -121,6 +121,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerTurn,
 )
 from server.knowledge.app import (
+    assigned_sources,
     catalog_probe,
     catalog_tags,
     copy_freshness,
@@ -165,7 +166,7 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     AccessRefused,
     KnowledgeSource,
-    mirror_uri_suffix,
+    stored_uri,
 )
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
@@ -349,32 +350,20 @@ async def _row_of(
     return _Due(src, config, items, offer.state)
 
 
-def _lists_ready() -> Callable[[], Awaitable[bool]]:
-    """Whether every live process stores access lists (`ACCESS_LISTS_MIGRATION`), read
-    once for the claim that asks: a build before it would read a copy's list as unread
-    and drop it on its next rewrite. An unread fleet answers False."""
-    known: list[bool] = []
-
-    async def ready() -> bool:
-        if not known:
-            known.append(await machines.fleet_at(ch.get_client(), domain.ACCESS_LISTS_MIGRATION))
-        return known[0]
-
-    return ready
-
-
 async def handle_knowledge_source_worker_claim(
     input: KnowledgeSourceWorkerClaimInput,
 ) -> KnowledgeSourceWorkerClaimOutput:
-    ready = _lists_ready()
-    answer = await _claim(input, ready)
+    # A build before the access lists migration would read a copy's list as unread and
+    # drop it on its next rewrite.
+    lists_stored = await assigned_sources.access_lists_stored()
+    answer = await _claim(input, lists_stored=lists_stored)
     # Every answer, `none` included: the list is how a worker learns that lists are stored.
-    answer.server_features = [*WORKER_FEATURES, *([ACCESS_LISTS_FEATURE] if await ready() else [])]
+    answer.server_features = [*WORKER_FEATURES, *([ACCESS_LISTS_FEATURE] if lists_stored else [])]
     return answer
 
 
 async def _claim(
-    input: KnowledgeSourceWorkerClaimInput, lists_ready: Callable[[], Awaitable[bool]]
+    input: KnowledgeSourceWorkerClaimInput, *, lists_stored: bool
 ) -> KnowledgeSourceWorkerClaimOutput:
     idle = int(settings.knowledge_source_sync_interval_seconds)
     subject = _worker_subject(input.org)
@@ -402,7 +391,7 @@ async def _claim(
             offers = [found.offer() for found in rows.values()]
         else:
             offers = await _offers_across(input.org, subject)
-    if any(offer.access == MIRRORED_ACCESS for offer in offers) and not await lists_ready():
+    if not lists_stored:
         # Neither claimed nor counted as waiting: such a source waits for the rollout.
         offers = [offer for offer in offers if offer.access != MIRRORED_ACCESS]
     now = utc_now()
@@ -586,7 +575,7 @@ def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWor
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
             excluded=started.excluded,
-            access=src.access,
+            access="mirrored" if mirrored else "namespace",
             permission_lag_bound_s=assigned_bound_s(config) if mirrored else 0,
         ),
         budget=started.budget,
@@ -1108,8 +1097,7 @@ async def _stored(
     src = turn.src
     if not turn.home:
         return KnowledgeSourceWorkerStoredOutput()  # no mirror yet: the source holds no copy
-    suffix = mirror_uri_suffix(src.source_id) if src.access == MIRRORED_ACCESS else ""
-    after = assigned_prefix(src.source_id) + input.after + suffix if input.after else ""
+    after = stored_uri(src, assigned_prefix(src.source_id) + input.after) if input.after else ""
     with sequential_reads():  # the turn's own uploads are listed
         if input.document_ids:
             # An address is built from the turn's own source id: an id names a copy of
@@ -1158,17 +1146,23 @@ async def _excluded(turn: Turn, uri: str) -> bool:
         raise _lost() from None
 
 
-async def _kept_out(turn: Turn, uri: str, title: str, text: str) -> bool:
-    """Whether a person erasure's keep-out holds this version of the document at `uri`
-    (`suppression.kept_out_by_store`: an entry of the namespace erased it whole and the
-    title or text writes one of the person's forms). The source's copy is then retired
-    under the turn, as a reported one is, a legal hold keeping it with a deferral. A
-    keep-out list that cannot be read ends the turn (CLAIM_LOST, its lease given back), as
-    an unreadable exclusion list does: nothing is stored that could bring the person's
-    words back. `turn.home` holds the copy, and its entries are the ones read."""
+async def _kept_out(turn: Turn, address: str, uri: str, title: str, text: str) -> bool:
+    """Whether a person erasure's keep-out holds this version of the document at the
+    namespace address `address` (`suppression.kept_out_by_store`: an entry of the
+    namespace erased it whole and the title or text writes one of the person's forms).
+    The source's copy at `uri`, in the turn's home, is then retired under the turn, as a
+    reported one is, a legal hold keeping it with a deferral. The entries are the
+    namespace's, which an erasure writes, under the address the document has in the
+    namespace, as an exclusion names it: a mirrored source's copy is kept out where the
+    same document of the namespace was erased. A keep-out list that cannot be read ends
+    the turn (CLAIM_LOST, its lease given back), as an unreadable exclusion list does:
+    nothing is stored that could bring the person's words back."""
     src = turn.src
     try:
-        if await suppression.kept_out_by_store(src.org, turn.home, uri, title, text) is None:
+        if (
+            await suppression.kept_out_by_store(src.org, src.namespace, address, title, text)
+            is None
+        ):
             return False
     except suppression.SuppressionUnreadable:
         await _release(domain.turn_lease_name(src.org, src.namespace, src.name), turn.holder)
@@ -1371,10 +1365,10 @@ async def _store_upload(
     link, modified_at, title = _checked_upload(input)
     uri = copy_uri(src, input.document_id)
     # No status of its own for either: a worker that does not know one fails its turn on
-    # it. The exclusion list names a document by its address in the namespace.
-    if await _excluded(turn, assigned_uri(src.source_id, input.document_id)) or await _kept_out(
-        turn, uri, title, text
-    ):
+    # it. The exclusion list and the keep-out entries name a document by its address in
+    # the namespace.
+    address = assigned_uri(src.source_id, input.document_id)
+    if await _excluded(turn, address) or await _kept_out(turn, address, uri, title, text):
         await _admitted(turn, uri)
         return KnowledgeSourceWorkerPutOutput(status="unchanged", source_uri=uri)
     tags = [

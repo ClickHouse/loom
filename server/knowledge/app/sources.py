@@ -737,6 +737,21 @@ def assigned_full_interval(src: KnowledgeSource) -> int:
     return int(settings.knowledge_source_sync_full_interval_seconds)
 
 
+# What every reader of the namespace is not shown of a mirrored assignment's sync: the
+# counts of its turns and of its copies, which describe documents only the readers each
+# copy's list admits may know of, as a native mirrored source's counts are shown to none.
+_MIRRORED_COUNTS = (
+    "documents_seen",
+    "changed",
+    "removed",
+    "unconverted",
+    "unconverted_reasons",
+    "absent_held",
+    "copies",
+    "reader_stats",
+)
+
+
 def _assigned_sync(
     src: KnowledgeSource, detail: dict[str, Any], now: datetime
 ) -> KnowledgeSourceSync:
@@ -748,10 +763,10 @@ def _assigned_sync(
     `_held_as_read`). `now` is the one time a request compares every source with. A
     source whose copies are withheld at `now` with their deletion still ahead answers
     `copies_withheld` 0, for its caller to set to the copies the source holds; a mirrored
-    one never does, and lists none of its held puts: its copies are for the readers each
-    one's list admits, so no count or address of them is shown. A mirrored source's copies
-    are withheld once their lists pass its bound, so its withhold time is the verified
-    stamp plus that bound."""
+    one never does, and shows none of its counts (`_MIRRORED_COUNTS`) and none of its held
+    puts: its copies are for the readers each one's list admits, so no count or address
+    of them is shown. A mirrored source's copies are withheld once their lists pass its
+    bound, so its withhold time is the verified stamp plus that bound."""
     try:
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
@@ -760,6 +775,10 @@ def _assigned_sync(
     created_at = as_aware_utc(src.created_at) or now
     interval = assigned_interval(config, access=src.access)
     shown = schedule.shown(detail, version=src.version, interval=interval, now=now)
+    counted = src.access != domain.MIRRORED_ACCESS
+    if not counted:
+        for key in _MIRRORED_COUNTS:
+            shown.pop(key, None)
     if config.paused:
         shown["next_due_at"] = ""
     # The retirement pass's own predicate, so the list and the pass count the same sources.
@@ -773,7 +792,6 @@ def _assigned_sync(
     # The stamp the withhold check judges by; a paused source has the times of any other.
     stamp = schedule.verified_stamp(turn, created_at=created_at)
     times = copy_freshness.times(stamp)
-    counted = src.access != domain.MIRRORED_ACCESS
     if not counted:
         # Each list is read again by every turn, so no copy's list outlives the last
         # verified turn by more than the source's bound.

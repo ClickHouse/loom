@@ -47,6 +47,7 @@ from server.core.errors import (
     SourceWorkerNamespaceSharedError,
     ValidationError,
 )
+from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
@@ -63,7 +64,9 @@ from server.knowledge.domain.assigned_source import (
     AssignedItem,
     AssignedSourceConfig,
     AssignedSourceRefused,
+    bound_floor_s,
     decode_assigned_source,
+    default_bound_s,
     encode_assigned_source,
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
@@ -73,6 +76,21 @@ from server.settings import settings
 # What a change keeps: another worker subject, reader or connection is another source,
 # whose copies need a new id.
 _FIXED = ("reader", "ref")
+# One fleet read per 30 s per process, as decision_gate.links_open does: every claim and
+# every ops.capabilities call asks.
+_lists_fleet: TtlCache[str, bool] = TtlCache(30, name="knowledge.access_lists_fleet", maxsize=1)
+
+
+async def access_lists_stored() -> bool:
+    """Whether every live process stores the access list a mirrored source's upload
+    carries (`ACCESS_LISTS_MIGRATION`), read at most once per 30 s per process; False on
+    a failed read (`fleet_at` fails closed). An assignment's own gate reads the fleet
+    afresh (`_planned`)."""
+    ready = _lists_fleet.get("fleet", MISS)
+    if ready is MISS:
+        ready = await machines.fleet_at(ch.get_client(), domain.ACCESS_LISTS_MIGRATION)
+        _lists_fleet.put("fleet", ready)
+    return bool(ready)
 
 
 def _registration(
@@ -111,11 +129,6 @@ def _registration(
     return config, items
 
 
-def _bound_floor() -> int:
-    """The least `permission_lag_bound_s`: each list is read again before it expires."""
-    return 2 * int(settings.knowledge_source_sync_interval_seconds)
-
-
 def _check_bound(bound: int, *, access: str | None) -> None:
     """Refuse a sent `permission_lag_bound_s` that is not a mirrored assignment's or lies
     outside the deployment's limits. A bound a held source keeps is not checked again:
@@ -125,7 +138,7 @@ def _check_bound(bound: int, *, access: str | None) -> None:
             "permission_lag_bound_s: only a mirrored source has one; send it with "
             "access=mirrored (--access mirrored)"
         )
-    if bound < (floor := _bound_floor()):
+    if bound < (floor := bound_floor_s()):
         raise BadConfigError(
             f"permission_lag_bound_s is at least {floor} s on this deployment: each list "
             "must be read again before it expires"
@@ -401,14 +414,11 @@ async def handle_knowledge_source_worker_assign_preview(
     plan = await _planned(request)
     # The rule list and inspect answer for the stored row, so the source then shows it.
     rule = source_ops._access_rule(plan.row, items_shown=True, selection=request.config.selection)
-    ceiling = int(settings.knowledge_source_permission_lag_max_seconds)
     limits = (
         {
-            "permission_lag_bound_min_s": _bound_floor(),
-            "permission_lag_bound_max_s": ceiling,
-            "permission_lag_bound_default_s": min(
-                int(settings.knowledge_source_acl_stale_seconds), ceiling
-            ),
+            "permission_lag_bound_min_s": bound_floor_s(),
+            "permission_lag_bound_max_s": int(settings.knowledge_source_permission_lag_max_seconds),
+            "permission_lag_bound_default_s": default_bound_s(),
         }
         if plan.row.access == MIRRORED_ACCESS
         else {}
@@ -503,21 +513,28 @@ def worker_assign_audit_subject(
     input: KnowledgeSourceWorkerAssignInput, response: Any
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
-    the connection stay in the registry."""
+    the connection stay in the registry. `access` and `permission_lag_bound_s` are named
+    only when the call sent them: a call that leaves `access` out keeps the held source's
+    access and bound, which the registry holds."""
+    sent = {
+        field: value
+        for field in ("access", "permission_lag_bound_s")
+        if (value := getattr(input, field)) is not None
+    }
     return {
         "org": input.org,
         "namespace": input.namespace,
         "name": response["name"],
         "source_id": response["source_id"],
         "worker_subject": input.worker_subject,
-        "access": input.access,
-        "permission_lag_bound_s": input.permission_lag_bound_s,
+        **sent,
         "created": response["created"],
         "changed": response["changed"],
     }
 
 
 __all__ = [
+    "access_lists_stored",
     "handle_knowledge_source_worker_assign",
     "handle_knowledge_source_worker_assign_preview",
     "holds_assigned_source",

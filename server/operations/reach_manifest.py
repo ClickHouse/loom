@@ -861,6 +861,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.remove": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.rotate": (

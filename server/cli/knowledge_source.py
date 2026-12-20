@@ -1639,6 +1639,14 @@ _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
 )
+# What an assignment sent with `--access mirrored` prints when the server stored it
+# without `access` (and the bound that goes with it): every reader of the namespace reads
+# its copies, and a source keeps its access, so the remedy is a new source.
+_ACCESS_NOT_STORED = (
+    "Every reader of the namespace reads this source's copies. Once every replica stores "
+    "access lists, remove the source and assign it again with --access mirrored, under "
+    "another name while its copies are being retired."
+)
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
     "after the upgrade."
@@ -2123,8 +2131,11 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["access"] = args.access
     if args.permission_lag_bound_s is not None:
         body["permission_lag_bound_s"] = args.permission_lag_bound_s
-    # A server that does not read `access` names it in `ignored_args`: the run exits 1.
-    check = _AppliedCheck(body)
+    # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
+    # an assignment it stored is read by every reader of the namespace, which a retry
+    # after the upgrade would not change (the server keeps a source's access).
+    after = {"access": _ACCESS_NOT_STORED} if args.access == "mirrored" else {}
+    check = _AppliedCheck(body, after, stored=not args.dry_run)
     if not args.dry_run:
         code = _call(args, "knowledge.source.worker_assign", body, show=check, whole=True)
         return check.exit_code(code)

@@ -409,11 +409,13 @@ with each upload ([access lists on worker uploads](../architecture/access-lists.
 build without it would serve such a copy to nobody, and its rewrite of the copy would
 drop the list, so `knowledge.source.worker_assign` with `access: mirrored` answers 503
 `rollout_incomplete` with `retry_after_s: 30` until every live replica runs migration
-306, and `ops.capabilities` reports `access_lists: pending` until then. Upgrade source
-workers before switching a source to mirrored: a worker that sends no list stops at the
-first upload of a mirrored turn, answered `access_missing`, and nothing is stored. A
-rollback keeps a mirrored source listed; the older build offers it no turn and serves its
-copies to nobody.
+306, and `ops.capabilities` reports `access_lists: pending` until then. No source worker
+release sends a list yet, so a mirrored source stores no copy: each upload of its turn
+is answered `access_missing`, and nothing is stored. A rollback keeps a mirrored source
+listed; the older build offers it no turn and serves its copies to nobody. Under the
+Postgres authority, Postgres migration 131 builds the index the walk of the assigned
+sources reads, concurrently; the index migration 102 built stays for the older build's
+walk.
 
 ## Outbound host enforcement
 

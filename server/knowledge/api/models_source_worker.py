@@ -208,7 +208,7 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # `namespace`: every reader of the namespace reads the copies; `mirrored`: each copy is
     # read by the readers its upload's access list admits, and an upload without one is
     # not stored.
-    access: str = "namespace"
+    access: Literal["namespace", "mirrored"] = "namespace"
     # With `mirrored`: seconds a stored list is trusted after its `checked_at`; every
     # turn lists everything, and a document whose stored list is older than half of this
     # is uploaded again. 0 for `namespace`.

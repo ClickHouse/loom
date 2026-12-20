@@ -1215,6 +1215,8 @@ nothing was written." and exits 2.
   `changed_since` on a mirrored source, which lists every document each turn. Until every
   process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
   (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
+  No source worker release sends a list yet, so such a source stores no copy until one
+  does.
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).

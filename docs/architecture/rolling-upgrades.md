@@ -11859,10 +11859,15 @@ in ClickHouse as before.
      `knowledge.source.worker_assign` and its preview refuse it with 503 `OVERLOADED`,
      `reason: rollout_incomplete`, retry after 30 s, its claim offers no mirrored source
      and names no `access_lists` in `server_features`, and `ops.capabilities` answers
-     `access_lists: pending`. A worker sends a list only to a claim that names
-     `access_lists`. N-1 names `access` on a put, a `bulk_add` entry and an assignment in
-     `ignored_args`; N refuses a list on a `bulk_add` entry and on a namespace source's
-     put, so a client sends one only while `ops.capabilities` answers `enforced`. A
+     `access_lists: pending`. A claim names `access_lists` so a worker can tell a server
+     that stores lists; no source worker release sends one yet. N-1 names `access` on a
+     put, a `bulk_add` entry and an assignment in `ignored_args`; N refuses a list on a
+     `bulk_add` entry and on a namespace source's put, so a client sends one only while
+     `ops.capabilities` answers `enforced`. Under the Postgres authority, Postgres
+     migration `131_knowledge_sources_assigned_walk.sql` builds, concurrently, the index
+     N's walk of the assigned sources reads, whose predicate names both accesses; the
+     index `102_knowledge_sources.sql` built, which names `namespace` alone, stays for
+     N-1's walk. A
      namespace assignment's stored registration and a list without `checked_at` keep the
      bytes N-1 writes, so no existing row reads otherwise on either build. A retirement
      entry N queued at a mirror is read by N-1 as a mirrored source's and retired by the
@@ -11870,8 +11875,8 @@ in ClickHouse as before.
      mirrored assignment, offers it no turn and serves its copies to nobody, and a removal
      on N-1 retires them through its mirror entry. `tests/unit/test_assigned_source.py`
      and `tests/unit/test_source_worker_mirrored.py` check N's side, and the mixed-version
-     gate checks the assignment refusal and the capability
-     (`access_lists_wait_for_the_fleet`).
+     gate checks the assignment refusal, its reason, the capability and N-1's
+     `ignored_args` (`access_lists_wait_for_the_fleet`).
 
 ## What checks them
 
@@ -11947,9 +11952,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503
-  and a 30-second retry, and lists no source of that name
-  (`access_lists_wait_for_the_fleet`, rule 564; skipped where the base build has the
-  gate);
+  `rollout_incomplete` and a 30-second retry, and lists no source of that name, and the
+  base build names `access` in `ignored_args` of the same assignment, whose source is
+  then removed (`access_lists_wait_for_the_fleet`, rule 564; skipped where the base
+  build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

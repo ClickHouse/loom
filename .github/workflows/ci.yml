@@ -1333,6 +1333,10 @@ jobs:
           tests/integration/test_projection_failures_restricted.py
           tests/integration/test_mirror_checked_search_http.py
           tests/integration/test_mirror_checked_list_http.py
+          tests/integration/test_assigned_mirror_source.py::test_the_probe_is_invisible_to_every_other_principal
+          tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
+          tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
+          tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
           tests/integration/test_ops_incidents.py
           tests/integration/test_knowledge_suites.py
           tests/integration/test_knowledge_suite_drafts.py

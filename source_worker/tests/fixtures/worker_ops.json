@@ -105,6 +105,10 @@
           "properties": {
             "access": {
               "default": "namespace",
+              "enum": [
+                "namespace",
+                "mirrored"
+              ],
               "type": "string"
             },
             "changed_since": {

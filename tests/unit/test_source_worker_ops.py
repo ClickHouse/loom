@@ -27,7 +27,7 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import authz, service_accounts
+from server.auth import authz, machines, service_accounts
 from server.core import grant_cache, leases, ratelimit, shielded
 from server.core.errors import LoomServerError, OverloadedError
 from server.core.hashing import sha256_document_text
@@ -297,7 +297,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return migration in fake.fleet
 
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
-    monkeypatch.setattr(turns.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)

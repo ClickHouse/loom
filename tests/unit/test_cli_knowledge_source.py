@@ -294,7 +294,10 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when an answer whose `ignored_args` names `access`, a server that stores
-    no list, exits 0 or prints no not-applied line."""
+    no list, exits 0, prints no not-applied line, or asks for a retry after the upgrade,
+    which the source's kept access would refuse: the assignment is stored, read by every
+    reader of the namespace, and only a new source changes that. A dry run stored
+    nothing, so it names the field alone."""
 
     def post(url: str, op: str, request: dict[str, Any], token: str, *_: Any) -> Any:
         return 200, {"name": "notes", "created": True, "ignored_args": ["access"]}
@@ -305,7 +308,14 @@ def test_assign_exits_1_when_the_server_did_not_apply_access(
     assign += ["--reader", "pages", "--ref", "notes-1", "--generation", "3"]
     assign += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "page-1"]
     assert _run([*assign, "--access", "mirrored"]) == 1
-    assert "access" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "not applied by this server: access; the server stored the source without it" in err
+    assert "Every reader of the namespace reads this source's copies" in err
+    assert "remove the source and assign it again with --access mirrored" in err
+    assert "try again after the upgrade" not in err
+    assert _run([*assign, "--access", "mirrored", "--dry-run"]) == 1
+    err = capsys.readouterr().err
+    assert "access" in err and "remove the source" not in err
 
 
 def _run(argv: list[str]) -> int:

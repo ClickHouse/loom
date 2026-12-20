@@ -391,7 +391,9 @@ class ReadPlan:
     ) -> dict[tuple[str, str], dict[str, datetime]]:
         """Of the `wanted` (mirror, source id, group) triples, the groups that hold one of the
         reader's emails, by (mirror, source id), each with when it was read: only a read
-        within the bound, or under `keeps_stale` any read."""
+        within the bound, or under `keeps_stale` any read. A source assigned to a worker
+        subject reads no membership (`document_bounds`), so its groups admit nobody."""
+        wanted = [w for w in wanted if (w[0], w[1]) not in self.document_bounds]
         rows = await store.group_members(self.org, wanted) if wanted else []
         found: dict[tuple[str, str], dict[str, datetime]] = {}
         requested, at = set(wanted), now()

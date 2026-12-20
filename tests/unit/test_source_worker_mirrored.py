@@ -10,6 +10,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -105,20 +106,21 @@ def test_the_claim_names_the_access_its_bound_and_a_full_listing(
 
 
 def test_an_upload_without_a_usable_list_stores_nothing(
-    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a mirrored source stores a copy without a list, with too many entries
     or with a list read ahead of the server's clock, or makes a mirror for one."""
     _mirrored(world)
     claim = ops._claim().claim
     writes = library.writes
-    assert (ops._put(claim).status, ops._put(claim).reason) == ("access_missing", "absent")
-    world_max = settings.knowledge_source_acl_max_entries
-    settings.knowledge_source_acl_max_entries = 1
-    try:
-        many = ops._put(claim, ops._upload(access=_list(groups=["eng@example.com"])))
-    finally:
-        settings.knowledge_source_acl_max_entries = world_max
+    absent = ops._put(claim)
+    assert (absent.status, absent.reason) == ("access_missing", "absent")
+    monkeypatch.setattr(settings, "knowledge_source_acl_max_entries", 1)
+    many = ops._put(claim, ops._upload(access=_list(groups=["eng@example.com"])))
     assert (many.status, many.reason) == ("access_missing", "too_many_entries")
     ahead = ops._put(claim, ops._upload(access=_list(age=-timedelta(minutes=10))))
     assert (ahead.status, ahead.reason) == ("access_missing", "checked_at")
@@ -227,3 +229,145 @@ def test_a_mirrored_sources_copies_are_withheld_by_its_list_bound_and_never_coun
     assert shown.copies_withheld_at == withheld_at.isoformat()
     assert shown.copies_withheld is None
     assert shown.copies_delete_at > shown.copies_withheld_at
+
+
+def test_a_mirrored_sync_block_shows_no_count_of_its_copies(world: ops._World) -> None:
+    """Fails when every reader of the namespace is shown how many documents a mirrored
+    source listed, uploaded, retired, refused or holds: each copy is for the readers its
+    list admits, as a native mirrored source's counts are shown to none."""
+    from server.knowledge.app import sources
+
+    src = _mirrored(world)
+    counts = {"listed": 7, "uploaded": 5, "too_large": 1}
+    detail = {
+        "verified_at": ops.START.isoformat(),
+        "counts": counts,
+        "retired": 2,
+        "absent_held": 3,
+        "copies": 9,
+        "reader_stats": {"pages": 4},
+    }
+    shown = sources._assigned_sync(src, detail, ops.START)
+    assert (shown.documents_seen, shown.changed, shown.removed) == (0, 0, 0)
+    assert (shown.unconverted, shown.unconverted_reasons) == (0, {})
+    assert (shown.absent_held, shown.copies, shown.reader_stats) == (0, 0, {})
+    plain = sources._assigned_sync(world.assign("guide"), detail, ops.START)
+    assert (plain.documents_seen, plain.changed, plain.removed) == (7, 5, 2)
+
+
+def test_a_bound_left_out_outlives_the_turn_that_reads_each_list_again(
+    world: ops._World, mirror: _Mirrors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirrored source assigned without a bound trusts a list for less than
+    twice the sync interval: each list would expire before the next turn reads it, and
+    its copy would be withheld between turns. The ceiling still bounds it."""
+    from server.knowledge.domain.assigned_source import assigned_bound_s, default_bound_s
+
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 3600)
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 3600)
+    src = world.assign(access=MIRRORED_ACCESS)
+    assert default_bound_s() == 7200
+    assert ops._claim().source.permission_lag_bound_s == 7200
+    config = turns.decode_assigned_source(src)[0]
+    monkeypatch.setattr(settings, "knowledge_source_permission_lag_max_seconds", 5400)
+    assert default_bound_s() == assigned_bound_s(config) == 5400
+
+
+def test_the_fleet_is_read_once_for_the_claims_and_capabilities_of_a_period(
+    world: ops._World, mirror: _Mirrors, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every claim, or every ops.capabilities call, reads the live fleet
+    again: each asks whether every process stores access lists, which a process reads
+    once per cache period."""
+    import asyncio
+
+    from server.auth import machines
+    from server.insights.api.models_ops import OpsCapabilitiesInput
+    from server.insights.app.ops import handle_ops_capabilities
+
+    reads: list[int] = []
+
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        reads.append(migration)
+        return True
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    _mirrored(world)
+    assert ops._claim().status == "claimed"
+    assert ops._claim().status == "none"
+    caps = asyncio.run(handle_ops_capabilities(OpsCapabilitiesInput()))
+    assert caps.access_lists == "enforced"
+    assert reads.count(ACCESS_LISTS_MIGRATION) == 1
+
+
+def test_the_namespaces_keep_out_holds_a_mirrored_upload(
+    world: ops._World,
+    library: ops._Library,
+    mirror: _Mirrors,
+    claims: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the keep-out of a mirrored source's upload is read from the mirror,
+    where no erasure writes an entry, or under the copy's mirror address: an erasure
+    that removed the document from the namespace whole would see its words stored again
+    beside a list."""
+    from server.erasure.app import speaker_entries
+    from server.knowledge.app.removal_audit import address_sha256
+    from tests.unit import test_keep_out_content as kept
+
+    src = _mirrored(world)
+    address = assigned_uri(src.source_id, "page-1")
+    entry = kept._worker_entry(src, "page-1")
+    reads: list[tuple[str, str]] = []
+
+    async def erased_whole_at(org: str, ns: str, at: str) -> tuple[Any, ...]:
+        reads.append((ns, at))
+        return (entry,) if at in entry.added else ()
+
+    monkeypatch.setattr(speaker_entries, "erased_whole_at", erased_whole_at)
+    claim = ops._claim().claim
+    named = ops._upload(revision="r2", text="Questions go to ana@acme.com", access=_list())
+    put = ops._put(claim, named)
+    assert put.status == "unchanged"
+    assert put.source_uri == address + mirror_uri_suffix(src.source_id)
+    assert reads == [(ops.HOME, address_sha256(address))]
+    assert library.docs == {}
+
+
+def test_a_mirrored_assignments_retirement_outlives_a_sync_turn(
+    world: ops._World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the entry of a mirrored assignment's removal is cleared as soon as its
+    mirror holds no copy: an upload in flight at the removal, a request of its own that
+    the turn's lease does not hold, can land after the retirement, and nothing would
+    retire it. A native mirrored source's entry, whose writes the sync turn holds,
+    clears at once."""
+    import asyncio
+    import dataclasses
+
+    from server.knowledge.app import source_retirements as retirements
+    from server.knowledge.store import source_retirements as queue
+
+    src = dataclasses.replace(_mirrored(world), active=False, pending_delete=True)
+    item = queue.Retirement(
+        ops.ORG,
+        ops.HOME,
+        src.name,
+        src.source_id,
+        src.kind,
+        MIRROR,
+        queued_at=ops.START.isoformat(),
+    )
+    now = [ops.START + timedelta(seconds=1)]
+
+    async def nothing(*_: Any, **__: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(retirements, "store", SimpleNamespace(count_documents=nothing))
+    monkeypatch.setattr(retirements.documents, "publications_owed", nothing)
+    monkeypatch.setattr(retirements, "utc_now", lambda: now[0])
+    assert not asyncio.run(retirements._settled(item, src))
+    assert asyncio.run(retirements._settled(item, None))
+    turn = settings.knowledge_source_sync_max_pass_seconds + retirements.CLEAR_MARGIN_SECONDS
+    now[0] = ops.START + timedelta(seconds=turn + 1)
+    assert asyncio.run(retirements._settled(item, src))

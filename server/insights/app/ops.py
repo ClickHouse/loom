@@ -893,10 +893,7 @@ async def handle_projection_failures_retry(
 
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
-    from server.auth import machines
-    from server.core import ch
-    from server.knowledge.app import extractors
-    from server.knowledge.domain.sources import ACCESS_LISTS_MIGRATION
+    from server.knowledge.app import assigned_sources, extractors
     from server.observability import egress
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
@@ -932,9 +929,5 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
             {f for r in routes if r.hidden_text is False for f in r.formats}
         ),
         egress=await egress.egress_state(),
-        access_lists=(
-            "enforced"
-            if await machines.fleet_at(ch.get_client(), ACCESS_LISTS_MIGRATION)
-            else "pending"
-        ),
+        access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
     )
