@@ -1,7 +1,8 @@
 """namespace.tune's ontology drafts.
 
-A relation verb the namespace's rows state on enough memories and facts, that no entry
-names at any status, drafts an accept and a reject, both namespace.register_ontology.
+A relation verb the namespace's rows state on enough memories and facts, that no entry,
+a seed relation included, names at any status, drafts an accept and a reject, both
+namespace.register_ontology.
 Entity types are drafted only on request, for an admin, under the spend cap and the model
 timeout; of the model's reply the server keeps a plain lower-case name no entry holds and
 that holds no sampled entity, with enough members from the sample, and a definition in
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +26,7 @@ from server.identity.api.models_namespace_tune import NamespaceTuneInput, Namesp
 from server.identity.app import namespace_tune as tune
 from server.identity.app import namespace_tune_ontology as onto
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.identity.store import ontology as ontology_store
 from server.observability.budget_shape import current_budget_shape
 from server.observability.genai import current_stage
 from server.settings import settings
@@ -66,13 +69,20 @@ class World:
         self.cited: list[list[Any]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        async def listed(inp: Any) -> Any:
-            assert inp.status is None  # every status: a rejected name is not drafted again
-            # The namespace's own entries: a seed relation's name, such as member_of, is
-            # not taken, so a memory verb of that name is still drafted.
-            assert inp.origin == "namespace"
+        # The stored rows under the real namespace.list_ontology, which adds the seed
+        # relations the namespace does not register itself.
+        async def stored(org: str, ns: str, *, kind: str | None, status: str | None) -> Any:
+            assert status is None  # every status: a rejected name is not drafted again
             self.reads.append("ontology")
-            return SimpleNamespace(entries=self.entries)
+            return [
+                {
+                    "kind": e.kind,
+                    "name": e.name,
+                    "status": e.status,
+                    "updated_at": datetime(2026, 1, 1),
+                }
+                for e in self.entries
+            ]
 
         async def verbs(*a: Any, **k: Any) -> Any:
             self.reads.append("verbs")
@@ -133,7 +143,7 @@ class World:
                 await asyncio.sleep(world.delay_s)
                 return SimpleNamespace(text=json.dumps(world.reply), stop_reason=world.stop_reason)
 
-        monkeypatch.setattr(onto, "handle_namespace_list_ontology", listed)
+        monkeypatch.setattr(ontology_store, "read_entries", stored)
         monkeypatch.setattr(onto.store, "relation_verbs", verbs)
         monkeypatch.setattr(onto.store, "row_identities", identities)
         monkeypatch.setattr(onto.store, "extraction_writers", writers)
@@ -239,6 +249,16 @@ async def test_a_registered_verb_blocks_every_form_a_write_stores(
     world.entries = [_entry("relation_verb", registered, "tombstoned")]
     drafts, _, _ = await _drafts()
     assert drafts == []
+
+
+@pytest.mark.asyncio
+async def test_a_seed_relation_blocks_every_form_a_write_stores(world: World) -> None:
+    # Triples store `member_of` as written and `blocks` as `block`. A draft of the seed's
+    # own name would be declined by registering it tombstoned, which retires the seed
+    # relation for links in the whole namespace.
+    world.verbs = [_verb("member_of"), _verb("block"), _verb("depend_on")]
+    drafts, _, _ = await _drafts()
+    assert [d.proposed for d in drafts] == ["depend_on"]
 
 
 @pytest.mark.asyncio

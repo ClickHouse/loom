@@ -2091,7 +2091,10 @@ for entity type drafts when an admin presses its **Draft entity types**.
   (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
   twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
   a registered name blocks the draft of each form: a registered `founded_by` keeps both
-  `found_by` and `find_by` from being drafted. Extraction compares a fact's verb, stemmed
+  `found_by` and `find_by` from being drafted. A seed relation counts as registered, so
+  neither `member_of` nor `block` (how triples store `blocks`) is drafted. Extraction
+  reads only the namespace's own entries: a seed's name joins its accepted verbs once
+  registered with `namespace.register_ontology`. Extraction compares a fact's verb, stemmed
   once, with the accepted names as written, so an accepted `find_by` still draws an
   `ontology_warnings` entry for `founded by`.
 - **Entity types**, only with `draft_entity_types: true` and for the org's admin or an
@@ -2132,10 +2135,8 @@ draft is refused with 422 `relations_max` once the namespace holds
 verb replaces the entry's status, description and cardinality, keeps the relation fields
 stored for the name, and is refused with 422 `relation_unreadable` when this server
 cannot read them ([relation registry](../architecture/links.md#relation-registry)).
-Rejecting a verb draft whose name is a seed relation, such as `blocks` or `member_of`,
-retires that relation for links in the namespace; **Restore** under Settings → Structure
-brings it back. Accepting changes no stored row; memories written after it are extracted
-with the new entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
+Accepting changes no stored row; memories written after it are extracted with the new
+entry. `namespace.tune_apply` answers `not_applicable` for these drafts.
 
 ### Document drafts
 
