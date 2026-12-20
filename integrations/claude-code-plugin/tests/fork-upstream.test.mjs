@@ -749,6 +749,8 @@ test("an origin whose host the reduction alone names takes the index of that hos
     "ci@git.example/acme/api",
     // a user info written with no scheme
     "ci:made-up@git.example/acme/api",
+    // `host/owner/name` written with no scheme
+    "git.example/acme/api",
   ]) {
     assert.equal(remoteAt(url), "", url);
     const dir = checkout([["origin", url]]);

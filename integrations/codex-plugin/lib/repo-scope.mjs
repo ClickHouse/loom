@@ -477,10 +477,11 @@ function withinLookup(candidates, configured) {
 
 /** A candidate's `host/path`: its remote's as `remoteAt` reads it, else every
  *  part of the remote's reduction (`identityParts`), the host folded as
- *  `remoteAt` folds it. The reduction names a host where `remoteAt` reads
- *  none: after a login that holds an `@`, after a remote-helper prefix, in
- *  `login@host/path` written with no `:`, and after a user info written with
- *  no scheme. A candidate with no host is matched on its name on any host, so
+ *  `remoteAt` folds it. The reduction names a host in forms `remoteAt` reads
+ *  none from, among them: after a login that holds an `@`, after a
+ *  remote-helper prefix, in `login@host/path` written with no `:`, after a
+ *  user info written with no scheme, and in `host/owner/name` written with no
+ *  scheme. A candidate with no host is matched on its name on any host, so
  *  the rows of such a remote are compared with the host its id is derived
  *  from. "" for a reduction of two parts whose remote holds no `:` and no
  *  `@`: an owner and a name written alone name no host. */
