@@ -94,9 +94,6 @@ const RULES_LABELS: Record<string, string> = {
   cancel: "Exclusion rule removed, its deletion stopped",
   preview: "Exclusion rules previewed",
 };
-/** What an older-version purge's group counts, by its cause: the opt-out rewrites meetings,
- *  retention chat threads, and an erasure either. */
-const PURGED_NOUN: Record<string, string> = { attribution_opt_out: "meeting", retention: "thread" };
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
@@ -485,9 +482,11 @@ export function groupLabel(
       tail: "",
     };
   if (olderVersionsPurge(first)) {
+    // The opt-out rewrites meetings alone; an erasure rewrites any discussion.
     const cause = causeOf(first);
+    const noun = cause === "attribution_opt_out" ? "meeting" : "document";
     return {
-      lead: `Older versions purged from ${count} ${plural(n, PURGED_NOUN[cause] ?? "document")} ${causeBy(cause, "")}`,
+      lead: `Older versions purged from ${count} ${plural(n, noun)} ${causeBy(cause, "")}`,
       source: "",
       tail: "",
     };

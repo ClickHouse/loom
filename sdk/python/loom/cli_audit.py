@@ -188,14 +188,13 @@ def _cause_of(row: Row) -> str:
     return ""
 
 
-def _older_versions(row: Row) -> bool:
+def _older_versions_purge(row: Row) -> bool:
     """Whether a purge took only the versions below the document's head, which stays: its
     row says so (`older_versions`), or its cause is `attribution_opt_out`, which never
     purges a whole document and whose rows written before the key existed lack it."""
-    s = subject_of(row)
-    return row.get("event_type") == PURGED and (
-        s.get("older_versions") is True or s.get("purge_cause") == "attribution_opt_out"
-    )
+    if row.get("event_type") != PURGED:
+        return False
+    return subject_of(row).get("older_versions") is True or _cause_of(row) == "attribution_opt_out"
 
 
 def _kind_of(row: Row, rows: Sequence[Row], kinds: Mapping[str, str]) -> str:
@@ -251,7 +250,7 @@ def _sentence(
     event, s, at = row.get("event_type"), subject_of(row), when(row.get("ts"))
     passed = f", pass {_line(s['pass_id'])}" if _text(s.get("pass_id")) else ""
     kind = _kind_of(row, rows, kinds)
-    if _older_versions(row):
+    if _older_versions_purge(row):
         by = cause_by(_cause_of(row), kind)
         return f"Older versions of it were deleted for good {by} on {at}{passed}."
     if event in (PURGED, REMOVED):

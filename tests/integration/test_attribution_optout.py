@@ -170,7 +170,10 @@ def test_an_opt_out_previews_rewrites_the_stored_maps_and_every_later_write(
     wait_until(purge_rows_written, max_wait=30, interval=1, description="the purge's audit rows")
     rows = audited()
     for subject in (json.loads(s) for e, s in rows if e == PURGED):
-        assert subject.pop("pass_id") and subject.pop("address_sha256") in maps
+        pass_id = subject.pop("pass_id")
+        address = subject.pop("address_sha256")
+        assert pass_id
+        assert address in maps
         assert subject == {
             "purge_cause": "attribution_opt_out",
             "older_versions": True,

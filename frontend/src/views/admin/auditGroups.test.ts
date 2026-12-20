@@ -226,7 +226,6 @@ describe("groupRows", () => {
   it("labels a pass's purge of older versions by its cause", () => {
     const passes: [Record<string, unknown>, string][] = [
       [{ purge_cause: "erasure", pass_id: "e_1", older_versions: true }, "from 2 documents by an erasure"],
-      [{ purge_cause: "retention", pass_id: "p_8", older_versions: true }, "from 2 threads by the source's retention"],
       [
         { purge_cause: "attribution_opt_out", pass_id: "oo_1", older_versions: true },
         "from 2 meetings for the attribution opt-out",

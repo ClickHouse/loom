@@ -101,14 +101,42 @@ async def test_older_version_purge_rows_carry_the_fixture_keys(
 
 
 async def test_whole_purge_rows_carry_the_fixture_keys(
-    emitted: list[tuple[str, dict[str, Any]]],
+    emitted: list[tuple[str, dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`speaker_documents.purge_deleted`'s row, which names no older versions."""
-    row = speaker_documents._removed_row("acme", "legal", ADDRESS)
-    await removal_audit.audit_removed(
-        [row], event_type=removal_audit.PURGED, pass_id="p_1", actor="w"
+    """`speaker_documents.purge_deleted`'s row names no older versions: the document goes."""
+    record = Removal(
+        removal_id="r1",
+        kind="privacy",
+        cause="erasure",
+        state="removed",
+        source_name="",
+        item_type="transcript",
+        item_time=None,
+        hold_ids=(),
+        pass_id="p_1",
+        source_uri=ADDRESS,
+        doc_id="d1",
+    )
+
+    async def removed_records_of(*_: Any) -> dict[str, list[Removal]]:
+        return {ADDRESS: [record]}
+
+    async def purge_documents(*_: Any, **__: Any) -> PurgeResult:
+        return PurgeResult(done=[ADDRESS], left=[], statements=1)
+
+    async def set_state(*_: Any, **__: Any) -> None:
+        return None
+
+    removals = speaker_documents.document_removals
+    monkeypatch.setattr(removals, "removed_records_of", removed_records_of)
+    monkeypatch.setattr(removals, "set_state", set_state)
+    monkeypatch.setattr(speaker_documents.document_purge, "purge_documents", purge_documents)
+    await speaker_documents.purge_deleted(
+        "acme", "legal", {ADDRESS: "d1"}, erasure_id="p_1", actor="w"
     )
     ((event_type, subject),) = emitted
+    assert event_type == removal_audit.PURGED
+    assert "older_versions" not in subject
     assert _key_sets(event_type, mechanism="erasure", older_versions=None) == {frozenset(subject)}
 
 
