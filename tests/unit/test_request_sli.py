@@ -1334,6 +1334,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/code/app/repo_admin.py", "_indexed_branches", never),
         # (a repository's branches to retire; a role it cannot verify answers a 503)
         ("server/code/app/repo_admin.py", "handle_code_repo_remove_all", never),
+        # (whether a reader of a repository reads the collection its documents are in: an
+        # unread grant hides the collection's name and count, and the listing answers)
+        ("server/code/app/repos.py", "_collection_checks", never),
+        ("server/code/app/repos.py", "reads", never),
         # (a listing the caller did not scope; an unread restricted set marks)
         ("server/auth/context.py", "restricted_hidden", cond),
         # (whether an org-wide read shows one name: its callers, an org admin's erasure and
@@ -1380,6 +1384,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An erasure's status is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/erasure/app/hold_waits.py", "admin_namespaces", never),
+        # A hit, a source's card or a namespace's settings are served either way; this
+        # picks which of an archive's replacements are named.
+        ("server/identity/app/namespace_lifecycle.py", "reaches", never),
         # A meeting or chat document is served either way; this picks whether its
         # participants' emails are shown.
         ("server/knowledge/app/discussion_hits.py", "document_discussion", never),

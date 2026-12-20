@@ -1139,56 +1139,94 @@ def test_an_unreadable_check_ends_the_other_checks_of_the_read(
     asyncio.run(_read())
 
 
-def test_the_restricted_sets_of_an_org_less_read_are_read_side_by_side_under_a_bound(
+def test_the_verdicts_of_a_diagnostic_run_side_by_side_under_a_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each org's restricted set is a statement on a cold snapshot: one diagnostic reads
-    those of `_ORG_CHECKS_AT_ONCE` orgs at a time, not one after another."""
+    """Each org's verdicts read a grant on a cold memo: one diagnostic asks the gate of the
+    names of `_ORG_CHECKS_AT_ONCE` orgs at a time, not one org after another."""
+    from server.auth import authz
     from server.identity.app import namespace_classification
     from server.insights.app import admin_routes
 
     running = peak = 0
 
-    async def _restricted(org: str) -> frozenset[str]:
+    async def _restricted(orgs: list[str]) -> dict[str, frozenset[str]]:
+        return {org: frozenset({"vault"}) for org in orgs}
+
+    async def _verdict(auth: Any, role: Role, org: str, namespace: str) -> bool:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
         await asyncio.sleep(0)
         running -= 1
-        return frozenset()
+        return False
 
-    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    monkeypatch.setattr(namespace_classification, "restricted_sets", _restricted)
+    monkeypatch.setattr(authz, "restricted_verdict", _verdict)
     orgs = [f"org-{i:02}" for i in range(3 * admin_routes._ORG_CHECKS_AT_ONCE)]
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    assert asyncio.run(admin_routes.hidden_namespaces(admin, orgs)) == []
+    hidden = asyncio.run(admin_routes.hidden_namespaces(admin, orgs))
+    assert hidden == [(org, "vault") for org in orgs]
     assert peak == admin_routes._ORG_CHECKS_AT_ONCE
 
 
-def test_an_unreadable_restricted_set_ends_the_other_reads_of_the_diagnostic(
+def test_an_unreadable_restricted_set_answers_503_before_any_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The first restricted set that cannot be read fails the diagnostic with its 503 and
-    cancels the reads still running, which would otherwise go on for an answer nobody
-    gets."""
+    """The restricted rows of a diagnostic's orgs are read before the gate is asked of any
+    name: a set that cannot be read fails the diagnostic with its 503 and starts no
+    check."""
+    from server.auth import authz
     from server.auth.directory import ClassificationUnavailable
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    asked: list[str] = []
+
+    async def _restricted(orgs: list[str]) -> dict[str, frozenset[str]]:
+        raise ClassificationUnavailable("the directory cannot be read")
+
+    async def _verdict(auth: Any, role: Role, org: str, namespace: str) -> bool:
+        asked.append(org)
+        return False
+
+    monkeypatch.setattr(namespace_classification, "restricted_sets", _restricted)
+    monkeypatch.setattr(authz, "restricted_verdict", _verdict)
+    orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
+    with pytest.raises(errors.BackendUnavailableError):
+        asyncio.run(admin_routes.hidden_namespaces(_auth("ops", Role.PLATFORM_ADMIN), orgs))
+    assert asked == []
+
+
+def test_an_unreadable_verdict_ends_the_other_verdicts_of_the_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first verdict that cannot be read fails the diagnostic with its 503 and cancels
+    the verdicts still running, which would otherwise go on reading for an answer nobody
+    gets."""
+    from server.auth import authz
     from server.identity.app import namespace_classification
     from server.insights.app import admin_routes
 
     waiting: list[str] = []
     cancelled: list[str] = []
 
-    async def _restricted(org: str) -> frozenset[str]:
+    async def _restricted(orgs: list[str]) -> dict[str, frozenset[str]]:
+        return {org: frozenset({"vault"}) for org in orgs}
+
+    async def _verdict(auth: Any, role: Role, org: str, namespace: str) -> bool:
         if org == "a-unreadable":
-            raise ClassificationUnavailable("the directory cannot be read")
+            raise errors.BackendUnavailableError("the grant cannot be read yet")
         waiting.append(org)
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.append(org)
             raise
-        return frozenset()
+        return False
 
-    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    monkeypatch.setattr(namespace_classification, "restricted_sets", _restricted)
+    monkeypatch.setattr(authz, "restricted_verdict", _verdict)
     orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
 
     async def _read() -> None:
@@ -1327,7 +1365,9 @@ async def test_the_middleware_checks_a_raw_routes_token_org(
 #            runs the gate's order (check_authorized, admit_org, admits_found_row or
 #            acted_for_and_held) and calls no cell check of its own, or, on a route with
 #            no verified principal (`_NO_PRINCIPAL`), with the cell check alone
-#            (ensure_held with none, or a fail-closed is_held);
+#            (ensure_held with none, or a fail-closed is_held); and it refuses the org's
+#            name past the bound a call may send through `_BOUND_CHECKS`, unless it
+#            reads by no name its request sends (`_NAME_NOT_SENT`);
 #   "every org": it names no org and reads the rows of every org, keeping to the orgs
 #            in which `admitted_orgs` passes the subject the token acts for, as a
 #            "named" route `_ORG_OPTIONAL` lists as "every org" does when its body
@@ -1460,6 +1500,35 @@ SCIM_USERS = "server.auth.scim_routes"
 # A route that verifies a bearer checks the subject it acts for before the org's cell.
 _GATE_CHECKS = {"acted_for_and_held", "check_authorized", "admit_org", "admits_found_row"}
 _CELL_CHECKS = {"ensure_held", "is_held"}
+# What refuses an org or a namespace name past the bound a call may send
+# (`naming.sent_name_refusal`): the claims check, the admin routes' admission, or the
+# rule itself, called by a route that admits a name another way. `acted_for_and_held`
+# is not one: with no token it asks no bound. The census proves that one of these checks
+# is called on the route, by its handler or by a function of its module the handler
+# calls. It does not prove which name the check measures, nor that the check runs before
+# the name is read: `admit_org` measures the org alone, and a "token" route that takes a
+# namespace (the saved default, the assistant chat route) is not asked here. The cases
+# that send each route a name past the bound are in `tests/unit/test_sent_names_bounded.py`.
+# `/v1/admin/tenant_quota.list`, an "every org" route that reads by the orgs its body
+# lists, is bounded by its model, which the census holds within the org bound.
+_BOUND_CHECKS = {"check_authorized", "admit_org", "sent_name_refusal"}
+# The "named" routes that call none of `_BOUND_CHECKS`, and why none of their reads is
+# keyed by a name the request sends.
+_ROW_ORG = "the body names a bot, and the org is the one that bot's row holds"
+_SIGN_UP_ORG = (
+    "the org is `self_signup_org`, a body naming another is refused by comparison, and "
+    "the body model bounds the name"
+)
+_NAME_NOT_SENT = {
+    "/oauth/agent-claim POST": "the form's namespace is refused past 64 characters, and "
+    "the org is the one the claimed namespace's row holds",
+    "/v1/admin/bots.disable POST": _ROW_ORG,
+    "/v1/admin/bots.provision_agent POST": _ROW_ORG,
+    "/v1/auth/agent-signup POST": _SIGN_UP_ORG,
+    "/v1/auth/self-signup POST": _SIGN_UP_ORG,
+    "/v1/connect/{kind}/callback GET": "the org is the one the pending connection's row "
+    "holds, found by the state",
+}
 # The "named" routes with no verified principal, which check the org's cell alone.
 _NO_PRINCIPAL = {
     "/hooks/knowledge/{namespace}/{source_id}/{generation} POST": "a push signed by the source's secret",
@@ -1614,6 +1683,24 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     assert not missing, (
         f"these routes name an org but call none of {sorted(_GATE_CHECKS)} (with no "
         f"principal, {sorted(_CELL_CHECKS)}): {missing}"
+    )
+    assert not set(_NAME_NOT_SENT) - named, f"not named routes: {set(_NAME_NOT_SENT) - named}"
+    bounded = {key for key in named if _checks(endpoints[key], _BOUND_CHECKS)}
+    unbounded = sorted(named - bounded - set(_NAME_NOT_SENT))
+    assert not unbounded, (
+        f"these routes name an org and call none of {sorted(_BOUND_CHECKS)}, so a name "
+        f"of any length reaches their reads: call `naming.sent_name_refusal` where each "
+        f"admits its name, or say in _NAME_NOT_SENT why it reads by no name sent: {unbounded}"
+    )
+    stale = sorted(bounded & set(_NAME_NOT_SENT))
+    assert not stale, f"these routes ask the bound: take them out of _NAME_NOT_SENT: {stale}"
+    from server.insights.app.admin_models import TenantQuotaListInput
+
+    # A character is at most four UTF-8 bytes.
+    listed = TenantQuotaListInput.model_json_schema()["properties"]["orgs"]["items"]
+    assert listed["maxLength"] * 4 <= cell.ORG_MAX_BYTES, (
+        "`/v1/admin/tenant_quota.list` reads by the orgs its body lists and calls none of "
+        f"{sorted(_BOUND_CHECKS)}: its model keeps each within the bound a call may send"
     )
     optional = {key for key in named if _org_optional(endpoints[key])}
     assert optional == set(_ORG_OPTIONAL), (

@@ -12,6 +12,7 @@ from pydantic import (
     BaseModel,
     Field,
     SerializerFunctionWrapHandler,
+    field_validator,
     model_serializer,
 )
 
@@ -19,11 +20,15 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
+    ArchivedOnField,
     AuthorityField,
     CardDescriptionField,
     CardTagsField,
+    ExamplesField,
     ItemDescriptionsField,
     ItemTagsField,
+    KnowledgeSourceRate,
+    PreferredSourcesField,
     SourceCardSummary,
 )
 from server.knowledge.api.models_inspect import CascadeCounts
@@ -36,6 +41,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ITEM_ID_BYTES,
 )
 from server.knowledge.domain.mcp_worker_source import WorkerMode
+from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
@@ -287,7 +293,7 @@ _STORE_CHECK = (
     "against; absent for everyone else and for another kind."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
-_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements")
+_ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements", "rate", "rate_budget")
 _RETENTION_UNREADABLE = (
     "True when Loom could not read the source's stored retention: retention_days and "
     "retention_scope then show the defaults, not the stored values, and the source stays "
@@ -673,8 +679,9 @@ class KnowledgeSourceFollow(BaseModel):
     # How the last resolution's listing ended: ok or failed (nothing new followed, nothing
     # retired); '' before one.
     read: str = ""
-    # Channels waiting for their notice that no confirmation of the notice as it reads now
-    # started yet, and since when the longest has waited, ISO UTC ('' when none waits).
+    # Channels waiting for their notice (`slack_follow.waits`: the patterns still match and
+    # no confirmation of the notice as it reads now started them), and since when the
+    # longest has waited, ISO UTC ('' when none waits).
     pending: int = 0
     oldest_pending_since: str = ""
     # The channels left out past knowledge_source_follow_max_channels, and their names in
@@ -1051,6 +1058,54 @@ _COPIES = (
 )
 
 
+Rps = Annotated[float, Field(ge=RPS_MIN, le=RPS_MAX)]
+_RATE = (
+    "The source's upstream budget as the budget store holds it, to a namespace admin, and "
+    "a connected source's only to an admin who owns it; absent for everyone else, and when "
+    "the store did not answer (noted rate_unread)."
+)
+
+
+class KnowledgeSourceRateBudget(ClosedModel):
+    """A namespace admin's declared upstream limit for the source's calls. Agents have no
+    say: setting it needs admin on the namespace, and for a connected source its owner."""
+
+    declared_rps: Rps | None = Field(
+        None,
+        description="Requests a second, 0.01 to 10000, of each kind of request the source's "
+        "client sends that `classes` does not name; null: the documented rate, else a learned "
+        "one.",
+    )
+    burst: float | None = Field(
+        None,
+        ge=1,
+        le=RPS_MAX,
+        description="Requests sent back to back at most, with declared_rps or classes set, up "
+        "to 100 times the lowest of those rates; null: the larger of 1 and the rate.",
+    )
+    classes: dict[str, Rps] = Field(
+        default_factory=dict,
+        max_length=CLASSES_MAX,
+        description="Requests a second, 0.01 to 10000, per method class of the kind's "
+        "client, such as a chat method; a class not named runs at declared_rps, else its "
+        "documented rate.",
+        fail_fast=True,
+    )
+
+    # The names are checked here, not as a key pattern: every SDK reads the field as a
+    # plain map.
+    @field_validator("classes")
+    @classmethod
+    def _class_names(cls, classes: dict[str, float]) -> dict[str, float]:
+        for name in classes:
+            if not METHOD_CLASS_RE.fullmatch(name):
+                raise ValueError(
+                    f"{name[:64]!r} is no method class: a letter, then letters, digits, "
+                    "'_' or '.', 64 characters at most"
+                )
+        return classes
+
+
 class KnowledgeSourceKindOptions(ClosedModel):
     """Options of a shared source of a native kind.
 
@@ -1249,6 +1304,7 @@ class KnowledgeSourceEntry(BaseModel):
         "be read.",
     )
     card: SourceCardSummary | None = Field(default=None, description=_CARD)
+    rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
 
     @model_serializer(mode="wrap")
     def _omit_admin_fields(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1505,6 +1561,13 @@ class KnowledgeSourceAddInput(BaseModel):
     item_descriptions: ItemDescriptionsField = None
     item_tags: ItemTagsField = None
     authority: AuthorityField = None
+    archived_on: ArchivedOnField = None
+    preferred_sources: PreferredSourcesField = None
+    rate_budget: KnowledgeSourceRateBudget | None = Field(
+        None,
+        description="Namespace admins only: the source's declared upstream rate; refused for "
+        "a crawl source. Default none: each request runs at its documented rate.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -1567,15 +1630,19 @@ class KnowledgeSourceUpdateInput(BaseModel):
     refused: remove the source instead. A crawl update requires org and namespace
     administration and reapproves its exact selectors, items and credential for a fresh
     generation; it probes the delegation, not the items, which each sync pass checks as
-    each selected person. `paused` alone pauses or resumes a worker source, the only
-    other change this operation makes to one: a source worker's registration for its
-    owner, with writer, or a namespace admin, and a source assigned to a worker subject
-    for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone else),
-    whose resume also needs admin. The card fields (`description`, `tags`,
-    `item_descriptions`, `item_tags`, `authority`) set the source's card, of any kind,
-    for a namespace admin, sent with no other change; a text that instructs agents or
-    links to another origin, or a tag Loom sets itself, is refused and nothing is
-    written."""
+    each selected person. `paused` pauses or resumes a worker source, which takes no
+    other change but its card and, assigned to a worker subject, `rate_budget`: a source
+    worker's registration for its owner, with writer, or a namespace admin, and a source
+    assigned to a worker subject for the subject that assigned it
+    (SOURCE_MANAGED_BY_REGISTRANT for anyone else), whose resume also needs admin. The
+    card fields (`description`, `tags`, `item_descriptions`, `item_tags`, `authority`,
+    `examples`) set the source's card, of any kind, for a namespace admin, sent with no
+    other change; a text that instructs agents or links to another origin, or a tag Loom
+    sets itself, is refused and nothing is written. Changed `examples` are run at once,
+    as a plain reader of the namespace, and the catalogue card shows the outcome.
+    `rate_budget` sets the source's declared upstream rate, for a namespace admin, and
+    for a connected source its owner, sent with no other change but `paused` on a source
+    assigned to a worker subject."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1715,6 +1782,16 @@ class KnowledgeSourceUpdateInput(BaseModel):
     item_descriptions: ItemDescriptionsField = None
     item_tags: ItemTagsField = None
     authority: AuthorityField = None
+    examples: ExamplesField = None
+    archived_on: ArchivedOnField = None
+    preferred_sources: PreferredSourcesField = None
+    rate_budget: KnowledgeSourceRateBudget | None = Field(
+        None,
+        description="Namespace admins only, and for a connected source its owner, sent with "
+        "no other change (beside `paused` for a source assigned to a worker): the source's "
+        "declared upstream rate; {} clears it, null leaves it as stored. Refused for a "
+        "crawl source.",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -2096,6 +2173,13 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # person edited counts as unfrozen here; knowledge.inspect `decisions_of` is exact.
     decisions: SourceDecisions = Field(default_factory=SourceDecisions)
     card: SourceCardSummary | None = Field(default=None, description=_CARD_INSPECTED)
+    rate_budget: KnowledgeSourceRateBudget | None = Field(
+        default=None,
+        description="The source's declared upstream rate as stored, with nulls for none, "
+        "to a namespace admin for a source that takes one, and a connected source's only to "
+        "an admin who owns it; absent otherwise.",
+    )
+    rate: KnowledgeSourceRate | None = Field(default=None, description=_RATE)
     archive_imports: list[KnowledgeSourceArchiveImport] = Field(
         default_factory=list,
         description="A chat source's newest five archive import jobs, newest first; namespace "

@@ -1,5 +1,7 @@
 """ops.incidents: the current incidents from readiness, provider health, worker streaks
-and the org's request failures; a failed read is named in `degraded`, never a 500."""
+and the org's request failures, beside the org's failing document sources and its Slack
+sources with a channel waiting too long for its notice; a failed read is named in
+`degraded`, never a 500."""
 
 from __future__ import annotations
 
@@ -56,6 +58,11 @@ ORG_WIDE = _token(roles=(Role.ORG_ADMIN,))
 PING = "SELECT 1 AS one"
 UP = [{"one": 1}]
 
+# The two sources reads of the sync states: the failing sources, and the sources whose
+# oldest followed channel waits for its notice.
+FAILING_READ = "AS failing"
+NOTICE_READ = "follow_pending_oldest"
+
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch: pytest.MonkeyPatch):
@@ -108,12 +115,13 @@ def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str
 
 
 def _ch(
-    monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=(), contract=()
+    monkeypatch: pytest.MonkeyPatch, *, workers=(), sli=(), sources=(), waiting=(), contract=()
 ) -> RecordingCH:
     ch = (
         RecordingCH()
         .on("loom.worker_status", list(workers))
         .on("sli_minute", list(sli))
+        .on(NOTICE_READ, list(waiting))
         .on("loom.code_index_state", list(sources))
         .on("loom.knowledge_source_stats", contract if callable(contract) else list(contract))
         .on(PING, UP)
@@ -349,7 +357,7 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
     readiness.register("migrations", lambda: readiness.result(False, "pending: 200_x.sql"))
     down = RecordingCH().on("loom.worker_status", _down).on("sli_minute", _down)
     down.on("loom.code_index_state", _down).on("loom.knowledge_source_stats", _down)
-    down.on(PING, _down).install(monkeypatch)
+    down.on(NOTICE_READ, _down).on(PING, _down).install(monkeypatch)
 
     out = await _incidents()
 
@@ -360,12 +368,13 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
     assert out.requests == "unread"  # `ok` would not have covered the org's calls
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     notes = degradations.current()
-    assert [n.split(" (")[0] for n in notes] == [
-        "ops.incidents: workers_unread",
+    # The reads run side by side, so their notes land in no fixed order; each lands once.
+    assert sorted(n.split(" (")[0] for n in notes) == [
         "ops.incidents: clickhouse_unread",
         "ops.incidents: requests_unread",
-        "ops.incidents: sources_unread",
         "ops.incidents: source_contract_unread",
+        "ops.incidents: sources_unread",
+        "ops.incidents: workers_unread",
     ]
     assert "Connection refused" not in " ".join(notes)  # the kind, never the driver's text
     assert provider_health.status()["providers"] == {}  # Loom's own reads, not a provider
@@ -658,7 +667,7 @@ async def test_the_callers_org_failing_sources_are_listed_and_never_degrade_stat
         ("team", "decks", "credential_invalid"),
         ("ops", "runbooks", "rate_limited"),
     ]
-    (read,) = ch.statements("loom.code_index_state")
+    (read,) = ch.statements(FAILING_READ)
     assert read.params["org"] == "acme"  # the caller's org, never another
     assert read.params["limit"] == incidents.MAX_SOURCE_SAMPLE == 5
     assert degradations.current() == []
@@ -681,8 +690,108 @@ async def test_each_org_reads_its_own_sources_once_per_ttl(monkeypatch) -> None:
     await _incidents()
     other = await _incidents(org="other", auth=_token(org="other", roles=(Role.ORG_ADMIN,)))
 
-    assert [s.params["org"] for s in ch.statements("loom.code_index_state")] == ["acme", "other"]
+    assert [s.params["org"] for s in ch.statements(FAILING_READ)] == ["acme", "other"]
+    assert [s.params["org"] for s in ch.statements(NOTICE_READ)] == ["acme", "other"]
     assert other.sources.failing == 7  # the route answers every org alike here
+
+
+_WAITING = [
+    {
+        "namespace": "team",
+        "source_name": "chat",
+        "channel_id": "C0100",
+        "channel_name": "eng-web",
+        "waiting_since": "2026-12-01T09:00:00+00:00",
+        "waiting": 2,
+    },
+    {
+        "namespace": "ops",
+        "source_name": "alerts",
+        "channel_id": "C0200",
+        "channel_name": "",
+        "waiting_since": "2026-12-02T10:30:00+00:00",
+        "waiting": 2,
+    },
+]
+
+_NOW = datetime(2026, 12, 10, 12, 0, 30, 250, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_channels_waiting_past_the_bound_are_listed_and_never_degrade_status(
+    monkeypatch,
+) -> None:
+    """A Slack source whose followed channel waits for its notice past the bound is the
+    org's to settle: `sources` counts and names those sources, the longest waiting first,
+    and `status` stays Loom's own health."""
+    monkeypatch.setattr(incidents, "utc_now", lambda: _NOW)
+    ch = _ch(monkeypatch, sources=_FAILING, waiting=_WAITING)
+
+    out = await _incidents()
+
+    assert (out.status, out.incidents, out.sources.read) == ("ok", [], "read")
+    assert out.sources.failing == 7 and out.sources.notice_waiting == 2
+    assert [s.model_dump() for s in out.sources.notice_waiting_sample] == [
+        {
+            "namespace": "team",
+            "name": "chat",
+            "channel_id": "C0100",
+            "channel_name": "eng-web",
+            "waiting_since": "2026-12-01T09:00:00+00:00",
+            "status": "source_notice_waiting",
+        },
+        {
+            "namespace": "ops",
+            "name": "alerts",
+            "channel_id": "C0200",
+            "channel_name": "",
+            "waiting_since": "2026-12-02T10:30:00+00:00",
+            "status": "source_notice_waiting",
+        },
+    ]
+    (read,) = ch.statements(NOTICE_READ)
+    assert read.params["org"] == "acme"
+    assert read.params["limit"] == incidents.MAX_SOURCE_SAMPLE
+    # Three days before now, to the second, as the sync state writes `since`.
+    assert read.params["cutoff"] == "2026-12-07T12:00:30+00:00"
+    assert degradations.current() == []
+
+
+@pytest.mark.asyncio
+async def test_the_waiting_bound_is_the_live_setting_read_at_each_read(monkeypatch) -> None:
+    monkeypatch.setattr(incidents, "utc_now", lambda: _NOW)
+    monkeypatch.setattr(settings, "knowledge_source_pending_notice_incident_days", 5)
+    ch = _ch(monkeypatch)
+
+    out = await _incidents()
+    incidents._cache.clear()
+    monkeypatch.setattr(settings, "knowledge_source_pending_notice_incident_days", 1)
+    await _incidents()
+
+    assert (out.sources.notice_waiting, out.sources.notice_waiting_sample) == (0, [])
+    assert [s.params["cutoff"] for s in ch.statements(NOTICE_READ)] == [
+        "2026-12-05T12:00:30+00:00",
+        "2026-12-09T12:00:30+00:00",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_waiting_read_leaves_the_sources_unread(monkeypatch) -> None:
+    """The failing count alone would read as complete: a failed waiting read answers the
+    sources `unread`, named in `degraded`, never a partial answer."""
+
+    def _down(sql, params):
+        raise server_error("Connection refused", code=210)
+
+    ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", []).on(NOTICE_READ, _down)
+    ch.on("loom.code_index_state", _FAILING).on("loom.knowledge_source_stats", [])
+    ch.on(PING, UP).install(monkeypatch)
+
+    out = await _incidents()
+
+    assert (out.sources.read, out.sources.failing, out.sources.notice_waiting) == ("unread", 0, 0)
+    assert out.sources.sample == [] and out.sources.notice_waiting_sample == []
+    assert [n.split(" (")[0] for n in degradations.current()] == ["ops.incidents: sources_unread"]
 
 
 def _usage(monkeypatch: pytest.MonkeyPatch, documents: int, repos: int = 0) -> AsyncMock:
@@ -847,7 +956,7 @@ async def test_a_sources_read_serves_a_minute_whether_it_answered_or_failed(
             raise server_error("Connection refused", code=210)
         return _FAILING
 
-    ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", [])
+    ch = RecordingCH().on("loom.worker_status", []).on("sli_minute", []).on(NOTICE_READ, [])
     ch.on("loom.code_index_state", _sources).on("loom.knowledge_source_stats", [])
     ch.on(PING, UP).install(monkeypatch)
 
@@ -872,7 +981,10 @@ async def test_a_collection_the_caller_holds_no_grant_for_is_left_out(monkeypatc
     # Another org admin with the same reach shares the first read.
     await _incidents(auth=_token(roles=(Role.ORG_ADMIN,), subject="other-admin"))
 
-    admin, platform = ch.statements("loom.code_index_state")
+    admin, platform = ch.statements(FAILING_READ)
+    notice_admin, notice_platform = ch.statements(NOTICE_READ)
+    assert notice_admin.params["col_readable"] == ["col-board"]
+    assert "col_prefix" not in notice_platform.params
     assert (admin.params["col_prefix"], admin.params["col_readable"]) == ("col-", ["col-board"])
     assert "startsWith(namespace, {col_prefix:String})" in admin.sql
     assert "col_prefix" not in platform.params and "col_prefix" not in platform.sql
@@ -897,7 +1009,7 @@ async def test_the_analyzer_corpus_runs_the_sources_scope_the_builder_makes(monk
 async def test_org_admins_with_the_same_grants_share_a_read_whatever_their_own_collection(
     monkeypatch,
 ) -> None:
-    """A person's own collection holds no source (`_source_refusal`), so it neither keys
+    """A person's own collection holds no source (`place_refusal`), so it neither keys
     the read nor joins the statement: each admin reaching it does not add a read."""
 
     async def readable(auth, org):
@@ -909,7 +1021,7 @@ async def test_org_admins_with_the_same_grants_share_a_read_whatever_their_own_c
     await _incidents()
     await _incidents(auth=_token(roles=(Role.ORG_ADMIN,), subject="other-admin"))
 
-    (read,) = ch.statements("loom.code_index_state")
+    (read,) = ch.statements(FAILING_READ)
     assert read.params["col_readable"] == ["col-board"]
 
 

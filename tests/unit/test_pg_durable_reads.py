@@ -53,12 +53,10 @@ _NOT_READS = {
     # row's encoding.
     "pg_datasets": {"storable", "encode_row", "upsert", "approve", "forget", "forget_published"},
     # The payload's encoding, the ClickHouse projection of a claimed job, the record
-    # locks a caller's transaction takes, and purges and a record rewrite's head step,
-    # each in its own transaction. `restamp_heads` reads versions only under the lock it
-    # writes under, and what it reads can only leave a record out of the caller's send.
+    # locks a caller's transaction takes, and purges, each in its own transaction.
     "pg_records": {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
-        "purge_decision_heads", "restamp_heads",
+        "purge_decision_heads",
     },
 }  # fmt: skip
 
@@ -143,6 +141,9 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
+    "server/memory/app/records.py": "a record rewrite's Postgres step only leaves records "
+    "out of its ClickHouse insert, whose rows were read from ClickHouse, and commits the "
+    "head it rewrites first",
     "server/memory/app/restore_reconcile.py": "the redactions a reconcile runs again run "
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",

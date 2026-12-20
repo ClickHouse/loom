@@ -45,7 +45,7 @@ access ([worker status](monitoring.md#worker-status)).
   (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
-  `vector-index`, `auth`, `retention` and `meter` always render; `postgres` and `delivery`
+  `vector-index`, `auth`, `retention`, `meter` and `sources` always render; `postgres` and `delivery`
   render with `postgres.host`, under the Postgres memory authority. The thresholds are
   starting values: the ones the chart takes from `alerts.prometheusRule` state their formula
   in `values.yaml`.
@@ -273,7 +273,10 @@ hours, for an hour (gauge `loom.knowledge.slack_follow_lag_seconds`, by `check`:
 reads `slack_changes_reflected_at`, the oldest finished daily walk of the source's
 channels; `recent_replies` reads `slack_reply_edits_reflected_at`, the recent reply
 round's served time). Messages of today and the two UTC days before still leave at the
-next sync; older deletions and edits wait for the walk.
+next sync; older deletions and edits wait for the walk. It also fires when a channel a
+Slack source follows by name has waited for its notice longer than
+`knowledge_source_pending_notice_incident_days`, for an hour (check `notice_overdue`: the
+seconds past that bound); nothing of such a channel is read yet.
 
 First step: `loom knowledge source list` (`knowledge.source.list`) prints a line per Slack
 source with its follow times, and names the one past 26 hours. Its `status` and `error`
@@ -298,6 +301,46 @@ Causes and remedies:
 - **A walk that grows with the source's age.** The walk lists every message since each
   channel was added, so an old, busy source's walk needs more turns each month
   ([sizing](../guides/slack-channels.md#sizing)).
+- **Channels waiting for their notice** (`notice_overdue`). `ops.incidents` names the
+  sources in `notice_waiting_sample`, and
+  `loom worklist --namespace <ns> --kind channel_pending_notice` lists the channels to a
+  namespace admin, who posts the notice in each and confirms it from the source's
+  details on the dashboard or with `loom knowledge source update --confirm-channel`. A
+  channel not to be read is settled by removing the app from it (it leaves the list
+  after two syncs, nothing read) or by an `exclude` pattern
+  ([follow channels by name](../guides/slack-channels.md#follow-channels-by-name)). A
+  confirmation made while a sync of the source runs leaves the work list at once, but
+  `notice_overdue` and `ops.incidents` can keep counting the source until a later sync
+  lists its channels: the running sync writes back the oldest waiting channel it found
+  from the confirmations it read when it started.
+
+## LoomCatalogCardProbeFailing
+
+One or more active sources have a card whose examples last failed, for 30 minutes (gauge
+`loom.catalog.cards_probe_failing`, counted by each `knowledge_source_governance` pass).
+A card's examples are the questions an admin says the source answers. They run as a plain
+reader of the namespace when they change, daily, and again after a complete listing of a
+source whose card they flag. An example fails when its search finds nothing. A card also
+fails when an example relies on a field the source's last complete listing did not provide
+([card examples](../features/knowledge.md#card-examples-and-field-checks)). An example the
+probe could not run, such as during an embedder outage, flags nothing.
+
+First step: `ops.incidents` names each source as a `source_contract` incident with the
+reason `card_probe_failing`, such as "1 of 3 examples found nothing". `knowledge.catalog`
+with `fields: ["probe"]` shows the card's examples, each one's outcome and
+`missing_fields`.
+
+Causes and remedies:
+
+- **The source has not finished its first listing.** An example run before the source's
+  copies exist finds nothing. The flag clears after the first complete listing, or at the
+  next daily run.
+- **The data moved.** The upstream renamed a field or stopped sending it, or the source's
+  items no longer hold what the example asks for. Fix the source, or change the example
+  with `knowledge.source.update` (`examples`), which runs it at once.
+- **A mirrored source's items are private.** The probe reads as a viewer in no group, so
+  it finds nothing a mirror's access lists keep to their readers. Choose examples any
+  reader of the namespace can find, or remove them.
 
 ## LoomCodeTiersFailing
 
@@ -988,6 +1031,67 @@ the source, which answers the new verdict. A source that stays `stale` while its
 never finish within 40 seconds has a slow target or too many objects; the
 `loom.live.check_failures` counter reads `reason="timeout"` for it. Remove a source that
 should not serve any more with `live.source.remove`.
+
+## LoomUpstreamThrottled
+
+For 30 minutes, one upstream's method class kept stopping callers: a draw on its
+[upstream budget](../architecture/upstream-budgets.md) was refused in each 15 minutes, or
+the upstream answered at least 3 rate limits in each 15 minutes. A refused draw sends
+nothing: a sync turn ends `rate_limited` and resumes when the budget's pause ends, and a
+live search names the source `rate_limited`. The metrics count draws outside private
+work only, so a connected source's draws raise nothing here.
+
+First step: as a namespace admin, the Library's Sources page shows a Rate column. A paused
+source reads "Paused until" with the time its budget lets the next request out, the same
+time its sync status names; a throttled one reads how many rate limits it met in 24
+hours. `loom knowledge source list` answers each entry's `rate` in its JSON, and
+`loom knowledge source inspect` prints a `rate:` line.
+
+Across the deployment: the alert's labels name only the upstream (`kind`) and the method
+class. List every budget of them that is paused or met a rate limit in the last 24 hours,
+by org and credential, from the store the deployment runs. `hour` in `throttled` is the
+epoch hour, `floor(epoch seconds / 3600)`.
+
+Under the Postgres memory authority:
+
+```sql
+SELECT org, credential_id, upstream, method_class, paused_until,
+       (SELECT coalesce(sum((h->>1)::int), 0) FROM jsonb_array_elements(throttled) h
+         WHERE (h->>0)::bigint > floor(extract(epoch FROM now()) / 3600) - 24) AS throttled_24h
+FROM loom.upstream_budgets
+WHERE upstream = '<kind>' AND method_class = '<method_class>'
+  AND (paused_until > now() OR throttled <> '[]'::jsonb)
+ORDER BY paused_until DESC NULLS LAST, throttled_24h DESC;
+```
+
+On ClickHouse alone, where a time in `state` is epoch seconds and null for none:
+
+```sql
+SELECT org, credential_id, upstream, method_class,
+       JSONExtractFloat(state, 'paused_until') AS paused_epoch,
+       if(paused_epoch > toUnixTimestamp(now()), toDateTime(paused_epoch), NULL) AS paused_until,
+       arraySum(t -> t.2, arrayFilter(t -> t.1 > intDiv(toUnixTimestamp(now()), 3600) - 24,
+                JSONExtract(state, 'throttled', 'Array(Tuple(Int64, Int64))'))) AS throttled_24h
+FROM loom.upstream_budgets_km
+WHERE upstream = '<kind>' AND method_class = '<method_class>'
+  AND (paused_until IS NOT NULL OR throttled_24h > 0)
+ORDER BY paused_until DESC, throttled_24h DESC;
+```
+
+`credential_id` names the credential as the budget does: `source:<source_id>` for a
+source's own credential, `connection:<connection_id>` for an account connection, or a
+sealed credential's id.
+
+Causes and remedies:
+
+- A declared rate above the upstream's real limit: lower it (`--declared-rps` on
+  `loom knowledge source update`, or the source's Rate dialog).
+- A credential shared with callers outside the deployment, or with replicas of the
+  previous build during a rollout: wait out the rollout, or give the deployment its own
+  credential.
+- Too many sources on one credential: split them over credentials, or raise
+  `upstream_budget_sync_weight` to favour sync turns over live reads.
+- A long `Retry-After`: nothing to do, the pause ends by itself.
 
 ## Related
 

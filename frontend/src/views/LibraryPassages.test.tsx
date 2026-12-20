@@ -877,6 +877,31 @@ describe("LibraryPassages", () => {
     for (const row of rows) expect(row).not.toHaveTextContent("not syncing");
   });
 
+  // Fails when a passage of an archived source reads like a current one, in the badge, in
+  // its tooltip or in the name a screen reader announces, or when a current one is badged.
+  it("badges a passage of an archived source with its date and replacements", async () => {
+    const archived = {
+      next_step: "recheck_source",
+      reasons: ["source_archived"],
+      lifecycle: { status: "archived", archived_on: "2026-01-31", preferred: ["docs/new-wiki"] },
+    };
+    vi.mocked(searchKnowledge).mockResolvedValue({
+      results: [
+        { ...HIT, chunk_idx: 0, use_guidance: archived },
+        { ...HIT, chunk_idx: 1, use_guidance: { ...archived, lifecycle: { status: "current" } } },
+      ],
+    });
+    const { user } = await openAndFind("events");
+    const [old, current] = within(await screen.findByRole("list", { name: "Passages found" })).getAllByRole("listitem");
+    expect(within(old).getByRole("button", { name: OPENS })).toHaveAccessibleName(
+      /, Archived on 2026-01-31\. Use docs\/new-wiki\.$/,
+    );
+    expect(current).not.toHaveTextContent("Archived");
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.hover(within(old).getByText("Archived"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("Archived on 2026-01-31. Use docs/new-wiki.");
+  });
+
   // Fails when a title or a source name reaches the page as markup, or a stored link the
   // check refuses becomes an href.
   it("shows an imported passage's title and source as text, and no link for one that is not https", async () => {

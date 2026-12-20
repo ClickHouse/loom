@@ -243,6 +243,7 @@ export const OTHER_KINDS = [
   "stale_verification",
   "review",
   "suite_draft",
+  "channel_pending_notice",
   "question",
 ];
 

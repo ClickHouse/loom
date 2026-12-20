@@ -48,10 +48,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
     # switch names it in `ignored_args`; nothing else in the answer tells.
     "namespace.register": {
+        "archived_down_rank_factor": "",
+        "archived_on": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "link_suggestions": "",
+        "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
@@ -62,13 +65,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "members_notified": "",
         "backfill_days": "",
         "recording_links": "",
+        "archived_on": "",
         "authority": "card",
         "description": "card",
         "item_descriptions": "card",
         "item_tags": "card",
         "kind_options": "",
+        "preferred_sources": "",
         "tags": "card",
     },
+    # As the add; a server whose card holds no examples answers `card` too, so
+    # `ignored_args` alone tells whether `examples` was applied.
     "knowledge.source.update": {
         "repo": "",
         "members_notified": "",
@@ -77,11 +84,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
+        "archived_on": "",
         "authority": "card",
         "description": "card",
+        "examples": "",
         "item_descriptions": "card",
         "item_tags": "card",
         "kind_options": "",
+        "preferred_sources": "",
         "tags": "card",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
@@ -146,7 +156,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
     # identifiers answers every chunk that holds the literal anywhere.
-    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
+    "knowledge.search": {
+        "contains_whole": "",
+        "include_hidden": "",
+        "include_turns": "",
+        "lifecycle": "",
+    },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {
@@ -191,7 +206,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A window, as for memory.search; `include_turns` as for knowledge.search. A server a
     # release behind gives the live sources its own deadline and names `live_deadline_ms`
     # in `ignored_args`.
-    "search.query": {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""},
+    "search.query": {
+        "include_turns": "",
+        "lifecycle": "",
+        "live_deadline_ms": "",
+        "since": "",
+        "until": "",
+    },
     # A server a release behind lists the namespace's briefs unfiltered, closed workstreams
     # among them, and names the filters in `ignored_args`; an empty list proves nothing.
     "session.brief_list": {

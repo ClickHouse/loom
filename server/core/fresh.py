@@ -84,6 +84,6 @@ class FreshItem:
     copy_namespace: str = ""
     # The registration id the mirrored copy names; '' outside a mirror.
     source_id: str = ""
-    # What the kind's reader judges a change no revision shows by, taken from the copy's
-    # metadata as the reader registers it; read-only, and out of the item's hash.
+    # The copy's metadata fields the kind's reader compares when a change leaves the
+    # revision as it was (its registered `stored`); read-only, out of the hash.
     stored: Mapping[str, str] = field(default=MappingProxyType({}), hash=False)

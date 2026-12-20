@@ -6,6 +6,7 @@ mirrored source."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 from datetime import UTC, datetime
@@ -530,3 +531,96 @@ async def test_unread_holds_fail_a_mirrored_write_that_drops_a_turn(
             MIRRORED_SRC, F, _ana_item(), ingested_format="transcript"
         )
     assert s.stored == [] and s.audits == []
+
+
+class OptOuts:
+    """The attribution opt-out list of every namespace: Ana on it, or a read that fails;
+    each read counted."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, unreadable: bool = False) -> None:
+        from server.knowledge.app import attribution_optout
+        from server.knowledge.domain.attribution_optout import OptOut, entry_of
+        from tests.unit import speaker_world as sw
+
+        self.reads = 0
+        listed = OptOut("o", (entry_of("o", f"Ana Ruiz <{sw.EMAIL}>", actor="", at=WHEN),))
+
+        async def read(org: str, ns: str) -> OptOut:
+            self.reads += 1
+            if unreadable:
+                raise attribution_optout.OptOutUnreadable("RuntimeError")
+            return listed
+
+        monkeypatch.setattr(attribution_optout, "read", read)
+
+
+async def test_a_meeting_write_reads_a_listed_person_as_participant(
+    monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    from tests.unit import speaker_world as sw
+
+    lists = OptOuts(monkeypatch)
+    f = {**F, "author": "Ana Ruiz"}
+    assert await discussion_writes.write_item(
+        SPEAKER_SRC, f, _ana_item(), ingested_format="transcript"
+    )
+    [call] = written
+    assert call["content"] == f"Participant: {sw.SHIP}\n\nBen Ode: {sw.DEMO}"
+    assert call["turn_map"].participants == (sw.BEN,)
+    assert call["f"]["author"] == "" and lists.reads == 1
+
+
+async def test_an_erased_persons_turns_go_before_the_opt_out_relabels_any(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.unit import speaker_world as sw
+
+    s = Suppressed(monkeypatch)
+    OptOuts(monkeypatch)
+    await discussion_writes.write_item(SPEAKER_SRC, F, _ana_item(), ingested_format="transcript")
+    [text] = s.stored
+    assert sw.SHIP not in text and "Participant" not in text and sw.DEMO in text
+
+
+async def test_an_unreadable_list_stores_nothing_and_is_read_once_a_turn(
+    monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    from server.knowledge.app import attribution_optout
+
+    lists = OptOuts(monkeypatch, unreadable=True)
+    with discussion_writes.turn_reads():
+        for _ in range(2):
+            with pytest.raises(attribution_optout.OptOutUnreadable):
+                await discussion_writes.write_item(
+                    SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+                )
+    assert written == [] and lists.reads == 1
+
+
+async def test_a_chat_write_and_a_gated_write_read_no_list(
+    monkeypatch: pytest.MonkeyPatch, written: list[dict[str, Any]]
+) -> None:
+    from server.knowledge.app import source_gate, suppression
+    from server.knowledge.domain.attribution_optout import OptOut
+    from server.knowledge.domain.legal_holds import HeldSet
+    from server.knowledge.domain.source_controls import Controls
+
+    lists = OptOuts(monkeypatch)
+    chat = dataclasses.replace(_ana_item(), turn_map=dataclasses.replace(_map(), kind="chat"))
+    await discussion_writes.write_item(SRC, F, chat, ingested_format="chat")
+    gate = source_gate.Gate(
+        SPEAKER_SRC,
+        Controls(SPEAKER_SRC.source_id, 0, "all"),
+        HeldSet({}, {}),
+        WHEN,
+        kept_before={},
+        known={},
+        suppressor=suppression.Suppressor.of("o", []),
+        optout=OptOut("o", ()),  # the gate read the list at turn start
+    )
+    with source_gate.bound(gate):
+        await discussion_writes.write_item(
+            SPEAKER_SRC, F, _ana_item(), ingested_format="transcript"
+        )
+    assert lists.reads == 0
+    assert [c["content"].startswith("Ana Ruiz: ") for c in written] == [True, True]
