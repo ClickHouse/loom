@@ -65,10 +65,9 @@ NO_OPERATOR_PROFILE = (
 # reaches it, and then logs in with the old password: so many tries, so far apart.
 _ATTEMPTS = 3  # not a setting: covers a change's arrival at a replica, not a load
 _RETRY_S = 5.0  # not a setting: as _ATTEMPTS
-# ClickHouse's code for a failed connection to Postgres, and what libpq says of a password
-# the role no longer has.
+# ClickHouse's code for a failed connection to Postgres. Postgres words the refusal of an
+# old password in its own lc_messages, so any failed connection is tried again.
 _PG_CONNECTION_FAILED = 614
-_STALE_PASSWORD = "password authentication failed"
 
 # Why this process last found the SQL surface closed: '' when it is open, None when this
 # process did not look (ClickHouse-only, or a process that runs no boot).
@@ -211,7 +210,8 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
                 await store.read_tables(client, replicated)
             break
         except Exception as e:  # re-raised unless a replica may still hold the old password
-            if not (replicated and _stale_password(e)) or attempt == _ATTEMPTS - 1:
+            retry = replicated and error_code(e) == _PG_CONNECTION_FAILED
+            if not retry or attempt == _ATTEMPTS - 1:
                 raise
             await asyncio.sleep(_RETRY_S)
     await store.point_views(ch)
@@ -254,11 +254,6 @@ async def _analyst(host: str) -> Any:
     client = AnalystCHClient(host)
     await client.connect()
     return client
-
-
-def _stale_password(e: Exception) -> bool:
-    """Whether a replica's login to Postgres was refused its password."""
-    return error_code(e) == _PG_CONNECTION_FAILED and _STALE_PASSWORD in str(e)
 
 
 async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:

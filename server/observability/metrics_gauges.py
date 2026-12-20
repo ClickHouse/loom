@@ -272,9 +272,11 @@ def _register_slack_follow_gauge(meter: Any, probe: Callable[[], CodeSeries] | N
         callbacks=[_cached_series(_TTLCache(300.0, probe), "slack_follow_lag_s")],
         description="Seconds since the oldest follow-the-store time of the active Slack "
         "sources, by check (walk: slack_changes_reflected_at; recent_replies: "
-        "slack_reply_edits_reflected_at); nothing while source sync is off, nor under the "
-        "Postgres authority outside the process that runs the source sync worker or "
-        "without its fresh reading",
+        "slack_reply_edits_reflected_at), and the seconds the longest waiting followed "
+        "channel has waited for its notice past knowledge_source_pending_notice_incident_days "
+        "(notice_overdue: 0 inside it, no point when none waits); nothing while source sync "
+        "is off, nor under the Postgres authority outside the process that runs the source "
+        "sync worker or without its fresh reading",
         unit="s",
     )
 

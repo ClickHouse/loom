@@ -94,7 +94,17 @@ class ValidationError(LoomServerError):
     a check the target failed, `check_timeout` for a checklist past its bound, and
     `engine_unavailable` for an engine this build does not serve; `live.source.add` with
     `credential_required` for a call that must send the credential. Nothing was stored, and
-    a rotate keeps the stored credential."""
+    a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
+    `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
+    sentence) for a spec that fails its checks, and `description_lint` with `findings` for
+    an operation's title, description, tags or parameter description that instructs
+    agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
+    control character; `live.source.approve` with `digest_mismatch` for a digest that is
+    not the source's pending spec, `spec_incomplete` for a pending spec whose stored rows
+    no longer give its digest, `spec_invalid` for one the source's limits no longer allow,
+    and `check_failed` with `checks` for an operation whose golden parameters do not
+    return its declared columns; both with `engine_unavailable` for an engine that serves
+    no spec. Nothing was stored."""
 
     code = "VALIDATION_FAILED"
     status_code = 422

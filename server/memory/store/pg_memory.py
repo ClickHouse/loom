@@ -657,8 +657,8 @@ async def search_backlog(
     seqs: Sequence[int] | None = None,
 ) -> bool:
     """Whether a revision at or below `through` (of `seqs` alone when given) owes
-    ClickHouse one of the `owed` targets (its memory row or search document): what a
-    check reading ClickHouse would miss."""
+    ClickHouse one of the `owed` targets: its memory row (MEMORY_ROW), its search document
+    (SEARCH_DOC) or either (SEARCHED), what a check reading ClickHouse would miss."""
     if pg.unstorable(org) or pg.unstorable(namespace):
         return False  # Postgres holds no such scope, so nothing of it is owed
     args: list[Any] = [org, namespace, through, owed]

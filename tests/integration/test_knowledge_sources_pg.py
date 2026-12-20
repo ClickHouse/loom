@@ -482,6 +482,60 @@ async def test_the_failing_sources_leave_out_an_inactive_namespace(ch: Any) -> N
     assert [r["namespace"] for r in found] == ["col-board", "unheaded", "team"]
 
 
+async def test_the_waiting_read_takes_each_served_source_s_oldest_wait_past_the_cutoff(
+    ch: Any,
+) -> None:
+    """A source counts when its oldest followed channel began to wait at the cutoff or
+    before, the longest waiting first, as the ClickHouse statement answers; a head whose
+    detail holds text jsonb refuses (a NUL escape) still reads, and a caller's collection
+    scope leaves out the collections it cannot read."""
+    org = unique_org("sources-pg")
+    waits = {
+        (NS, "past"): "2026-03-01T08:00:00+00:00",
+        (NS, "inside"): "2026-03-05T00:00:00+00:00",
+        (NS, "settled"): "",
+        (NS, "older"): "2026-02-27T00:00:00+00:00",
+        ("col-hidden", "minutes"): "2026-02-28T00:00:00+00:00",
+    }
+    follow = [{"type": "follow", "include": [], "exclude": []}]
+    for n, (namespace, name) in enumerate(waits, start=1):
+        src = _source(org, namespace=namespace, name=name, kind="slack", source_id=_id(n))
+        await sources.insert_source(dataclasses.replace(src, items=follow), ch=ch)
+    await _copied_sync_rows()
+    for n, ((namespace, name), since) in enumerate(waits.items(), start=1):
+        oldest = {"id": f"C0{n}", "name": f"eng-{name}", "since": since} if since else {}
+        detail = {"status": "ok", "error": "a\x00b", "follow_pending_oldest": oldest}
+        await sources.write_state(
+            org, namespace, name, source_id=_id(n), state_value="", detail=detail, ch=ch
+        )
+
+    def waiting(cutoff: str, **scope: Any) -> Any:
+        return sources.notice_waiting_sources(
+            org,
+            sample=5,
+            cutoff=cutoff,
+            scope=scope.get("scope", ""),
+            scope_params=scope.get("params", {}),
+            ch=ch,
+        )
+
+    count, found = await waiting("2026-03-02T00:00:00+00:00")
+    assert count == 3
+    assert found[0] == {
+        "namespace": NS,
+        "name": "older",
+        "channel_id": "C04",
+        "channel_name": "eng-older",
+        "waiting_since": "2026-02-27T00:00:00+00:00",
+    }
+    assert [r["name"] for r in found] == ["older", "minutes", "past"]
+    count, found = await waiting(
+        "2026-03-02T00:00:00+00:00", scope=SOURCES_SCOPE, params=SOURCES_SCOPE_PARAMS
+    )
+    assert (count, [r["name"] for r in found]) == (2, ["older", "past"])
+    assert await waiting("2026-02-26T00:00:00+00:00") == (0, [])
+
+
 async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
     ch: Any,
 ) -> None:

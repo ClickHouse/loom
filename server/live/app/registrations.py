@@ -239,15 +239,19 @@ async def write_next(
     **changes: Any,
 ) -> dict[str, Any]:
     """Write the next version of `cur` with `changes`, stamped with the writer and the
-    time unless `changes` name them; the row written."""
+    time unless `changes` name them, and `specs` with that version: every spec row is
+    written beside a registration row whose version passes all before it, so a spec row
+    always replaces the one its key held. The row written."""
     base = cur.columns() if isinstance(cur, SourceRow) else dict(cur)
     org, namespace, name = base["org"], base["namespace"], base["source_name"]
+    version = await sources.next_version(org, namespace, name)
     out = {
         **base,
         "actor": writer_actor("explicit"),
         "updated_at": naive_utc_now_ms(),
         **changes,
-        "version": await sources.next_version(org, namespace, name),
+        "version": version,
     }
-    await write(org, namespace, started, source=out, specs=specs)
+    stamped = [{**r, "version": version} for r in specs]
+    await write(org, namespace, started, source=out, specs=stamped)
     return out

@@ -2948,8 +2948,23 @@ type ListingDecision = wire.ListingDecision
 // LiveCheckItem is a model used by Loom operations.
 type LiveCheckItem = wire.LiveCheckItem
 
+// LiveColumnIn is a model used by Loom operations.
+type LiveColumnIn = wire.LiveColumnIn
+
+// LiveHeaderChange is a model used by Loom operations.
+type LiveHeaderChange = wire.LiveHeaderChange
+
 // LiveLimits is a model used by Loom operations.
 type LiveLimits = wire.LiveLimits
+
+// LiveOpChange is a model used by Loom operations.
+type LiveOpChange = wire.LiveOpChange
+
+// LiveOperationCard is a model used by Loom operations.
+type LiveOperationCard = wire.LiveOperationCard
+
+// LiveParamIn is a model used by Loom operations.
+type LiveParamIn = wire.LiveParamIn
 
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
@@ -2962,6 +2977,12 @@ type LiveSourceAddInput = wire.LiveSourceAddInput
 
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = wire.LiveSourceAddOutput
+
+// LiveSourceApproveInput is the request to live.source.approve.
+type LiveSourceApproveInput = wire.LiveSourceApproveInput
+
+// LiveSourceApproveOutput is the response from live.source.approve.
+type LiveSourceApproveOutput = wire.LiveSourceApproveOutput
 
 // LiveSourceCheckInput is the request to live.source.check.
 type LiveSourceCheckInput = wire.LiveSourceCheckInput
@@ -2998,6 +3019,12 @@ type LiveSourceRow = wire.LiveSourceRow
 
 // LiveSourceRowHTTPResponse is a model used by Loom operations.
 type LiveSourceRowHTTPResponse = wire.LiveSourceRowHTTPResponse
+
+// LiveSourceSetSpecInput is the request to live.source.set_spec.
+type LiveSourceSetSpecInput = wire.LiveSourceSetSpecInput
+
+// LiveSourceSetSpecOutput is the response from live.source.set_spec.
+type LiveSourceSetSpecOutput = wire.LiveSourceSetSpecOutput
 
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
@@ -4078,6 +4105,9 @@ type OpsIncidentsInput = wire.OpsIncidentsInput
 
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput = wire.OpsIncidentsOutput
+
+// OpsNoticeWaiting is a model used by Loom operations.
+type OpsNoticeWaiting = wire.OpsNoticeWaiting
 
 // OpsObjective is a model used by Loom operations.
 type OpsObjective = wire.OpsObjective
@@ -10066,6 +10096,17 @@ func (s LiveService) SourceAdd(ctx context.Context, name string, opts ...Option[
 	return callOperation[LiveSourceAddOutput](s.client, ctx, "live.source.add", in)
 }
 
+// SourceApprove calls live.source.approve.
+func (s LiveService) SourceApprove(ctx context.Context, in LiveSourceApproveInput) (*LiveSourceApproveOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceApproveOutput](s.client, ctx, "live.source.approve", in)
+}
+
 // SourceCheck calls live.source.check.
 // Use WithInput to supply additional request fields.
 func (s LiveService) SourceCheck(ctx context.Context, name string, opts ...Option[LiveSourceCheckInput]) (*LiveSourceCheckOutput, error) {
@@ -10116,6 +10157,17 @@ func (s LiveService) SourceRotate(ctx context.Context, in LiveSourceRotateInput)
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[LiveSourceRotateOutput](s.client, ctx, "live.source.rotate", in)
+}
+
+// SourceSetSpec calls live.source.set_spec.
+func (s LiveService) SourceSetSpec(ctx context.Context, in LiveSourceSetSpecInput) (*LiveSourceSetSpecOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[LiveSourceSetSpecOutput](s.client, ctx, "live.source.set_spec", in)
 }
 
 // AgentsList calls memory.agents_list.
@@ -14146,10 +14198,12 @@ var operationPolicies = map[string]operationPolicy{
 	"learnings.quality":                      {idempotent: true, readOnly: true, replays: true},
 	"learnings.review":                       {idempotent: true, readOnly: false, replays: true},
 	"live.source.add":                        {idempotent: false, readOnly: false, replays: true},
+	"live.source.approve":                    {idempotent: false, readOnly: false, replays: true},
 	"live.source.check":                      {idempotent: false, readOnly: false, replays: true},
 	"live.source.list":                       {idempotent: true, readOnly: true, replays: true},
 	"live.source.remove":                     {idempotent: false, readOnly: false, replays: true},
 	"live.source.rotate":                     {idempotent: false, readOnly: false, replays: true},
+	"live.source.set_spec":                   {idempotent: true, readOnly: false, replays: true},
 	"memory.agents_list":                     {idempotent: true, readOnly: true, replays: true},
 	"memory.aggregate":                       {idempotent: true, readOnly: true, replays: true},
 	"memory.amend":                           {idempotent: false, readOnly: false, replays: true},

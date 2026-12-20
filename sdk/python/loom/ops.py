@@ -330,10 +330,12 @@ OpName = Literal[
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.approve",
     "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
+    "live.source.set_spec",
     "memory.agents_list",
     "memory.aggregate",
     "memory.amend",
@@ -891,10 +893,12 @@ OP_NAMES: tuple[str, ...] = (
     "learnings.quality",
     "learnings.review",
     "live.source.add",
+    "live.source.approve",
     "live.source.check",
     "live.source.list",
     "live.source.remove",
     "live.source.rotate",
+    "live.source.set_spec",
     "memory.agents_list",
     "memory.aggregate",
     "memory.amend",
@@ -4546,6 +4550,19 @@ OPS: dict[str, OpSpec] = {
         False,
         client_timeout_s=60,
     ),
+    "live.source.approve": OpSpec(
+        "live.source.approve",
+        "LiveSourceApproveInput",
+        "LiveSourceApproveBody",
+        "LiveSourceRow",
+        False,
+        "admin",
+        "experimental",
+        65000,
+        True,
+        False,
+        client_timeout_s=90,
+    ),
     "live.source.check": OpSpec(
         "live.source.check",
         "LiveSourceCheckInput",
@@ -4595,6 +4612,18 @@ OPS: dict[str, OpSpec] = {
         True,
         False,
         client_timeout_s=60,
+    ),
+    "live.source.set_spec": OpSpec(
+        "live.source.set_spec",
+        "LiveSourceSetSpecInput",
+        "LiveSourceSetSpecBody",
+        "LiveSourceSetSpecOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        True,
+        False,
     ),
     "memory.agents_list": OpSpec(
         "memory.agents_list",
@@ -23999,6 +24028,7 @@ class LiveSourceRow(TypedDict, total=False):
     cluster_reads: NotRequired[bool]
     active_spec: NotRequired[str]
     pending_spec: NotRequired[str]
+    operations: NotRequired[list["LiveOperationCard"]]
     checks: NotRequired[Optional[list["LiveCheckItem"]]]
     host: NotRequired[Optional[str]]
     login: NotRequired[Optional[str]]
@@ -24012,6 +24042,56 @@ class LiveSourceRow(TypedDict, total=False):
     required_filters: NotRequired[Optional[dict[str, str]]]
 
 
+class LiveOperationCard(TypedDict, total=False):
+    "One approved operation of a live source, as `live.query` calls it."
+
+    id: Required[str]
+    address: Required[str]
+    kind: Required[Literal["query", "get", "status", "search"]]
+    title: Required[str]
+    description: Required[str]
+    tags: NotRequired[list[str]]
+    params: NotRequired[list["LiveParamIn"]]
+    columns: NotRequired[list["LiveColumnIn"]]
+    probe_state: NotRequired[Literal["ok", "failing", "unknown"]]
+
+
+class LiveParamIn(TypedDict, total=False):
+    "One typed parameter of an operation."
+
+    name: Required[str]
+    type: Required[
+        Literal[
+            "string",
+            "int",
+            "float",
+            "bool",
+            "datetime",
+            "duration",
+            "enum",
+            "array_string",
+            "array_int",
+        ]
+    ]
+    required: NotRequired[bool]
+    min: NotRequired[Optional[float]]
+    max: NotRequired[Optional[float]]
+    max_length: NotRequired[Optional[int]]
+    pattern: NotRequired[Optional[str]]
+    values: NotRequired[list[str]]
+    max_range_s: NotRequired[Optional[float]]
+    pair: NotRequired[Optional[str]]
+    narrows: NotRequired[bool]
+    description: NotRequired[str]
+
+
+class LiveColumnIn(TypedDict, total=False):
+    "One column an operation answers, its type as the target reports it."
+
+    name: Required[str]
+    type: Required[str]
+
+
 class LiveCheckItem(TypedDict, total=False):
     "One check a registration ran."
 
@@ -24022,6 +24102,24 @@ class LiveCheckItem(TypedDict, total=False):
     statement: NotRequired[str]
     operation: NotRequired[str]
     subject: NotRequired[str]
+
+
+class LiveSourceApproveInput(TypedDict, total=False):
+    "Approve a live source's pending spec by its digest. Loom runs each operation with"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    digest: Required[str]
+
+
+class LiveSourceApproveBody(TypedDict, total=False):
+    "Approve a live source's pending spec by its digest. Loom runs each operation with"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    digest: Required[str]
 
 
 class LiveSourceCheckInput(TypedDict, total=False):
@@ -24106,6 +24204,54 @@ class LiveSourceRotateBody(TypedDict, total=False):
     name: Required[str]
     credential: Required[str]
     login: NotRequired[Optional[str]]
+
+
+class LiveSourceSetSpecInput(TypedDict, total=False):
+    "Set a live source's spec, its named operations, for approval. Loom checks each"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    spec: Required[dict[str, Any]]
+
+
+class LiveSourceSetSpecBody(TypedDict, total=False):
+    "Set a live source's spec, its named operations, for approval. Loom checks each"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    spec: Required[dict[str, Any]]
+
+
+class LiveSourceSetSpecOutput(TypedDict, total=False):
+    name: Required[str]
+    digest: Required[str]
+    state: Required[Literal["pending", "unchanged"]]
+    added: NotRequired[list[str]]
+    changed: NotRequired[list[str]]
+    removed: NotRequired[list[str]]
+    changes: NotRequired[list["LiveOpChange"]]
+    header: NotRequired[Optional["LiveHeaderChange"]]
+
+
+class LiveOpChange(TypedDict, total=False):
+    "One operation that approving the spec adds, changes or removes."
+
+    id: Required[str]
+    change: Required[Literal["added", "changed", "removed"]]
+    fields: NotRequired[list[str]]
+    before: NotRequired[Optional[dict[str, Any]]]
+    after: NotRequired[Optional[dict[str, Any]]]
+    widens_audience: NotRequired[bool]
+
+
+class LiveHeaderChange(TypedDict, total=False):
+    "The card texts approving the spec changes."
+
+    fields: NotRequired[list[str]]
+    before: NotRequired[dict[str, Any]]
+    after: NotRequired[dict[str, Any]]
 
 
 class MemoryAgentsListInput(TypedDict, total=False):
@@ -32304,10 +32450,12 @@ class OpsIncident(TypedDict, total=False):
 
 
 class OpsIncidentSources(TypedDict, total=False):
-    "The org's own document sources whose last sync turn failed."
+    "The org's own document sources that need its attention."
 
     failing: NotRequired[int]
     sample: NotRequired[list["OpsFailingSource"]]
+    notice_waiting: NotRequired[int]
+    notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -32315,6 +32463,17 @@ class OpsFailingSource(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     status: Required[str]
+
+
+class OpsNoticeWaiting(TypedDict, total=False):
+    "A Slack source whose oldest followed channel waits past the bound for its notice."
+
+    namespace: Required[str]
+    name: Required[str]
+    channel_id: Required[str]
+    channel_name: Required[str]
+    waiting_since: Required[str]
+    status: NotRequired[Literal["source_notice_waiting"]]
 
 
 class OpsObjective(TypedDict, total=False):

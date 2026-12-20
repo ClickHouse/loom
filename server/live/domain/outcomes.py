@@ -58,6 +58,70 @@ REFUSAL_REASONS: Final = frozenset(
 )
 
 
+# What a target's error says, in fixed words: the class a refusal names, never the
+# target's text. `columns_mismatch` is no error code: a statement whose header differs from
+# its operation's declared columns (`checks.golden_result`).
+UpstreamClass = Literal[
+    "unknown_identifier", "access_denied", "timeout", "limit", "columns_mismatch", "other"
+]
+
+# ClickHouse's error codes, by their names there. Domain code reads no `server.core.ch*`
+# module (the package contract), so the ones `server.core.ch_errors` names as `*_CODE`
+# are named here again, and a unit test holds the two equal.
+NO_SUCH_COLUMN_IN_TABLE: Final = 16
+UNKNOWN_FUNCTION: Final = 46
+UNKNOWN_IDENTIFIER: Final = 47
+UNKNOWN_TABLE: Final = 60
+UNKNOWN_DATABASE: Final = 81
+TOO_MANY_ROWS: Final = 158  # not a setting: ClickHouse's error code
+TIMEOUT_EXCEEDED: Final = 159  # not a setting: ClickHouse's error code
+READONLY: Final = 164
+QUOTA_EXCEEDED: Final = 201
+TOO_MANY_SIMULTANEOUS_QUERIES: Final = 202
+SOCKET_TIMEOUT: Final = 209  # not a setting: ClickHouse's error code
+MEMORY_LIMIT_EXCEEDED: Final = 241  # not a setting: ClickHouse's error code
+TOO_MANY_BYTES: Final = 307
+QUERY_WAS_CANCELLED: Final = 394
+TOO_MANY_ROWS_OR_BYTES: Final = 396
+SETTING_CONSTRAINT_VIOLATION: Final = 452
+ACCESS_DENIED: Final = 497
+AUTHENTICATION_FAILED: Final = 516
+
+_CLASS_BY_CODE: Final[Mapping[int, UpstreamClass]] = {
+    **dict.fromkeys(
+        (
+            NO_SUCH_COLUMN_IN_TABLE,
+            UNKNOWN_FUNCTION,
+            UNKNOWN_IDENTIFIER,
+            UNKNOWN_TABLE,
+            UNKNOWN_DATABASE,
+        ),
+        "unknown_identifier",
+    ),
+    **dict.fromkeys(
+        (READONLY, SETTING_CONSTRAINT_VIOLATION, ACCESS_DENIED, AUTHENTICATION_FAILED),
+        "access_denied",
+    ),
+    **dict.fromkeys((TIMEOUT_EXCEEDED, SOCKET_TIMEOUT, QUERY_WAS_CANCELLED), "timeout"),
+    **dict.fromkeys(
+        (
+            TOO_MANY_ROWS,
+            QUOTA_EXCEEDED,
+            TOO_MANY_SIMULTANEOUS_QUERIES,
+            MEMORY_LIMIT_EXCEEDED,
+            TOO_MANY_BYTES,
+            TOO_MANY_ROWS_OR_BYTES,
+        ),
+        "limit",
+    ),
+}
+
+
+def upstream_class(code: int | None) -> UpstreamClass:
+    """The class of a target's error code; `other` for any code not named, or none."""
+    return _CLASS_BY_CODE.get(code, "other") if code is not None else "other"
+
+
 def knowledge_outcome(state: str, reason: str | None) -> tuple[str, str]:
     """The `(status, reason)` `knowledge.search` names a leg's outcome with;
     `("unavailable", "")` for a state it has no words for."""

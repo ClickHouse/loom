@@ -1,8 +1,8 @@
 """The digests a live leg is named by, so audit rows, receipts and logs carry no value.
 
 An operation call is named by its operation id and parameters, an ad hoc statement by
-its text with whitespace collapsed, and the caller a statement runs for by a keyed tag of
-its principal set.
+its text with whitespace collapsed, the caller a statement runs for by a keyed tag of its
+principal set, and a spec by its canonical JSON, which an admin approves.
 """
 
 from __future__ import annotations
@@ -30,6 +30,11 @@ def op_digest(operation_id: str, params: Mapping[str, Any]) -> str:
 def params_digest(params: Mapping[str, Any]) -> str:
     """The digest of a call's parameters, whatever their key order."""
     return _sha256(_canonical(params))
+
+
+def spec_digest(canonical_spec: Mapping[str, Any]) -> str:
+    """The digest of a spec's canonical form (`spec.canonical`), whatever its key order."""
+    return _sha256(_canonical(canonical_spec))
 
 
 def statement_digest(text: str) -> str:

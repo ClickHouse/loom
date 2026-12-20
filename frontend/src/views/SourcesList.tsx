@@ -75,6 +75,7 @@ import {
   sourceActions,
   SYNC_OFF,
   syncBadge,
+  waitingNote,
   syncCounts,
   syncRequestWords,
   STORE_WORDS,
@@ -337,6 +338,9 @@ function SourceRow({
             {s.name}
           </Link>
           {s.kind === "slack" && <span className="text-xs text-text-muted">{slackRowLine(s)}</span>}
+          {/* Channels the follow item found that wait for their notice, apart from the
+              sync badge, which keeps its status. */}
+          {waitingNote(s) && <Badge text={waitingNote(s)} state="warning" size="sm" />}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {/* Answered to a namespace admin alone: a link to the hold that names it, opened
