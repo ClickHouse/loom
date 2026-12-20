@@ -338,7 +338,7 @@ Each op declares `required_role`.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
-  human credentials, including processes of other deployments that beat into the same
+  human credentials, including processes outside the deployment that beat into the same
   `loom.instances`; an older replica could accept the token on an unprotected SSO route.
   Both checks read the heartbeats afresh and leave the kind-filtered replica cache
   unchanged.

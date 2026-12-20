@@ -3984,8 +3984,8 @@ statements and census keys against these, and its tests pin each one:
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
   (`retry_after_s`) for a source stored with `kind` empty while any live process that
   beats into the same `loom.instances` reports a schema version below the migration that
-  adds the columns, or no heartbeat has been read, as rule 24 does for namespace guides
-  ([rolling upgrades](rolling-upgrades.md)).
+  adds the columns, or no heartbeat has been read, as rule 49 of
+  [rolling upgrades](rolling-upgrades.md) does for a source's items.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the
