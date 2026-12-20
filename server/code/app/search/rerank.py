@@ -214,7 +214,7 @@ async def _rerank_units(
     # The service fails open by handing back its input (a provider error, or a reply it could
     # not parse — ~1.7% of calls). That is not a rerank: report it as none, so
     # `inline_rerank_used` counts only orders the model actually produced.
-    ordered = ordered_count(endpoint, candidates, reranked)
+    ordered = ordered_count(candidates, reranked)
     if not ordered:
         return units, 0
     reordered = [by_id[c.memory_key] for c in reranked if c.memory_key in by_id]

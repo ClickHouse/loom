@@ -1722,7 +1722,7 @@ def _pair_rate(passage: str, seconds: float) -> float:
 
 @pytest.mark.asyncio
 async def test_a_search_that_finds_the_slot_free_scores_its_first_candidate_whatever_the_estimate(
-    stub_model: type[_StubCrossEncoder],
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A search that finds the slot free scores at least its first candidate however long
     the estimate says it takes: an estimate past every budget would otherwise stop every
@@ -1730,9 +1730,10 @@ async def test_a_search_that_finds_the_slot_free_scores_its_first_candidate_what
     await _loaded()
     alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
     local_rerank._turns().rate[alias] = 1e6
+    handed = _handed(monkeypatch)
     degradations.begin()
     out = await _local(_cands("a 1", "b 2"), timeout_s=5)
-    assert stub_model.calls == [("q", ["a 1"])]
+    assert handed == [["a 1"]]
     assert [c.content_excerpt for c in out] == ["a 1", "b 2"]
     assert degradations.current() == ["rerank:local: partly_reranked (first 1 of 2 scored)"]
     assert local_rerank._turns().rate[alias] < 1e6  # read again from this one
@@ -1751,9 +1752,10 @@ async def test_a_search_scores_the_head_its_estimate_fits_and_keeps_the_rest_in_
     await _loaded()
     # two pairs take 4 s and three 6 s, so two fit a 5 s timeout
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate("a 1", 2.0)
+    handed = _handed(monkeypatch)
     degradations.begin()
     out = await _local(_cands("a 1", "b 2", "c 3", "d 4"), timeout_s=5)
-    assert stub_model.calls == [("q", ["a 1", "b 2"])]
+    assert handed == [["a 1", "b 2"]]
     assert [c.content_excerpt for c in out] == ["b 2", "a 1", "c 3", "d 4"]
     assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 4 scored)"]
     assert successes == ["rerank:local"]
@@ -1840,12 +1842,13 @@ async def test_an_inference_is_fitted_and_stopped_a_hand_off_before_its_deadline
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
     stub_model.clock, stub_model.pair_s = clock, 1.0
     budget = 3.0 + local_rerank.HANDOFF_S / 2
+    handed = _handed(monkeypatch)
     degradations.begin()
     out = await _local(_cands("a 1", "b 2", "c 3", "d 4", "e 5"), timeout_s=budget)
     assert [c.content_excerpt for c in out] == ["b 2", "a 1", "c 3", "d 4", "e 5"]
     assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 5 scored)"]
     await _local(_cands("a 1", "b 2", "c 3"), timeout_s=budget)
-    assert stub_model.calls[1] == ("q", ["a 1", "b 2"])
+    assert handed[1] == ["a 1", "b 2"]
 
 
 @pytest.mark.asyncio
@@ -1934,9 +1937,11 @@ async def test_a_head_ending_mid_batch_is_priced_and_run_at_its_own_padding(
     turns = local_rerank._turns()
     turns.rate[alias] = 0.001
     texts = ["a 1", "b 2", "c 3", "d 4", "e 5", "f 6", _LONG, _LONG]
+    handed = _handed(monkeypatch)
     degradations.begin()
     await _local(_cands(*texts), timeout_s=0.7)
-    assert stub_model.calls == [("q", texts[:6])]
+    # handed six, not eight cut to six by the stop, and the run reads all six
+    assert handed == [texts[:6]] and stub_model.calls == [("q", texts[:6])]
     assert degradations.current() == ["rerank:local: partly_reranked (first 6 of 8 scored)"]
     assert turns.rate[alias] == pytest.approx(0.001)
 
@@ -1972,6 +1977,7 @@ async def test_a_search_of_another_org_takes_the_seat_for_the_head_that_fits_aft
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
     turns.rate[alias] = _pair_rate("x 1", 1.0)
+    handed = _handed(monkeypatch)
     first, second = threading.Event(), threading.Event()
     stub_model.hold = first
     try:
@@ -1997,6 +2003,7 @@ async def test_a_search_of_another_org_takes_the_seat_for_the_head_that_fits_aft
         second.set()
     assert await other == [1.0, 2.0]
     assert await third == [1.0]
+    assert handed[1:] == [["o 1", "o 2"], ["c 1"]]
 
 
 @pytest.mark.asyncio
@@ -2040,6 +2047,7 @@ async def test_a_search_that_waited_scores_the_head_that_fits_the_time_it_has_le
     turns = local_rerank._turns()
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    handed = _handed(monkeypatch)
     stub_model.hold = threading.Event()
     stub_model.fail = RuntimeError("onnx failed")  # the holder's, raised once the gate opens
     holder = asyncio.create_task(_local(_cands("h 1"), timeout_s=30))
@@ -2052,7 +2060,7 @@ async def test_a_search_that_waited_scores_the_head_that_fits_the_time_it_has_le
     clock.advance(3.0)
     stub_model.hold.set()
     out = await waiter
-    assert stub_model.calls[1] == ("q", ["a 1"])
+    assert handed[1] == ["a 1"]
     assert [c.content_excerpt for c in out] == ["a 1", "b 2", "c 3"]
     assert degradations.current() == ["rerank:local: partly_reranked (first 1 of 3 scored)"]
     await holder
@@ -2553,11 +2561,12 @@ async def test_code_search_names_only_the_head_builtin_local_scored_in_time(
 
     await _loaded()
     _fit(monkeypatch, 12)
+    handed = _handed(monkeypatch)
     units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(60)]
     plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
     result = SimpleNamespace(budget=None, score_explanation_extra="", pick_confidence="")
     ranked, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
-    assert len(stub_model.calls[0][1]) == 12
+    assert len(handed[0]) == 12
     assert ordered == {f"u{i}" for i in range(12)}
     assert [u.unit_id for u in ranked] == [
         *(f"u{i}" for i in reversed(range(12))),
@@ -2588,10 +2597,11 @@ async def test_code_search_fits_the_head_to_what_its_deadline_leaves_the_rerank(
     excerpt = "p0.py \nbody 0"  # what each unit sends, digits aside (`_rerank_units`)
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate(excerpt, 0.9)
     budget = None if left_ms is None else SimpleNamespace(left_ms=lambda: left_ms)
+    handed = _handed(monkeypatch)
     plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
     _, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
-    assert len(stub_model.calls[0][1]) == scored
+    assert len(handed[0]) == scored
     assert ordered == {f"u{i}" for i in range(scored)}
 
 
@@ -2625,10 +2635,11 @@ async def test_code_search_serves_a_head_fitted_to_its_deadline_however_long_the
     budget = SimpleNamespace(
         left_ms=lambda: 3_500.0 + code_rerank._PAGE_RESERVE_MS, drop=cut.append
     )
+    handed = _handed(monkeypatch)
     plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
     result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
     _, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
-    assert len(stub_model.calls[0][1]) == 2
+    assert len(handed[0]) == 2
     assert ordered == {"u0", "u1"} and cut == []
 
 

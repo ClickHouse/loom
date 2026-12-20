@@ -70,7 +70,6 @@ from server.memory.domain.rerank_names import (
     BUILTIN_OPENAI,
     LOCAL_RERANK_TOP,
     is_rerank_choice,
-    scored_top,
 )
 from server.observability import degradations as _degradations
 from server.observability import provider_health
@@ -154,23 +153,21 @@ def _scored(candidate: RerankCandidate, score: object) -> RerankCandidate:
     return candidate
 
 
-def ordered_count(
-    endpoint: str, candidates: list[RerankCandidate], order: list[RerankCandidate]
-) -> int:
+def ordered_count(candidates: list[RerankCandidate], order: list[RerankCandidate]) -> int:
     """How many of the first candidates of `order`, what `rerank` answered for `candidates`,
-    the reranker `endpoint` ordered. A reply puts the candidates it scored first and the
-    ones it left out after them, unscored and in input order, so it ordered through the
-    last one carrying a score, as builtin:local orders the head its time fits; a reply
-    with no scores ordered as many as it orders (`scored_top`). 0 when the order is the
-    input's and none carries a score: on a failure, or an order it could not read, the
-    service hands back its input. A scored reply that keeps the input order still ordered
-    it."""
+    the reranker ordered. A reply puts the candidates it scored first and the ones it left
+    out after them, unscored and in input order, so it ordered through the last one
+    carrying a score, as builtin:local orders the head its time fits; a reply with no
+    scores (builtin:openai's) that changed the order ordered all of them. 0 when the order
+    is the input's and none carries a score: on a failure, or an order it could not read,
+    the service hands back its input. A scored reply that keeps the input order still
+    ordered it."""
     through = 1 + max((i for i, c in enumerate(order) if c.rank_score is not None), default=-1)
     if through:
         return through
     if [c.memory_key for c in order] == [c.memory_key for c in candidates]:
         return 0
-    return scored_top(endpoint, len(order))
+    return len(order)
 
 
 # Names already logged as not configured, so a namespace holding one logs once per

@@ -1063,7 +1063,7 @@ async def _rerank(
         degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
         return hits, 0
-    through = ordered_count(endpoint, candidates, ordered)
+    through = ordered_count(candidates, ordered)
     if not through:
         return hits, 0
     reranked = []
