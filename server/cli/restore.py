@@ -563,7 +563,7 @@ async def _transfers(
 ) -> int:
     """After a Postgres restore, each instance transfer job that names an org the org index
     holds no row of that transfer for is ended (`transfers_restore`), or counted by the dry
-    run: 0, or 1 with its failure on one line or when `--allow-live` skips it."""
+    run: 0, or 1 with its failure printed or when `--allow-live` skips the ending."""
     from server.core import pg
 
     if store != "postgres" or not pg.enabled():
@@ -790,8 +790,8 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
 async def _conversations(
     ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
 ) -> int:
-    """Last, once the erasures, redactions and index reset completed: the conversation
-    thread projection rebuilt, then the message states brought together. 1 when one of those
+    """Once the erasures, redactions and index reset completed: the conversation thread
+    projection rebuilt, then the message states brought together. 1 when one of those
     failed, or a step here."""
     from server.core import pg
 

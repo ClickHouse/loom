@@ -814,11 +814,14 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   no row of that transfer, as an erasure of the org ends one: the job is cancelled and its
   run's lease waited out, its stored parts are deleted, then the job is deleted. It deletes
   no index row. The orgs a job names are its `orgs` and, for an import, those its map names
-  with them; an import whose stored map does not parse is ended too and listed by its id. A
-  job the index names for each of its orgs, and a job that names no org, are left as they
-  are, and the dry run prints how many it would end. A reconcile after a ClickHouse restore
-  ends none: a transfer queued between that restore's point and its reconcile has no index
-  row, and is ended if a Postgres restore follows. Under `--allow-live` it does not run and
+  with them; a stored bundle names its own orgs alone, also once an import began to apply
+  it into other orgs; an import whose stored map does not parse is ended too and listed by
+  its id. A job the index names for each of its orgs, and a job that names no org, are left
+  as they are, and the dry run prints how many it would end. A reconcile after a ClickHouse
+  restore ends none. Where a Postgres restore follows one, the step ends each transfer
+  whose index rows were all written after the ClickHouse restore's point and not again
+  since; the worker writes an export's or an import's rows again each time it runs it.
+  Under `--allow-live` the dry run still counts them, and an applied run ends none and
   exits 1, naming the step: a transfer queued under the comparison has its job before its
   index rows. Run it again with every server and worker stopped.
 

@@ -1172,8 +1172,6 @@ async def test_a_reconcile_finds_each_job_the_org_index_does_not_name_for_one_of
     """The org index decides. A job that names an org the index holds no row of it for is
     found, and one whose stored map does not parse is found and listed apart. A job the
     index names for each of its orgs, and one that names no org, are left."""
-    from server.core import pg
-
     mapped = json.dumps({"orgs": {"acme": "acme-eu"}})
     held: dict[str, tuple[dict[str, Any], set[str]]] = {
         "t1-export-named": ({"orgs": ["acme", "globex"], "map_yaml": ""}, {"acme", "globex", "x"}),
@@ -1194,7 +1192,6 @@ async def test_a_reconcile_finds_each_job_the_org_index_does_not_name_for_one_of
         asked.append(ids)
         return {i: held[i][1] for i in ids if held[i][1]}
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_transfers, "page", page)
     monkeypatch.setattr(store, "indexed_orgs", indexed_orgs)
     monkeypatch.setattr(transfers_restore, "_PAGE", 3)
@@ -1208,11 +1205,31 @@ async def test_a_reconcile_finds_each_job_the_org_index_does_not_name_for_one_of
     assert found.unparsed == ["t5-import-unparsed"]
     assert asked == [sorted(held)[:3], sorted(held)[3:6], sorted(held)[6:]]
 
-    # Under the ClickHouse authority a transfer is no job: nothing is read.
-    monkeypatch.setattr(pg, "enabled", lambda: False)
-    asked.clear()
-    assert await transfers_restore.unindexed(object()) == transfers_restore.Unindexed()
-    assert asked == []
+
+async def test_a_reconcile_finds_no_job_when_a_read_of_the_org_index_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page whose index read fails is not read as a page the index names no org for: the
+    error leaves the function, and no job of that page or a later one is found."""
+    ids = [f"t{n}" for n in range(1, 6)]
+    asked: list[list[str]] = []
+
+    async def page(after: str, limit: int) -> list[dict[str, Any]]:
+        later = [i for i in ids if i > after][:limit]
+        return [{"id": i, "orgs": ["acme"], "map_yaml": ""} for i in later]
+
+    async def indexed_orgs(some: list[str], *, ch: Any) -> dict[str, set[str]]:
+        asked.append(some)
+        if len(asked) == 2:
+            raise RuntimeError("the index read failed")
+        return {i: {"acme"} for i in some}
+
+    monkeypatch.setattr(pg_transfers, "page", page)
+    monkeypatch.setattr(store, "indexed_orgs", indexed_orgs)
+    monkeypatch.setattr(transfers_restore, "_PAGE", 2)
+    with pytest.raises(RuntimeError, match="the index read failed"):
+        await transfers_restore.unindexed(object())
+    assert asked == [ids[:2], ids[2:4]]
 
 
 async def test_the_job_page_reads_every_transfer_job_in_id_order(

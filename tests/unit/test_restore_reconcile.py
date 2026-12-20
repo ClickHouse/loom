@@ -3570,9 +3570,10 @@ def test_a_clickhouse_restore_ends_no_transfer(monkeypatch: pytest.MonkeyPatch) 
 def test_allow_live_leaves_the_transfers_step_out_and_fails_naming_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], postgres: bool
 ) -> None:
-    """A transfer queued under the comparison has its job before its index rows, so a live
-    reconcile leaves the step out and exits 1. Under the ClickHouse authority a transfer
-    is no job and there is no step."""
+    """A transfer queued under the comparison has its job before its index rows, so an
+    applied live reconcile leaves the step out and exits 1, and the step alone answers 1
+    whatever the other steps answer. Under the ClickHouse authority a transfer is no job
+    and there is no step."""
     from server.core import pg
 
     _timed_steps(monkeypatch, ManualClock(t=100.0))
@@ -3588,20 +3589,53 @@ def test_allow_live_leaves_the_transfers_step_out_and_fails_naming_it(
     assert (cli_restore.TRANSFERS_NOT_ENDED_LIVE in err) is postgres
     assert "run again with every server and worker stopped" in cli_restore.TRANSFERS_NOT_ENDED_LIVE
     assert rc == (1 if postgres else 0) and ended.await_args_list == []
+    alone = cli_restore._transfers(_CH(), "postgres", apply=True, live=True, steps=[])
+    assert asyncio.run(alone) == (1 if postgres else 0)
+    assert capsys.readouterr().err.splitlines() == (
+        [cli_restore.TRANSFERS_NOT_ENDED_LIVE] if postgres else []
+    )
 
 
 @pytest.mark.parametrize("apply, state", [(False, "counted"), (True, "ended")])
-def test_a_transfers_step_that_fails_fails_the_run_on_one_line(
+def test_a_transfers_step_whose_read_fails_fails_the_run_with_the_errors_type_alone(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], apply: bool, state: str
 ) -> None:
+    """Two lines: the error's type, then what to do. The error's text, which could quote a
+    stored value, is not printed."""
     ended = _transfers_found(monkeypatch, RuntimeError("the read failed"))
     steps: list[cli_restore.StepTime] = []
     rc = asyncio.run(
         cli_restore._transfers(_CH(), "postgres", apply=apply, live=False, steps=steps)
     )
     assert rc == 1 and ended.await_args_list == []
-    err = capsys.readouterr().err.splitlines()
-    assert err[-1] == f"loom reconcile: instance transfers not {state}; run again"
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.splitlines() == [
+        "  failed: RuntimeError",
+        f"loom reconcile: instance transfers not {state}; run again",
+    ]
+
+
+def test_a_transfers_step_whose_ending_fails_fails_the_run_with_the_errors_type_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ending of a later slice raises: the step answers 1 and says to run again. The
+    error's text, which could quote a stored value, is not printed, and no count is."""
+    from server.identity.app.transfers_restore import Unindexed
+
+    ids = [f"{i:05d}-" + "x" * 40 for i in range(3000)]  # more than one slice
+    ended = _transfers_found(monkeypatch, Unindexed(ids=ids))
+    ended.side_effect = [None, RuntimeError("the map names u1@example.com")]
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(cli_restore._transfers(_CH(), "postgres", apply=True, live=False, steps=steps))
+    assert rc == 1 and ended.await_count == 2
+    sent = [i for call in ended.await_args_list for i in call.args[0]]
+    assert sent == ids[: len(sent)]
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err.splitlines() == [
+        "  failed: RuntimeError",
+        "loom reconcile: instance transfers not ended; run again",
+    ]
+    assert [(step.step, step.rows) for step in steps] == [("transfers", None)]
 
 
 def test_the_republication_names_no_shared_table() -> None:

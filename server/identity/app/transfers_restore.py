@@ -15,7 +15,6 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import pg
 from server.identity.domain.instance_map import MapError, load_map, named_orgs
 from server.identity.store import instance_transfers as store
 from server.identity.store import pg_transfers
@@ -43,13 +42,11 @@ def named(row: dict[str, Any]) -> list[str]:
 
 
 async def unindexed(ch: Any) -> Unindexed:
-    """Under the Postgres authority, every transfer job that names an org the org index
-    holds no row of that transfer for, deleted jobs included, a page at a time in id order.
-    A job whose map no longer parses names orgs nothing can tell: it is one of them, and
-    listed apart."""
+    """Every transfer job that names an org the org index holds no row of that transfer
+    for, deleted jobs included, a page at a time in id order. A job whose map no longer
+    parses names orgs nothing can tell: it is one of them, and listed apart. Its caller
+    runs it under the Postgres authority alone, where a transfer is a job."""
     found = Unindexed()
-    if not pg.enabled():
-        return found
     after = ""
     while rows := await pg_transfers.page(after, _PAGE):
         indexed = await store.indexed_orgs([r["id"] for r in rows], ch=ch)
