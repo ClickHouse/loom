@@ -603,9 +603,9 @@ def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
                 "git@git.example:acme/1234/api.git": True,
                 "https://GIT.example:8443/Acme/1234/API.git/": True,
                 # A repository beside it under the same first two parts of the path.
-                "https://git.example/acme/1234/web.git": False,
-                "git.example/acme/1234/web": False,
-                "git@git.example:acme/1234/web.git": False,
+                "https://git.example/acme/1234/team.git": False,
+                "git.example/acme/1234/team": False,
+                "git@git.example:acme/1234/team.git": False,
                 # Parts after the origin's, and the origin's first three parts alone.
                 "https://git.example/acme/1234/api/tree/main": False,
                 "https://git.example/acme/1234": False,
@@ -619,11 +619,26 @@ def test_a_checkout_of_a_nested_repository_is_named_by_every_part_of_its_path(
                 "https://git.example/acme/api.git": True,
                 "acme/api": True,
                 "https://git.example/acme/api/tree/main": False,
-                "https://git.example/acme/api/web.git": False,
+                "https://git.example/acme/api/team.git": False,
+            },
+        ),
+        (
+            "https://git.example/corp/api.git",
+            {
+                "corp/api": True,
+                # Values `--repo` refuses whose reduction is the origin's owner and name:
+                # a login at a host with a path of one part, a URL whose path has one
+                # part, two parts with an `@` in the first, a login that holds an `@`,
+                # and a URL behind a remote-helper prefix.
+                "git@corp:api.git": False,
+                "https://corp/api": False,
+                "acme@corp/api": False,
+                "ci@git@corp:api.git": False,
+                "helper::https://corp/api": False,
             },
         ),
     ],
-    ids=["a path of three parts", "a path of two parts"],
+    ids=["a path of three parts", "a path of two parts", "a value that names no repository"],
 )
 def test_a_repo_that_names_a_host_reads_the_checkout_by_every_part_of_its_path(
     tmp_path: Path, origin: str, reads: dict[str, bool]
@@ -631,8 +646,10 @@ def test_a_repo_that_names_a_host_reads_the_checkout_by_every_part_of_its_path(
     """Fails when a `--repo` that names a host reads as the checkout though a command
     sends another text for it than for the checkout: a repository beside the origin's
     under the same first two parts of the path, a value with parts after the origin's,
-    or the first three parts of an origin whose path has more; or when the origin's
-    URL, its host and path or its `owner/name` does not read as the checkout."""
+    or the first three parts of an origin whose path has more; when a value `--repo`
+    refuses (`unnamed`) reads as the checkout because its two parts are the origin's
+    owner and name; or when the origin's URL, its host and path or its `owner/name`
+    does not read as the checkout."""
     work = _repo(tmp_path)
     git(work, "remote", "set-url", "origin", origin)
     found = _checkout.find(str(work))

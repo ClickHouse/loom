@@ -409,9 +409,9 @@ def test_a_repo_other_than_the_checkouts_reads_as_outside_it(
     ("named", "sent"),
     [
         # A repository beside the origin's under the same first two parts of the path.
-        ("https://ci:made-up@git.example/acme/1234/web.git", "git.example/acme/1234/web"),
-        ("git.example/acme/1234/web", "git.example/acme/1234/web"),
-        ("git@git.example:acme/1234/web.git", "git.example/acme/1234/web"),
+        ("https://ci:made-up@git.example/acme/1234/team.git", "git.example/acme/1234/team"),
+        ("git.example/acme/1234/team", "git.example/acme/1234/team"),
+        ("git@git.example:acme/1234/team.git", "git.example/acme/1234/team"),
         # Parts after the origin's, and the origin's first three parts alone.
         ("https://git.example/acme/1234/api/tree/main", "git.example/acme/1234/api/tree/main"),
         ("https://git.example/acme/1234", "git.example/acme/1234"),
@@ -431,6 +431,25 @@ def test_a_repo_that_differs_from_a_nested_origin_in_a_part_reads_as_outside_it(
     assert server.sent == [
         {"path": "lib/x.py", "start_line": 10, "end_line": 10, "limit_prs": 3, "repo": sent}
     ]
+
+
+@pytest.mark.parametrize("repo", ["git@corp:api.git", "https://corp/api", "acme@corp/api"])
+def test_a_repo_that_names_no_repository_is_refused_unsent_inside_a_checkout(
+    monkeypatch, tmp_path, checkout, capsys, repo: str
+) -> None:
+    """Fails when a `--repo` the command refuses outside a checkout is read as the
+    checkout whose origin's owner and name are its two parts: the command ends with the
+    refusal, which holds no part of the value, and sends nothing."""
+    work, _ = checkout
+    git(work, "remote", "set-url", "origin", "https://git.example/corp/api.git")
+    server = _wired(monkeypatch, tmp_path, _Server(FOUND))
+    code, out, err = _why(capsys, "a.py:1-2", "--repo", repo)
+    assert (code, out) == (2, "") and not server.sent
+    assert err == (
+        "loom why: --repo names no repository: pass repo:<id>, a code namespace, an "
+        "owner/name or host/owner/name with no @, ? or #, or a URL of a host, an owner and "
+        "a name with no @, ? or # after the host\n"
+    )
 
 
 def test_a_namespace_without_a_repo_reads_as_outside_the_checkout(

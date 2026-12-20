@@ -353,7 +353,7 @@ def test_a_checkout_of_a_nested_repository_is_sent_by_every_part_of_its_path(
     ("named", "path", "sent"),
     [
         # A repository beside the origin's under the same first two parts of the path.
-        ("https://ci:made-up@git.example/acme/1234/web.git", "a.py", "git.example/acme/1234/web"),
+        ("https://ci:made-up@git.example/acme/1234/team.git", "a.py", "git.example/acme/1234/team"),
         # Parts after the origin's, and the origin's first three parts alone.
         (
             "https://git.example/acme/1234/api/tree/main",
@@ -377,6 +377,24 @@ def test_a_repo_reads_a_nested_checkout_by_the_origins_host_and_every_part_of_it
     code, _, err = _catch_up(capsys, "a.py", "--repo", named)
     assert (code, err) == (0, "")
     assert server.sent == [{"path": path, "limit": 100, "repo": sent}]
+
+
+@pytest.mark.parametrize("repo", ["git@corp:api.git", "https://corp/api", "acme@corp/api"])
+def test_a_repo_that_names_no_repository_is_refused_unsent_inside_a_checkout(
+    monkeypatch, tmp_path, checkout, capsys, repo: str
+) -> None:
+    """Fails when a `--repo` the command refuses outside a checkout is read as the
+    checkout whose origin's owner and name are its two parts: the command ends with the
+    refusal, which holds no part of the value, and sends nothing."""
+    git(checkout, "remote", "set-url", "origin", "https://git.example/corp/api.git")
+    server = _wired(monkeypatch, tmp_path, _Server(LISTED))
+    code, out, err = _catch_up(capsys, "a.py", "--repo", repo)
+    assert (code, out) == (2, "") and not server.sent
+    assert err == (
+        "loom catch-up: --repo names no repository: pass repo:<id>, a code namespace, an "
+        "owner/name or host/owner/name with no @, ? or #, or a URL of a host, an owner and "
+        "a name with no @, ? or # after the host\n"
+    )
 
 
 def test_a_path_outside_the_checkout_exits_2(monkeypatch, tmp_path, checkout, capsys) -> None:

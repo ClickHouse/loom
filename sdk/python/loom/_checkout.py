@@ -361,10 +361,12 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
     `Checkout.remote`): the same host and the same parts of the path, in the same
     number. One that names none, an owner/name, names it when it is the last two parts
     of the origin's path. A code namespace, named by either, or another repository is
-    read as outside a checkout: the server resolves its repository."""
+    read as outside a checkout: the server resolves its repository. So is a value
+    `repo_reference` refuses (`unnamed`), whose reduction can be the origin's owner and
+    name: the command ends with that refusal."""
     if not repo:
         return not namespace
-    if not checkout.remote:
+    if not checkout.remote or unnamed(repo):
         return False
     named = _host_and_path(repo)
     if named:
