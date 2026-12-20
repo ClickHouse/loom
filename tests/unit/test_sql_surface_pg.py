@@ -859,19 +859,41 @@ def test_the_tables_record_the_replica_count_their_pools_were_split_for() -> Non
     assert surface_pg.Surface("", "", tables, fewer).made_for() == 2
     unrecorded = {**comments, surface_pg.LINK_TABLE: ""}
     assert surface_pg.Surface("", "", tables, unrecorded).made_for() == 0
-    assert surface_pg.Surface("", "", tables).made_for() == 0
+    assert surface_pg.Surface("", "", tables, {}).made_for() == 0
 
 
 @pytest.mark.parametrize(
-    "made_for, replicas, overrun",
-    [(2, 2, False), (6, 6, False), (6, 2, False), (2, 3, True), (2, 6, True), (0, 1, True)],
+    "limit, made_for, replicas, overrun",
+    [
+        (32, 2, 2, False),
+        (32, 6, 6, False),
+        (32, 6, 2, False),
+        (32, 4, 5, False),  # pools of 2: 30 sessions
+        (32, 2, 3, True),
+        (32, 2, 6, True),
+        (32, 0, 1, True),
+        (64, 4, 4, False),
+        (64, 4, 5, True),  # pools of 5: 75 sessions
+        (8, 4, 2, False),  # the limit lowered since the split: pools of 0, fewer replicas
+    ],
 )
 def test_more_replicas_than_the_split_was_made_for_can_overrun_the_limit(
-    made_for: int, replicas: int, overrun: bool
+    limit: int, made_for: int, replicas: int, overrun: bool
 ) -> None:
-    problem = surface_pg.overrun_problem(32, made_for, replicas)
+    problem = surface_pg.overrun_problem(limit, made_for, replicas)
     assert bool(problem) is overrun
     assert not problem or problem.endswith("run `loom migrate`")
+
+
+@pytest.mark.parametrize("limit, made_for, replicas", [(32, 4, 11), (8, 4, 100), (8, 0, 3)])
+def test_a_limit_the_replicas_cannot_be_split_over_comes_before_the_overrun(
+    limit: int, made_for: int, replicas: int
+) -> None:
+    """A `loom migrate` would refuse these replicas at this limit, so the limit to set is
+    what to fix, whatever the tables record: a limit lowered to 8 since a split for 4
+    replicas computes pools of 0, which alone would pass 100 replicas."""
+    problem = surface_pg.overrun_problem(limit, made_for, replicas)
+    assert problem == surface_pg.split_problem(limit, replicas) != ""
 
 
 @pytest.mark.parametrize(
@@ -895,7 +917,10 @@ def test_the_surface_reads_postgres_only_when_both_views_and_all_three_tables_do
         found = {r["name"]: r for r in rows}
         tables = {t: found[t]["engine_full"] for t in surface_pg.TABLES if t in found}
         return surface_pg.Surface(
-            found[surface_pg.SCOPE]["as_select"], found[surface_pg.RESTRICTED]["as_select"], tables
+            found[surface_pg.SCOPE]["as_select"],
+            found[surface_pg.RESTRICTED]["as_select"],
+            tables,
+            {},
         )
 
     assert surface(_pointed()).pointed(NAME)
@@ -904,7 +929,7 @@ def test_the_surface_reads_postgres_only_when_both_views_and_all_three_tables_do
     assert clickhouse.made and clickhouse.on_clickhouse() and not clickhouse.closed()
     closed = surface(_views({**ON_CLICKHOUSE, surface_pg.SCOPE: surface_pg.CLOSED_SCOPE}))
     assert closed.closed() and not closed.on_clickhouse() and not closed.pointed(NAME)
-    assert not surface_pg.Surface("", "", {}).made
+    assert not surface_pg.Surface("", "", {}, {}).made
 
 
 # -- loom doctor ---------------------------------------------------------------------------
@@ -1016,12 +1041,30 @@ async def test_the_doctor_counts_the_analyst_computes_replicas_against_the_split
     analyst.on("FROM system.databases", [{"engine": "Replicated"}])
     replicas = [{"host": f"an{i}", "storage": "keeper"} for i in range(2)]
     analyst.on("named_collections_storage.type", replicas)
-    analyst.on("count() AS n FROM loom.sql_surface_", [{"view": "v", "host": "an0", "n": 0}])
+    analyst.on("AS host, count() AS n FROM ", [{"view": "v", "host": "an0", "n": 0}])
     analyst.on("FROM loom.sql_surface_link_pg", [_link(host="an0")])
     _analyst_compute(monkeypatch, analyst)
     name, grade, text = (await app.doctor_checks(_doctored(made_for=2, replicas=2)))[0]
     assert (name, grade) == ("sql_surface", "FAIL")
-    assert "split for 2 replica(s), and the 4 that read them could open 60 sessions" in text
+    assert text == (
+        "the source tables' pools were split for 2 replica(s), and the 4 that read them could "
+        "open 60 sessions, past the role's limit of 32: run `loom migrate`"
+    )
+
+
+async def test_the_doctor_names_the_limit_to_set_when_a_migrate_would_refuse_the_replicas(
+    postgres: dict[str, Any],
+) -> None:
+    """Pools split for 4 replicas hold 2 connections each, so 11 replicas could open 66
+    sessions under a limit of 32. A `loom migrate` would refuse 11 replicas at 32, so the
+    doctor names the limit to set."""
+    name, grade, text = (await app.doctor_checks(_doctored(made_for=4, replicas=11)))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32 cannot give a connection to each of the 33 pools "
+        "of 11 ClickHouse replica(s), one per table: raise it to at least 33 and run "
+        "`loom migrate`"
+    )
 
 
 async def test_the_doctor_fails_tables_that_record_no_split(postgres: dict[str, Any]) -> None:

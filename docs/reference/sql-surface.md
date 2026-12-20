@@ -423,7 +423,9 @@ from the same tables: they share the limit, and every check below runs on them t
 table's comment. A limit under three connections per replica would leave a pool none, so
 the setup fails and names the limit to set. After setting `LOOM_CH_ANALYST_HOST` or adding
 replicas to either compute, run `loom migrate` again: until then `loom doctor` fails once
-the replicas it counts could open more sessions than the limit at the recorded split.
+the replicas it counts could open more sessions than the limit at the recorded split. When
+the limit is under three connections for each of those replicas, it names the limit to set,
+as the setup would.
 
 Every boot checks this setup before it serves, and sets it up only when the views were never
 pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:

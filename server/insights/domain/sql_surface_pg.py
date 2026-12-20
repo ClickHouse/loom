@@ -20,7 +20,7 @@ import os
 import re
 import secrets
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from server.core.sql_literal import sql_string
@@ -296,16 +296,16 @@ def pool_size(limit: int, replicas: int) -> int:
     """Each pool's share of the role's limit. Every replica builds a pool per table from the
     collection, and all of them together fit under the limit: a burst waits in ClickHouse's
     pool rather than past the limit, where Postgres refuses it. 0 when the limit cannot give
-    each pool a connection (`split_problem`)."""
+    each pool a connection."""
     return limit // (len(TABLES) * max(1, replicas))
 
 
 def split_problem(limit: int, replicas: int) -> str:
     """Why the role's limit cannot give each pool of `replicas` replicas a connection, or
     ''."""
-    pools = len(TABLES) * max(1, replicas)
-    if limit >= pools:
+    if pool_size(limit, replicas):
         return ""
+    pools = len(TABLES) * max(1, replicas)
     return (
         f"LOOM_SQL_SURFACE_PG_CONNECTIONS {limit} cannot give a connection to each of the "
         f"{pools} pools of {replicas} ClickHouse replica(s), one per table: raise it to at "
@@ -327,9 +327,15 @@ def split_for(comment: str) -> int:
 
 def overrun_problem(limit: int, made_for: int, replicas: int) -> str:
     """Why the pools, split for `made_for` replicas, could open more sessions than the
-    role's limit on the `replicas` that read the tables now, or ''."""
+    role's limit on the `replicas` that read the tables now, or ''. A limit that cannot be
+    split over those replicas comes first, since `loom migrate` would refuse it."""
+    if problem := split_problem(limit, replicas):
+        return problem
     if not made_for:
         return "the source tables record no replica count: run `loom migrate`"
+    # With the split possible, a pool of 0 means the limit was lowered since the split and
+    # fewer replicas read the tables than it counted: they stay under the limit it was made
+    # with, which the role keeps until `loom migrate`.
     sessions = len(TABLES) * replicas * pool_size(limit, made_for)
     if sessions <= limit:
         return ""
@@ -405,7 +411,7 @@ class Surface:
     scope: str
     restricted: str
     tables: Mapping[str, str]
-    comments: Mapping[str, str] = field(default_factory=dict)
+    comments: Mapping[str, str]
 
     @property
     def made(self) -> bool:

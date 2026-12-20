@@ -191,23 +191,22 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
             f"(keeper or zookeeper); these replicas keep theirs apart: {listed}"
         )
     limit = settings.sql_surface_pg_connections
-    if problem := surface_pg.split_problem(limit, len(storage)):
+    replicas = len(storage)
+    if problem := surface_pg.split_problem(limit, replicas):
         raise Unprovisioned(problem)
     role = surface_pg.role_name(deployment)
     version = await store.version_num(conn)
     password = await _role_password(conn, role, limit, version)
     if problem := surface_pg.role_problem(await store.role_state(conn, role), limit, version):
         raise Unprovisioned(f"the Postgres role {role}: {problem}")
-    keys = surface_pg.collection_keys(
-        link, role, password, surface_pg.pool_size(limit, len(storage))
-    )
+    keys = surface_pg.collection_keys(link, role, password, surface_pg.pool_size(limit, replicas))
     await store.run(
         ch,
         [surface_pg.create_collection_sql(name, keys), surface_pg.alter_collection_sql(name, keys)],
     )
     for attempt in range(_ATTEMPTS):
         # Made again each time: a table keeps the pool, and the password, it was made with.
-        await store.make_tables(ch, name, replace=True, replicas=len(storage))
+        await store.make_tables(ch, name, replace=True, replicas=replicas)
         try:
             for client in computes:
                 await store.read_tables(client, replicated)
@@ -373,11 +372,11 @@ def _read_views(user: str, password: str, host: str = "") -> str:
 async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     """`loom doctor`'s view of the surface under Postgres: whether the views read Postgres,
     the grants this ClickHouse user holds, each replica's read of both sources and its
-    collection storage, whether the replicas fit the split of the role's limit the tables
-    record, a SQL user's read of the six views, and the link each replica opens
-    (`sql_surface_link`), with the replicas of LOOM_CH_ANALYST_HOST's compute when it is
-    set: one that cannot be connected or read is a problem, and the rest is checked on the
-    serving ClickHouse alone. Empty under ClickHouse-only."""
+    collection storage, whether the role's limit can be split over the replicas and they fit
+    the split the tables record, a SQL user's read of the six views, and the link each
+    replica opens (`sql_surface_link`), with the replicas of LOOM_CH_ANALYST_HOST's compute
+    when it is set: one that cannot be connected or read is a problem, and the rest is
+    checked on the serving ClickHouse alone. Empty under ClickHouse-only."""
     if not pg.enabled() or settings.storage == "chdb":
         return []
     name = surface_pg.collection(database())
