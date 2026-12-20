@@ -52,7 +52,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_deliveries": "empty by design",
     "memory_unconfirmed": "empty by design",
     "memory_journal": "empty by design",
-    # The mover copies no control documents: the feature writes its document again in Postgres.
+    # The mover copies no control documents: the first boot under Postgres does
+    # (`control_state_boot`), and leaves the KeeperMap rows frozen.
     "control_state": "empty by design",
     "memory_journal_floor": "derived at the switch",
     "memory_vector_stage": "empty by design",
