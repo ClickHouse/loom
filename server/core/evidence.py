@@ -66,7 +66,7 @@ class TextRange(BaseModel):
 
     char_start: int = Field(ge=0)
     char_end: int = Field(ge=0)
-    # Null for a chunk written before its line was recorded.
+    # Null for a chunk whose metadata records no `line_start`.
     line_start: int | None = Field(default=None, ge=1)
     line_end: int | None = Field(default=None, ge=1)
 
@@ -98,10 +98,11 @@ class Evidence(BaseModel):
     # `title`); empty for a hit a listing by date found by a literal alone.
     matched_by: list[MatchedBy] = Field(default_factory=list)
     # Where the hit's text sits in the text `knowledge.get` serves of its document; null
-    # when the chunk records no place, or when a passage that read leaves out comes
-    # before the chunk's end.
+    # when the chunk records no place (an ingested file's chunk, placed by its locator),
+    # or when a passage that read leaves out comes before the chunk's end.
     text_range: TextRange | None = None
-    # The reranker's score of the hit; null when no reranker scored it.
+    # The score the reranker gave the hit; null when no reranker ordered it, or the
+    # reranker gives no score (`builtin:openai` orders without one).
     rerank_score: float | None = None
     # What ordered the hit: `fusion`, or `rerank:<name>` for a hit the reranker ordered;
     # null on a search ordered by date.

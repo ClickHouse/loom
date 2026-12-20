@@ -166,19 +166,26 @@ async def _states(
 
 
 def _worker_copies[H: Hit](
-    hits: Sequence[H], documents: Mapping[tuple[str, str], PageDocument]
+    hits: Sequence[H],
+    documents: Mapping[tuple[str, str], PageDocument],
+    metas: Mapping[tuple[str, str], dict[str, Any]] | None = None,
 ) -> list[tuple[_Copy[H], dict[str, Any]]]:
     """Each of `hits` that reads a worker's copy, with its document's metadata: a live
     document of `documents` at the copy's address that the sync wrote and whose metadata
-    names the host's document id."""
-    return [
-        (c, meta)
-        for h in hits
-        if (c := _copy_of(h)) is not None
-        and (row := documents.get((c.namespace, c.uri))) is not None
-        and row["actor"] == SYNC_WORKER_ACTOR
-        and _text((meta := json_object(row["metadata"])).get("source_document_id"))
-    ]
+    names the host's document id. `metas` holds the rows' metadata a caller already
+    parsed, by address; without it each copy's row is parsed here."""
+    out: list[tuple[_Copy[H], dict[str, Any]]] = []
+    for h in hits:
+        if (c := _copy_of(h)) is None:
+            continue
+        at = (c.namespace, c.uri)
+        row = documents.get(at)
+        if row is None or row["actor"] != SYNC_WORKER_ACTOR:
+            continue
+        meta = metas[at] if metas is not None else json_object(row["metadata"])
+        if _text(meta.get("source_document_id")):
+            out.append((c, meta))
+    return out
 
 
 def _wanted(
@@ -214,11 +221,14 @@ async def _named[H: Hit](
 
 
 def _own_rows(
-    hits: Sequence[_SearchHit], documents: Mapping[tuple[str, str], PageDocument]
+    hits: Sequence[_SearchHit],
+    documents: Mapping[tuple[str, str], PageDocument],
+    metas: Mapping[tuple[str, str], dict[str, Any]],
 ) -> list[tuple[_SearchHit, str, dict[str, Any]]]:
     """Each imported hit stored at no worker copy's address whose live row in `documents`
-    a sync or the code index wrote, with the row's writer and metadata. A copy's address
-    is a worker's alone: a row there that `_worker_copies` does not take is no copy."""
+    a sync or the code index wrote, with the row's writer and metadata (from `metas`). A
+    copy's address is a worker's alone: a row there that `_worker_copies` does not take
+    is no copy."""
     out = []
     for h in hits:
         if h.source_class != "imported":
@@ -228,7 +238,7 @@ def _own_rows(
             continue
         row = documents.get(at)
         if row is not None and row["actor"] in (SYNC_WORKER_ACTOR, REPO_DOCUMENTS_ACTOR):
-            out.append((h, row["actor"], json_object(row["metadata"])))
+            out.append((h, row["actor"], metas[at]))
     return out
 
 
@@ -288,19 +298,22 @@ def _freshness(copy: _Copy[Any], detail: dict[str, Any] | None, now: datetime) -
 
 
 async def fill(
-    org: str, hits: list[_SearchHit], documents: Mapping[tuple[str, str], PageDocument]
+    org: str,
+    hits: list[_SearchHit],
+    documents: Mapping[tuple[str, str], PageDocument],
+    metas: Mapping[tuple[str, str], dict[str, Any]],
 ) -> None:
     """Set `synced_from` on each of `hits` that reads a copy a source wrote: a worker's
     copy, a sync's copy at its item's own address, a repository's file. Each worker's copy
     also keeps whether its source is syncing (`_source_state`): `unknown` when its state
     has no row or was not read. `documents` holds the page's live documents by the
-    `(namespace, source_uri)` that stores each; a document another actor wrote is no copy:
-    only the writer's own row says where a copy came from. The states of every copy are
-    read together, once per namespace."""
-    copies = _worker_copies(hits, documents)
+    `(namespace, source_uri)` that stores each, and `metas` each one's parsed metadata; a
+    document another actor wrote is no copy: only the writer's own row says where a copy
+    came from. The states of every copy are read together, once per namespace."""
+    copies = _worker_copies(hits, documents, metas)
     names, digests = _wanted(copies)
     taken = {id(c.hit) for c, _ in copies}
-    rows = _own_rows([h for h in hits if id(h) not in taken], documents)
+    rows = _own_rows([h for h in hits if id(h) not in taken], documents, metas)
     written = await _written(org, rows)
     for w in written:
         if w.state is not None:

@@ -152,9 +152,8 @@ class ChunkHit:
     unread: bool = False
     # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
     hidden: str = ""
-    # Where the chunk's text starts in its document's text, -1 when the chunk records no
-    # place (one written before every chunk recorded it, without a section path); and the
-    # line it starts on, None when not recorded.
+    # Where the chunk's text starts in its document's text, -1 when its metadata records
+    # no `char_start`; and the line it starts on, None when it records no `line_start`.
     char_start: int = -1
     line_start: int | None = None
     # How the legs that ranked the chunk matched it (`MatchedBy` values): `words` for the
@@ -239,19 +238,24 @@ def fuse_rrf(
 
 def one_leg(leg: str, hits: list[ChunkHit]) -> list[ChunkHit]:
     """`hits`, one leg's page served unfused, each marked with what the leg matched; a
-    leg that names no match kind (one ordered by date) leaves them as they are."""
+    leg that names no match kind (one ordered by date, whose reads mark their hits with
+    `recent_match`) leaves them as they are."""
     match = _LEG_MATCH.get(leg)
     return [dataclasses.replace(h, matched=(match,)) for h in hits] if match else hits
 
 
+def recent_match(q: HybridSearchQuery) -> tuple[str, ...]:
+    """What matched each hit of a search ordered by date: a query word, or with no word
+    the literal alone, which the served hit names (`_as_search_hits`)."""
+    return ("words",) if q.tokens else ()
+
+
 def _structure(row: dict[str, Any]) -> dict[str, Any]:
     """The ChunkHit fields of a chunk row beyond its key and provenance: what its
-    metadata records (`read_structure`) and why the original hid its text. A chunk
-    that records no first character has no place, whatever the 0 `read_structure`
-    answers for it."""
+    metadata records (`read_structure`) and why the original hid its text."""
     meta = read_structure(row.get("chunk_metadata"))
     return {
-        "char_start": meta.char_start if meta.placed else -1,
+        "char_start": meta.start,
         "line_start": meta.line_start,
         "section_path": meta.section_path,
         "revision": meta.revision,
@@ -568,8 +572,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             int(last["doc_version"]),
         )
     keys = [source_candidates.chunk_key(r) for r in page]
-    # A hit holds a query word, or with no word the literal alone.
-    matched = ("words",) if q.tokens else ()
+    matched = recent_match(q)
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):
         batch = keys[start : start + 64]

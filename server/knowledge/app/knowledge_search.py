@@ -240,7 +240,7 @@ class _SearchRenderer:
         proofs: SearchProofs | None,
     ) -> tuple[list[_SearchHit], str, int, list[Applied]]:
         """`all_hits` in their served order under the request's `lifecycle` option and
-        the reranker, each saying what ranked it (`hit_evidence.ranked`); with the
+        the reranker, each saying what ranked it (`hit_evidence.label_ranking`); with the
         reranker that ordered them ('' for none), how many archived hits were left out and
         the option's `applied` entries. `lmap` is None for `include` and for a read that
         failed, which serves the option as `include`."""
@@ -254,14 +254,14 @@ class _SearchRenderer:
             )
         if proofs is not None:
             await proofs.check()
-        reranked_by = ""
+        reranked_by, ordered = "", 0
         if self.endpoint and len(all_hits) > 1:
-            all_hits, reranked = await _rerank(self.endpoint, self.input.query, all_hits, self.pool)
+            all_hits, ordered = await _rerank(self.endpoint, self.input.query, all_hits, self.pool)
             if proofs is not None:
                 await proofs.check()
-            reranked_by = self.endpoint if reranked else ""
+            reranked_by = self.endpoint if ordered else ""
         if self.input.order != "recent":
-            hit_evidence.ranked(all_hits, reranked_by, self.pool)
+            hit_evidence.label_ranking(all_hits, reranked_by, ordered)
         if option == "down_rank" and lmap is not None:
             # after the rerank: no reranker lifts an archived hit again
             all_hits, _, applied = lifecycle_domain.apply(
@@ -930,14 +930,16 @@ async def _rerank(
     query: str,
     hits: list[_SearchHit],
     top: int,
-) -> tuple[list[_SearchHit], bool]:
-    """The first `top` fused hits in the reranker's order, the rest after it, and
-    whether the reranker produced the order. Each candidate shows the chunk's context
+) -> tuple[list[_SearchHit], int]:
+    """The first `top` fused hits in the reranker's order, each with the score it gave
+    (`rerank_score`), the rest after it, and how many leading hits the reranker ordered
+    (`scored_top`; 0 when it produced no order). Each candidate shows the chunk's context
     (title, description, breadcrumb) before its text. A held or refused model call fails
     the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
     which keeps the fused order like a timeout or any other failure (the rerank service
     hands back its input)."""
     from server.memory.app.rerank import RerankCandidate, rerank
+    from server.memory.domain.rerank_names import scored_top
 
     chars = settings.knowledge_search_rerank_excerpt_chars
     head, tail = hits[:top], hits[top:]
@@ -977,12 +979,17 @@ async def _rerank(
         # The search's own deadline, not the provider's failure: no health record.
         degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
-        return hits, False
+        return hits, 0
     # The service hands back its input on a failure, or an order it could not read in
     # input order: either way no reranker ordered the page.
     if [c.memory_key for c in ordered] == [c.memory_key for c in candidates]:
-        return hits, False
-    return [head[int(c.memory_key)] for c in ordered] + tail, True
+        return hits, 0
+    reranked = []
+    for c in ordered:
+        hit = head[int(c.memory_key)]
+        hit.rerank_score = c.rank_score
+        reranked.append(hit)
+    return reranked + tail, scored_top(endpoint, len(head))
 
 
 @dataclasses.dataclass

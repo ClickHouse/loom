@@ -178,8 +178,9 @@ async def test_authority_is_the_source_s_grade(monkeypatch: pytest.MonkeyPatch) 
 
 
 async def test_ranked_by_says_what_ordered_the_hit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a reranked hit does not name its reranker, a hit past the reranker's
-    head does not name the fusion, or a search ordered by date claims either."""
+    """Fails when a reranked hit does not name its reranker or carry its score, a hit
+    past the reranker's head does not name the fusion or carries a score, or a search
+    ordered by date claims either."""
     from server.memory.app import rerank
 
     rows = [_row(f"docs/{n}.md", {}) for n in range(3)]
@@ -187,14 +188,20 @@ async def test_ranked_by_says_what_ordered_the_hit(monkeypatch: pytest.MonkeyPat
     out = await _search(monkeypatch, rows, chunks)
     assert [h.ranked_by for h in out.results] == ["fusion"] * 3
 
-    monkeypatch.setattr(
-        rerank, "rerank", AsyncMock(side_effect=lambda **kw: list(reversed(kw["candidates"])))
-    )
+    def scored_reversed(**kw: Any) -> list[Any]:
+        for i, c in enumerate(kw["candidates"]):
+            c.rank_score = i / 10
+        return kw["candidates"][::-1]
+
+    monkeypatch.setattr(rerank, "rerank", AsyncMock(side_effect=scored_reversed))
     monkeypatch.setattr(app, "_rerank_pool", lambda _endpoint: 2)
     out = await _search(monkeypatch, rows, chunks, reranker="fake")
     assert out.reranked_by == "fake"
-    assert [h.ranked_by for h in out.results] == ["rerank:fake", "rerank:fake", "fusion"]
-    assert {h.rerank_score for h in out.results} == {None}
+    assert [(h.source_uri, h.ranked_by, h.rerank_score) for h in out.results] == [
+        ("docs/1.md", "rerank:fake", 0.1),
+        ("docs/0.md", "rerank:fake", 0.0),
+        ("docs/2.md", "fusion", None),
+    ]
 
     dated = [_chunk(f"docs/{n}.md", matched=()) for n in range(3)]
     out = await _search(monkeypatch, rows, dated, order="recent", query="")

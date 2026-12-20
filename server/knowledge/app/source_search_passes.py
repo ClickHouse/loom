@@ -8,6 +8,7 @@ from datetime import datetime
 from server.core.ch import sequential_reads, set_query_tag
 from server.core.datetimes import parse_iso_dt
 from server.core.diagnostics import private_work
+from server.knowledge.app import search
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_ranking import RankedHit, ordinary_families, rank
@@ -27,6 +28,8 @@ class _Pass:
     # The date of the copy that filled the `recent` leg's pool, where its stream was
     # closed; None when the stream ended, and for any other leg.
     mirrored_through: datetime | None = None
+    # What matched each hit of the `recent` leg (`search.recent_match`).
+    recent_match: tuple[str, ...] = ()
 
     def ranked(self, checked: dict[ChunkKey, Admitted]) -> list[RankedHit]:
         mirrored = {
@@ -50,6 +53,7 @@ class _Pass:
             fallback=self.fallback,
             top_k=self.top_k,
             lexical_weight=self.lexical_weight,
+            recent_match=self.recent_match,
         )
 
 
@@ -107,7 +111,16 @@ class SearchPasses:
         last = filled.get("recent")
         through = None if last is None else parse_iso_dt(last.candidate.get("dated_at"))
         self._passes.append(
-            _Pass(ordinary, mirrored, legs, fallback, top_k, lexical_weight, through)
+            _Pass(
+                ordinary,
+                mirrored,
+                legs,
+                fallback,
+                top_k,
+                lexical_weight,
+                through,
+                search.recent_match(query),
+            )
         )
 
     def mirrored_through(self) -> datetime | None:

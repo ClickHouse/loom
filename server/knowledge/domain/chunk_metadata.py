@@ -24,9 +24,8 @@ class ChunkStructure:
     # chunk's first character in it; 0 when not recorded.
     section_idx: int = 0
     char_start: int = 0
-    # Whether the chunk records its first character (a chunk written before every chunk
-    # did records it only with a section path), and the line it starts on (None when not
-    # recorded).
+    # Whether the metadata records the chunk's first character (`char_start`), and the
+    # line it starts on (None when it records no `line_start`).
     placed: bool = False
     line_start: int | None = None
     # The document revision and format this chunk was written as; 0 and '' for a chunk
@@ -41,6 +40,12 @@ class ChunkStructure:
     # `server.knowledge.domain.section_value`): ranked below close hits and left out of
     # context.pack and memory.stack. False for a chunk written before it was recorded.
     noise: bool = False
+
+    @property
+    def start(self) -> int:
+        """Where the chunk's text starts in its document's text; -1 when the metadata
+        records no `char_start`, whatever the 0 `char_start` reads then."""
+        return self.char_start if self.placed else -1
 
 
 def read_structure(chunk_metadata: object) -> ChunkStructure:
@@ -60,7 +65,7 @@ def read_structure(chunk_metadata: object) -> ChunkStructure:
         section_idx=_count(meta.get("section_idx")),
         char_start=_count(meta.get("char_start")),
         placed=_counted(meta.get("char_start")),
-        line_start=line if _counted(line := meta.get("line_start")) and line else None,
+        line_start=_count(meta.get("line_start")) or None,
         revision=_count(meta.get("revision")),
         format=str(meta.get("format") or ""),
         block_type=str(meta.get("block_type") or ""),

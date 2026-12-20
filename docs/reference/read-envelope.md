@@ -348,14 +348,15 @@ stored epoch, reads `null`.
 | `evidence`     | string          | `discovery`: the hit is a passage a search found, not the whole item.                                                                                                                      |
 | `matched_by`   | list of strings | How the hit matched, the most exact first (below).                                                                                                                                         |
 | `text_range`   | object or null  | Where the hit's text sits in the text `knowledge.get` serves of its document by default (below).                                                                                           |
-| `rerank_score` | number or null  | The reranker's score of the hit; `null` when no reranker scored it.                                                                                                                        |
+| `rerank_score` | number or null  | The score the reranker gave the hit; `null` when no reranker ordered it, or the reranker gives no score (`builtin:openai` orders without one).                                             |
 | `ranked_by`    | string or null  | What ordered the hit (below).                                                                                                                                                              |
 | `synced_from`  | object or null  | Where a copy a source wrote came from: the source's `name`, its `kind`, the host's `document_id` and `synced_at`; `null` for a hit no source wrote.                                        |
 | `next`         | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). |
 
-A search about another time (`known_as_of`) reads no current document row for its hits:
-their `created_at`, `text_range` and `synced_from` are `null` and `authority` is
-`unrated`.
+A search about another time (`known_as_of`) serves what its hits' documents say today
+(`created_at`, `synced_from`, the item's author) and reads neither the hidden passages
+of the version it found nor its sources' grades: its hits' `text_range` is `null` and
+`authority` is `unrated`.
 
 `authority` is read on every search, so a grade an admin changes through
 `knowledge.source.update` shows on the next search, and no stored chunk or vector is
@@ -376,8 +377,9 @@ A hybrid hit lists each leg that ranked it. A page served by one leg lists that 
 kind, and a search ordered by date lists `words` when its query has words.
 
 `ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
-reranker ordered (the first `knowledge_search_rerank_top` hits when a reranker ran), and
-`null` on a search ordered by date (`order: "recent"`).
+reranker ordered, and `null` on a search ordered by date (`order: "recent"`). A reranker
+orders the first `knowledge_search_rerank_top` hits, and `builtin:local` the first 30 of
+them; the hits after those keep the fused order and read `fusion`.
 
 `text_range` counts code points of the default text from 0, `char_end` exclusive, and
 lines from 1, both ends inclusive: `line_end` is the line of the hit's last character.
@@ -391,9 +393,10 @@ lines from 1, both ends inclusive: `line_end` is the line of the hit's last char
 
 The default read leaves out the passages an original file hid from its readers. Each cut
 moves the text after it, so a hit keeps its range only while no such passage starts
-before the hit's end, and is `null` otherwise. It is `null` too for a chunk that records
-no place, one written without a section before every chunk recorded where it starts, and
-for a hit whose document row was not read.
+before the hit's end, and is `null` otherwise. It is `null` too for a chunk whose
+metadata records no `char_start`, for a chunk of an
+[ingested file](../features/knowledge.md#ingesting-files), whose `locator` places it in
+the source file instead, and for a hit whose document row was not read.
 
 A hit of a meeting or chat also names the author of each passage it cites in
 `locator.authors`, each `{name, at, permalink}` (`name` is `unknown` for a passage with

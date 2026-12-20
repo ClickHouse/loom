@@ -3552,10 +3552,9 @@ when there were more). `turn_count` counts them, `speakers` lists each speaker a
 in the order they first speak, and `offset_text` says where the first starts ("12:34
 into the recording", "0:05 into recording 2 of 2"). Each turn's `char_start` and
 `char_end` count code points of the hit's `content`. With `narrow_spans` a hit lists the
-turns of its sentence window. A chunk that records no place in its document (one written
-without a section before every chunk recorded where it starts) names no turn. The hit's
-`locator.authors` names the author of each passage it cites
-([evidence fields](../reference/read-envelope.md#evidence-fields)).
+turns of its sentence window. A chunk whose metadata records no place in its document
+(no `char_start`) names no turn. The hit's `locator.authors` names the author of each
+passage it cites ([evidence fields](../reference/read-envelope.md#evidence-fields)).
 
 The link a hit carries depends on its document: a meeting hit with no link of its own
 takes its recording's, which opens at the recording's start (`offset_text` says where to

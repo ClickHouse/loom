@@ -561,11 +561,11 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
             results = live._as_search_hits([(ns, kept)], literal=input.contains is not None)
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
-            reranked_by = ""
+            reranked_by, ordered = "", 0
             if endpoint and len(results) > 1:
-                results, reranked = await live._rerank(endpoint, input.query, results, pool)
-                reranked_by = endpoint if reranked else ""
-            hit_evidence.ranked(results, reranked_by, pool)
+                results, ordered = await live._rerank(endpoint, input.query, results, pool)
+                reranked_by = endpoint if ordered else ""
+            hit_evidence.label_ranking(results, reranked_by, ordered)
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
             top = live.noise_last(results)[: input.top_k]

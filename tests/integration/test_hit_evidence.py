@@ -1,9 +1,12 @@
+# ruff: noqa: F811 — the fixtures are imported and named in signatures
 """The evidence fields of a search hit, against a running server and its ClickHouse: every
 `knowledge.search` hit and every document hit of `search.query` carries each field, no
 served time is earlier than 1971, a hit says which legs matched it and what ranked it, a
-chat hit names the author of each passage it cites, a copy a source's worker uploaded
-names its origin, and an admin's grade of a source shows on the next search without
-writing any chunk again."""
+reranked hit carries the reranker's score, a chat hit names the author of each passage it
+cites, a copy a source's worker uploaded names its origin, an admin's grade of a source
+shows on the next search without writing any chunk again, and a replaced document's or an
+archived source's hit says so in its lifecycle. The reranker and archive cases run the
+real router in this process (`tests/integration/_archived.py`)."""
 
 from __future__ import annotations
 
@@ -16,6 +19,13 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._archived import (  # noqa: F401 — fixture reuse
+    OLD,
+    archived,
+    post,
+    served,
+    token,
+)
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -149,6 +159,89 @@ def test_a_hit_says_which_legs_matched_it_and_what_ranked_it(control_plane_url: 
         None,
         ["words"],
     )
+
+
+def test_a_replaced_document_s_hit_names_its_replacer_and_reads_superseded(
+    control_plane_url: str,
+) -> None:
+    """Fails when the hit of a document a live document replaces does not name the
+    replacer, or its lifecycle does not read `superseded`."""
+    org = unique_org("hit-replaced")
+    at = {"org": org, "namespace": NS}
+    old, new = "docs/rota-2029.md", "docs/rota.md"
+    _post(control_plane_url, "knowledge.upsert", {**at, "source_uri": old, "content": ROTA})
+    rewritten = ROTA.replace("at dusk", "an hour after dusk")
+    replacing = {**at, "source_uri": new, "content": rewritten, "replaces": [old]}
+    _post(control_plane_url, "knowledge.upsert", replacing)
+    hits = _hits(control_plane_url, org, query="quillfeather lamp keeper")
+    assert FIELDS <= set(hits[old])
+    assert hits[old]["replaced_by"]["source_uri"] == new
+    assert hits[old]["use_guidance"]["lifecycle"]["status"] == "superseded"
+    assert hits[new]["use_guidance"]["lifecycle"]["status"] == "current"
+
+
+async def test_an_archived_source_s_hit_says_so_in_its_lifecycle_alone(
+    served: Any, mint_test_token: Any
+) -> None:
+    """Fails when the hit of an archived source's document does not read `archived` in
+    its lifecycle, or carries an `archived` field of its own beside it."""
+    world = await archived(served, mint_test_token, "hit-archived")
+    reader = token(mint_test_token, world.org, [world.a], "viewer")
+    body = {"org": world.org, "namespace": world.a, "query": f"{world.word} runbook"}
+    r = await post(served, reader, "knowledge.search", body)
+    assert r.status_code == 200, r.text[:500]
+    (hit,) = [h for h in r.json()["results"] if h["source_uri"].endswith(f"/{OLD}")]
+    assert FIELDS <= set(hit)
+    assert hit["use_guidance"]["lifecycle"]["status"] == "archived"
+    assert "archived" not in hit
+
+
+async def test_a_reranked_hit_carries_its_score_and_names_its_reranker(
+    served: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hit the reranker ordered does not carry the score the reranker gave it
+    or name the reranker, or when a hit past the reranker's head claims either."""
+    from server.memory.app import rerank as rerank_mod
+    from server.settings import settings
+
+    async def scored(url: str, body: dict[str, Any], headers: Any) -> httpx.Response:
+        """The reranker: the candidates in reverse, each scored by its place."""
+        ranked = [
+            {"memory_key": c["memory_key"], "namespace": c["namespace"], "rank_score": float(i)}
+            for i, c in enumerate(body["candidates"])
+        ]
+        return httpx.Response(
+            200, json={"ranked": ranked[::-1]}, request=httpx.Request("POST", url)
+        )
+
+    monkeypatch.setattr(
+        type(settings), "rerank_endpoint_map", lambda self: {"acme": "https://rerank.example"}
+    )
+    monkeypatch.setattr(settings, "knowledge_search_rerank_top", 2)
+    monkeypatch.setattr(rerank_mod, "_post", scored)
+    org, ns = unique_org("hit-rerank"), f"hr-{uuid.uuid4().hex[:8]}"
+    writer = token(mint_test_token, org, [ns], "writer")
+    for uri, text in (("docs/rota.md", ROTA), ("docs/tides.md", TIDES), ("docs/ledger.md", EPOCH)):
+        body = {"org": org, "namespace": ns, "source_uri": uri, "content": text}
+        added = await post(served, writer, "knowledge.add", body)
+        assert added.status_code == 200, added.text[:300]
+    reader = token(mint_test_token, org, [ns], "viewer")
+    search = {
+        "org": org,
+        "namespace": ns,
+        "namespace_scope": "this",
+        "query": "quillfeather lamp marrowgate sluice bellstone ledger",
+        "rerank": "acme",
+    }
+    r = await post(served, reader, "knowledge.search", search)
+    assert r.status_code == 200, r.text[:500]
+    found = r.json()
+    assert found["reranked_by"] == "acme"
+    assert [(h["ranked_by"], h["rerank_score"]) for h in found["results"]] == [
+        ("rerank:acme", 1.0),
+        ("rerank:acme", 0.0),
+        ("fusion", None),
+    ]
 
 
 @pytest.mark.asyncio

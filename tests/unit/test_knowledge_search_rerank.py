@@ -83,8 +83,8 @@ async def test_the_head_takes_the_rerankers_order_and_shows_each_chunks_context(
     monkeypatch.setattr(rerank_mod, "rerank", _reversed)
     hits = [_hit("a.md"), _hit("b.md"), _hit("c.md")]
     hits[0]._context = "Lantern handbook > Refunds"
-    out, reranked = await ks._rerank("builtin:openai", "refunds", hits, 2)
-    assert reranked is True
+    out, ordered = await ks._rerank("builtin:openai", "refunds", hits, 2)
+    assert ordered == 2
     # the head of two is reversed; the third stays after it
     assert [h.source_uri for h in out] == ["b.md", "a.md", "c.md"]
     excerpts = [c.content_excerpt for c in seen["candidates"]]
@@ -104,8 +104,97 @@ async def test_a_rerank_that_keeps_the_fused_order_says_none_ran(monkeypatch, co
 
     monkeypatch.setattr(rerank_mod, "rerank", _kept)
     hits = [_hit("a.md"), _hit("b.md")]
-    out, reranked = await ks._rerank("builtin:openai", "q", hits, 30)
-    assert reranked is False and out is hits
+    out, ordered = await ks._rerank("builtin:openai", "q", hits, 30)
+    assert ordered == 0 and out is hits
+    assert [h.rerank_score for h in hits] == [None, None]
+
+
+@pytest.mark.asyncio
+async def test_each_reranked_hit_keeps_the_score_the_reranker_gave_it(monkeypatch) -> None:
+    """Fails when a hit the reranker ordered does not carry its score, or a hit past the
+    head the reranker read carries one."""
+
+    async def _scored(**kw: Any) -> list[Any]:
+        for i, c in enumerate(kw["candidates"]):
+            c.rank_score = float(i)
+        return kw["candidates"][::-1]
+
+    monkeypatch.setattr(rerank_mod, "rerank", _scored)
+    hits = [_hit("a.md"), _hit("b.md"), _hit("c.md")]
+    out, ordered = await ks._rerank("builtin:openai", "q", hits, 2)
+    assert ordered == 2
+    assert [(h.source_uri, h.rerank_score) for h in out] == [
+        ("b.md", 1.0),
+        ("a.md", 0.0),
+        ("c.md", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_builtin_local_orders_only_the_head_it_scores(monkeypatch) -> None:
+    """Fails when a hit past the first `LOCAL_RERANK_TOP`, which builtin:local leaves in
+    the fused order, counts as one it ordered."""
+    from server.memory.domain.rerank_names import LOCAL_RERANK_TOP
+
+    async def _head_reversed(**kw: Any) -> list[Any]:
+        head = kw["candidates"][:LOCAL_RERANK_TOP]
+        return head[::-1] + kw["candidates"][LOCAL_RERANK_TOP:]
+
+    monkeypatch.setattr(rerank_mod, "rerank", _head_reversed)
+    hits = [_hit(f"{i}.md") for i in range(LOCAL_RERANK_TOP + 5)]
+    _, ordered = await ks._rerank("builtin:local", "q", hits, len(hits))
+    assert ordered == LOCAL_RERANK_TOP
+
+
+@pytest.mark.asyncio
+async def test_the_generic_reply_s_rank_score_reaches_each_candidate(monkeypatch) -> None:
+    """Fails when a candidate the endpoint's `ranked` list scores does not carry the score,
+    when a score that is no finite number is kept, when a candidate the list leaves out
+    gets one, or when a candidate handed back is not the caller's own (memory.search maps
+    each back to its row by identity)."""
+    import httpx
+
+    payload = {
+        "ranked": [
+            {"memory_key": "1", "namespace": "", "rank_score": 0.9},
+            {"memory_key": "0", "namespace": "", "rank_score": "high"},
+        ]
+    }
+
+    async def _post(url: str, body: Any, headers: Any) -> httpx.Response:
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(
+        type(settings), "rerank_endpoint_map", lambda self: {"acme": "https://rerank.example"}
+    )
+    monkeypatch.setattr(rerank_mod, "_post", _post)
+    candidates = [rerank_mod.RerankCandidate(str(i), "", "v", "document", 1.0) for i in range(3)]
+    out = await rerank_mod.rerank(
+        endpoint="acme", prompt_template="", query="q", candidates=candidates
+    )
+    assert [(c.memory_key, c.rank_score) for c in out] == [("1", 0.9), ("0", None), ("2", None)]
+    assert [id(c) for c in out] == [id(candidates[i]) for i in (1, 0, 2)]
+
+
+@pytest.mark.asyncio
+async def test_the_hosted_reply_s_relevance_score_reaches_each_candidate(monkeypatch) -> None:
+    """Fails when a candidate the hosted reranker's `results` name does not carry its
+    `relevance_score`."""
+    import httpx
+
+    from server.core import provider_keys
+
+    payload = {"results": [{"index": 1, "relevance_score": 0.8}, {"index": 0}]}
+
+    async def _post(url: str, body: Any, headers: Any) -> httpx.Response:
+        return httpx.Response(200, json=payload, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(provider_keys, "rerank_key", lambda name: "key")
+    monkeypatch.setattr(rerank_mod, "_post", _post)
+    candidates = [rerank_mod.RerankCandidate(str(i), "", "v", "document", 1.0) for i in range(2)]
+    out = await rerank_mod._rerank_with_builtin_cohere("builtin:cohere", "q", candidates)
+    assert [(c.memory_key, c.rank_score) for c in out] == [("1", 0.8), ("0", None)]
+    assert [id(c) for c in out] == [id(candidates[1]), id(candidates[0])]
 
 
 def _stub_handler(
@@ -261,8 +350,8 @@ async def test_a_reranker_past_its_time_limit_keeps_the_fused_order(monkeypatch)
 
     monkeypatch.setattr(rerank_mod, "rerank", _slow)
     hits = [_hit("a.md"), _hit("b.md")]
-    out, reranked = await ks._rerank("builtin:openai", "q", hits, 30)
-    assert reranked is False and out is hits
+    out, ordered = await ks._rerank("builtin:openai", "q", hits, 30)
+    assert ordered == 0 and out is hits
 
 
 @pytest.mark.asyncio
