@@ -793,6 +793,14 @@ retired the members retires the ones still as previewed and writes no second sum
 While one apply runs for a namespace, agent and user, a second answers 503 with
 `retry_after_s`.
 
+From a terminal, `loom memory consolidate --namespace <ns> --agent <agent> --out <file>`
+saves the preview to a file and
+`loom memory consolidate --namespace <ns> --agent <agent> --apply <file> --only <hash>`
+merges the clusters named
+([merge chosen near-duplicates](../../guides/without-the-dashboard.md#merge-chosen-near-duplicates)).
+`loom memory consolidations --namespace <ns>` lists the namespace's consolidation runs,
+newest first.
+
 ## Refusal: the blacklist
 
 `blacklist.add(pattern, scope)` registers a pattern no write may store. `memory.set` and
