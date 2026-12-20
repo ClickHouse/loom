@@ -232,6 +232,14 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
     _AS_OF_CACHE.pop((org, ns))
 
 
+# (org, ns) whose failed freshness read was logged in the last 30 s. A failed read is not
+# cached, and a fan-out, a handler and its trace write each read the block, so one failing
+# store would otherwise log a line per read.
+_AS_OF_UNREAD_LOGGED: TtlCache[tuple[str, str], bool] = TtlCache(
+    30.0, name="code.as_of_unread_logged", maxsize=2000
+)
+
+
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
 # behind it is `table_counts`' fingerprint-cached scan, held a minute while the entry is
 # building and ten otherwise (code_context).
@@ -344,8 +352,11 @@ async def index_as_of(repo: CodeRepo, org: str, ns: str) -> dict[str, Any]:
         _AS_OF_CACHE.put((org, ns), (block, lag_failure))
         return dict(block)
     except Exception as err:  # noqa: BLE001 — unknown freshness, not an error
-        # The note keeps a non-Loom error's type alone; its code is in this line or nowhere.
-        logger.warning("code index freshness of %s/%s unread: %s", org, ns, error_summary(err))
+        # The note names only a non-Loom error's type; this line keeps its ClickHouse code
+        # or SQLSTATE.
+        if (org, ns) not in _AS_OF_UNREAD_LOGGED:
+            _AS_OF_UNREAD_LOGGED.put((org, ns), True)
+            logger.warning("code index freshness of %s/%s unread: %s", org, ns, error_summary(err))
         degradations.partial("code_index", "as_of_unread", err)
         return {}
 

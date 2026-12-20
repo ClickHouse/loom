@@ -470,8 +470,9 @@ def test_freshness_status_word_and_the_as_of_cache(monkeypatch: pytest.MonkeyPat
 
 
 async def test_a_failed_freshness_read_logs_its_code(caplog: pytest.LogCaptureFixture) -> None:
-    """Fails when a failed state read leaves no log line: the `as_of_unread` note keeps
-    only the error's type, so the ClickHouse code is in the log or nowhere."""
+    """Fails when a failed state read logs nothing; the note alone has no ClickHouse code.
+    Fails too when a second failed read of the same namespace within the TTL logs again,
+    or records no note."""
     from clickhouse_connect.driver.exceptions import DatabaseError
 
     from server.observability import degradations
@@ -483,6 +484,9 @@ async def test_a_failed_freshness_read_logs_its_code(caplog: pytest.LogCaptureFi
     degradations.begin()
     cc.invalidate_index_as_of("o", "ns1")
     caplog.set_level("WARNING", logger=cc.logger.name)
+    assert await cc.index_as_of(_Repo(), "o", "ns1") == {}  # type: ignore[arg-type]
+    assert degradations.current() == ["code_index: as_of_unread (DatabaseError)"]
+    degradations.begin()
     assert await cc.index_as_of(_Repo(), "o", "ns1") == {}  # type: ignore[arg-type]
     assert degradations.current() == ["code_index: as_of_unread (DatabaseError)"]
     assert [r.getMessage() for r in caplog.records] == [

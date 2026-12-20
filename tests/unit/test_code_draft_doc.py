@@ -433,11 +433,10 @@ async def test_a_failed_read_of_the_index_answers_a_retryable_503(
     assert world.index.head_reads == 2
     assert world.drafts.writes == []
     note = "code_index: as_of_unread (ConnectionError)"
-    block_read = f"code index freshness of acme/{TRUNK} unread: ConnectionError"
+    # the second failed block read within the TTL does not log again
     assert [r.getMessage() for r in caplog.records] == [
-        block_read,
+        f"code index freshness of acme/{TRUNK} unread: ConnectionError",
         f"code.draft_doc acme/{TRUNK}: index unread; head read answered {HEAD[:12]}; notes: {note}",
-        block_read,
         f"code.draft_doc acme/{TRUNK}: index unread; head read failed (ConnectionError); "
         f"notes: {note}",
     ]
