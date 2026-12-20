@@ -17,7 +17,7 @@ from server.observability import genai
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 from tests.unit.model_client import through_the_model_client
-from tests.unit.not_public import NOT_PUBLIC, not_public
+from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
 from tests.unit.test_conflict_resolver import row_env  # noqa: F401
 
 
@@ -330,16 +330,17 @@ def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a
     from server.core.diagnostics import public_log
 
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, customer.log)  # what caplog's filter would hide
     monkeypatch.setattr(customer.time, "monotonic", lambda: 1000.0)
     _request("*")  # names no single org, whatever the diagnostics
     with not_public(kind), pytest.raises(customer.Unattributed):
         asyncio.run(customer.require())
+    assert lines == []
     with pytest.raises(customer.Unattributed):  # the same path, diagnostics public
         asyncio.run(customer.require())
+    assert lines == ["MODEL_CALL_UNATTRIBUTED: a model call (memory.search) names no customer"]
     logged = [r for r in caplog.records if "MODEL_CALL_UNATTRIBUTED" in r.getMessage()]
-    assert [r.getMessage() for r in logged] == [
-        "MODEL_CALL_UNATTRIBUTED: a model call (memory.search) names no customer"
-    ]
+    assert [r.getMessage() for r in logged] == lines
 
 
 def test_a_refusal_comes_before_the_gateway_and_provider_health(metered, monkeypatch) -> None:

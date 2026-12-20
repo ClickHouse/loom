@@ -36,7 +36,7 @@ from server.llm import endpoint_posture as ep
 from server.memory.app import rerank as R
 from server.observability import degradations, genai
 from server.settings import catalog, settings
-from tests.unit.not_public import NOT_PUBLIC, not_public
+from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
 from tests.unit.switch_state import switch_off
 from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
 from tests.unit.test_model_cache_per_org import _CH, _settle
@@ -821,17 +821,6 @@ def spans(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
     provider.shutdown()
 
 
-class _Lines(logging.Handler):
-    """Every record's message, with no filter."""
-
-    def __init__(self) -> None:
-        super().__init__(logging.WARNING)
-        self.lines: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(record.getMessage())
-
-
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     plain_http_wire: list[httpx.Request],
@@ -844,18 +833,14 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
 
     _admitted(ORG)
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
-    # Private work puts `public_log` on the root's handlers, caplog's included. This one is
-    # on the module's logger, unfiltered: a line `_log_held` wrote while diagnostics are
-    # not public would show in it.
-    unfiltered = _Lines()
-    monkeypatch.setattr(logging.getLogger(ep.__name__), "handlers", [unfiltered])
+    lines = unfiltered_lines(monkeypatch, ep.log)  # what caplog's filter would hide
     with caplog.at_level(logging.WARNING, logger=ep.__name__):
         with not_public(kind):
             assert genai.admitted_org() == ORG
             assert genai.cache_org() == ("" if kind == "private_work" else ORG)
             await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held
         traced_before = [s.name for s in spans.get_finished_spans()]
-        assert unfiltered.lines == []
+        assert lines == []
         # The same hold under an ordinary request is logged naming the org: the first used
         # up no minute of its log line.
         await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)

@@ -22,7 +22,7 @@ from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.not_public import NOT_PUBLIC, not_public
+from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -103,15 +103,16 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
     monkeypatch.setattr(emitter, "emit_threadsafe", lambda event: rows.append(public_diagnostics()))
     caplog.set_level(logging.WARNING, logger=egress.log.name)
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, egress.log)  # what caplog's filter would hide
     with not_public(kind):
         assert not public_diagnostics()
         egress.observe("unlisted.example.com", "web", "report")
+    assert lines == []
     with request_work.http_owner({"type": "http"}):
         egress.observe("unlisted.example.com", "web", "report")
     assert rows == [True]
-    assert [r.getMessage() for r in caplog.records if r.name == egress.log.name] == [
-        "egress: reported a call to unlisted host unlisted.example.com (web)"
-    ]
+    assert lines == ["egress: reported a call to unlisted host unlisted.example.com (web)"]
+    assert [r.getMessage() for r in caplog.records if r.name == egress.log.name] == lines
     assert len(counter.ticks) == 1
 
 

@@ -30,7 +30,7 @@ from server.observability import genai, provider_health
 from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.model_client import through_the_model_client
-from tests.unit.not_public import NOT_PUBLIC, not_public
+from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
 from tests.unit.switch_state import switch_off
 
 _BUSY = "The agent has too many inference requests in progress. Retry later."
@@ -227,22 +227,21 @@ def test_a_budget_refusal_is_the_requests_error_and_touches_nothing_else(wire) -
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
-    wire, caplog, kind: str
+    wire, caplog, monkeypatch, kind: str
 ) -> None:
     caplog.set_level(logging.WARNING, logger=gateway.log.name)
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
-
-    def logged() -> list[str]:
-        return [r.getMessage() for r in caplog.records if r.name == gateway.log.name]
+    lines = unfiltered_lines(monkeypatch, gateway.log)  # what caplog's filter would hide
 
     _as("agent-a")
     with not_public(kind), pytest.raises(ModelCallRefused):
         _complete()
-    assert logged() == []
+    assert lines == []
     with pytest.raises(ModelCallRefused):
         _complete()  # the same answer within the minute, under an ordinary request
-    assert len(logged()) == 1
-    assert "refused a model call for its identity (429 budget_exceeded)" in logged()[0]
+    assert len(lines) == 1
+    assert "refused a model call for its identity (429 budget_exceeded)" in lines[0]
+    assert [r.getMessage() for r in caplog.records if r.name == gateway.log.name] == lines
 
 
 @pytest.mark.parametrize(

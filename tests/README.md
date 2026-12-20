@@ -61,7 +61,7 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/llm_fake.py`              | `ScriptedLLM`: scripted replies and faults, recorded prompts                                                                                       |
 | `tests/unit/clock_fake.py`            | `ManualClock`: time that moves only when told, and a record of every sleep; `idle_time`: a loop whose deadlines expire only while every task waits |
 | `tests/unit/principals.py`            | `principal(...)` builds an `AuthInfo`; `acting_as(...)` sets it and always resets it                                                               |
-| `tests/unit/not_public.py`            | `not_public(kind)` and `NOT_PUBLIC`: a block run under private work or under a mirror-marked HTTP owner, where diagnostics are not public          |
+| `tests/unit/not_public.py`            | `not_public(kind)`, `NOT_PUBLIC`: a block where diagnostics are not public (private work, a mirror-marked owner); `unfiltered_lines`: what it logs |
 | `tests/unit/memory_rows.py`           | a full `loom.memory` FINAL projection row                                                                                                          |
 | `tests/unit/schema_ddl.py`            | one object's DDL and columns from `schemas/schema.sql`                                                                                             |
 | `tests/unit/_tracker_config.py`       | the tracker source and credential JSON, the way a deploy sets them                                                                                 |
