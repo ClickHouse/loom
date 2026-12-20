@@ -89,6 +89,9 @@ class _UntilStopped:
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().commit(arguments)
 
+    async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._go().renew(arguments)
+
 
 def parse_settings(raw: bytes) -> _Settings:
     """The settings `raw` holds. An unknown or repeated key, a Loom origin that is not
@@ -149,6 +152,7 @@ async def serve(
                     digests=digests,
                     limits=limits,
                     now=asyncio.get_running_loop().time,
+                    sleep=partial(_sit_out, stop),
                 )
             except _Stopped:
                 return
