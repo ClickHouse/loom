@@ -895,6 +895,104 @@ def test_a_users_originals_past_one_filter_run_as_pages_of_their_own(
 
 
 @pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_past_one_filter_no_page_carries_an_unpublished_held_heads_original_or_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Past one filter, a held head of the user committed in Postgres and not yet
+    published names an original that a stored version of a paged document of the user
+    also names, and ClickHouse lists the head's address among the erasable ones, since
+    the head it stores there is under no hold. No page's filter carries that original or
+    that address: the pages of originals carry the erasable originals, the page of
+    addresses the paged document with the erasable original it names, and no other."""
+    kept, own = "a" * 64, "b" * 64
+    others = [f"{i:064d}" for i in range(5)]
+    paged, fresh = (NS, "doc://paged.md"), (NS, "doc://fresh.md")
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished([(NS, fresh[1], "", kept, "")], [])
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "LIMIT {page:UInt32}" in sql:
+            listed = [a for a in (fresh, paged) if a > (params["a_ns"], params["a_uri"])]
+            return [{"namespace": ns, "source_uri": uri} for ns, uri in listed]
+        if "cityHash64(p.1, p.2)" in sql:
+            return [{"k": i} for i, _ in enumerate(params["pairs"], 1)]
+        named = [{"namespace": NS, "source_uri": paged[1], "sha": sha} for sha in (kept, own)]
+        if sql.startswith("SELECT namespace, source_uri, sha FROM ("):
+            # The originals the stored versions of the page's documents name.
+            return named if paged in {tuple(p) for p in params["pairs"]} else []
+        if "WHERE sha IN {shas:Array(String)}" in sql:
+            # The stored versions that name them: the paged document's alone.
+            return [r for r in named if r["sha"] in params["shas"]]
+        return _one_held_namespace(sql, params)
+
+    _under_postgres(monkeypatch, [(NS, kept), (NS, own), *((NS, sha) for sha in others)])
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    monkeypatch.setattr(steps_held, "chunks", lambda values: [[v] for v in values])
+    ch = _Recording(answer)
+    held = _user_scope(ch)
+    assert fresh in {(ns, uri) for ns, uri, _ in held.docs}
+    assert set(held.erasable_blobs) == {(NS, own), *((NS, sha) for sha in others)}
+    assert steps_held.exclusion(held) is None  # past one filter
+
+    async def pages() -> list[Any]:
+        found = steps_held.erasable_pages(
+            ORG,
+            "user_id",
+            "ana",
+            held,
+            user_id="ana",
+            spellings=["ana"],
+            ch=ch,  # type: ignore[arg-type]
+        )
+        return [f async for f in found]
+
+    filters = asyncio.run(pages())
+    assert all(f.mode == "include" for f in filters)
+    carried = [b for f in filters for part in f.blobs for b in part]
+    assert (NS, kept) not in carried
+    assert set(carried) == set(held.erasable_blobs)
+    assert [f.docs for f in filters if f.docs] == [(paged,)]
+    [of_addresses] = [f for f in filters if f.docs]
+    assert of_addresses.blobs == (((NS, own),),)
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_release_keeps_what_a_held_head_not_yet_published_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A release runner reads the held heads of its namespace committed in Postgres and
+    not yet published before any stored version. An original such a head names stays
+    out of the runner's filter, though only a released document names it in ClickHouse,
+    and a released document with such a head at its own address is left out, so its row
+    waits."""
+    order: list[str] = []
+    original = f"{10:064d}"  # doc://00010.md's alone, by ClickHouse's rows
+    again = "doc://00020.md"
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        order.append("unpublished")
+        heads = [(NS, "doc://fresh.md", "", original, ""), (NS, again, "", "", "")]
+        return steps_held.Unpublished(heads[:1], heads[1:])
+
+    def stored(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append("stored")
+        return _page_world(sql, params)
+
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    docs = [f"doc://{i:05d}.md" for i in range(30)]
+    keys = asyncio.run(steps_held.release_keys(ORG, NS, docs, ch=_Recording(stored)))  # type: ignore[arg-type]
+
+    assert order[0] == "unpublished" and order.count("unpublished") == 1
+    released = [uri for _, uri in keys.filter.docs]
+    assert again not in released and len(released) == 29
+    # Of the three originals the thirty documents name, another stored head names the
+    # first, the head not yet published the second, and the third is the document's
+    # that is left out.
+    assert keys.originals == {} and keys.filter.blobs == ()
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
 @pytest.mark.parametrize(
     ("scope_type", "spellings", "bound_at"), [("user_id", ["Ana"], "$7"), ("namespace", [], "$6")]
 )

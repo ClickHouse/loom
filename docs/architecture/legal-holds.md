@@ -503,9 +503,15 @@ no hold covers, replaced or not, and one no stored version names. It reads them 
 user's upload records and the stored versions of the user's documents, less the kept
 ones (`_own_originals_sql`); where the held lists do not fit one filter they run as
 pages of their own, before the pages of erasable documents, while the rows that name
-them are stored. A kept original has no wait row of its own: the held document's row
+them are stored. A page of erasable documents then carries, of the originals its
+documents name, only erasable ones, and leaves out the address of a held document whose
+head is committed in Postgres and not yet published, for a user's scope and a
+namespace's alike. A kept original has no wait row of its own: the held document's row
 stands for it, and the release leg erases it with the document where the held document
-holds a row of the user's and a version stored at the release names the original. A
+holds a row of the user's and a version stored at the release names the original. The
+release leg reads the held heads of the namespace not yet published before the stored
+versions: an original one of them names stays, and a released document with such a head
+at its address waits as one held again. A
 record of bytes another document still names, of bytes only another writer's held
 document names, or of an older version whose row merged away while the hold was active,
 stays until the original is swept or the user's erasure runs again. The census counts a

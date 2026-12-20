@@ -12,7 +12,7 @@ scope takes the user's spellings, lower-cased (`saga_steps.folded_spellings`).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, NamedTuple
@@ -742,12 +742,18 @@ async def _filter_of(
     *,
     user_id: str,
     ch: _CHClient | None,
+    kept: Collection[tuple[str, str]] = (),
+    erasable: Collection[tuple[str, str]] | None = None,
 ) -> tuple[DocFilter | None, dict[int, str], dict[tuple[str, str], tuple[str, ...]]]:
     """The include filter of `docs` (one namespace or several), their chunk-row versions
     and the originals only they name; a None filter when a list overflows. With `user_id`
     the originals are those of every stored version of `docs` that no stored version of
     another document names, so a user's runner erases an older version's original with
-    its document; without, those of the heads."""
+    its document; without, those of the heads. ClickHouse answers them, so the caller
+    hands in what it does not store: `kept`, the originals the held heads not yet
+    published name, which stay (a release runner's), or `erasable`, the only originals
+    the filter may carry (a page's: `HeldScope.erasable_blobs`, with the kept ones
+    already taken out)."""
     if not docs:
         empty = include(chunks, (), (), (), ())
         assert empty is not None
@@ -802,7 +808,11 @@ async def _filter_of(
             for r in srows
             if (str(r["namespace"]), str(r["source_uri"])) not in page
         }
-    owned = {k: tuple(sorted(v)) for k, v in originals.items() if k not in shared}
+    owned = {
+        k: tuple(sorted(v))
+        for k, v in originals.items()
+        if k not in shared and k not in kept and (erasable is None or k in erasable)
+    }
     f = include(chunks, pairs, keys, list(versions), list(owned))
     return f, versions, owned
 
@@ -825,8 +835,12 @@ async def erasable_pages(
     rows and upload records, which name the user's own originals, are still stored. Under
     such a filter a document statement matches nothing. Then the unheld documents. Every
     ADDRESS_TABLES table is read, so an address whose only rows left are anchors, marks,
-    turn maps or chunk rows is in a page. A page whose lists overflow one filter is
-    halved."""
+    turn maps or chunk rows is in a page. ClickHouse lists the addresses, and it stores
+    no head committed in Postgres and not yet published: a page leaves out the addresses
+    of the held documents (`HeldScope.docs`, which hold such a head's), and its filter
+    carries, of the originals its documents name, only erasable ones
+    (`HeldScope.erasable_blobs`), so never one such a head names. A page whose lists
+    overflow one filter is halved."""
     user = _user(scope_type)
     if user:
         parts = list(chunks(sorted(set(held.erasable_blobs))))
@@ -838,6 +852,8 @@ async def erasable_pages(
             assert page_of_originals is not None
             yield page_of_originals
     params = _params(org, scope_type, held.namespaces, spellings, dict(held.mirrors))
+    held_docs = {(ns, uri) for ns, uri, _ in held.docs}
+    erasable = frozenset(held.erasable_blobs)
     page = ERASABLE_PAGE
     after = ("", "")
     while True:
@@ -848,19 +864,23 @@ async def erasable_pages(
             {**params, "a_ns": after[0], "a_uri": after[1], "page": page},
             ch=ch,
         )
-        docs = [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
-        if not docs:
+        listed = [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
+        if not listed:
             return
-        f, _, _ = await _filter_of(org, docs, user_id=user_id if user else "", ch=ch)
-        if f is None:
-            if page == 1:
-                raise FilterOverflow("one document's keys overflow a filter")
-            page = max(1, page // 2)
-            continue
-        yield f
-        if len(docs) < page:
+        docs = [address for address in listed if address not in held_docs]
+        if docs:
+            f, _, _ = await _filter_of(
+                org, docs, user_id=user_id if user else "", ch=ch, erasable=erasable
+            )
+            if f is None:
+                if page == 1:
+                    raise FilterOverflow("one document's keys overflow a filter")
+                page = max(1, page // 2)
+                continue
+            yield f
+        if len(listed) < page:
             return
-        after = docs[-1]
+        after = listed[-1]
         page = ERASABLE_PAGE
 
 
@@ -876,16 +896,25 @@ async def release_keys(
     versions (the user's own for a user runner: what its chunk-term step reaches) and the
     originals only they name (for a user runner, in every stored version: `_filter_of`).
     A document held again since the leg read its row is left out, so the residue names it
-    and its row waits. FilterOverflow past one filter: the caller halves `docs`."""
+    and its row waits. The held heads of the namespace committed in Postgres and not yet
+    published are read first, before any stored version, as `held_scope` reads them: a
+    document with such a head at its address is held again, and an original such a head
+    names stays, whichever documents name it in ClickHouse. FilterOverflow past one
+    filter: the caller halves `docs`."""
+    owners = await _owners_of(org, [namespace], ch=ch)
+    unpublished = await _unpublished(org, [namespace], (), owners=owners, ch=ch)
+    heads = (*unpublished.mine, *unpublished.others)
     held = await _read(
         f"SELECT source_uri FROM ({HELD_DOCUMENTS_SQL}) WHERE source_uri IN {{uris:Array(String)}}",
-        {**await held_params_of(org, [namespace], ch=ch), "uris": list(docs)},
+        {**held_params(org, [namespace], owners=owners), "uris": list(docs)},
         ch=ch,
         sliced="uris",
     )
-    still = {str(r["source_uri"]) for r in held}
+    still = {str(r["source_uri"]) for r in held} | {uri for ns, uri, *_ in heads if ns == namespace}
     free = [(namespace, u) for u in dict.fromkeys(docs) if u not in still]
-    f, versions, originals = await _filter_of(org, free, user_id=user_id, ch=ch)
+    f, versions, originals = await _filter_of(
+        org, free, user_id=user_id, ch=ch, kept=_named_originals((), unpublished)
+    )
     if f is None:
         raise FilterOverflow(f"{len(docs)} documents overflow one filter")
     return ReleaseKeys(filter=f, versions=versions, originals=originals)
