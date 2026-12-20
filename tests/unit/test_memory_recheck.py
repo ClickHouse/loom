@@ -20,6 +20,7 @@ from pydantic import ValidationError
 
 from server.auth import authz
 from server.auth.context import set_current_auth
+from server.core import pg
 from server.memory.api.models_crud import (
     MemorySetInput,
     MemoryUpdateByIdInput,
@@ -1086,15 +1087,13 @@ class _Fleet:
     def __init__(self, *versions: int) -> None:
         self.rows = [{"schema_version": v} for v in versions]
         self.calls: list[tuple[Any, bool]] = []
-        self.down: bool | Exception = False
+        self.down: Exception | None = None
         self.older_age_s = 10**9
 
     async def read_live(self, ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
         self.calls.append((ch, all_deployments))
-        if isinstance(self.down, Exception):
+        if self.down is not None:
             raise self.down
-        if self.down:
-            raise ConnectionError("the heartbeat read failed")
         return list(self.rows)
 
     async def read_below(self, ch: Any, migration: int) -> tuple[int, bool]:
@@ -1140,9 +1139,9 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
     for rows, down in (
         # The previous build's heartbeat: the migrations keep no repeat and no new gap
         # (test_migration_numeric_order), so its newest is the one below.
-        ([recheck.MIGRATION, recheck.MIGRATION - 1], False),
-        ([], False),
-        ([recheck.MIGRATION], True),
+        ([recheck.MIGRATION, recheck.MIGRATION - 1], None),
+        ([], None),
+        ([recheck.MIGRATION], ConnectionError("the heartbeat read failed")),
     ):
         _fleet.rows = [{"schema_version": v} for v in rows]
         _fleet.down = down
@@ -1156,7 +1155,7 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
         await pg_publish.refuse_recheck_before_rollout([untimed, *removed])
     # Every deployment sharing the store is read, whatever this process's own.
     assert {all_deployments for _, all_deployments in _fleet.calls} == {True}
-    _fleet.rows, _fleet.down = [{"schema_version": recheck.MIGRATION}], False
+    _fleet.rows, _fleet.down = [{"schema_version": recheck.MIGRATION}], None
     await pg_publish.refuse_recheck_before_rollout([_timed()])
     # Once seen kept everywhere, a later older process is a rollback: nothing more is read.
     calls = len(_fleet.calls)
@@ -1166,18 +1165,26 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
 
 
 @pytest.mark.asyncio
-async def test_an_unavailable_postgres_answers_as_for_any_write_not_as_a_rollout(
-    _fleet: _Fleet,
+@pytest.mark.parametrize(
+    "error",
+    [
+        pg.PostgresUnavailableError("Postgres did not answer"),
+        pg.PgPoolBusyError("every pooled Postgres connection of this process is in use"),
+    ],
+    ids=["unavailable", "pool_busy"],
+)
+async def test_a_store_error_at_the_read_answers_as_for_any_write_not_as_a_rollout(
+    _fleet: _Fleet, error: Exception
 ) -> None:
-    """Fails when the check reads a Postgres outage as an unfinished rollout: the live
-    processes are read from Postgres there, and every other write answers the outage
-    with 503 POSTGRES_UNAVAILABLE."""
-    from server.core.pg import PostgresUnavailableError
+    """Fails when the check reads an error of the store as an unfinished rollout: the
+    live processes are read from Postgres there, and every other write answers a
+    Postgres outage or a full pool with that error."""
     from server.memory.store import pg_publish
 
-    _fleet.down = PostgresUnavailableError("Postgres did not answer")
-    with pytest.raises(PostgresUnavailableError):
+    _fleet.down = error
+    with pytest.raises(type(error)) as ei:
         await pg_publish.refuse_recheck_before_rollout([_timed()])
+    assert ei.value is error
     assert pg_publish._recheck_kept_everywhere is False
 
 

@@ -31,7 +31,7 @@ from server.core.ch_writes import (
     partition_of,
 )
 from server.core.error_summary import error_summary
-from server.core.errors import OverloadedError
+from server.core.errors import LoomServerError, OverloadedError
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.usage_counts import older_build_margin_s
@@ -154,10 +154,11 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a worker's version (docs/architecture/rolling-upgrades.md, rule 548). The live
     processes are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from
     a host `.env` has none); a read that fails, or finds no live process because none
-    runs, refuses too, but a Postgres that does not answer raises its own 503
-    `POSTGRES_UNAVAILABLE`, as for any other write. A process of such a build that beat
-    within `older_build_margin_s` may still commit while its beats fail or in its shutdown
-    drain, after its stop beat, so the refusal holds until its newest beat is older
+    runs, refuses too, but an error the read raises with its own code (503
+    `POSTGRES_UNAVAILABLE`, or 503 `OVERLOADED` for a full connection pool) passes as it
+    would for any other write. A process of such a build that beat within
+    `older_build_margin_s` may still commit while its beats fail or in its shutdown drain,
+    after its stop beat, so the refusal holds until its newest beat is older
     (`instances.read_below`). Once a process has seen every live process keep the columns,
     and no older build beat within that margin, it checks no more."""
     global _recheck_kept_everywhere
@@ -167,8 +168,8 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     try:
         live = await instances.read_live(ch, all_deployments=True)
         older_age_ms, _ = await instances.read_below(ch, recheck.MIGRATION)
-    except pg.PostgresUnavailableError:
-        raise  # an outage, answered as for any other write, not an unfinished rollout
+    except LoomServerError:
+        raise  # the store's own answer (an outage, a full pool), as for any other write
     except Exception as e:  # noqa: BLE001 — an unread fleet refuses what it gates
         log.warning("recheck rollout check: the live processes were not read: %s", e)
         live, older_age_ms = [], 0
