@@ -120,9 +120,10 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
-    """The token `connect` resolved, '' for none (a server without sign-in, as Loom Lite
-    runs by default, takes calls without one), with `args.server_url` set to its server;
-    exit 1 for a server `address_refusal` refuses, before a session's token is read."""
+    """The token `connect` resolved, '' for none (a single-user server, as Loom Lite runs
+    by default, takes calls without one), with `args.server_url` set to its server; exit
+    2 for an agent without one, and exit 1 for a server `address_refusal` refuses, before
+    a session's token is read."""
     token, source = connect(args, own_client=True)
     if refused_for_agent(source):
         sys.exit(2)
@@ -130,8 +131,8 @@ def _resolve_token(args: argparse.Namespace) -> str:
 
 
 def _resolve_org(args: argparse.Namespace, token: str) -> str:
-    """`--org`, else the token's; '' without a token, which the server fills with the
-    org the call acts in."""
+    """`--org`, else the token's; '' without a token, which a single-user server fills
+    with its own org (`gates.with_single_user_identity`)."""
     org = args.org or str(jwt_claims(token).get("org") or "")
     if not org and token:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
@@ -825,7 +826,8 @@ async def _export_namespace(
             + ", ".join(orphans[:5])
             + (" …" if len(orphans) > 5 else "")
         )
-    print("  check with:", printed_command(["loom", "lint", str(out_dir)]))
+    if not args.dry_run:
+        print("  check with:", printed_command(["loom", "lint", str(out_dir)]))
     return 0
 
 
@@ -1852,13 +1854,14 @@ def _common(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--org",
         default=None,
-        help="Org (default: the token's `org` claim; without a token, the server's)",
+        help="Org (default: the token's `org` claim; without a token, a single-user server's)",
     )
     p.add_argument(
         "--namespace",
         default=None,
         help="Namespace to export, or to import into. Without it, export writes every "
-        "memory namespace the token holds a role on (an org admin: the org's) into a folder "
+        "memory namespace the token holds a role on (an org admin: the org's; without a "
+        "token, the single-user server's) into a folder "
         "of its name, and import reads each such folder into the namespace it names",
     )
 
@@ -1986,7 +1989,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--prune",
         action="store_true",
-        help="Delete the rows an earlier import wrote (this --agent and token, an okf: "
+        help="Delete the rows an earlier import wrote (this --agent and token, or no token, "
+        "an okf: "
         "source_trace) whose key is no longer in the bundle. Refuses an empty bundle (but "
         "not a namespace's folder imported through the folder that holds it) or one that does not "
         "match its loom.corpus_digest; a bundle its export did not mark "

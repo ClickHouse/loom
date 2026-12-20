@@ -813,7 +813,7 @@ def test_an_export_ends_with_a_check_command_that_runs(
 ) -> None:
     """Fails when the export's last line names a command the CLI does not have, one a
     shell splits apart at a space in the folder, or one that does not pass on the folder
-    just written."""
+    just written, or when a dry run, which writes no folder, names one."""
     loom.put("okf-sync", "a", source_trace="", tags=[], value="v", memory_type="fact")
     capsys.readouterr()
     out = tmp_path / "my memory"
@@ -825,6 +825,13 @@ def test_an_export_ends_with_a_check_command_that_runs(
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(words)
     assert args.func(args) == 0
+    planned = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
+        + ["--out", str(tmp_path / "planned"), "--no-evidence", "--dry-run"]
+    )
+    capsys.readouterr()
+    assert planned.func(planned) == 0
+    assert "check with" not in capsys.readouterr().out
 
 
 def test_a_concept_merged_into_another_key_is_counted_apart(

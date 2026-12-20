@@ -39,6 +39,7 @@ def _loom(url: str, token: str, *argv: str, rc: int = 0, home: Path | None = Non
     holds no saved one."""
     env = {**os.environ, "LOOM_ENV_FILE": ""}
     if not token:
+        assert home is not None, "a run without a token needs a home of its own"
         for name in (
             "LOOM_API_KEY",
             "LOOM_API_KEY_FILE",

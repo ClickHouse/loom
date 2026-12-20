@@ -30,8 +30,9 @@ loom import ./memory                                  # each folder back into it
 token's `org` claim). The server and the token come from the flags, the environment, the
 session `loom login` stored or a saved token, in the
 [client commands' order](../../reference/cli.md#where-it-runs); `loom lint` needs none of
-them. A server without sign-in, as Loom Lite runs by default, takes both commands without
-a token, in the org it acts in. Every flag is in the [CLI reference](../../reference/cli.md).
+them. A single-user server (sign-in off and no other identity provider set, as Loom Lite
+runs by default) takes both commands without a token, in its own org. Every flag is in
+the [CLI reference](../../reference/cli.md).
 
 ## Export
 
@@ -207,20 +208,20 @@ PIN), or a chunk that holds part of one cut at a chunk boundary, is written with
 vector and is not searchable
 ([sensitivity](../../architecture/security.md#sensitivity)).
 
-| Flag              | Effect                                                                                                                                                                                  |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                              |
-| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                            |
-| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write                                                                                                |
-| `--prune`         | delete the rows an earlier import with this `--agent` and token wrote (an `okf:` `source_trace`) whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent` |
+| Flag              | Effect                                                                                                                                                                                                |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--verify`        | re-attest concepts whose frontmatter carries a `human:` verification, through `memory.verify`, **as the importing caller**                                                                            |
+| `--keep-sessions` | write each concept under the session in its `loom.session_id`, so a key that lived under several sessions stays several rows; `--session-id` is the fallback                                          |
+| `--dry-run`       | plan the writes against the target's live rows (it reads them) without sending any write                                                                                                              |
+| `--prune`         | delete the rows an earlier import with this `--agent` and token (or no token) wrote (an `okf:` `source_trace`) whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent` |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
 deletes the rows of that agent with an `okf:` trace, written by its token (or without one),
 that the bundle lacks. `--prune` refuses a bundle with no concepts (unless it is a
 namespace's folder imported through the folder that holds it) and one whose concept files
 do not hash to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives
-deletes. A
-bundle whose root index does not carry `loom.complete: true` is written but not pruned.
+deletes. A bundle whose root index does not carry `loom.complete: true` is written but not
+pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in
 one statement after the listing was listed, and every listed row came back from
 `memory.bulk_get`. Never when it stopped at `--limit`, with `--include-tombstoned` (which
