@@ -64,9 +64,10 @@ class Maps:
 def maps(monkeypatch: pytest.MonkeyPatch) -> Maps:
     m = Maps()
 
-    async def matching(org: str, ns: str, person: Any, **kw: Any) -> list[str]:
+    async def matching(org: str, ns: str, **kw: Any) -> list[tuple[str, int]]:
         assert kw["kind"] == "meeting"
-        return (m.by_name if kw["name_only"] else m.by_email)[: kw["limit"]]
+        found = m.by_name if kw["name_only"] else m.by_email
+        return [(u, m.heads.get(u, 1)) for u in found][: kw["limit"]]
 
     async def heads(org: str, ns: str, uris: Any) -> dict[str, int]:
         return {u: m.heads[u] for u in uris if u in m.heads}
@@ -86,7 +87,7 @@ def maps(monkeypatch: pytest.MonkeyPatch) -> Maps:
             return m.fleet
         return migration == namespace_lifecycle.LIFECYCLE_MIGRATION
 
-    monkeypatch.setattr(attribution_optout.speaker_documents, "matching_by_hash", matching)
+    monkeypatch.setattr(attribution_optout.speaker_matches, "matching_by_hash", matching)
     monkeypatch.setattr(attribution_optout.speaker_documents, "version_heads", heads)
     monkeypatch.setattr(attribution_optout.legal_holds, "held_documents", held)
     monkeypatch.setattr(attribution_optout, "mirrors_of", mirrors)

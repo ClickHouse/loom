@@ -158,7 +158,9 @@ longer attribute words to. Each stored meeting map that names one of them reads 
 turns as `Participant`, with a `speaker_ref` of -1, and their name and email leave the
 map's participants and speaker keys. Their words, the title and the topic stay. Every
 later meeting write in the namespace applies the list too: a recording or Drive source's
-sync, and a transcript upload. A
+sync and a transcript upload as they write, and a meeting moved in with `knowledge.move`
+right after the move, since a moved copy keeps its chunks. The versions below a rewritten
+map, which still name the person, are purged. A
 [speaker erasure](memory/retention-and-erasure.md) runs first, so a person both erased
 and opted out loses their words rather than their name alone.
 

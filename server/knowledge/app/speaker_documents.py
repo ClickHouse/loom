@@ -517,11 +517,9 @@ async def matching_by_hash(
     deleted: bool = False,
     limit: int,
     after: str = "",
-    kind: str = "",
 ) -> list[str]:
     """S6: the heads of `ns` whose map names the person by email or Slack id, or
-    (`name_only`) by a name alone, by address after `after`; with `kind`, only maps of
-    that kind."""
+    (`name_only`) by a name alone, by address after `after`."""
     found = await store.matching_by_hash(
         org,
         ns,
@@ -533,7 +531,6 @@ async def matching_by_hash(
         deleted=deleted,
         limit=limit,
         after=after,
-        kind=kind,
     )
     return [u for u, _ in found]
 
@@ -559,7 +556,7 @@ async def head_titles(org: str, ns: str, uris: Sequence[str]) -> dict[str, str]:
 
 
 def _as_writer(actor: str) -> AbstractContextManager[None]:
-    """Writes in the block are the erasure's own: `actor`, and no end user."""
+    """Writes in the block are the rewrite's own: `actor`, and no end user."""
 
     @contextmanager
     def _block() -> Iterator[None]:
@@ -638,13 +635,15 @@ async def store_rewrite(
     metadata: Mapping[str, Any] | None = None,
     description: str | None = None,
     tags: Sequence[str] | None = None,
+    writer: str = SPEAKER_ERASURE_ACTOR,
 ) -> Rewritten:
     """`r` stored as a new revision of `d` through the document funnel as the writer it
-    had: unguarded, so a participant-only plan stores its reduced map, and checked
-    against the version loaded (`read_version`), so a write since is never overwritten:
-    that, or an answer that stored nothing, is a `conflict`, audited as nothing. A stored
-    one is audited (`audit_rewritten`). `metadata`, `description` and `tags` replace the
-    head's (default: its metadata, a description of the new text, and its tags)."""
+    had when a source owns it, else as `writer`: unguarded, so a participant-only plan
+    stores its reduced map, and checked against the version loaded (`read_version`), so a
+    write since is never overwritten: that, or an answer that stored nothing, is a
+    `conflict`, audited as nothing. A stored one is audited (`audit_rewritten`).
+    `metadata`, `description` and `tags` replace the head's (default: its metadata, a
+    description of the new text, and its tags)."""
     row = d.row
     body = KnowledgeUpsertInput(
         org=org,
@@ -663,7 +662,7 @@ async def store_rewrite(
         "agent": row.agent or "-",
         "user_id": row.user_id or "-",
         "session_id": row.session_id or "-",
-        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else SPEAKER_ERASURE_ACTOR,
+        "actor": row.actor if row.actor in SOURCE_METADATA_OWNERS else writer,
         "source_class": row.source_class or "asserted",
     }
     try:

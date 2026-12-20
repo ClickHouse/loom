@@ -22,8 +22,8 @@ from server.knowledge.domain.sources import json_object
 
 STATE_TABLE = "loom.code_index_state"
 STATE_KEY = "attribution_opt_out"
-# not a setting: the namespaces one backstop pass reads, in key order
-LISTS_MAX = 5000
+# not a setting: the listed namespaces one read of the backstop takes, in key order
+LISTS_PAGE = 5000
 _EMPTY = ("", "[]")
 
 
@@ -46,23 +46,29 @@ async def read_list(org: str, namespace: str, *, ch: _CHClient | None = None) ->
     return None if row is None else str(row[COLUMN] or "")
 
 
-async def namespaces_with_lists(*, ch: _CHClient | None = None) -> list[Listed]:
-    """Every namespace whose list is not empty, with its digest, the first LISTS_MAX in
-    key order."""
+async def namespaces_with_lists(
+    *, after: tuple[str, str] = ("", ""), ch: _CHClient | None = None
+) -> list[Listed]:
+    """The namespaces after `after` (org, namespace) whose list is not empty, with each
+    list's digest: the first LISTS_PAGE in key order."""
+    org, namespace = after
     if pg.enabled():
         rows = await pg_registry.select(
             ("org", "namespace", COLUMN),
-            f"{COLUMN} <> ALL($1::text[])",
+            f"{COLUMN} <> ALL($1::text[]) AND (org, namespace) > ($2, $3)",
             list(_EMPTY),
+            org,
+            namespace,
             order=("org", "namespace"),
-            limit=LISTS_MAX,
+            limit=LISTS_PAGE,
         )
         return [Listed(str(r["org"]), str(r["namespace"]), _digest(str(r[COLUMN]))) for r in rows]
     rows = await (ch or _default_client()).query_all(
         f"SELECT org, namespace, lower(hex(SHA256({COLUMN}))) AS digest "
         f"FROM loom.namespaces FINAL WHERE {COLUMN} NOT IN {{empty:Array(String)}} "
+        "AND (org, namespace) > ({org:String}, {ns:String}) "
         "ORDER BY org, namespace LIMIT {limit:UInt32}",
-        params={"empty": list(_EMPTY), "limit": LISTS_MAX},
+        params={"empty": list(_EMPTY), "org": org, "ns": namespace, "limit": LISTS_PAGE},
     )
     return [Listed(str(r["org"]), str(r["namespace"]), str(r["digest"])) for r in rows]
 
@@ -125,7 +131,7 @@ async def write_state(
 
 
 __all__ = [
-    "LISTS_MAX",
+    "LISTS_PAGE",
     "LegState",
     "Listed",
     "STATE_KEY",

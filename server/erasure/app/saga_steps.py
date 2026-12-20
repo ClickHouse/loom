@@ -617,7 +617,9 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     """The user as the admin who added people to a namespace's attribution opt-out list,
     under every spelling the directory ties to them: each such entry's `added_by` is
     blanked under the namespace's directory claim, the whole row carried. The entries
-    stay: a person's opt-out outlives the admin who recorded it. The entries blanked."""
+    stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
+    list this build does not read (a newer build's) stops no other: the step blanks every
+    list it reads, then fails, so a later run reaches the rest."""
     forms = frozenset(ledger_steps.requester_forms(await folded_spellings(org, user_id)))
     with own_write_reads():
         listed = await principal_steps.opt_out_lists(org)
@@ -625,12 +627,22 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
         return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms)[0]}
 
-    blanked = 0
-    for namespace in sorted(ns for ns, raw in listed.items() if forget_adder(raw, forms)[1]):
+    blanked, unread = 0, 0
+    for namespace in sorted(listed):
+        try:
+            if not forget_adder(listed[namespace], forms)[1]:
+                continue
+        except ValueError:
+            unread += 1
+            continue
         async with account_change(org, namespace):
             with own_write_reads():
                 row = await principal_steps.namespace_row(org, namespace)
-            stored, n = forget_adder((row or {}).get(OPT_OUT), forms)
+            try:
+                stored, n = forget_adder((row or {}).get(OPT_OUT), forms)
+            except ValueError:
+                unread += 1
+                continue
             if row is None or n == 0:
                 continue
             stamp = max(naive_utc_now_seconds(), row["updated_at"] + timedelta(seconds=1))
@@ -638,6 +650,8 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
                 org, [{**row, OPT_OUT: stored, "updated_at": stamp}], edit=edit
             )
             blanked += n
+    if unread:
+        raise ValueError(f"{unread} attribution opt-out lists did not read")
     return blanked
 
 

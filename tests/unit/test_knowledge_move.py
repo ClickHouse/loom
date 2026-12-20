@@ -1517,6 +1517,8 @@ def maps(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
         "has_sequential": [],
         "order": [],
         "fail_write": None,
+        # The attribution opt-out rewrites the move started, by (org, namespace).
+        "rewrites": [],
     }
     store["src"][URI] = _doc("src", metadata=_MEETING, revision=3)
 
@@ -1544,6 +1546,11 @@ def maps(store: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, An
     monkeypatch.setattr(move.discussion_turns, "has_turn_map", has_turn_map)
     monkeypatch.setattr(discussion_writes.discussion_turns, "write_turn_maps", write_turn_maps)
     monkeypatch.setattr(move, "_delete_source", delete)
+    monkeypatch.setattr(
+        move.attribution_optout,
+        "schedule_rewrite",
+        lambda org, ns: state["rewrites"].append((org, ns)),
+    )
     return state
 
 
@@ -1553,6 +1560,21 @@ async def test_a_moved_transcript_hands_its_turn_map_to_the_copy(
     assert _answers(await _run()) == [(URI, True, "")]
     assert store["copied_maps"] == [maps["stored"][("src", URI, 3)]]
     assert maps["reads"] == [[("src", URI, 3)]] and maps["has"] == []
+
+
+async def test_a_moved_meeting_starts_the_targets_attribution_opt_out_rewrite(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    assert _answers(await _run()) == [(URI, True, "")]
+    assert maps["rewrites"] == [(ORG, "dst")]
+
+
+async def test_a_meeting_that_did_not_move_starts_no_rewrite(
+    store: dict[str, Any], maps: dict[str, Any]
+) -> None:
+    store["dst"][URI] = _doc("dst", content_sha256="other")
+    assert _answers(await _run()) == [(URI, False, "exists")]
+    assert maps["rewrites"] == []
 
 
 async def test_a_transcript_without_a_map_moves_without_one(
@@ -1568,6 +1590,7 @@ async def test_a_document_that_is_no_discussion_reads_no_map(
 ) -> None:
     store["src"][URI] = _doc("src", revision=3)
     assert _answers(await _run()) == [(URI, True, "")]
+    assert maps["rewrites"] == []
     assert maps["reads"] == [] and maps["has"] == [] and store["copied_maps"] == [None]
 
 

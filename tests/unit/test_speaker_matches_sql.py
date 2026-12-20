@@ -303,3 +303,76 @@ def test_s6_with_a_kind_keeps_the_maps_of_that_kind(kind: str, matched: list[str
         _doc("eng", "zoom://b", 1),
     ]
     assert _s6(setup, kind) == [(u, 1) for u in matched]
+
+
+_ANA_NAME = "name:ana ruiz"
+
+
+def _s6v(setup: list[str], after: str = "") -> list[tuple[str, int]]:
+    """S6v's hits for Ana, by email and by name, over `setup`."""
+    p = key_prefix("acme")
+    params = {
+        "org": "acme",
+        "ns": "eng",
+        "p": p,
+        "emails": [hashlib.sha256(f"{p}{_ANA}".encode()).hexdigest()],
+        "names": [hashlib.sha256(f"{p}{_ANA_NAME}".encode()).hexdigest()],
+        "limit": 10,
+        "after": after,
+    }
+    return [(r["source_uri"], int(r["revision"])) for r in _rows(setup, sm.VERSIONS_NAMING, params)]
+
+
+def test_s6v_finds_a_head_that_left_the_person_while_a_version_below_names_them() -> None:
+    setup = [
+        # relabelled: an older version names her by email, the head does not
+        _map("eng", "zoom://a", 1, 1, [_ANA, _BEN]),
+        _map("eng", "zoom://a", 2, 2, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+        # by name alone below the head
+        _map("eng", "zoom://b", 1, 1, [_ANA_NAME]),
+        _map("eng", "zoom://b", 3, 2, [_BEN]),
+        _doc("eng", "zoom://b", 3),
+        # the head still names her: the rewrite's, not the purge's
+        _map("eng", "zoom://c", 1, 1, [_ANA]),
+        _map("eng", "zoom://c", 2, 2, [_ANA]),
+        _doc("eng", "zoom://c", 2),
+        # one version only, naming nobody listed
+        _map("eng", "zoom://d", 1, 1, [_BEN]),
+        _doc("eng", "zoom://d", 1),
+        # a chat below the head is not a meeting map
+        _map("eng", "zoom://e", 1, 1, [_ANA], kind="chat"),
+        _map("eng", "zoom://e", 2, 2, [_BEN]),
+        _doc("eng", "zoom://e", 2),
+        # deleted, and another namespace's
+        _map("eng", "zoom://f", 1, 1, [_ANA]),
+        _map("eng", "zoom://f", 2, 2, [_BEN]),
+        _doc("eng", "zoom://f", 2, deleted=True),
+        _map("ops", "zoom://g", 1, 1, [_ANA]),
+        _map("ops", "zoom://g", 2, 2, [_BEN]),
+        _doc("ops", "zoom://g", 2),
+    ]
+    assert _s6v(setup) == [("zoom://a", 2), ("zoom://b", 3)]
+    assert _s6v(setup, after="zoom://a") == [("zoom://b", 3)]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "found"), [([_ANA], [_BEN], False), ([_BEN], [_ANA], True)]
+)
+def test_s6v_reads_the_later_of_two_unmerged_versions_of_a_revision(
+    first: list[str], second: list[str], found: bool
+) -> None:
+    """A map rewritten at the same revision: the later version is the map."""
+    setup = [
+        _map("eng", "zoom://a", 1, 1, first),
+        _map("eng", "zoom://a", 1, 2, second),
+        _map("eng", "zoom://a", 2, 3, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+    ]
+    assert _s6v(setup) == ([("zoom://a", 2)] if found else [])
+
+
+def test_s6v_finds_nothing_while_the_naming_version_is_the_head() -> None:
+    """A rewrite whose publication is still owed: ClickHouse's head names her."""
+    setup = [_map("eng", "zoom://a", 1, 1, [_ANA]), _doc("eng", "zoom://a", 1)]
+    assert _s6v(setup) == []

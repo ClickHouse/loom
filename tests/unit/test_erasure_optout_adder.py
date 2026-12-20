@@ -94,6 +94,16 @@ async def test_a_second_run_finds_nothing(world: dict[str, Any]) -> None:
     assert len(world["writes"]) == 1
 
 
+async def test_a_list_this_build_does_not_read_stops_no_other(world: dict[str, Any]) -> None:
+    world["lists"] = {"aaa": '[{"v": 2}]', **world["lists"]}
+
+    with pytest.raises(ValueError, match="1 attribution opt-out lists did not read"):
+        await saga_steps._step_forget_optout_adder_by_user(ORG, "bob")
+
+    [([row], _)] = world["writes"]
+    assert row["namespace"] == "eng", "the list it reads is blanked before the step fails"
+
+
 def test_the_step_runs_after_the_collection_owner_step() -> None:
     names = [name for name, _ in saga_steps.USER_STEPS]
     assert names.index("namespaces.forget_optout_adder") > names.index("collections.forget_owner")

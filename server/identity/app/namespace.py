@@ -135,14 +135,17 @@ def resolve_subject(input_subject: str | None = None) -> str:
     )
 
 
-async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str) -> bool:
+async def _is_admin(
+    auth: AuthInfo | None, org: str, namespace: str, caller: str, *, hides_answer: bool = True
+) -> bool:
     """ADMIN on (org, namespace). An authenticated caller is decided by the
     canonical check, so a scoped token's ns_roles entry is its ceiling there;
-    with auth off the caller's own grant decides, as it always has."""
+    with auth off the caller's own grant decides, as it always has. `hides_answer`
+    as `row_in_scope` reads it."""
     from server.auth.authz import _lookup_grant, row_in_scope
 
     if auth is not None:
-        return await row_in_scope(org, namespace, Role.ADMIN)
+        return await row_in_scope(org, namespace, Role.ADMIN, hides_answer=hides_answer)
     grant_role = await _lookup_grant(org, namespace, caller)
     return grant_role is not None and grant_role.value >= Role.ADMIN.value
 
@@ -1412,11 +1415,13 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
 
 async def _caller_administers(org: str, namespace: str) -> bool:
     """Whether the caller administers the namespace, which shows them its attribution
-    opt-out list; False when that cannot be read."""
+    opt-out list; False when that cannot be read. A refusal decides only that field, so
+    it never marks the answer unverified."""
     from server.auth.context import current_auth
 
     try:
-        return await _is_admin(current_auth(), org, namespace, resolve_subject())
+        caller = resolve_subject()
+        return await _is_admin(current_auth(), org, namespace, caller, hides_answer=False)
     except Exception as e:  # noqa: BLE001 — the settings answer without the opt-out list
         degradations.partial("namespace.get", "admin_unread", e)
         return False

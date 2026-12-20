@@ -241,9 +241,11 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.move.source": _removal(_DOCUMENT_REMOVAL),
     "knowledge.source.remove": _removal(_SOURCES),
     "knowledge.source_retire": _removal(_SOURCES, "worker"),
-    # The versions below a meeting map an attribution opt-out rewrote, which name the
-    # people it lists; recorded by address hash for each page of maps.
-    "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE),
+    # The versions below a meeting map's head that still name a person its namespace's
+    # attribution opt-out lists; recorded by address hash for each page of maps. Run by
+    # the source governance worker's opt-out leg, and by the rewrite a confirmed list or a
+    # meeting moved in starts after its op answers.
+    "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}

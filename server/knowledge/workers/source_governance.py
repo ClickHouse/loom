@@ -102,8 +102,8 @@ async def _catalog_leg(
 
 
 async def _optout_leg(*, stop_at: float) -> attribution_optout.LegTally:
-    """The opt-out leg's tally; an empty one when its read of the listed namespaces or a
-    rewrite failed."""
+    """The opt-out leg's tally; an empty one when a read of the listed namespaces or of
+    the leg's states failed (one namespace's failed rewrite is noted by the leg)."""
     try:
         return await attribution_optout.optout_leg(stop_at=stop_at)
     except Exception as e:  # noqa: BLE001 — a failed opt-out rewrite must not fail the other legs

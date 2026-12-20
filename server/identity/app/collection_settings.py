@@ -10,6 +10,7 @@ from server.auth import namespace_rows, sharing
 from server.auth.grant_claims import account_change
 from server.core import pg_registry
 from server.core.ch import get_client, own_write_reads
+from server.core.ch_writes import committed_insert_settings
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
 from server.core.numbers import float32_shown
@@ -21,8 +22,6 @@ from server.identity.app import attribution_settings, namespace_lifecycle
 from server.identity.store import collections as collections_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app.provenance import writer_actor
-
-_SYNC = {"async_insert": 0, "wait_for_async_insert": 1}
 
 
 @pg_registry.landing()
@@ -64,7 +63,7 @@ async def handle_collection_settings_set(
                 [new],
                 edit=lambda held: held and {**held, **patch},
                 ch=ch,
-                settings=_SYNC if opt_out is not None else None,
+                settings=committed_insert_settings() if opt_out is not None else None,
             )
             row = written[0] if written else row
     if opt_out is not None:

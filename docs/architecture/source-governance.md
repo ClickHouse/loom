@@ -596,15 +596,25 @@ flags their card ([telemetry](../features/observability/telemetry.md)).
 
 A namespace's attribution opt-out list
 ([namespaces and sharing](../features/namespaces-and-sharing.md#attribution-opt-out))
-rewrites its stored meeting maps right after the change is confirmed, for up to 60
-seconds. The leg finishes what that left: it reads the namespaces whose list is not
-empty with a digest of each list (at most 5,000, in key order), and runs the rewrite
+rewrites its stored meeting maps right after the change is confirmed, and after a
+meeting is moved into the namespace, for up to 60 seconds. The leg finishes what that
+left: it reads the namespaces whose list is not empty with a digest of each list, 5,000
+at a time in key order until it has read them all, and runs the rewrite
 (`attribution_optout.rewrite_namespace`) of each whose digest differs from the one it
 last recorded, or that it last ran 24 hours ago, which catches maps a released hold let
-go and a confirm whose rewrite stopped. It records the digest and the time in a
+go and a rewrite that stopped.
+
+A run rewrites each free map whose head names a listed person, then purges the versions
+below every free head that no longer names one while a version below it does
+(`speaker_matches.VERSIONS_NAMING`): the run's own rewrites, a meeting a sync wrote again
+after the confirm, which `write_item` already relabelled, and a rewrite ClickHouse holds
+since its publication. The leg records the digest and the time in a
 `loom.code_index_state` row of the namespace, `attribution_opt_out`, under either memory
-authority. It starts no namespace once the pass's deadline has passed, and a namespace it
-leaves with maps to rewrite marks the pass behind.
+authority, only for a run that settled. A run that left a purge owed (a rewrite whose head
+moved since its load, or one ClickHouse is still owed), or that could not read the list
+or the holds over a page, is run again at the next pass. A namespace whose run failed is
+noted on the pass and the leg goes on to the next. It starts no namespace once the pass's
+deadline has passed, and a namespace it leaves with maps to rewrite marks the pass behind.
 
 ### Audit rows and pass ids
 

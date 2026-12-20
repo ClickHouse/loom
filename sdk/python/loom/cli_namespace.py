@@ -130,7 +130,7 @@ _CONFIRMS_NOTHING = (
 )
 _NO_PREVIEW = (
     "the server answered no attribution_preview: a server that runs an older build "
-    "ignores the attribution opt-out fields; nothing was changed"
+    "ignores the attribution opt-out fields; the attribution opt-out list was not changed"
 )
 # The settings `namespace.register` stores a null for, which returns them to the
 # inherited value. It reads a null for any other setting as "keep the stored value".
