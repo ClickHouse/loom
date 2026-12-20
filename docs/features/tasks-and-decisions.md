@@ -1148,8 +1148,8 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   outside the repository's trunk. The row's `actor` is `process:cli:decisions`. Each `decision.record`, and each
   `memory.delete_version` that deletes a row, leaves the audit row the transport writes for that op, with the actor
   `process:cli:decisions`; the tag write, `memory.update_by_id`, declares none, as over HTTP. A decision whose
-  publication is pending under Postgres is committed with its record, so the run reports and audits it as recorded
-  and goes on.
+  publication is pending under Postgres is committed with its record, so the run reports it as recorded, goes on, and
+  writes its audit row, which HTTP leaves out for a call that answers `PUBLICATION_PENDING`.
 - **Files**: each backticked or qualified name and each bare class name the document text holds is looked up with
   `code.symbol` in the document's namespace, or in the repository's trunk with `--repo`; exactly one defining file (a
   class preferred over its constructor) goes into `files`, several or none add nothing. A name only tests or Markdown

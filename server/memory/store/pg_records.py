@@ -659,8 +659,8 @@ async def write(
     to ClickHouse go in a `record.publish` job the writer holds and sends. With
     `retire_unless_live`, a writer with no live row of the kind at the key gets no head and
     the job carries the record retired too. Returns the job, what `build` made and whether
-    the record was retired; a lock wait past `pg_commit_lock_timeout_ms` answers a
-    retryable 503."""
+    the record was retired; a lock wait past `pg_commit_lock_timeout_ms` answers a retryable
+    503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:

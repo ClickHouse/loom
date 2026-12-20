@@ -2199,9 +2199,9 @@ async def _record_decision(inp: DecisionRecordInput, key: str) -> None:
     supersedes, so it is audited as written."""
     from server.memory.app.decision import handle_decision_record
 
-    # decision.record takes no precondition: a decision.outcome that lands between the
-    # run's read and this write is replaced by the new record, outcome and all. The
-    # extractor's decision answers no question, whichever transport runs the pass.
+    # decision.record takes no precondition: a decision.outcome that lands between the run's
+    # read and this write is replaced by the new record, outcome and all. The extractor's
+    # decision answers no question, whichever transport runs the pass.
     try:
         await handle_decision_record(inp, provenance=DecisionProvenance())
     except PublicationPending:

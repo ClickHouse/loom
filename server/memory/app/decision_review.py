@@ -987,7 +987,7 @@ async def _correct(
         head.user_id,
         head.session_id,
     ):
-        raise NotFoundError(_NO_RECORD, memory_id=mid)
+        raise await _correction_refused(head, no_record=True)
     current = svc.parse_record_json(writer.record_json)
     changed = corrected_fields(input.fields, current)
     payload = current | changed
@@ -999,16 +999,16 @@ async def _correct(
         written = await rewrite_decision(head, writer, payload, tags=tags, if_match_sha256=sha)
     except NoActiveDecisionError:
         # The writer's record was retired since the read above.
-        raise NotFoundError(_NO_RECORD, memory_id=mid) from None
+        raise await _correction_refused(head, no_record=True) from None
     except DecisionChangedError:
         # Another record of the key since the read above.
-        raise _changed(await _head(head.org, head.namespace, mid)) from None
+        raise await _correction_refused(head, no_record=False) from None
     except HTTPException as e:
         # memory.set's hash mismatch, its fence finding the key deleted since the read, or
         # a row found deleted once its record was written.
         if not isinstance(e.detail, dict) or e.detail.get("code") != "PRECONDITION_FAILED":
             raise
-        raise _changed(await _head(head.org, head.namespace, mid)) from None
+        raise await _correction_refused(head, no_record=False) from None
     new = await _head(head.org, head.namespace, mid)
     if new is None:
         raise _not_found(mid)
@@ -1026,6 +1026,22 @@ async def _correct(
     )
     await store.insert_records([_stored_row(new, record)])
     return record, new, written.pending
+
+
+async def _correction_refused(
+    head: MemoryRow, *, no_record: bool
+) -> NotFoundError | PreconditionFailedError:
+    """The refusal of a correction that found the decision moved since `head` was read,
+    decided on its head read again: a decision deleted since answers as one that is not
+    there, whenever the delete landed; a live one whose writer has no live record
+    (`no_record`) answers `_NO_RECORD`, and any other the 409 with its current hash."""
+    mid = str(head.memory_id)
+    now = await _head(head.org, head.namespace, mid)
+    if now is None:
+        return _not_found(mid)
+    if no_record:
+        return NotFoundError(_NO_RECORD, memory_id=mid)
+    return _changed(now)
 
 
 async def _write_reject(

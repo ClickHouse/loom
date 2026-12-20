@@ -218,21 +218,44 @@ async def test_a_correction_whose_row_is_pending_converges_and_answers_pending(
     assert converged == [(int(m.op.head.version), ["correct"])]
 
 
-async def test_a_correction_whose_row_was_deleted_during_its_write_answers_changed(
-    m: _Marks, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        # Its writer's record read, or the write's check before the row, finds none.
+        lambda row: decision._no_active_decision(row.org, row.namespace, row.memory_key),
+        # memory.set's fence, or a row found gone once its record was written.
+        lambda row: HTTPException(409, detail={"code": "PRECONDITION_FAILED", "message": "gone"}),
+        # The write's check finds another writer's record, written since the delete.
+        lambda row: decision._decision_changed(),
+        None,  # the record read above the write finds none
+    ],
+    ids=["retired", "fenced", "changed", "unread"],
+)
+async def test_a_correction_whose_row_was_deleted_answers_as_a_missing_decision(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch, refusal: Any
 ) -> None:
-    """Fails when a correction whose row was deleted while its version was written (the 409
-    of memory.set's fence, or of a pending row found gone) answers anything but the 409 that
-    the decision changed, or writes its `correct` record."""
+    """Fails when a correction whose row was deleted, wherever the delete lands in it,
+    answers anything but the review's 404 for a decision that is not there, or writes its
+    `correct` record: one cause, one answer."""
 
     async def deleted(row: Any, writer: Any, payload: Any, **kw: Any) -> Any:
         m.op.world.heads.pop(MID)
-        raise HTTPException(409, detail={"code": "PRECONDITION_FAILED", "message": "deleted"})
+        raise refusal(row)
 
-    monkeypatch.setattr(dr, "rewrite_decision", deleted)
-    with pytest.raises(PreconditionFailedError) as e:
+    async def unread(org: str, ns: str, key: str, **kw: Any) -> None:
+        m.op.world.heads.pop(MID)
+
+    if refusal is None:
+        monkeypatch.setattr(dr, "live_writer_record", unread)
+    else:
+        monkeypatch.setattr(dr, "rewrite_decision", deleted)
+    with pytest.raises(NotFoundError) as e:
         await _correct(outcome="Keep the in-process cache at 80 MB")
-    assert str(e.value) == CHANGED and e.value.to_detail()["current_sha256"] == ""
+    assert e.value.to_detail() == {
+        "code": "RESOURCE_NOT_FOUND",
+        "message": "no decision with that id",
+        "memory_id": MID,
+    }
     assert m.op.world.records == []
 
 

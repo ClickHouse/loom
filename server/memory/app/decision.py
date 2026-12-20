@@ -343,7 +343,7 @@ async def _write_decision(
     is pending (`set_kind_row`) still gets its record and is returned as Postgres holds it,
     with `WrittenDecision.pending`. Under Postgres a row deleted before the record write,
     which retires the record, refuses with 409 once the record is written, and so does a
-    pending row deleted before that read.
+    pending row deleted before its head is read.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -857,8 +857,10 @@ async def rewrite_decision(
     so do its files, source and pin: the record holds none of them, so a rewrite of its
     text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
     write through it. Returns what it wrote, a pending publication included. A record
-    retired or replaced since `writer` was read refuses with NoActiveDecisionError or
-    DecisionChangedError, which each caller answers in its own terms."""
+    retired or replaced since `writer` was read, found before the row write or the record
+    write, refuses with NoActiveDecisionError or DecisionChangedError; memory.set's hash
+    check or fence, or a row found deleted once the record is written, refuses with
+    HTTPException 409 PRECONDITION_FAILED. Each caller answers them in its own terms."""
     return await _write_decision(
         org=row.org,
         namespace=row.namespace,

@@ -472,15 +472,19 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
 ) -> None:
     """Fails when a decision whose row was deleted before its record write, which retires
     the record it wrote, links, supersedes or answers anything but the 409 of a pending row
-    found gone: a 200 would let question.answer close its question on a deleted decision."""
+    found gone: a 200 would let question.answer close its question on a deleted decision.
+    A pending row's head read finds the key's row, as one written again since: the
+    retirement alone refuses."""
     from fastapi import HTTPException
 
     from server.memory.app.decision_supersede import SupersedeResult
 
     ch, calls, h = env
     key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    asked: list[Any] = []
     if pending:
-        _publication_pending(monkeypatch, h, {})
+        again = {"memory_id": "written-again", "status": "active"}
+        asked = _publication_pending(monkeypatch, h, {key: again})
     else:
         monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
     ch.retired.add(key)
@@ -501,6 +505,7 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     }
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
+    assert asked == []
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(
