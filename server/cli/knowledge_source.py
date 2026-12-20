@@ -126,8 +126,8 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     p_sync.set_defaults(func=_cmd_sync_now)
     p_assign = ssub.add_parser(
         "assign",
-        help="Assign a source to a worker subject, or change that assignment; every reader "
-        "of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
+        help="Assign a source to a worker subject, or change that assignment; who reads the "
+        "copies is set by --access (knowledge.source.worker_assign, experimental).",
     )
     _common(
         p_assign,
@@ -171,6 +171,22 @@ def register_knowledge_source_cli(ksub: Any) -> None:
     )
     p_assign.add_argument(
         "--paused", action="store_true", help="Keep the assignment and stop its sync"
+    )
+    p_assign.add_argument(
+        "--access",
+        choices=("namespace", "mirrored"),
+        default=None,
+        help="Who reads the copies: namespace, every reader of the namespace; mirrored, only "
+        "the readers each upload's access list names. Left out: namespace for a new source, "
+        "and an assigned source keeps its own access and bound",
+    )
+    p_assign.add_argument(
+        "--permission-lag-bound-s",
+        type=int,
+        default=None,
+        metavar="SECONDS",
+        help="With --access mirrored: seconds a copy's access list is trusted after the worker "
+        "read it; left out, the deployment's default",
     )
     p_assign.add_argument(
         "--dry-run", action="store_true", help="Preview the assignment and write nothing"
@@ -1623,6 +1639,14 @@ _RETENTION_NOT_ADDED = "Set the retention after the upgrade with:"
 _RULES_NOT_ADDED = (
     "Add the exclusion rules after the upgrade with the SDK CLI's `sources rules add`."
 )
+# What an assignment sent with `--access mirrored` prints when the server stored it
+# without `access` (and the bound that goes with it): every reader of the namespace reads
+# its copies, and a source keeps its access, so the remedy is a new source.
+_ACCESS_NOT_STORED = (
+    "Every reader of the namespace reads this source's copies. Once every replica stores "
+    "access lists, remove the source and assign it again with --access mirrored, under "
+    "another name while its copies are being retired."
+)
 _FOLLOW_NOT_ADDED = (
     "This server can't apply follow-the-store yet. Turn it on in Privacy and retention… "
     "after the upgrade."
@@ -2068,8 +2092,16 @@ def _show_assign_preview(out: dict[str, Any]) -> None:
     policy, reason = str(rule.get("reader_policy") or ""), str(rule.get("reason") or "")
     if policy == "collection_wide":
         print("Read by: every reader of the namespace.")
+    elif policy == "source_permission_checked":
+        print("Read by: only the readers each copy's access list names, while the list is fresh.")
     else:
         print(f"Read by: {policy}{f' ({reason})' if reason else ''}.")
+    if most := out.get("permission_lag_bound_max_s"):
+        print(
+            f"A copy's list is trusted for {out.get('permission_lag_bound_default_s', 0)} s "
+            f"unless set: between {out.get('permission_lag_bound_min_s', 0)} and {most} s "
+            "on this server."
+        )
     print("A copy is stored." if out.get("stores_copy") is True else "No copy is stored.")
     if out.get("includes_later_matches") is True:
         print("Later matches are included: the worker lists the container on each pass.")
@@ -2094,15 +2126,32 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     }
     if args.max_documents is not None:
         body["max_documents"] = args.max_documents
+    # Sent only when given: a re-sent assignment keeps the source's access and bound.
+    if args.access is not None:
+        body["access"] = args.access
+    if args.permission_lag_bound_s is not None:
+        body["permission_lag_bound_s"] = args.permission_lag_bound_s
+    # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
+    # an assignment it stored is read by every reader of the namespace, which a retry
+    # after the upgrade would not change (the server keeps a source's access).
+    after = {"access": _ACCESS_NOT_STORED} if args.access == "mirrored" else {}
+    check = _AppliedCheck(body, after, stored=not args.dry_run)
     if not args.dry_run:
-        return _call(args, "knowledge.source.worker_assign", body)
-    return _call(
+        code = _call(args, "knowledge.source.worker_assign", body, show=check, whole=True)
+        return check.exit_code(code)
+
+    def show(out: dict[str, Any]) -> None:
+        _show_assign_preview(out)
+        check.missed = unapplied(out, _asked(body))
+
+    code = _call(
         args,
         "knowledge.source.worker_assign_preview",
         body,
-        show=_show_assign_preview,
+        show=show,
         unserved="This server cannot preview; nothing was written.",
     )
+    return check.exit_code(code)
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:

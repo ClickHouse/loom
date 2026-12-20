@@ -4282,6 +4282,12 @@
           "type": "number",
           "description": "Seconds the repository-docs read for a brief may take."
         },
+        "knowledge_reports_scan_cap": {
+          "default": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all."
+        },
         "knowledge_retired_purge_behind_interval_seconds": {
           "default": 300,
           "maximum": 3600,
@@ -4421,6 +4427,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0."
+        },
+        "knowledge_source_permission_lag_max_seconds": {
+          "default": 604800,
+          "maximum": 604800,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored before this was lowered is read as this value."
         },
         "knowledge_source_probe_timeout_s": {
           "default": 20.0,

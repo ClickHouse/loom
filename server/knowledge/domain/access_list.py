@@ -8,7 +8,10 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, fields, replace
+from datetime import datetime
 from typing import Any
+
+from server.knowledge.domain import document_access
 
 # Every Drive role on the whole file reads it; any other role (`published_reader`, or
 # one this module does not know) admits nobody.
@@ -37,6 +40,9 @@ class AccessList:
     domains: tuple[str, ...] = ()
     anyone: bool = False
     unread: bool = False
+    # When a worker read the list upstream, ISO 8601 with an offset; '' for a list the
+    # sync read itself, whose source's listing time is its evidence.
+    checked_at: str = ""
 
     def __post_init__(self) -> None:
         for name in ("emails", "groups", "domains"):
@@ -45,6 +51,19 @@ class AccessList:
             self.emails or self.groups or self.domains or self.anyone or self.owner
         ):
             raise ValueError("an unread list cannot name anyone")
+        if self.checked_at and (self.unread or _checked_time(self.checked_at) is None):
+            raise ValueError("checked_at is a time with an offset, on a list that was read")
+
+
+def _checked_time(value: object) -> datetime | None:
+    """`value` as an aware time; None for anything else."""
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
 
 
 UNREAD = AccessList(unread=True)
@@ -61,6 +80,8 @@ def common(a: AccessList, b: AccessList) -> AccessList:
         groups=tuple(set(a.groups) & set(b.groups)),
         domains=tuple(set(a.domains) & set(b.domains)),
         anyone=a.anyone and b.anyone,
+        # The older read: both are written in UTC (`AccessListIn.to_domain`).
+        checked_at=min(a.checked_at, b.checked_at) if a.checked_at and b.checked_at else "",
     )
 
 
@@ -72,16 +93,20 @@ def owned_by(access: AccessList, owner: str) -> AccessList:
 
 
 def to_json(access: AccessList) -> str:
-    """The stored form; `unread` is stored empty, as every other writer stores it."""
+    """The stored form; `unread` is stored empty, as every other writer stores it. A list
+    with no `checked_at` is stored without the key, as a build before it stored one."""
     if access.unread:
         return ""
-    return json.dumps(asdict(access), sort_keys=True, separators=(",", ":"))
+    data = asdict(access)
+    if not data["checked_at"]:
+        del data["checked_at"]
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
 def from_json(text: str) -> AccessList:
     """The stored list; `unread` for an empty or unreadable value, one without
     `unread: false`, one with a key it does not know, or one with a field or an entry of
-    the wrong type."""
+    the wrong type, `checked_at` included when it is no time with an offset."""
     try:
         data = json.loads(text) if text else None
     except ValueError:
@@ -95,10 +120,12 @@ def from_json(text: str) -> AccessList:
     domains = data.get("domains", [])
     owner = data.get("owner", "")
     anyone = data.get("anyone", False)
+    checked_at = data.get("checked_at", "")
     if not (
         all(_is_str_list(v) for v in (emails, groups, domains))
         and isinstance(owner, str)
         and isinstance(anyone, bool)
+        and (checked_at == "" or _checked_time(checked_at) is not None)
     ):
         return UNREAD
     return AccessList(
@@ -107,7 +134,42 @@ def from_json(text: str) -> AccessList:
         groups=tuple(groups),
         domains=tuple(domains),
         anyone=anyone,
+        checked_at=checked_at,
     )
+
+
+# The characters the stored keys' expression trims from each entry (`trimBoth`).
+_TRIM = "".join(map(chr, (9, 10, 11, 12, 13, 28, 29, 30, 31, 32)))
+
+
+def access_keys(access: AccessList) -> list[str]:
+    """The keys `loom.documents.access_keys` holds for a row stored with `to_json(access)`,
+    in the order its MATERIALIZED expression gives them and each once: `e:<email>`,
+    `d:<domain>`, `owner`, `group`, `anyone`, `email_unicode`, `domain_unicode`. [] for
+    an unread list, which is stored empty."""
+    if access.unread:
+        return []
+    keys = [f"e:{e.strip(_TRIM).lower()}" for e in access.emails]
+    keys += [f"d:{d.strip(_TRIM).lower()}" for d in access.domains]
+    keys += ["owner"] * bool(access.owner) + ["group"] * bool(access.groups)
+    keys += ["anyone"] * access.anyone
+    keys += ["email_unicode"] * any(not e.isascii() for e in access.emails)
+    keys += ["domain_unicode"] * any(not d.isascii() for d in access.domains)
+    return list(dict.fromkeys(keys))
+
+
+def entry_count(access: AccessList) -> int:
+    """The entries a list names: its emails, groups and domains."""
+    return len(access.emails) + len(access.groups) + len(access.domains)
+
+
+def fresh(access: AccessList, *, bound_s: int, now: datetime) -> bool:
+    """Whether a worker's list was read upstream within `bound_s` of `now`: False for an
+    unread list, one with no `checked_at`, and one past the bound or from a future
+    clock."""
+    if access.unread or not access.checked_at:
+        return False
+    return document_access.fresh(_checked_time(access.checked_at), now, bound_s)
 
 
 def allows(
@@ -185,9 +247,12 @@ def from_drive_permissions(permissions: list[dict[str, Any]] | None) -> AccessLi
 __all__ = [
     "UNREAD",
     "AccessList",
+    "access_keys",
     "allows",
     "candidate_keys",
     "common",
+    "entry_count",
+    "fresh",
     "from_drive_permissions",
     "from_json",
     "owned_by",

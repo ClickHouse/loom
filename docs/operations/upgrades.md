@@ -402,6 +402,21 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Access lists on a worker's uploads
+
+Migration 306 marks the first release that stores the access list a source worker sends
+with each upload ([access lists on worker uploads](../architecture/access-lists.md)). A
+build without it would serve such a copy to nobody, and its rewrite of the copy would
+drop the list, so `knowledge.source.worker_assign` with `access: mirrored` answers 503
+`rollout_incomplete` with `retry_after_s: 30` until every live replica runs migration
+306, and `ops.capabilities` reports `access_lists: pending` until then. No source worker
+release sends a list yet, so a mirrored source stores no copy: each upload of its turn
+is answered `access_missing`, and nothing is stored. A rollback keeps a mirrored source
+listed; the older build offers it no turn and serves its copies to nobody. Under the
+Postgres authority, Postgres migration 132 builds the index the walk of the assigned
+sources reads, concurrently; the index migration 102 built stays for the older build's
+walk.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -1222,14 +1237,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue, the conversation threads and the messages' saved state among them; a
-   boot would do both under the startup probe's budget, and refuses to copy more than
-   1,000,000 conversation thread rows or saved messages, naming `loom migrate`. No sync
-   state is read before their copy ends (rules 322 and 370 of
+   learnings queue, the conversation threads, the messages' saved state and the knowledge
+   reports among them; a boot would do both under the startup probe's budget, and refuses
+   to copy more than 1,000,000 conversation thread rows or saved messages, naming
+   `loom migrate`. No sync state is read before their copy ends (rules 322, 370 and 561 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
-   size the sync states and the learnings queue). The copy of the working-memory blocks and
-   the conflict allowlist pairs takes about five minutes for a million live rows, and that
-   of the similarity calibrations seconds; count the blocks and pairs on ClickHouse with
+   size the sync states, the learnings queue and the knowledge reports). The copy of the
+   working-memory blocks and the conflict allowlist pairs takes about five minutes for a
+   million live rows, and that of the similarity calibrations seconds; count the blocks and
+   pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
    the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an

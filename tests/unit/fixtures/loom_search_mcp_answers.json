@@ -627,6 +627,7 @@
       "results": [
        {
         "source_uri": "loom://runbooks/freeze",
+        "namespace": "team",
         "similarity": 0.52,
         "section": "Release > Freeze"
        }

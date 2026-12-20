@@ -1205,8 +1205,9 @@ precise), Slack member id or the name transcripts show, and Loom answers, per na
   turns, and whether it is deleted (still restorable) or on legal hold (`H-7`);
 - what could not be checked, per source, and why: transcripts without attendee emails or
   participant lists, Meet exports that carry names only, a Slack workspace whose app may
-  not read emails or did not answer, and a Google Drive source shared per file, whose
-  copies the preview does not search;
+  not read emails or did not answer, and a Google Drive source shared per file or a
+  source assigned to a worker with `access: mirrored`, whose copies the preview does not
+  search;
 - names the person may appear under, with a count and a sample turn;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are.
@@ -1332,6 +1333,13 @@ preview names the source and does not search it, and a speaker erasure does not 
 those copies; later syncs drop the person's turns. Erasing the namespace, which covers
 its mirrors, removes the copies.
 
+**Copies of a mirrored worker source.** A source assigned to a worker with `access:
+mirrored` keeps its copies in the namespace's mirror too, for the readers each copy's
+access list names. The preview names it and does not search it, and a speaker erasure
+changes neither its copies nor the worker's later uploads, which carry no turns to drop.
+Removing the source, or erasing the namespace, removes its copies
+([access lists on worker uploads](../../architecture/access-lists.md#a-persons-erasure)).
+
 | Surface    | Erase a person's words                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------------------------ |
 | API        | `POST /v1/erasure.request` with `scope_type` `speaker`                                                 |
@@ -1426,6 +1434,14 @@ lists adds the same to its `knowledge.delete` row: `listing` with the listing's 
 and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
 `privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
 an upstream id, so the trail outlives the document without keeping what was removed.
+
+A purge of only the versions below a kept document's head, which a speaker erasure and
+the attribution opt-out run after their rewrite, adds `older_versions: true` to its
+`knowledge.document.purged` row. The document check reads such a row as "Older versions of
+it were deleted for good by an erasure", and the Events tab a pass of them as "Older
+versions purged from 3 documents by an erasure". A row of the attribution opt-out reads
+the same without the key, since the opt-out never purges a whole document; any other row
+without it reads as a document deleted for good.
 
 `audit.list` with `document` answers the rows about one document: a namespace admin names
 the namespace and gives the document's address, or a Google Drive or Slack link to it.

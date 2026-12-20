@@ -3684,6 +3684,13 @@ settings:
   # recently goes first. [restart]
   # knowledge_query_history_max_breakers: 1000
 
+  # --- knowledge reports ---
+
+  # Under the Postgres authority, the most reports a list, fold or reported-targets
+  # count reads; past it the answer says so (truncated, too_large). ClickHouse-only
+  # reads all. [live]
+  # knowledge_reports_scan_cap: 20000
+
   # --- chunking ---
 
   # Tokens of the serving embedder in one window of a prose document, context included;
@@ -3981,6 +3988,11 @@ settings:
   # Mirrored reads require a complete listing and group observation within this many
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
+
+  # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+  # access list after the worker read it. A larger permission_lag_bound_s is refused,
+  # and one stored before this was lowered is read as this value. [live]
+  # knowledge_source_permission_lag_max_seconds: 604800
 
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]

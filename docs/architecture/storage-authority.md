@@ -2268,8 +2268,10 @@ head it was read from is overtaken. Every other write answers 503 `PUBLICATION_P
 decision or kind op, whose `memory.set` answers it only for a `high` row, still writes the
 row's record and the rest of the call, then answers it with the `memory_key` and
 `record_id`; `question.answer` closes its question on that decision first. A row deleted
-meanwhile retires its record: a kind op names it all the same, and a decision op answers as
-`memory.set`'s fence does for a key deleted during a conditional write.
+meanwhile retires its record: a kind op names it all the same, and a decision op, pending or
+not, answers as `memory.set`'s fence does for a key deleted during a conditional write. The
+decision extractor takes a decision's pending as written: it writes the call's audit row and
+goes on with the run.
 
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
@@ -2596,7 +2598,7 @@ ClickHouse (bits: 1 the `loom.documents` row, 2 the retirement of the source's o
 chunk versions), its own copy of the row, a lease and its token
 (`schemas/pg_migrations/002_knowledge_documents.sql`, `004_knowledge_chunk_heads.sql`).
 A head also keeps the time of its first commit, `first_committed_at`
-(`133_knowledge_head_first_commit.sql`): the column's default sets it when the head is
+(`135_knowledge_head_first_commit.sql`): the column's default sets it when the head is
 inserted, by a write or by `loom authority migrate`'s copy, and no commit writes it, so
 it is no earlier than the address's first head in its namespace: a head stored before
 the column reads the time the column was added, and a head `loom authority migrate`
