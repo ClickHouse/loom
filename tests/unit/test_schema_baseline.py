@@ -368,6 +368,7 @@ def test_the_journal_files() -> None:
         "305_attribution_opt_out.sql",
         "306_access_lists_gate.sql",
         "307_control_state.sql",
+        "308_access_lists_in_mirrors.sql",
     ]
 
 

@@ -19,11 +19,12 @@ from urllib.parse import quote
 
 from .._syntax import MAX_METADATA_BYTES
 from ..direct_backend import _link_origin
-from ..mapping import Mapping, Matcher, TextFrame, canonical, definition_digest, fill
+from ..mapping import Fetch, Mapping, Matcher, TextFrame, canonical, definition_digest, fill
 from ..sync_types import (
     Listed,
     Page,
     ReaderError,
+    SyncAccess,
     SyncDocument,
     ToolCaller,
     ToolDefinition,
@@ -80,6 +81,39 @@ def _tags(value: Any, path: tuple[str, ...] | None) -> tuple[str, ...]:
     except ReaderError:
         return ()
     return tuple(value)
+
+
+def _strings(value: Any, path: tuple[str, ...] | None) -> tuple[str, ...]:
+    """The list of strings at an access path; none when the path is unmapped. A value
+    missing there, or one that is not a list of UTF-8 strings, refuses the document."""
+    if path is None:
+        return ()
+    found = _at(value, path)
+    if not isinstance(found, list) or not all(isinstance(one, str) for one in found):
+        raise ReaderError("protocol")
+    for one in found:
+        _size(one)
+    return tuple(found)
+
+
+def _access(value: Any, fetch: Fetch, checked_at: datetime) -> SyncAccess | None:
+    """The access list at the fetch's access paths, read at `checked_at`; None when the
+    mapping names no access path. A value missing at a named path refuses the
+    document: it is never read without its list."""
+    paths = fetch.access_paths()
+    if all(path is None for path in paths):
+        return None
+    emails, groups, domains, anyone = paths
+    everyone = False if anyone is None else _at(value, anyone)
+    if not isinstance(everyone, bool):
+        raise ReaderError("protocol")
+    return SyncAccess(
+        emails=_strings(value, emails),
+        groups=_strings(value, groups),
+        domains=_strings(value, domains),
+        anyone=everyone,
+        checked_at=checked_at.astimezone(UTC).isoformat(),
+    )
 
 
 def _cursor(value: Any, path: tuple[str, ...] | None) -> str:
@@ -367,6 +401,7 @@ class MappedReader:
         value = self._value(result, fetch.result)
         title = link = revision = ""
         tags: tuple[str, ...] = ()
+        access: SyncAccess | None = None
         if fetch.result == "text":
             text = _framed(value, fetch.text_frame)
             if fetch.title_regex is not None:
@@ -384,6 +419,7 @@ class MappedReader:
             link = self._link(_optional(value, fetch.link_path))
             revision = _optional(value, fetch.revision_path)
             tags = _tags(value, fetch.tags_path)
+            access = _access(value, fetch, self._now())
         if _size(text) > self._mapping.limits.max_text_bytes:
             raise ReaderError("too_large")
         if not link and listed is not None:
@@ -400,6 +436,7 @@ class MappedReader:
             or hashlib.sha256(text.encode()).hexdigest(),
             modified_at=listed.modified_at if listed else "",
             tags=tags,
+            access=access,
         )
 
     async def _fetch(self, document_id: str, deadline: float) -> ToolResult:

@@ -505,9 +505,13 @@ def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
     assert check is not None, (
         f"the server's governance bypasses were not read: ops.health {response.status_code}"
     )
+
+    def line(s: dict[str, Any]) -> str:
+        value = f" value {s['value']!r}" if s["value"] else ""
+        return f"{s['kind']} {s['table']} {s['field']}{value} from {s['site']} ({s['count']}x)"
+
     assert check["status"] == "ok", "governance writes outside the journal:\n" + "\n".join(
-        f"{s['kind']} {s['table']} {s['field']} from {s['site']} ({s['count']}x)"
-        for s in check["data"]["sites"]
+        line(s) for s in check["data"]["sites"]
     )
 
 

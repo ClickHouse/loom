@@ -3487,10 +3487,12 @@ in ClickHouse as before.
      `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
      not check this rule.
 
-177. **A local embedder saved from the dashboard** (no migration): N saves a model
-     configuration whose embedding provider is `local` (Admin › Models,
-     `POST /v1/admin/models`) and reads one back. A previous build whose
-     `EmbeddingSetup` does not take `local` cannot open that sealed configuration. Such
+177. **Dashboard model choices** (no migration): a build must understand every provider
+     in the sealed configuration that Settings › Models & keys saves
+     (`POST /v1/admin/models`). A build that requires a hosted LLM cannot read a
+     configuration that inherits the environment's LLM or sets a local model server.
+     Hosted LLM configurations omit the local API root field so those stay readable.
+     A build without local embedding support cannot read a saved local embedder. Such
      a process refuses to start, with an error that names the signing secret although
      the secret is fine. One already running logs a refresh failure every few seconds,
      keeps its earlier model settings and stops acknowledging model changes. While a
@@ -3498,10 +3500,9 @@ in ClickHouse as before.
      switch failed; with no stored vectors the save applies at once, and such a process,
      whose admission no pending change closed, keeps embedding writes with its earlier
      model beside N's local ones. This departs from rule 3: N writes the value its own release first
-     reads. Only a deployment that saves a local embedder from the dashboard is exposed;
-     one chosen with `LOOM_EMBEDDING_MODEL` writes no saved configuration. No code gate
-     holds the save: step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
-     saves a local embedder only once every replica runs N, and the
+     reads. Environment settings alone write no saved configuration. No code gate
+     holds the save. Step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
+     saves these choices only once every replica runs N, and the
      [rollback](../operations/upgrades.md#rollback) resets the model settings to the
      environment first. `tests/unit/test_provider_activation.py` checks N's save, and
      the mixed-version gate does not check this rule.
@@ -6612,6 +6613,7 @@ in ClickHouse as before.
      (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
      356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
+     `heads_copied:knowledge_reports`, the knowledge reports' copy (rule 561),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
@@ -11779,19 +11781,36 @@ in ClickHouse as before.
      and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version
      gate checks the filters and `phrase` across both builds (`literal_filters_across`).
 
-561. **Knowledge reports have a Postgres table under the Postgres authority**
-     (`loom.knowledge_reports`, Postgres migration `131_knowledge_reports.sql`): N holds the
-     table and its erasure step `pg_reports.delete`, which deletes a namespace's reports and
-     a user's filed reports, and clears the user's name and words from the reports they
-     maintained, a page per transaction under the org's report lock. No report write of N
-     commits a row there: under the Postgres authority a report write inserts into
-     ClickHouse as N-1 does, and the step finds nothing. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
-     authority N sends the statements N-1 sends. A rollback is the full stop's restore: N-1
-     ignores the Postgres table. `tests/unit/test_pg_reports.py`,
-     `tests/unit/test_pg_reports_erasure.py` and
-     `tests/integration/test_pg_reports_erasure.py` check the paths; the mixed-version gate
-     does not check this rule.
+561. **Knowledge reports are Postgres rows under the Postgres authority**
+     (`loom.knowledge_reports`, Postgres migrations `131_knowledge_reports.sql` and
+     `133_knowledge_reports_by_target_changed.sql`): under that authority N reads and writes
+     each report as one Postgres row, its head, with no claim and no write fence: a filing
+     is an insert, a change an update conditional on the version it read, each in a
+     transaction that holds the org's report lock shared, which each page of the erasure
+     step `pg_reports.delete` holds alone. N's first boot copies each report's newest
+     ClickHouse version there (step `heads_copied:knowledge_reports`, rule 335) and writes
+     the ClickHouse table no more: its rows stay, frozen, and the reports' ClickHouse
+     erasure steps, which take no fence there, still reach them. Run `loom migrate` before
+     starting the servers: one process copied about 12,000 reports of 2 KB a second (22 MiB
+     of words a second) on RAM-backed test stores, a deployment with many reports copies for
+     minutes, which add to the full stop's outage, and a boot the startup probe kills goes
+     on from the last page it recorded. This ClickHouse query sizes the copy, high, since it
+     counts the versions not merged yet:
+
+     ```sql
+     SELECT sum(rows) AS rows, sum(data_uncompressed_bytes) AS bytes
+     FROM system.parts
+     WHERE active AND database = 'loom' AND table = 'knowledge_reports'
+     ```
+
+     An N-1 process would write ClickHouse versions N never reads; N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under the
+     ClickHouse authority N sends the statements N-1 sends. A rollback is the full stop's
+     restore: N-1 ignores the Postgres table and reads the frozen ClickHouse rows, without
+     what N wrote. `tests/unit/test_pg_reports.py`, `tests/unit/test_pg_report_writes.py`,
+     `tests/unit/test_pg_reports_erasure.py`, `tests/integration/test_pg_reports_erasure.py`
+     and `tests/integration/test_pg_reports_writes.py` check the paths; the mixed-version
+     gate does not check this rule.
 
 562. **A document write stores no name a user erasure replaced** (`knowledge.add`,
      `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
@@ -11871,7 +11890,8 @@ in ClickHouse as before.
      `reason: rollout_incomplete`, retry after 30 s, its claim offers no mirrored source
      and names no `access_lists` in `server_features`, and `ops.capabilities` answers
      `access_lists: pending`. A claim names `access_lists` so a worker can tell a server
-     that stores lists; no source worker release sends one yet. N-1 names `access` on a
+     that stores lists: a source worker sends a list only to a server whose claim names
+     it, and uploads to no other server a document that carries one. N-1 names `access` on a
      put, a `bulk_add` entry and an assignment in `ignored_args`; N refuses a list on a
      `bulk_add` entry and on a namespace source's put, so a client sends one only while
      `ops.capabilities` answers `enforced`. Under the Postgres authority, Postgres
@@ -11888,6 +11908,43 @@ in ClickHouse as before.
      and `tests/unit/test_source_worker_mirrored.py` check N's side, and the mixed-version
      gate checks the assignment refusal, its reason, the capability and N-1's
      `ignored_args` (`access_lists_wait_for_the_fleet`).
+
+565. **An org other than a token's own admits only a token issued after the person's
+     newest link, and a session ends at its refresh once its account names another
+     address** (`scim.refuses_auth` and `scim.refuses_subject`, on a cell that requires
+     SCIM provisioning; no migration, no stored form): on N an org other than a token's
+     own admits a name of the token only on a token issued after the newest link of the
+     password accounts of the name's person in the token's org and that link's margin,
+     read from `loom.sso_links.linked_at` in the store that holds the links (ClickHouse,
+     or Postgres under the Postgres authority), which every build writes. The margin is
+     one second, the clock skew of a cutoff, the 30 seconds within which a link's write
+     lands and the longer of `grant_cache_ttl_seconds` and the decision's deadline, 66
+     seconds by default. On N a refresh of a session
+     whose account no longer names the address it signed in with is refused and its
+     refresh token retired, so no build serves that token again. A call is answered by
+     the build of the replica it reaches, so both hold for every call once every replica
+     runs N. A token, a session and a refresh grant are the same on both builds, and the
+     decision is memoized per process and stored nowhere, so a rollback needs no step.
+     `tests/unit/test_scim_people.py` and
+     `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+566. **A document's access list is stored only in a mirror**
+     (`308_access_lists_in_mirrors.sql`): N adds the CHECK constraint
+     `access_list_in_mirror_only` to `loom.documents`, which refuses an insert of a row
+     that holds an access list outside a mirror's name (code 469), and N's row builder
+     refuses such a row with 422 `access_list_not_in_mirror` before either authority's
+     store is written. N-1 runs on N's schema with the constraint and no insert of N-1
+     meets it: N-1 writes a list only on a mirrored source's turn, into its mirror, and
+     its row builder carries no list into another row. The migration runs only once no
+     live head in ClickHouse holds a list outside a mirror (`no_ordinary_access_lists`
+     in `server/core/schema/prechecks.py`), so neither build rewrites a head the
+     constraint refuses. ClickHouse checks no constraint on a mutation, so the erasure
+     and retention mutations of both builds run as before. A rollback keeps the
+     constraint, which N-1 never meets. `tests/unit/test_document_access_list_home.py`,
+     `tests/unit/test_ordinary_access_lists_refused.py` and
+     `tests/integration/test_document_store_constraints.py` check N's side; the
+     mixed-version gate's document writes from both builds run on N's schema.
 
 ## What checks them
 

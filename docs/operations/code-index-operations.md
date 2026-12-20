@@ -632,6 +632,22 @@ tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` w
 
 ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
 
+### Shard groups
+
+By default the member pods form one pool, and every entry may land on any pod. To run
+entries on pods of their own, list them per group:
+
+- `LOOM_CODE_SHARD_GROUP_NAMESPACES` is a JSON object of group name to the code namespaces
+  it runs, for example `{"heavy": ["code-loom"]}`. It is the same on every process and
+  restart-only. A namespace no group lists is in the default group. A namespace in two groups
+  or a bad group name is refused at startup.
+- A pod serves one group, `LOOM_CODE_SHARD_GROUP` (empty is the default group). It runs the
+  entries its group lists that it wins by the rendezvous hash among the pods of that group,
+  so a group of one pod is a pin. Its presence rows are `code_shard_group/<group>/<host>`;
+  the default group keeps `code_shard/<host>`.
+
+Changing the list and restarting moves an entry to the pods of its new group.
+
 ## Compiler tier
 
 The parser tier answers from tree-sitter. Where a compiler-grade (SCIP) index exists, its

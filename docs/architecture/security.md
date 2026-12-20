@@ -1721,7 +1721,14 @@ common bearer helper. Health remains public but omits denied or unavailable admi
 That boundary decides in the token's own org. Another org decides a name of the token
 as the account the token's org holds under it, and admits it only through an account of
 its own that holds, verified, an address that account holds verified
-([cells](cells.md#scim-and-sign-in-across-cells)). A platform-admin read that names no org
+([cells](cells.md#scim-and-sign-in-across-cells)). It admits the name only on a token
+issued after the newest link of the person's password accounts in the token's org and
+that link's margin, and refuses a name on a token with no issue time. The margin is one
+second, the clock skew of a cutoff, the 30 seconds within which a link's write lands and
+the longer of `grant_cache_ttl_seconds` and the decision's deadline, 66 seconds by
+default: a process that did not write the link answers that long from a decision it read
+before the link landed. A
+platform-admin read that names no org
 (`/v1/admin/audit.summary`, `budget.violations`, `consumers`, `events.tail`, and
 `fleet.cost`, which takes none) reads the rows of every org, so it decides again in each
 org it would read, through `authz.check_acted_for`, and leaves out the rows of every org
@@ -1858,7 +1865,10 @@ holds is not one: what it mints ends with its access token at the latest, and at
 the session is revoked (the session is one of its `parents`), so disconnecting the client
 ends its reach. Any other parent bounds its children by its own expiry. Under OIDC each
 refresh checks local provisioning before spending the provider's refresh token, so a user
-deactivated there loses their sessions within the hour. Their machine tokens are not re-checked at the provider:
+deactivated there loses their sessions within the hour. On a cell that requires SCIM
+provisioning that check carries the address the session signed in with, and a refresh is
+refused, with its refresh token retired, once no active account of the session's owner
+names that address. A deactivated user's machine tokens are not re-checked at the provider:
 offboarding, or a session found stolen, revokes them (by subject, or each from the owner's
 service-account list). A revocation of a token that never expires lasts as long as the table
 can hold a row (2105). A provider that issues no refresh token gets no Loom refresh token. A
@@ -2990,7 +3000,7 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   two chunks with no overlap are not joined. The check reads one call's chunks only (at
   most 256), so a key cut at the boundary between the last chunk of one call and the
   first chunk of the next reads as high in neither, and both chunks are
-  embedded. `loom import-okf` sends each session's chunks whole in one call, so only a
+  embedded. `loom import` sends each session's chunks whole in one call, so only a
   session of more than 256 chunks can still hit this gap. `memory.get` on a `chunk:` key
   leaves out a neighbour with no vector, as it leaves out one that reads as high, and
   audits a key read of either.
@@ -3242,7 +3252,7 @@ scope, a tombstoned one too, fails the saga. The saga, the census registry and t
 hashing are engineering primitives, not a compliance guarantee.
 
 The [analytics export](../operations/analytics-export.md) copies rows to a store erasure
-does not reach (an S3 bucket a warehouse loads), as `loom export-okf --out` does with a
+does not reach (an S3 bucket a warehouse loads), as `loom export --out` does with a
 namespace's memory ([copying a namespace](../operations/okf-sync.md)). It is therefore an
 allowlist of aggregate and registry columns with no memory content and no stored person
 identifier: users and sessions leave as distinct counts only, and
@@ -3362,11 +3372,13 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   by the request's namespace. A call that names no org is the deployment's own (the
   startup probe, the recalibration pairs) and carries no tenant text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
-  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
-  names a plain-HTTP URL, or a host this process called plain HTTP or keyless in the
-  last hour, neither loopback nor allowed), each namespace's rows go in calls of their
-  own, so a restricted namespace holds its own rows and the org's other namespaces' go
-  on. With none, an org's rows share calls. A keyless https endpoint shows only once
+  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting or a
+  provider switch's rebuild target that names a plain-HTTP URL, or a host this process
+  called plain HTTP or keyless in the last hour, neither loopback nor allowed), each
+  namespace's rows go in calls of their own, so a restricted namespace holds its own rows
+  and the org's other namespaces' go on. With none, an org's rows share calls. The
+  settings name a switch's target only once it serves, so the rebuild reads its target's
+  URL itself. A keyless https endpoint shows only once
   called, and stops showing after an hour with no keyless call and on a restart: the
   batches a job forms until its next call lists it again are held whole, for five
   minutes.

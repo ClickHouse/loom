@@ -1,16 +1,16 @@
 # Copying a namespace to another Loom
 
 A job inside the private network copies one namespace from a private Loom to a public
-one on a schedule: `loom export-okf` reads it from the private Loom, and
-`loom import-okf --prune` writes it to the public Loom. The public side never gets a
+one on a schedule: `loom export` reads it from the private Loom, and
+`loom import --prune` writes it to the public Loom. The public side never gets a
 route or a token into the private Loom. `deploy/okf-sync/cronjob.yaml` is the
 Kubernetes example: a CronJob every 15 minutes, its ServiceAccount and a
 NetworkPolicy.
 
 ```bash
-LOOM_API_KEY="$PRIVATE_VIEWER" loom export-okf --server-url "$PRIVATE_URL" \
+LOOM_API_KEY="$PRIVATE_VIEWER" loom export --server-url "$PRIVATE_URL" \
   --namespace shared-lessons --no-evidence --out /tmp/bundle
-LOOM_API_KEY="$PUBLIC_WRITER" loom import-okf /tmp/bundle --server-url "$PUBLIC_URL" \
+LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL" \
   --namespace shared-lessons --agent okf-sync --prune
 ```
 
@@ -187,5 +187,5 @@ the release's own policy refuses the export.
 
 ## Related
 
-- [OKF bundles](../features/integrations/okf.md): the bundle format and the import.
+- [Export memory to Markdown](../features/integrations/okf.md): the bundle format and the import.
 - [Kubernetes](kubernetes.md): the chart whose pod security the CronJob copies.

@@ -162,7 +162,7 @@ def _local_server_timeout(e: BaseException) -> bool:
         return False
     # Under the local root as httpx sends it (lower-case host, no default port), so a
     # hosted model behind the same gateway host is not taken for it.
-    root = str(httpx.URL(settings.local_llm_base_url.rstrip("/")))
+    root = str(httpx.URL(settings.local_llm_root().rstrip("/")))
     return str(url).startswith(root + "/")
 
 

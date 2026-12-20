@@ -55,8 +55,11 @@ from tests.unit.test_knowledge_delete_looks_again import (
 Op = Callable[[], Awaitable[Any]]
 
 
-def _name(uri: str) -> str:
-    return f"knowledge-source:o:n:{uri}"
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _name(uri: str, namespace: str = "n") -> str:
+    return f"knowledge-source:o:{namespace}:{uri}"
 
 
 class _Claimed(_Deletes):
@@ -125,13 +128,14 @@ def _keeps_chunks(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
     held = store.documents[URI]
     store.documents[URI] = held.model_copy(update={"actor": SYNC_WORKER_ACTOR})
     monkeypatch.setattr(turns, "_commit_guard", guard)
-    turn = SimpleNamespace(src=SimpleNamespace(org="o", namespace="n"))
+    turn = SimpleNamespace(src=SimpleNamespace(org="o", namespace="n"), home="n")
     upload = (held.title, held.content, list(held.tags))
-    return lambda: turns._keeps_chunks(turn, URI, upload, {})  # type: ignore[arg-type]
+    return lambda: turns._keeps_chunks(turn, URI, upload, {}, access=None)  # type: ignore[arg-type]
 
 
 def _write_lists(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
-    """A mirror's rewrite of its documents' permission lists."""
+    """A mirror's rewrite of its documents' permission lists: the documents live in the
+    mirror, as only a mirror stores a list."""
 
     @contextlib.asynccontextmanager
     async def guard(src: Any) -> AsyncIterator[None]:
@@ -143,7 +147,9 @@ def _write_lists(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
     monkeypatch.setattr(source_sync, "ours", lambda src, doc: True)
     monkeypatch.setattr(source_sync, "require_current", current)
     monkeypatch.setattr(source_sync, "publication_guard", guard)
-    src = SimpleNamespace(org="o", mirror="n")
+    for uri in (URI, OTHER):
+        store.documents[uri] = store.documents[uri].model_copy(update={"namespace": MIRROR})
+    src = SimpleNamespace(org="o", mirror=MIRROR)
     lists = {u: access_list.AccessList(emails=("a@example.com",)) for u in (URI, OTHER)}
     return lambda: source_sync_mirror._write_lists(src, lists)  # type: ignore[arg-type]
 
@@ -176,7 +182,7 @@ def test_every_write_route_holds_its_claim_at_insert(
     store.at_insert.clear()
     takes = len(store.claims.takes)
     asyncio.run(write())
-    claimed = {_name(u) for u in uris}
+    claimed = {_name(u, store.documents[u].namespace) for u in uris}
     assert store.at_insert and all(held == claimed for held in store.at_insert)
     [take] = store.claims.takes[takes:]
     assert set(take.names) == claimed and take.settle_writes

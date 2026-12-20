@@ -22,6 +22,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from server.core import pg  # noqa: E402
 from server.core.ch import CHClient, get_client  # noqa: E402
 from server.core.errors import LoomServerError, ValidationError  # noqa: E402
 from server.erasure.store import steps_ledgers  # noqa: E402
@@ -47,6 +48,10 @@ from server.tasks.app.run import handle_run_begin  # noqa: E402
 from tests.integration._resources import unique_org  # noqa: E402
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
+# Cases that seed or count ClickHouse report versions or statements, which the Postgres
+# authority neither reads nor sends; tests/integration/test_pg_reports_writes.py covers its
+# reads.
+_CLICKHOUSE_VERSIONS = pytest.mark.skipif(pg.enabled(), reason="ClickHouse report versions")
 
 NS = "reports"
 T0 = datetime(2026, 1, 5, 9, 30, 0, 123000)
@@ -101,6 +106,7 @@ def _row(org: str, report_id: str, **kw: Any) -> dict[str, Any]:
     }
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
     org = unique_org("reportsi")
     first = _row(org, "r-1")
@@ -150,6 +156,7 @@ async def test_a_version_stores_every_column_and_the_latest_wins() -> None:
     assert await reports_store.latest(org, "other", "r-1") is None
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_the_queue_filters_and_orders_by_the_latest_change() -> None:
     org = unique_org("reportsq")
     await reports_store.insert_version(
@@ -169,8 +176,8 @@ async def test_the_queue_filters_and_orders_by_the_latest_change() -> None:
             "reporter": "",
             "limit": 50,
         }
-        rows = await reports_store.list_reports(org, NS, **{**base, **kw})
-        return [r["report_id"] for r in rows]
+        page = await reports_store.list_reports(org, NS, **{**base, **kw})
+        return [r["report_id"] for r in page.rows]
 
     assert await ids() == ["b", "a"]
     assert await ids(states=["open"]) == ["a"]
@@ -269,7 +276,7 @@ async def test_a_report_filed_through_the_sdk_without_a_run_is_stored(agent: Any
         reporter="",
         limit=50,
     )
-    assert [r["report_id"] for r in stored] == [filed["report_id"]]
+    assert [r["report_id"] for r in stored.rows] == [filed["report_id"]]
 
 
 async def test_a_memory_version_above_2_53_is_filed_and_read_back_exactly(
@@ -304,6 +311,7 @@ async def test_a_memory_version_above_2_53_is_filed_and_read_back_exactly(
     assert (report.target_version_text, report.target_changed) == (read.version_text, False)
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_user_erasure_deletes_filed_reports_and_clears_the_taker() -> None:
     org = unique_org("reportse")
     await reports_store.insert_version(_row(org, "filed", reporter="alice"))
@@ -316,6 +324,7 @@ async def test_a_user_erasure_deletes_filed_reports_and_clears_the_taker() -> No
     assert kept is not None and kept["assignee"] == "" and kept["reporter"] == "carol"
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() -> None:
     org = unique_org("reportsm")
     asked = {"reporter": "carol", "reason": "Which run?", "reason_by": "alice"}
@@ -387,6 +396,7 @@ async def test_a_user_erasure_clears_what_a_maintainer_wrote_in_every_version() 
     )
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_user_erasure_finds_the_versions_their_service_account_wrote() -> None:
     org = unique_org("reportss")
     carol = {"reporter": "carol", "actor": "human:carol", "written_by": "carol"}
@@ -422,6 +432,7 @@ async def test_a_user_erasure_finds_the_versions_their_service_account_wrote() -
     )
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_namespace_erasure_deletes_the_namespace_s_reports() -> None:
     org = unique_org("reportsn")
     await reports_store.insert_version(_row(org, "r"))
@@ -460,6 +471,7 @@ async def _report_on(key: dict[str, str], revision: str) -> str:
     return out.report_id
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_report_is_resolved_only_after_its_correction_is_promoted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -523,6 +535,7 @@ def _record_versions(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     return stored
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_concurrent_resolves_during_revisions_store_one_served_revision(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -609,6 +622,7 @@ async def _reference(upd: dict[str, str]) -> tuple[str, str, str, str]:
     )
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_missing_report_is_resolved_by_the_fact_that_answers_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -734,6 +748,7 @@ async def test_a_reference_names_no_private_row_and_no_other_namespace(
     assert row is not None and (row["state"], row["version"]) == ("open", 1)
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_concurrent_references_store_one_whole_reference(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -798,6 +813,7 @@ async def test_concurrent_references_store_one_whole_reference(
     assert (row["resolution_key"], row["resolution_agent"]) in facts
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_user_erasure_keeps_a_reference_and_clears_the_words_beside_it() -> None:
     """A reference is an address the server checked, no one's words: the erasure of the
     maintainer who resolved the report clears their name and reason and keeps it."""
@@ -1077,6 +1093,7 @@ async def test_many_reports_with_hits_each_make_one_bounded_match(
 REPORTS, REVISIONS, PAGE = 5000, 600, 200
 
 
+@_CLICKHOUSE_VERSIONS
 async def test_a_fold_over_many_reports_is_one_bounded_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1149,5 +1166,5 @@ async def test_a_fold_over_many_reports_is_one_bounded_statement(
         reporter="",
         limit=REVISIONS + 1,
     )
-    assert len(whole) == REVISIONS
-    assert sum(int(r["report_count"]) for r in whole) == REPORTS
+    assert len(whole.rows) == REVISIONS
+    assert sum(int(r["report_count"]) for r in whole.rows) == REPORTS

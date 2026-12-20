@@ -2707,7 +2707,8 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `change_note` String DEFAULT '',
     `published_by` String DEFAULT '',
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
-    INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ingested_at)

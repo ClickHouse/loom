@@ -32,6 +32,9 @@ Learned traits live for the process; known restrictions survive a restart.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -91,6 +94,17 @@ class Traits:
 
 
 _TRAITS: dict[str, Traits] = {}
+_LOCAL: ContextVar[dict[str, Traits] | None] = ContextVar("local_model_traits", default=None)
+
+
+@contextmanager
+def local_traits(learned: dict[str, Traits]) -> Iterator[None]:
+    """A model name on a local server has that server's limits, even during a probe."""
+    token = _LOCAL.set(learned)
+    try:
+        yield
+    finally:
+        _LOCAL.reset(token)
 
 
 def is_complete_stop(stop_reason: str) -> bool:
@@ -99,14 +113,17 @@ def is_complete_stop(stop_reason: str) -> bool:
 
 
 def traits(model: str) -> Traits:
-    if model not in _TRAITS:
+    learned = _LOCAL.get()
+    if learned is None:
+        learned = _TRAITS
+    if model not in learned:
         t = Traits()
         # Bedrock accepts regional IDs and profile ARNs as well as model IDs.
         name = model.rsplit("/", 1)[-1].removeprefix("bedrock:")
         if name in _DEFAULT_SAMPLING_MODELS or _DEFAULT_SAMPLING_RE.fullmatch(name):
             t.refused.add("temperature")
-        _TRAITS[model] = t
-    return _TRAITS[model]
+        learned[model] = t
+    return learned[model]
 
 
 def reset_for_tests() -> None:

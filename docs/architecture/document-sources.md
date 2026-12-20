@@ -2101,6 +2101,29 @@ it had, a new owner's erasure included, since the registry keeps them. The migra
 that enables the refusal first looks for namespaces of the reserved form, registered or
 holding rows, and refuses to run, naming them, if it finds any.
 
+A [permission list](#the-permission-list) is stored only in a mirror: in any other
+namespace every reader of the namespace would read the document. The row builder
+(`build_document_row`) refuses a row that carries a list outside a mirror with 422
+`VALIDATION_FAILED`, `reason: access_list_not_in_mirror`, before either authority's
+store is written, and `loom.documents` holds the same rule as its CHECK constraint
+`access_list_in_mirror_only`, so the store refuses any other insert of one (code 469).
+Only a mirrored source's turn writes a list, into its mirror, so no writer of this build
+or the one before it meets either refusal. The migration that adds the constraint first
+looks for live documents that hold a list outside a mirror and refuses to run, naming
+each namespace and its count. A CHECK constraint holds for inserts alone, so a mutation
+is not checked, and only a backup taken before the constraint can hold such a list.
+`dev/restore_loom.py` loads each table through a staging copy of the target's own table,
+so restoring that backup into a database `loom migrate` prepared, the live one included,
+stops at `documents`, the first table it loads: the staging insert fails with code 469
+and nothing is attached. Restored into a new database, whose tables it makes from the
+backup's recorded `CREATE` statements, the rows land, as they do with a native `RESTORE`
+of the whole database, which brings back its migration ledger from before the
+constraint; either way the next `loom migrate` meets `no_ordinary_access_lists`
+([backup and recovery](../operations/backup-and-recovery.md#the-portable-dump) has the
+steps). Under the Postgres authority, a head committed with such a list before the
+constraint fails its delivery on it and is parked with the code, as any row ClickHouse
+refuses is.
+
 A knowledge read taught the mirror adds a leg over the namespace's mirror, with the
 check below, while the namespace's source list holds an active mirrored source (a fact
 that list shows every viewer); a mirror with no active mirrored source in that list runs
@@ -2189,8 +2212,8 @@ the public fallback. No reranking provider receives the provisional pools.
     host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
     piped too, and any other non-empty value does not, at a terminal too. Without the
     variable, piped or redirected output does not declare, whatever standard error and
-    standard input are. `ingest-transcript`, `memory-search`, `import-recall` and `okf`
-    send no declaration.
+    standard input are. `ingest-transcript`, `memory-search`, `import-recall`, `export` and
+    `import` send no declaration.
   - The dashboard declares on every request. A browser profile that has shown a flagged
     answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
     data is cleared.

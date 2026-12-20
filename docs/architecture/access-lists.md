@@ -103,9 +103,12 @@ live process, in every deployment, to run the migration (`machines.fleet_at` of
   `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s, and write nothing.
 - A claim offers no mirrored source, and counts none as waiting, until then.
 - A claim names `access_lists` among its `server_features` once every process stores
-  lists, so a worker can tell a server that stores them. No source worker release sends
-  a list yet, so a mirrored source's uploads are answered `access_missing` and it stores
-  no copy until one does.
+  lists, so a worker can tell a server that stores them. The source worker sends a list
+  only to a server whose claim names the word, and only on a mirrored turn; it uploads
+  no document that carries a list to any other server, and counts it `withheld_n1`
+  ([the engine's access lists](source-mapping.md#access-lists)). A worker release
+  before that sends no list, so each upload of a mirrored source's turn is answered
+  `access_missing`, and its turn ends at the first one, storing nothing.
 - `ops.capabilities` answers `access_lists: enforced` then, and `pending` before.
 
 The dashboard offers the mirrored choice only while `ops.capabilities` answers
