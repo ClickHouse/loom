@@ -7,9 +7,10 @@ upstream as fast as the share allows, and every 30 s sends a page's `stored`, `p
 `commit`. Every request first passes the inbound limiter with its default limits, keyed
 as the transport keys it, and each share is the server's own answer (`TurnBudget`) on
 the in-memory budget store. Four turns are never refused, renew at most once a renewal
-point, and call only under a live hold, at the unknown-limit rate and at a declared rate
-so low that a call is due less than once a share; eight run the namespace's poll bucket
-dry, and a refused turn calls nothing until a renewal is answered."""
+point, and call only under a live hold, at the unknown-limit rate, at a declared rate
+so low that a call is due less than once a share, and while the budget store does not
+answer; eight run the namespace's poll bucket dry, and a refused turn calls nothing until
+a renewal is answered."""
 
 from __future__ import annotations
 
@@ -212,6 +213,24 @@ async def test_concurrent_turns_renew_within_buckets(
         assert fleet.pages >= 4 * (RUN_S // PAGE_EVERY_S) - 4
         # The renewals ride on `renew`: the pages leave long gaps between exchanges.
         assert fleet.sent["renew"] > 5 * fleet.sent["stored"]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_turns_renew_once_a_renewal_point_while_the_store_does_not_answer(
+    upstream_budgets: FakeBudgets, worker: SimpleNamespace
+) -> None:
+    """Fails when a budget store that does not answer gives a share shorter than a lease:
+    every turn would renew faster than under a granted share, and four turns would run
+    the namespace's poll bucket dry for as long as the store is down."""
+    upstream_budgets.down = True
+    fleet = _Fleet(upstream_budgets, worker, None)
+    await fleet.run(4)
+    print(fleet.report("four turns, the store down"))
+    assert not fleet.refused and not fleet.stopped
+    assert fleet.calls == 0
+    renew_every = worker.budget.RENEW_LOW * settings.upstream_budget_lease_seconds
+    assert fleet.closest >= renew_every - 1e-6
+    assert fleet.sent["renew"] <= 4 * RUN_S / renew_every
 
 
 @pytest.mark.asyncio(loop_scope="function")

@@ -120,7 +120,9 @@ sign-flip p beside each verdict.
 | `bench/results/issue_fix_long.txt`                | The result as the run's own reader printed it                                                                                                                             |
 | `bench/issue_fix_long/by_task.py`                 | Reads the rows and prints each task's dollars and seconds by arm, for [the task-by-task tables](results.md#long-tasks-task-by-task)                                       |
 | `bench/issue_fix_long/run.py`                     | Runs a session of either arm in a container and adds its row ([run it yourself](#run-it-yourself))                                                                        |
-| `bench/issue_fix_long/Dockerfile`                 | The sandbox image of `run.py`                                                                                                                                             |
+| `bench/issue_fix_long/Dockerfile`                 | The sandbox image of `run.py`, its base images pinned by digest                                                                                                           |
+| `bench/issue_fix_long/agent-cli/`                 | The agent CLI's version, locked with its packages' hashes and bound by `bind-native.cjs`                                                                                  |
+| `bench/issue_fix_long/pip-requirements.txt`       | The pip of the sandbox's virtualenv, pinned by hash                                                                                                                       |
 | `bench/issue_fix_long/manual.yaml`                | What a session of `run.py` is told about its checkout                                                                                                                     |
 | `bench/issue_fix_long/read.py`                    | Reads the rows and prints every figure and verdict                                                                                                                        |
 

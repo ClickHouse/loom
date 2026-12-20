@@ -572,7 +572,10 @@ table. Requirements, as the module meets them:
   part. A delete takes the job's row lock and is refused while a run holds its lease. The
   bundle's parts and the org index stay in ClickHouse: an org's erasure finds the job
   through the index, cancels it (`fence_ids`), waits out its run's lease, deletes the parts
-  and then the job (`delete_ids`). A job is kept 30 days past its `expires_at`
+  and then the job (`delete_ids`). After a Postgres restore, `loom reconcile` ends the same
+  way every job that names an org the index holds no row of that transfer for, and deletes
+  no index row: the index is the record that decides
+  (`server/identity/app/transfers_restore.py`). A job is kept 30 days past its `expires_at`
   (`sweep_expired`), as the ledger's TTL keeps a row, a day less than the index row that
   finds it. Nothing writes the ledger but the boot: before a process serves, it carries
   each transfer a ClickHouse-only build left there into a job of its id, then deletes the
@@ -2668,7 +2671,9 @@ committed after it:
 - Every projection of a Postgres head that is not journaled (`operator_edges`, `agent_runs`,
   `namespaces`, `code_repos`, and `knowledge_ingestions` from `knowledge_jobs`) is rebuilt
   whole from its heads after a restore of either store (`loom reconcile --restored` rebuilds
-  the `namespaces` mirror into a twin, exchanges it in and deletes the table's deliveries),
+  the `namespaces` mirror into a twin, exchanges it in and deletes the table's deliveries,
+  and after a Postgres restore does so again after the erasures when the table has a
+  delivery owed or parked),
   so a projection row of a head the restore lost is not served; every read that uses one as
   a delete or access filter (live conversation reads, graph joins) fails closed until that
   rebuild is done. The rebuild of

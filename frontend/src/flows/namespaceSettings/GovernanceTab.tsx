@@ -1,6 +1,26 @@
-import { NOTHING_TO_SET } from "./tabs";
+import type { NamespaceInfo } from "../../api";
+import type { Hold } from "./fields";
+import { SettingRows } from "./SettingRows";
+import { NOTHING_TO_SET, type SettingsSubject } from "./tabs";
 
-/** The rules the place's content is kept under. No setting fills it yet. */
-export function GovernanceTab() {
-  return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
+/** The rules the place's content is kept under: the Governance rows of `SETTING_FIELDS`. A
+ *  repository's code index holds no meeting to govern here. */
+export function GovernanceTab({
+  subject,
+  info,
+  locked,
+  reread,
+  hold,
+  repository = false,
+}: {
+  subject: SettingsSubject;
+  info: NamespaceInfo;
+  locked: boolean;
+  reread: () => Promise<NamespaceInfo | null>;
+  /** Each save runs under it: a namespace's dialog's lock. */
+  hold: Hold;
+  repository?: boolean;
+}) {
+  if (repository) return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
+  return <SettingRows tab="governance" subject={subject} info={info} locked={locked} reread={reread} hold={hold} />;
 }

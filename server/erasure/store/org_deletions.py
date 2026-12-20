@@ -20,6 +20,7 @@ from typing import Any
 from server.core import election_fence, org_admins, pg, pg_mirrors
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.listed_names import quoted_name
 
 # A deletion's steps, in order; STUCK, DONE and CANCELLED end it.
 WAIT = "wait"
@@ -183,7 +184,7 @@ async def start(org: str, d_s: float) -> Deletion:
     )
     row = await pg.fetchrow(f"SELECT {_PG_COLUMNS} FROM loom.org_deletions WHERE org = $1", org)
     if row is None:  # the fence matched nothing
-        raise election_fence.TermEnded(f"org {org!r}: its deletion was not started")
+        raise election_fence.TermEnded(f"org {quoted_name(org)}: its deletion was not started")
     return _pg_row(row)
 
 

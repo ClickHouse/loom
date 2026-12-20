@@ -2874,6 +2874,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("code.repo.set_pr_decisions", &[("read_back", "read_back")]),
+    (
+        "collection.settings_set",
+        &[
+            ("attribution_opt_out_add", ""),
+            ("attribution_opt_out_remove", ""),
+            ("dry_run", ""),
+        ],
+    ),
     ("cost.summary", &[("measures", "")]),
     ("decision.precedents", &[("namespaces", "")]),
     ("decision.record", &[("depends_on", ""), ("supersedes", "")]),
@@ -2883,9 +2891,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("archived_down_rank_factor", ""),
             ("archived_on", ""),
+            ("attribution_opt_out_add", ""),
+            ("attribution_opt_out_remove", ""),
             ("document_auto_anchors", "document_rules"),
             ("document_repo", "document_rules"),
             ("document_review", "document_rules"),
+            ("dry_run", ""),
             ("link_suggestions", ""),
             ("preferred_namespaces", ""),
             ("protected_prefixes", "document_rules"),
@@ -6493,11 +6504,77 @@ impl KnowledgeGetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchHitAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchHitEvidence {
+    #[serde(rename = "discovery")]
+    Discovery,
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchHitMatchedByItem {
+    #[serde(rename = "literal")]
+    Literal,
+    #[serde(rename = "words")]
+    Words,
+    #[serde(rename = "meaning")]
+    Meaning,
+    #[serde(rename = "key")]
+    Key,
+    #[serde(rename = "title")]
+    Title,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TextRange {
+    pub char_start: Integer,
+    pub char_end: Integer,
+    #[serde(default = "default_text_range_line_start")]
+    pub line_start: Option<Integer>,
+    #[serde(default = "default_text_range_line_end")]
+    pub line_end: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NextCall {
+    pub op: String,
+    #[serde(default = "default_next_call_arguments")]
+    pub arguments: std::collections::HashMap<String, Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SyncedFrom {
     #[serde(default = "default_synced_from_name")]
     pub name: String,
+    #[serde(default = "default_synced_from_kind")]
+    pub kind: String,
     #[serde(default = "default_synced_from_document_id")]
     pub document_id: String,
     #[serde(default = "default_synced_from_synced_at")]
@@ -6629,6 +6706,24 @@ pub enum KnowledgeSearchHitSince {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchHit {
+    #[serde(rename = "ref", default = "default_knowledge_search_hit_ref")]
+    pub r#ref: String,
+    #[serde(default = "default_knowledge_search_hit_created_at")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_knowledge_search_hit_authority")]
+    pub authority: KnowledgeSearchHitAuthority,
+    #[serde(default = "default_knowledge_search_hit_evidence")]
+    pub evidence: KnowledgeSearchHitEvidence,
+    #[serde(default = "default_knowledge_search_hit_matched_by")]
+    pub matched_by: Vec<KnowledgeSearchHitMatchedByItem>,
+    #[serde(default = "default_knowledge_search_hit_text_range")]
+    pub text_range: Option<TextRange>,
+    #[serde(default = "default_knowledge_search_hit_rerank_score")]
+    pub rerank_score: Option<f64>,
+    #[serde(default = "default_knowledge_search_hit_ranked_by")]
+    pub ranked_by: Option<String>,
+    #[serde(default = "default_knowledge_search_hit_next")]
+    pub next: Option<NextCall>,
     #[serde(default = "default_knowledge_search_hit_use_guidance")]
     pub use_guidance: Option<UseGuidance>,
     pub source_uri: String,
@@ -11362,6 +11457,17 @@ pub enum AssistantCitationKind {
     Sql,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantCitationDateKind {
+    #[serde(rename = "created")]
+    Created,
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "")]
+    Empty,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantCitation {
@@ -11375,6 +11481,40 @@ pub struct AssistantCitation {
     pub r#ref: String,
     #[serde(default = "default_assistant_citation_anchor")]
     pub anchor: String,
+    #[serde(default = "default_assistant_citation_title")]
+    pub title: String,
+    #[serde(default = "default_assistant_citation_link")]
+    pub link: String,
+    #[serde(default = "default_assistant_citation_date")]
+    pub date: String,
+    #[serde(default = "default_assistant_citation_date_kind")]
+    pub date_kind: AssistantCitationDateKind,
+    #[serde(default = "default_assistant_citation_modified_at")]
+    pub modified_at: String,
+    #[serde(default = "default_assistant_citation_created_at")]
+    pub created_at: String,
+    #[serde(default = "default_assistant_citation_synced_at")]
+    pub synced_at: String,
+    #[serde(default = "default_assistant_citation_status")]
+    pub status: String,
+    #[serde(default = "default_assistant_citation_authority")]
+    pub authority: String,
+    #[serde(default = "default_assistant_citation_complete")]
+    pub complete: bool,
+    #[serde(default = "default_assistant_citation_origin")]
+    pub origin: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_assistant_citation_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_assistant_citation_source")]
+    pub source: String,
+    #[serde(default = "default_assistant_citation_source_kind")]
+    pub source_kind: String,
+    #[serde(default = "default_assistant_citation_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_assistant_citation_snippet")]
+    pub snippet: String,
+    #[serde(default = "default_assistant_citation_sql_digest")]
+    pub sql_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39535,14 +39675,6 @@ pub enum CutReason {
     ReplyBudget,
     #[serde(rename = "transport_ceiling")]
     TransportCeiling,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct NextCall {
-    pub op: String,
-    #[serde(default = "default_next_call_arguments")]
-    pub arguments: std::collections::HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89546,6 +89678,8 @@ pub enum PolicyCheckOutputDecision {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct PolicyCheckOutput {
+    #[serde(default = "default_policy_check_output_judged")]
+    pub judged: bool,
     pub decision: PolicyCheckOutputDecision,
     pub would_enforce: bool,
     pub mode: String,
@@ -89843,6 +89977,8 @@ pub struct PolicyRuleOut {
     pub policy_id: String,
     pub effect: String,
     pub actions: Vec<String>,
+    #[serde(default = "default_policy_rule_out_unjudged_actions")]
+    pub unjudged_actions: Vec<String>,
     pub condition: std::collections::HashMap<String, Value>,
     pub description: String,
     pub enabled: bool,
@@ -107608,6 +107744,42 @@ fn default_knowledge_get_output_on_hold() -> Option<bool> {
 fn default_knowledge_get_output_hold_ids() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_search_hit_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_hit_created_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_authority() -> KnowledgeSearchHitAuthority {
+    serde_json::from_str("\"unrated\"").expect("schema default")
+}
+fn default_knowledge_search_hit_evidence() -> KnowledgeSearchHitEvidence {
+    serde_json::from_str("\"discovery\"").expect("schema default")
+}
+fn default_knowledge_search_hit_matched_by() -> Vec<KnowledgeSearchHitMatchedByItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_text_range_line_start() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_text_range_line_end() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_text_range() -> Option<TextRange> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_rerank_score() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_ranked_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_next_call_arguments() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_search_hit_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_search_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -107690,6 +107862,9 @@ fn default_knowledge_search_hit_noise() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_synced_from_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_kind() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_synced_from_document_id() -> String {
@@ -108545,6 +108720,57 @@ fn default_assistant_citation_ref() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_citation_anchor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_link() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_date() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_date_kind() -> AssistantCitationDateKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_modified_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_created_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_synced_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_status() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_authority() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_complete() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_citation_origin() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_citation_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_source_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_citation_snippet() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_ask_output_citations() -> Vec<AssistantCitation> {
@@ -113777,9 +114003,6 @@ fn default_cut_clipped() -> Option<Integer> {
 }
 fn default_cut_remaining() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_next_call_arguments() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
 }
 fn default_cut_next() -> Option<NextCall> {
     serde_json::from_str("null").expect("schema default")
@@ -121886,8 +122109,14 @@ fn default_org_retention_output_retention_changed_at() -> Option<String> {
 fn default_org_retention_output_retention_applies_by() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_policy_check_output_judged() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
 fn default_policy_delete_output_widening() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_policy_rule_out_unjudged_actions() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_policy_rule_out_mode() -> String {
     serde_json::from_str("\"inherit\"").expect("schema default")

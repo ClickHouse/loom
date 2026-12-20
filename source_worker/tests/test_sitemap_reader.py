@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 from loom_source_worker import service_backend, sync_main
+from loom_source_worker.budget import observation
 from loom_source_worker.readers import sitemap
 from loom_source_worker.readers.sitemap import AGENT, SitemapSite, robots_allows, robots_rules
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
@@ -521,7 +522,8 @@ def test_the_option_changes_the_digest() -> None:
 async def test_a_404_is_gone_only_while_the_sitemap_was_readable() -> None:
     """Fails when a page is reported gone on anything but its own 404 or 410, by a
     reader whose listing did not read the sitemap, or when the sitemap does not answer
-    again after the page's not-found answer; or when a failed fetch retires a copy."""
+    again after the page's not-found answer; when a wait the origin asks for does not
+    end the turn; or when a failed fetch retires a copy."""
     site = _guide(3)
     del site.files["/guide/page-2"]
     reader = site.reader()
@@ -536,11 +538,22 @@ async def test_a_404_is_gone_only_while_the_sitemap_was_readable() -> None:
     for answer in (
         httpx.Response(403),
         httpx.Response(500),
-        httpx.Response(503, headers={"retry-after": "30"}),
+        httpx.Response(502),
         httpx.Response(302, headers={"location": ORIGIN + "/guide/"}),
     ):
         site.answers["/guide/page-3"] = [answer]
         assert await reader.removed("/guide/page-3", deadline=_soon()) == "unknown"
+    # A wait the origin asks for, of the page or of the sitemap after its 404, ends the
+    # turn as at any step, with the answer the turn reports.
+    for asked, path, answer in (
+        ("/guide/page-3", "/guide/page-3", httpx.Response(429, headers={"retry-after": "30"})),
+        ("/guide/page-3", "/guide/page-3", httpx.Response(503, headers={"retry-after": "30"})),
+        ("/guide/page-2", "/sitemap.xml", httpx.Response(429, headers={"retry-after": "30"})),
+    ):
+        site.answers[path] = [answer]
+        with pytest.raises(ReaderError, match="^rate_limited$") as raised:
+            await reader.removed(asked, deadline=_soon())
+        assert raised.value.observation == observation(answer.status_code, answer.headers)
 
     # After the page's 404 the sitemap must answer again: an origin that lost the site
     # answers 404, or its own start page, for every path.

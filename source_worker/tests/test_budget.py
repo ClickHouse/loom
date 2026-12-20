@@ -1,6 +1,7 @@
 """The pacer a turn's reader steps wait for: the pace a share allows, its end and
-renewal, the rate it asks for, a pause, the rate-limit answers it reports, a pacer that
-paces nothing, and the ops' bounds it keeps to. Every wait is on a scripted clock."""
+renewal, the rate it asks for, a pause the server answers, the rate-limit answers it
+reports, a pacer that paces nothing, and the ops' bounds it keeps to. Every wait is on a
+scripted clock."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from loom_source_worker.budget import (
     ANSWERS_MAX,
     FEATURE,
     HEADER_NAMES,
+    LEASE_S,
     RENEW_HIGH,
     RENEW_LOW,
     VALUE_MAX,
@@ -28,11 +30,6 @@ from loom_source_worker.budget import (
 
 _SERVED = frozenset({FEATURE})
 _WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read_text())
-# A year or a zone offset too large for a datetime: the date parser raises OverflowError.
-OUT_OF_RANGE_DATES = (
-    "Mon, 01 Jan 99999999999 00:00:00 GMT",
-    "Mon, 01 Jan 2026 00:00:00 +999999999999999999",
-)
 
 
 class _Clock:
@@ -160,12 +157,13 @@ async def test_a_pause_sleeps() -> None:
 
 
 async def test_a_zero_share_waits_and_renews_without_a_step() -> None:
-    """Fails when a share of 0, from contention or a store that did not answer, ends
-    the turn or lets a step go."""
+    """Fails when a share of 0, which the server answers for one lease under contention
+    or when its store did not answer, ends the turn, lets a step go, or renews sooner
+    than a granted share of that length would."""
     clock = _Clock()
-    pacer = _pacer(clock, _share(0.0, 1.0))
+    pacer = _pacer(clock, _share(0.0, LEASE_S))
     assert await pacer.step(deadline=10_000.0) is Step.RENEW
-    assert clock.t > 100.0
+    assert clock.t >= 100.0 + RENEW_LOW * LEASE_S
     assert await pacer.step(deadline=clock.t) is Step.SPENT
 
 
@@ -178,40 +176,20 @@ async def test_a_hold_answers_no_share_for_its_time_then_renews() -> None:
     assert clock.t == pytest.approx(start + 7.0)
 
 
-async def test_a_throttle_pauses_and_is_reported_once() -> None:
-    """Fails when an upstream's 429 lets the next step go inside its Retry-After, or
-    when the answer is not carried by the next exchange, or is carried twice."""
+async def test_a_rate_limit_answer_is_reported_once_and_sets_no_pause() -> None:
+    """Fails when the upstream's 429 is not carried by the next exchange, is carried
+    twice, or holds the steps back itself: the rate limit ends the turn, and only a pause
+    the server answers holds a step."""
     clock = _Clock()
     pacer = _pacer(clock)
-    pacer.throttled(observation(429, {"Retry-After": "12", "X-Request-Id": "abc"}))
-    start = clock.t
+    pacer.report(observation(429, {"Retry-After": "12", "X-Request-Id": "abc"}))
     assert await pacer.step(deadline=10_000.0) is Step.GO
-    assert clock.t >= start + 12.0
+    assert clock.slept == [] and pacer.paused_s == 0.0
     fields = pacer.fields(renewal=False)
     assert fields == {"rate_limit_answers": [{"status": 429, "headers": {"retry-after": "12"}}]}
     pacer.unsent(fields)  # an exchange that was not answered
     assert pacer.fields(renewal=True)["rate_limit_answers"] == fields["rate_limit_answers"]
     assert pacer.fields(renewal=False) == {}
-
-
-def test_a_retry_after_date_is_read_against_the_answers_own_date() -> None:
-    seen = observation(
-        503,
-        {"Retry-After": "Wed, 21 Oct 2026 07:28:30 GMT", "Date": "Wed, 21 Oct 2026 07:28:00 GMT"},
-    )
-    assert seen.retry_after_s() == 30.0
-    assert observation(429, {"Retry-After": "soon"}).retry_after_s() is None
-
-
-@pytest.mark.parametrize("date", OUT_OF_RANGE_DATES)
-def test_an_out_of_range_date_reads_as_no_wait(date: str) -> None:
-    """Fails when a date too large for a datetime, as Retry-After or as the answer's Date,
-    raises out of the pacer: any public site could end every turn of the worker with it."""
-    when = "Mon, 01 Jan 2026 00:00:30 GMT"
-    for headers in ({"Retry-After": date, "Date": when}, {"Retry-After": when, "Date": date}):
-        seen = observation(429, headers)
-        assert len(seen.headers) == 2  # printable and short: the answer is still reported
-        assert seen.retry_after_s() is None
 
 
 def test_only_the_allow_listed_headers_leave_the_worker() -> None:
@@ -235,13 +213,28 @@ def test_only_the_allow_listed_headers_leave_the_worker() -> None:
     assert observation(42, {}).status == 429
 
 
-def test_the_queued_answers_are_bounded() -> None:
+def _answers(first: int, count: int) -> list[dict[str, Any]]:
+    """`count` rate-limit answers, told apart by their Retry-After, from `first` on."""
+    return [observation(429, {"Retry-After": str(n)}).wire() for n in range(first, first + count)]
+
+
+def test_the_queued_answers_keep_the_newest_at_either_overflow() -> None:
+    """Fails when the queue grows past what one exchange carries, or when a report and an
+    exchange that was not answered drop different ends of it: the newest answers say
+    what the upstream asks now."""
     clock = _Clock()
     pacer = _pacer(clock)
-    for _ in range(ANSWERS_MAX + 5):
-        pacer.throttled(observation(429, {}))
-    assert len(pacer.fields(renewal=False)["rate_limit_answers"]) == ANSWERS_MAX
+    for n in range(ANSWERS_MAX + 5):
+        pacer.report(observation(429, {"Retry-After": str(n)}))
+    fields = pacer.fields(renewal=False)
+    assert fields["rate_limit_answers"] == _answers(5, ANSWERS_MAX)
     assert pacer.fields(renewal=False) == {}
+    # Answers met while an exchange was in flight are newer than the ones it carried.
+    for n in range(100, 103):
+        pacer.report(observation(429, {"Retry-After": str(n)}))
+    pacer.unsent(fields)
+    kept = pacer.fields(renewal=False)["rate_limit_answers"]
+    assert kept == _answers(8, ANSWERS_MAX - 3) + _answers(100, 3)
 
 
 async def test_a_server_without_shares_paces_nothing() -> None:
@@ -256,7 +249,7 @@ async def test_a_server_without_shares_paces_nothing() -> None:
         assert not pacer.active
         for _ in range(50):
             assert await pacer.step(deadline=10_000.0) is Step.GO
-        pacer.throttled(observation(429, {"retry-after": "60"}))
+        pacer.report(observation(429, {"retry-after": "60"}))
         assert pacer.fields(renewal=True) == {}
     assert clock.slept == []
 

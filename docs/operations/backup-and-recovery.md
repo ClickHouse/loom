@@ -799,7 +799,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   that copy again, which `loom migrate` or the next boot runs. Under `--allow-live` it does
   not rebuild and exits 1, naming the step: run it again with every server and worker
   stopped;
-- under the Postgres authority, after that rebuild, last: brings the conversation message
+- under the Postgres authority, after that rebuild: brings the conversation message
   heads and their projection together (the `conversation_states` step); when the rebuild
   failed or did not run, it prints that the states were not reconciled. After a Postgres
   restore it writes back into the heads each message's newer projection version from the
@@ -814,7 +814,23 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   head, since a tombstone can land long after its compaction. Then it sends every head
   again, writes each head's saved state from the point onto its turn's embedding rows again
   (they rewound with ClickHouse while the heads did not), and runs each removing unsave
-  after the point again, up to the `ts` the release recorded.
+  after the point again, up to the `ts` the release recorded;
+- under the Postgres authority, after a Postgres restore, last, whether or not an erasure
+  failed (the `transfers` step): ends every [instance transfer](consolidation.md) job that
+  names an org for which the org index (`loom.instance_transfer_orgs`, in ClickHouse) holds
+  no row of that transfer, as an erasure of the org ends one: the job is cancelled and its
+  run's lease waited out, its stored parts are deleted, then the job is deleted. It deletes
+  no index row. The orgs a job names are its `orgs` and, for an import, those its map names
+  with them; a stored bundle names its own orgs alone, also once an import began to apply
+  it into other orgs; an import whose stored map does not parse is ended too and listed by
+  its id. A job the index names for each of its orgs, and a job that names no org, are left
+  as they are, and the dry run prints how many it would end. A reconcile after a ClickHouse
+  restore ends none. Where a Postgres restore follows one, the step ends each transfer
+  whose index rows were all written after the ClickHouse restore's point and not again
+  since; the worker writes an export's or an import's rows again each time it runs it.
+  Under `--allow-live` the dry run still counts them, and an applied run ends none and
+  exits 1, naming the step: a transfer queued under the comparison has its job before its
+  index rows. Run it again with every server and worker stopped.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an
@@ -854,6 +870,11 @@ ledger's days by that much. It reads the code repository registry before it writ
 refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off, or
 one that exits 1, is run again whole before the deployment starts; the knowledge deliveries
 it held are listed as parked by `GET /v1/health?include=postgres` until a run completes.
+An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
+erasures. After a Postgres restore it rebuilds it again after them when the registry has a
+delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
+user's personal collection, the collections they made), so a run with every process stopped
+ends with the mirror equal to the head.
 
 ### Republication
 
@@ -925,7 +946,10 @@ run again and was committed after that erasure completed: running the erasure ag
 delete the write, which no writer asked for. The refusal names each such erasure. Then
 restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
-point is lost, as after any restore. The count dates a memory revision by its oldest row in
+point is lost, as after any restore. A grant, a group and a collection tree row are dated by
+their `version`, an invitation by `created_at`, and a registry row by `updated_at`. A user
+erasure's rewrite of a group or a grant takes one version above the row and keeps its date,
+so it is not such a write. The count dates a memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it

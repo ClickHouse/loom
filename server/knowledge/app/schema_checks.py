@@ -389,8 +389,9 @@ async def _set_in_postgres(
 
 async def _put(conn: Any, row: dict[str, Any], started: int) -> None:
     """Write the definition row in the set's transaction, unless an erasure reached the
-    namespace or the caller since the call began. The ledger is read on the transaction's
-    connection, so a set holds one pooled connection, not two."""
+    namespace or the caller since the call began. The ledger, and the caller's spellings
+    a user erasure is matched against, are read on the transaction's connection, so a
+    set holds one pooled connection, not two."""
     if await erasure_since(row["org"], row["namespace"], started, _callers(), conn=conn):
         raise ValidationError("an erasure reached this namespace or the caller; retry the change")
     await pg_schema_checks.put(conn, row)

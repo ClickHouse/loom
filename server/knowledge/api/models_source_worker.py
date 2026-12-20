@@ -3,13 +3,14 @@ closes one turn of one assigned document source with, and reads and uploads the 
 copies inside it. No model carries a credential, and no validation error echoes an
 input: a claim is a bearer secret for one turn, and a payload is a document's text.
 
-A turn paces its upstream calls to a share of its source's upstream budget: an exchange
-that sends `budget_want_rps` is answered a `budget`, which a later exchange, or
-`knowledge.source.worker.renew` when no other is due, renews before it ends. A rate-limit
-answer the turn met rides its next `put`, `commit` or `renew` as one of
-`rate_limit_answers`: the allowed header names alone, each value printable ASCII of at
-most 64 characters. `stored` takes none: the name holds `limit`, a field `stored` has,
-and a build without the field would refuse it as a misspelling of that field."""
+A turn paces its reader's steps, each counted as one upstream call, to a share of its
+source's upstream budget: an exchange that sends `budget_want_rps` is answered a
+`budget`, which a later exchange, or `knowledge.source.worker.renew` when no other is
+due, renews before it ends. A rate-limit answer the turn met rides its next `put`,
+`commit` or `renew` as one of `rate_limit_answers`: the allowed header names alone, each
+value printable ASCII of at most 64 characters. `stored` takes none: the name holds
+`limit`, a field `stored` has, and a build without the field would refuse it as a
+misspelling of that field."""
 
 from __future__ import annotations
 
@@ -95,11 +96,11 @@ class KnowledgeSourceWorkerRateLimitAnswer(ClosedModel):
 
 
 class KnowledgeSourceWorkerBudget(BaseModel):
-    """The share of the source's upstream budget the turn may spend: the worker sends at
-    most `rps` upstream calls a second, and none once the share ends unless an exchange
-    renewed it."""
+    """The share of the source's upstream budget the turn may spend: the worker starts at
+    most `rps` steps of its reader a second, each counted as one upstream call, and none
+    once the share ends unless an exchange renewed it."""
 
-    # Upstream calls a second; 0 while the budget is paused or another caller holds it.
+    # Reader steps a second; 0 while the budget is paused or another caller holds it.
     rps: float
     # Seconds from this answer until the share ends.
     ends_in_s: float
@@ -115,7 +116,7 @@ def _want_rps() -> Any:
         None,
         gt=0,
         le=WANT_RPS_MAX,
-        description="The upstream calls a second the turn could use, sent when its budget "
+        description="The reader steps a second the turn could use, sent when its budget "
         "share is due for renewal; the answer's `budget` is the share it may spend. Left out, "
         "the answer carries no budget.",
     )
@@ -542,7 +543,7 @@ class KnowledgeSourceWorkerRenewInput(BaseModel):
         ...,
         gt=0,
         le=WANT_RPS_MAX,
-        description="The upstream calls a second the turn could use; the answer's `budget` "
+        description="The reader steps a second the turn could use; the answer's `budget` "
         "is the share it may spend.",
     )
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()

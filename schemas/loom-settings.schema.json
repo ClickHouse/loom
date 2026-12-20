@@ -4069,6 +4069,13 @@
           "type": "integer",
           "description": "Distinct users a query needs, in that form, before a gap shows it: one person's question is never shown as a gap."
         },
+        "knowledge_hit_authors_max": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "How many passage authors, 1 to 200, a search hit's `locator.authors` lists; `locator.authors_total` counts them all."
+        },
         "knowledge_ingest_enabled": {
           "default": true,
           "type": "boolean",

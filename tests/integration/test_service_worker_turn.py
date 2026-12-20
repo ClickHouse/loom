@@ -178,6 +178,7 @@ async def test_a_service_workers_documents_reach_a_shared_namespace(
         )
         assert hit["synced_from"] == {
             "name": NAME,
+            "kind": "pages",
             "document_id": "harbour",
             "synced_at": sync["verified_at"],
             "uploaded_by": SERVICE,
@@ -507,6 +508,7 @@ async def test_a_static_site_is_imported_edited_and_retired(
         )
         assert hit["synced_from"] == {
             "name": NAME,
+            "kind": "sitemap",
             "document_id": "/guide/quillfen.html",
             "synced_at": sync["verified_at"],
             "uploaded_by": SERVICE,
@@ -745,6 +747,7 @@ async def test_a_table_of_records_is_imported_edited_and_retired(
             )
             assert hit["synced_from"] == {
                 "name": NAME,
+                "kind": "table",
                 "document_id": first,
                 "synced_at": sync["verified_at"],
                 "uploaded_by": SERVICE,

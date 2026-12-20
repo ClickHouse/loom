@@ -128,10 +128,6 @@ _CONFIRMS_NOTHING = (
     "preview_sha256 and dry_run confirm an attribution_opt_out_add or "
     "attribution_opt_out_remove change; give one, or leave them out"
 )
-_NO_PREVIEW = (
-    "the server answered no attribution_preview: a server that runs an older build "
-    "ignores the attribution opt-out fields; the attribution opt-out list was not changed"
-)
 # The settings `namespace.register` stores a null for, which returns them to the
 # inherited value. It reads a null for any other setting as "keep the stored value".
 NULL_INHERITS = ("capture_generation_io", "coverage_sweep", "conflict_threshold")
@@ -864,6 +860,8 @@ def _refused_setting(args: argparse.Namespace, given: Mapping[str, Any]) -> None
                 f'"keep the stored value"; only {", ".join(NULL_INHERITS[:-1])} and '
                 f"{NULL_INHERITS[-1]} take null, which returns them to the inherited value"
             )
+        if value == [] and name in PREVIEWED_FIELDS:
+            raise _Usage(f"{name}:=[] changes nothing: name at least one person")
 
 
 def _same(before: object, after: object) -> bool:
@@ -1027,7 +1025,9 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
                 return {}, [], await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
             changed, held = _changes(stored, others)
             after = {name: value for name, (_, value) in changed.items()}
-            confirm = {**previewed, "preview_sha256": sha, "dry_run": False}
+            # `dry_run` is left at its default: a server a release behind, which writes
+            # the call, would name it as not applied.
+            confirm = {**previewed, "preview_sha256": sha}
             body = register_row(org, args.namespace, stored, {**after, **confirm})
             if reason := person_only_reason(REGISTER_OP, body):
                 tokenless = agent.transport.token_claims() is None
@@ -1036,12 +1036,9 @@ def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[s
             return changed, held, answer
 
     changed, held, answer = asyncio.run(go())
-    preview = answer.get("attribution_preview")
-    if not isinstance(preview, Mapping):
-        if args.json:
-            print(_json(answer))
-        print(f"loom namespace set: {_NO_PREVIEW}", file=sys.stderr)
-        return 1
+    # A server that reads the lists answers `attribution_preview` for a list that names
+    # someone; the transport raised `NotAppliedError` for one that ignored them.
+    preview = answer["attribution_preview"]
     if args.dry_run:
         apply = _apply_line(args, given, str(preview.get("preview_sha256") or ""))
         if args.json:
