@@ -100,7 +100,7 @@ def ephemeral_pair() -> None:
         ):
             assert first != second, f"both ephemeral instances serve {first}"
             asyncio.run(exercise_pair(first, second))
-        left = sorted(str(p.relative_to(scratch)) for d in (home, tmp) for p in d.iterdir())
+        left = sorted(p.relative_to(scratch).as_posix() for d in (home, tmp) for p in d.iterdir())
         assert not left, f"the ephemeral instances left {left}"
 
 
