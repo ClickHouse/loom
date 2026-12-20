@@ -60,7 +60,7 @@ Summarize old turns into one embedded system turn and tombstone the originals.
 | `summary_msg_id` | `str` | Id of the synthetic `system` summary message; empty when not compacted. |
 | `tokens_in` | `int` | Prompt tokens the model that answered the summarizer LLM call was billed, a re-sent request included (a fallback model's alone when one answered); 0 when no call was made. |
 | `tokens_out` | `int` | Completion tokens the model that answered the summarizer LLM call was billed, hidden reasoning and a re-sent request included (a fallback model's alone when one answered); 0 when no call was made. |
-| `reason` | `str` | Why compacted=False: nothing-to-compact, below-min-to-compact, already-compacted, summarizer-empty, embed-failed (retry once the embedder answers), summary-high-sensitivity (do not retry: the same window gets the same summary). |
+| `reason` | `str` | Why not compacted: nothing-to-compact, below-min-to-compact, already-compacted, llm-disabled, summarizer-empty, embed-failed (retry once the embedder answers), summary-high-sensitivity (do not retry: the same window gets the same summary). |
 
 ## `conversation.create`
 
