@@ -2914,9 +2914,11 @@ be incomplete."
 
 The rows of one automatic pass are one line, at the place of the pass's newest row:
 "214 meeting transcripts deleted for good from `weekly-planning` by the source's
-retention", "3 deletions deferred by a legal hold", "Purged 214 documents". A pass that
-removed documents for two causes, such as retention and an exclusion rule, is two lines.
-The count is of the rows loaded, with "+" while **Load more** can add to it, and
+retention", "3 deletions deferred by a legal hold", "Purged 214 documents", "Older
+versions purged from 12 documents by an erasure" (the documents stay). A pass that
+removed documents for two causes, such as retention and an exclusion rule, is two lines,
+and so is an erasure that purged kept documents' older versions and deleted documents
+whole. The count is of the rows loaded, with "+" while **Load more** can add to it, and
 **Documents** under the line reads the pass back and lists each document by its item
 type, item time and cause, never by its title. **Show previews**, off by default, draws
 the rows of previews too (a retention dialog's Save, a legal hold's coverage check), whose

@@ -88,6 +88,11 @@ class ValidationError(LoomServerError):
     A source's declared rate sent beside another change answers `reason` `rate_alone`,
     and one the source does not take (a crawl source's, a method class its client never
     sends) `rate_budget`.
+    `knowledge.source.worker.put` answers it with `field` `access` and `reason`
+    `namespace_source` for an access list sent to a source every reader of its namespace
+    reads, and `knowledge.bulk_add` with `field` `source` and `reason`
+    `access_needs_source` for an entry that carries an access list, which only a mirrored
+    source's upload stores; nothing was written.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not

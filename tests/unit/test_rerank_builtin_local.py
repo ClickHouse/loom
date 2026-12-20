@@ -330,9 +330,16 @@ class _StubCrossEncoder:
     hold: threading.Event | None = None
     delay_s = 0.0
 
-    def __init__(self, model_name: str, specific_model_path: str, threads: int) -> None:
+    def __init__(
+        self, model_name: str, specific_model_path: str, cache_dir: str, threads: int
+    ) -> None:
         _StubCrossEncoder.made.append(
-            {"model_name": model_name, "path": specific_model_path, "threads": threads}
+            {
+                "model_name": model_name,
+                "path": specific_model_path,
+                "cache": cache_dir,
+                "threads": threads,
+            }
         )
 
     def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
@@ -432,6 +439,7 @@ async def test_candidates_come_back_by_score_with_ties_in_input_order(
         {
             "model_name": "jinaai/jina-reranker-v1-tiny-en",
             "path": str(tmp_path / "rerank" / "jina-v1-tiny"),
+            "cache": str(tmp_path / "rerank" / "jina-v1-tiny"),
             "threads": 3,
         }
     ]

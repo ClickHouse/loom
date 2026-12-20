@@ -149,6 +149,11 @@ Then it writes from each build and reads from the other, and checks:
   does not know the field serves the summary without it, names it in `ignored_args` and
   so makes the Python SDK raise `NotAppliedError`; grouped by `bot`, N answers and such a
   base build refuses the value with a 422 (a base build that knows both answers as N);
+- `search.query` with `contains`, `match: "all"` and `uri_prefix` is served by N with the
+  sections that cannot apply them skipped, and N names `phrase` in `ignored_args`,
+  offering `contains`; a base build that does not know the filters serves every section,
+  names them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and
+  still reads `phrase` (a base build that knows them answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -212,6 +217,7 @@ from server.core.sql_literal import sql_string  # noqa: E402
 from server.insights.domain import analysis as boundary  # noqa: E402
 from server.knowledge.domain import assigned_source  # noqa: E402
 from server.knowledge.domain.search_order import UNSCORED_SOURCE  # noqa: E402
+from server.knowledge.domain.sources import NAMESPACE_ACCESS  # noqa: E402
 
 CH_IMAGE = os.environ.get("LOOM_CLICKHOUSE_IMAGE", "clickhouse/clickhouse-server:26.10.4.207")
 CH_PASSWORD = "loomdev"
@@ -639,6 +645,7 @@ class Scenario:
         self.archive_import_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
+        self.access_lists_wait_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
         self.lifecycle_across()
@@ -666,6 +673,7 @@ class Scenario:
         self.cost_by_model_across()
         self.cost_turns_across()
         self.cost_measures_across()
+        self.literal_filters_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1602,6 +1610,70 @@ class Scenario:
             self.call("N", "admin/settings.set", {"name": name, "clear": True}, operator)
             base.start()
 
+    def access_lists_wait_for_the_fleet(self) -> None:
+        """N reports `access_lists: pending` and refuses a mirrored assignment, its
+        preview included, 503 `rollout_incomplete` with a 30-second retry, while N-1
+        serves: N-1 reads a copy's access list as unread and drops it on its next
+        rewrite. Nothing is written, so N lists no source of the name. N-1 does not read
+        `access`: the same call stores a source every reader of the namespace reads and
+        names `access` in `ignored_args`, and that source is removed after the check. A
+        base build that carries the gate migration is no such replica."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_access_lists_gate.sql")):
+            print("  skip  access=mirrored: N-1 stores access lists")
+            return
+        caps = self.call("N", "ops.capabilities", {})
+        self.check(
+            caps.get("access_lists") == "pending", "N reports access lists pending while N-1 serves"
+        )
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        body = {
+            **scope,
+            "name": "gate-lists",
+            "worker_subject": "sa:mixed-version-worker",
+            "reader": "pages",
+            "ref": "gate-1",
+            "generation": 1,
+            "profile_digest": "0" * 64,
+            "selection": "selected",
+            "items": [{"id": "page-1"}],
+            "access": "mirrored",
+        }
+        for op in ("knowledge.source.worker_assign_preview", "knowledge.source.worker_assign"):
+            status, detail = self.answer("N", op, body)
+            refused = (status, detail.get("retry_after_s"), detail.get("reason"))
+            self.check(
+                refused == (503, 30, "rollout_incomplete"),
+                f"N refuses {op} with access=mirrored while N-1 serves {refused}",
+            )
+        listed = self.call("N", "knowledge.source.list", scope)
+        self.check(
+            all(s.get("name") != "gate-lists" for s in listed.get("sources") or []),
+            "N lists no source of a refused mirrored assignment",
+        )
+        op = "knowledge.source.worker_assign"
+        try:
+            old = self.call("N-1", op, body)
+        except AssertionError as refusal:
+            if _no_such_op(refusal, op):
+                print(f"  note  N-1 serves no {op}")
+            else:
+                first = str(refusal).partition(chr(10))[0][:200]
+                self.check(False, f"N-1 stores a mirrored assignment namespace-wide ({first})")
+            return
+        try:
+            self.check(
+                "access" in (old.get("ignored_args") or []),
+                "N-1 names access in ignored_args of the assignment it stores namespace-wide",
+            )
+        finally:
+            # The later checks run with no assigned source of the name in the store.
+            self.call(
+                "N-1",
+                "knowledge.source.remove",
+                {**scope, "name": "gate-lists", "confirm": "gate-lists"},
+            )
+
     def setting_saved(self, operator: str, name: str, value: Any) -> tuple[int, str]:
         """The status N answers a save of `name`=`value` with, and its refusal's reason."""
         r = httpx.post(
@@ -2373,6 +2445,7 @@ class Scenario:
             source_id=str(uuid.uuid4()),
             worker_subject="sa:mixed-version-worker",
             registrant="sa:mixed-version",
+            access=NAMESPACE_ACCESS,
             config=assigned_source.AssignedSourceConfig(
                 version=1,
                 reader="pages",
@@ -3101,6 +3174,67 @@ class Scenario:
                 await agent.cost.summary(from_date=today, to_date=today, measures=["storage"])
             except NotAppliedError:
                 return True
+        return False
+
+    def literal_filters_across(self) -> None:
+        """`search.query` with the literal filters, and with `phrase`, which `contains`
+        replaced. N applies the filters and skips the sections that cannot as
+        `filtered_out`, and names `phrase` in `ignored_args`, offering `contains`. A base
+        build that does not know the filters serves every section without them and names
+        them in `ignored_args`, which the Python SDK raises as `NotAppliedError`, and still
+        reads `phrase`. A base build that knows them answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "contains:" in models.read_text()
+        filters = {"contains": "x-ab-12", "match": "all", "uri_prefix": ["gate://"]}
+        search = {**self.ident, "query": "x-ab-12 rollout notes", "namespace_scope": "this"}
+        for label in self.builds:
+            out = self.call(label, "search.query", {**search, **filters})
+            ignored = set(out.get("ignored_args") or []) & set(filters)
+            skipped = {
+                leg["leg"]
+                for leg in (out.get("coverage") or {}).get("legs") or []
+                if (leg.get("state"), leg.get("reason")) == ("skipped", "filtered_out")
+            }
+            if label == "N" or base_knows:
+                self.check(
+                    not ignored and "memory" in skipped,
+                    f"{label} applies search.query's literal filters and skips memory",
+                )
+            else:
+                self.check(
+                    ignored == set(filters) and not skipped,
+                    "N-1 serves search.query without the literal filters and names them in "
+                    "ignored_args",
+                )
+        if not base_knows:
+            self.check(
+                asyncio.run(self.literal_filter_not_applied()),
+                "the Python SDK raises NotAppliedError for the literal filter N-1 did not apply",
+            )
+        for label in self.builds:
+            out = self.call(label, "search.query", {**search, "phrase": "x-ab-12"})
+            named = "phrase" in (out.get("ignored_args") or [])
+            if label == "N" or base_knows:
+                offered = (out.get("did_you_mean") or {}).get("phrase") == "contains"
+                self.check(
+                    named and offered, f"{label} names phrase in ignored_args, offering contains"
+                )
+            else:
+                self.check(not named, "N-1 reads phrase")
+
+    async def literal_filter_not_applied(self) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` for `contains` sent to N-1."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            try:
+                await agent.client.search.query(
+                    {"query": "x-ab-12 rollout notes", "contains": "x-ab-12"}
+                )
+            except NotAppliedError as e:
+                return "contains" in e.fields
         return False
 
     def agent_turn_prompts_across(self) -> None:

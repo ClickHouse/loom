@@ -32,6 +32,7 @@ from server.core.read_envelope import (
     SourceCoverage,
 )
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -55,7 +56,14 @@ from server.knowledge.api.models_anchors import (
     RestsOnOut,
 )
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
-from server.knowledge.api.models_docset import LiteralText, WholeIdentifier
+from server.knowledge.api.models_docset import (
+    URI_PREFIXES_MAX,
+    LiteralOutcome,
+    LiteralPass,
+    LiteralText,
+    WholeIdentifier,
+    clean_uri_prefixes,
+)
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -582,6 +590,10 @@ class KnowledgeSearchInput(BaseModel):
     # word. Unset = no such filter.
     contains: LiteralText = None
     contains_whole: WholeIdentifier = False
+    # auto: identifier-shaped words of the query (ids, symbols, file names, quoted text)
+    # also run as whole-identifier passes over the documents in hybrid mode, and their
+    # hits rank first; off: no such passes. Default off.
+    literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -604,7 +616,7 @@ class KnowledgeSearchInput(BaseModel):
     # (`docs/guides/`, `repo://x/src/`) becomes a primary-key range on
     # loom.chunks, so scoping is cheaper than the unscoped search, not a
     # post-filter. Empty = whole namespace.
-    uri_prefix: list[str] = Field(default_factory=list, max_length=8)
+    uri_prefix: list[str] = Field(default_factory=list, max_length=URI_PREFIXES_MAX)
     # Only chunks of documents written in one of these sessions (a chat's own
     # attachments, an agent run's output). Empty = every session.
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
@@ -696,16 +708,7 @@ class KnowledgeSearchInput(BaseModel):
     @field_validator("uri_prefix")
     @classmethod
     def _clean_prefixes(cls, v: list[str]) -> list[str]:
-        out: list[str] = []
-        for p in v:
-            p = (p or "").strip()
-            if not p:
-                raise ValueError("uri_prefix entries must be non-empty")
-            if len(p) > 1024:
-                raise ValueError("uri_prefix entries must be at most 1024 characters")
-            if p not in out:
-                out.append(p)
-        return out
+        return clean_uri_prefixes(v)
 
 
 class VectorIndexSkip(BaseModel):
@@ -823,6 +826,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
     # when none ranked), which the coverage's documents leg names.
     _lexical: str | None = PrivateAttr(default=None)
+    # Not on the wire: what the literal passes did (None when no literal applied), which
+    # the coverage's documents leg names.
+    _literal: LiteralOutcome | None = PrivateAttr(default=None)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
     # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
     # notes of every producer on one render reach the answer. `model_copy` shares the
@@ -882,6 +888,12 @@ class _KnowledgeBulkEntry(BaseModel):
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    access: AccessListIn | None = Field(
+        None,
+        description="An access list, refused with the whole call (422 VALIDATION_FAILED, "
+        "reason `access_needs_source`): only an upload to a mirrored source stores one. An "
+        "entry without one is written for every reader of the namespace.",
+    )
 
 
 class KnowledgeBulkAddInput(BaseModel):

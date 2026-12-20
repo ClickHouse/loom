@@ -684,7 +684,7 @@ function turnsPart(block, seen, fits) {
 
 /**
  * Render the recall records the session has not seen, in pack order (the
- * taken-up namespaces' rows after the home planes), inside the
+ * taken-up namespaces' rows after the home planes, under their own tag), inside the
  * recalled-data block under one header line: each plane under its plane
  * label unless memories answer alone, the memories under what a
  * line with no writer means when one shows the reader's own write (partText), and whole
@@ -700,8 +700,6 @@ function turnsPart(block, seen, fits) {
  * and the file (filePointer), and counts as shown. A decision, a procedure, a
  * fix record stated in one line (promptRecord) and a record no longer than
  * that line are never left.
- * The taken-up namespaces' rows follow the home planes under their own tag, in
- * the room they leave.
  * `accepted` names the sections to render (acceptedSections). The past-session
  * turns follow the records in the room they leave (turnsPart). A memories
  * block with no record, the line for each name of the prompt a person marked

@@ -97,7 +97,7 @@ def _state_rows(ch: Any, prefix: str) -> Read:
         keys = await state_copies.page_keys((org, namespace, key), prefix=prefix, ch=ch)
         if not keys:
             return [], None
-        taken = state_copies.page_of(keys)
+        taken = mode_steps.page_of((k, k.size) for k in keys)
         rows = await state_copies.page_rows(taken[0], taken[-1], prefix=prefix, ch=ch)
         last = taken[-1]
         # JSON text, as `boot_copies.walk`'s cursor: jsonb refuses the escape of a NUL.

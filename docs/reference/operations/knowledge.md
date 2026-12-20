@@ -1330,6 +1330,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `match` | `Literal['any', 'all']` | `'any'` | all: keep only chunks whose text or context holds every word of the query (a run of letters or digits of three bytes or more), in every mode; a query of more than 32 words is refused (TOO_MANY_TOKENS). |
 | `contains` | `str \| None` | `None` | Keep only chunks whose text holds this exact string, in any case (1-200 characters): an error code, a UUID, a hyphenated name, a quoted line, which words would split. |
 | `contains_whole` | `bool` | `False` | With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. |
+| `literal` | `Literal['auto', 'off']` | `'off'` | auto: identifier-shaped words of the query (ids, symbols, file names, quoted text) also run as whole-identifier passes over the documents in hybrid mode, and their hits rank first; off: no such passes. |
 | `lexical_weight` | `float` | `1.0` | Weight of the lexical leg in reciprocal-rank fusion (hybrid mode). 1.0 = equal weight; lower it for queries whose tokens are ubiquitous in the corpus (paths, boilerplate) where the lexical leg cannot discriminate. |
 | `narrow_spans` | `bool` | `False` | Needle reads: also return, per hit, the two-sentence window of the chunk nearest the query as `span`, so a caller after one fact reads a sentence instead of the whole chunk. |
 | `include_turns` | `bool` | `False` | List every cited turn of a meeting or chat hit, up to 20, instead of the first and last; default false. |
@@ -1991,13 +1992,15 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `tags` | `list[str]` | *(computed)* | The reader's tags, at most 32 of 1-64 characters each; one that starts with `source:`, `source-id:` or `source-kind:` is refused as invalid input. |
 | `payload` | `str` | required | The document's text (`identity`), or base64 of one gzip member of it (`gzip`), at most 8,000,000 characters; a longer payload is refused as invalid input. |
 | `payload_encoding` | `Literal['identity', 'gzip']` | `'identity'` | How `payload` carries the text. |
+| `access` | `AccessListIn \| None` | `None` | Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. |
 | `budget_want_rps` | `float \| None` | `None` | The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. |
 | `rate_limit_answers` | `list[KnowledgeSourceWorkerRateLimitAnswer]` | *(computed)* | The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as they say. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap` or `over_budget`. |
-| `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace. |
+| `status` | `str` | `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`. |
+| `source_uri` | `str` | With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror. |
+| `reason` | `str` | With `access_missing`: `absent`, `too_many_entries` or `checked_at`. |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`: the turn's renewed share. |
 
 ## `knowledge.source.worker.renew`
@@ -2085,7 +2088,7 @@ Set or revoke the collection's approval of one provisioned worker profile.
 
 ## `knowledge.source.worker_assign`
 
-Assign a document source to a worker subject, or change that assignment: the subject's own token then syncs the source into this namespace, where every reader of the namespace reads its copies.
+Assign a document source to a worker subject, or change that assignment: the subject's own token then syncs the source into this namespace, where every reader of the namespace reads its copies, or…
 
 `POST /v1/knowledge.source.worker_assign` · MCP `loom_knowledge_source_worker_assign` · role `admin` · write · audited · not listed under the MCP `all` toolset · experimental
 
@@ -2104,6 +2107,8 @@ Assign a document source to a worker subject, or change that assignment: the sub
 | `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
 | `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. |
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
+| `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
+| `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2133,6 +2138,8 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `items` | `list[KnowledgeSourceAssignedItem]` | required | 1-1000 distinct ids of at most 2048 bytes for `selected`, or one container id for `listed`; every reader of the namespace is shown them, so never a secret. |
 | `max_documents` | `int` | `2000` | The documents the source keeps, at most; from 1 to the deployment's LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above 200,000. |
 | `paused` | `bool` | `False` | Keep the assignment and stop its sync. |
+| `access` | `Literal['namespace', 'mirrored'] \| None` | `None` | `namespace`: every reader of the namespace reads the copies. |
+| `permission_lag_bound_s` | `int \| None` | `None` | Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2144,6 +2151,9 @@ Preview an assignment of a document source to a worker subject and write nothing
 | `stores_copy` | `bool` | Whether a copy of each document is stored; true for an assigned source. |
 | `includes_later_matches` | `bool` | Whether documents the items do not name now are included later: true for `listed`, whose container the worker lists on each pass; false for `selected`. |
 | `item_count` | `int` | How many items the assignment names. |
+| `permission_lag_bound_min_s` | `int` | For a mirrored assignment, the deployment's limits of `permission_lag_bound_s` in seconds: its least (twice the sync interval), its most and the bound a copy's list gets when none is sent; 0 each for a namespace assignment. |
+| `permission_lag_bound_max_s` | `int` |  |
+| `permission_lag_bound_default_s` | `int` |  |
 
 ## `knowledge.source.worker_capabilities`
 

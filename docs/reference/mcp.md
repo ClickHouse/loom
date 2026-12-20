@@ -685,6 +685,35 @@ a partial read keeps `degraded` at the top
 toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
 score breakdown).
 
+A document hit of `loom_search` or of `knowledge.search` also leaves out each
+[evidence field](read-envelope.md#evidence-fields) whose value says no more than its
+documented default (`evidence: "discovery"`, `authority: "unrated"`,
+`ranked_by: "fusion"`, a null date and a `use_guidance.lifecycle.status` of `current`),
+and a false `noise`. It leaves out its `next` too when that is the read of its own whole
+document, `knowledge.get` with the hit's `source_uri` and `namespace`: a hit without
+`next` is read whole that way, as the `loom_search` description says, so it always
+carries its `namespace`, since a read that names none lands in the caller's default
+namespace, which need not be the one the search addressed. A compact-shaped profile
+(`compact`, `plugin`) sends only the description's first paragraph, which does not say
+so, and there every hit keeps its `next`. A `next` that reads anything else (the
+document as it stood at another time, another op) stays, and a `loom_search` hit that
+keeps one in the namespace the search addressed leaves out its `namespace`, which the
+`next` names. A document hit names each author of its passages once, by name, in
+`locator.authors`, and `locator.authors_total` still counts the passages. A meeting's or
+chat's `discussion` leaves out each field at its default, in the block and in each cited
+turn, and a `title` equal to the hit's; its `speakers` and `turn_count` stay, so a client
+that fills a missing field from the default `outputSchema` declares reads no wrong value.
+`ref`, `matched_by` and `text_range` always stay. `explain: true` keeps
+every one of these fields and the default `next`. HTTP and the SDKs carry every field on
+every hit, each passage's author with its time and link.
+
+Every continuation a result's op declares, a document hit's `next` and a cut's `next`
+and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where
+`loom_op` routes it, and is left out where the connection can call neither
+([continuation](read-envelope.md#continuation)). JSON a caller wrote, such as a task's
+`brief`, is served as written, whatever keys it holds. Following a hit's `next` reads its
+whole record.
+
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
 name and a signature already in the source declaration.

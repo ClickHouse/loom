@@ -3017,6 +3017,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "knowledge.source.worker_assign",
+        &[("access", ""), ("permission_lag_bound_s", "")],
+    ),
+    (
+        "knowledge.source.worker_assign_preview",
+        &[("access", ""), ("permission_lag_bound_s", "")],
+    ),
+    (
         "knowledge.synthesize",
         &[("include_hidden", ""), ("include_turns", "")],
     ),
@@ -3064,13 +3072,17 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "search.query",
         &[
+            ("contains", ""),
+            ("contains_whole", ""),
             ("exclude_tags", ""),
             ("include_turns", ""),
             ("lifecycle", ""),
             ("live_deadline_ms", ""),
+            ("match", ""),
             ("since", ""),
             ("tags_every", ""),
             ("until", ""),
+            ("uri_prefix", ""),
         ],
     ),
     (
@@ -7060,6 +7072,15 @@ pub enum KnowledgeSearchInputMatch {
     All,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputLiteral {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchInputLiveSourceRef {
@@ -7207,6 +7228,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub literal: Option<KnowledgeSearchInputLiteral>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub lexical_weight: Option<f64>,
     #[serde(
         default,
@@ -7332,6 +7359,7 @@ impl KnowledgeSearchInput {
             r#match: None,
             contains: None,
             contains_whole: None,
+            literal: None,
             lexical_weight: None,
             narrow_spans: None,
             include_turns: None,
@@ -7441,6 +7469,10 @@ impl KnowledgeSearchInput {
     }
     pub fn contains_whole(mut self, contains_whole: bool) -> Self {
         self.contains_whole = Some(contains_whole);
+        self
+    }
+    pub fn literal(mut self, literal: KnowledgeSearchInputLiteral) -> Self {
+        self.literal = Some(literal);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
@@ -11129,6 +11161,15 @@ pub enum OpsCapabilitiesOutputEgress {
     Enforced,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum OpsCapabilitiesOutputAccessLists {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "enforced")]
+    Enforced,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct OpsCapabilitiesOutput {
@@ -11146,6 +11187,8 @@ pub struct OpsCapabilitiesOutput {
     pub hidden_text_unchecked: Vec<String>,
     #[serde(default = "default_ops_capabilities_output_egress")]
     pub egress: OpsCapabilitiesOutputEgress,
+    #[serde(default = "default_ops_capabilities_output_access_lists")]
+    pub access_lists: OpsCapabilitiesOutputAccessLists,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -39424,6 +39467,63 @@ pub struct KnowledgeBulkAddOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct AccessListIn {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub emails: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub groups: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub domains: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub anyone: Option<bool>,
+    pub checked_at: String,
+}
+impl AccessListIn {
+    pub fn new(checked_at: impl Into<String>) -> Self {
+        Self {
+            emails: None,
+            groups: None,
+            domains: None,
+            anyone: None,
+            checked_at: checked_at.into(),
+        }
+    }
+    pub fn emails(mut self, emails: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.emails = Some(emails.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn groups(mut self, groups: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.groups = Some(groups.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn domains(mut self, domains: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.domains = Some(domains.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn anyone(mut self, anyone: bool) -> Self {
+        self.anyone = Some(anyone);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeBulkEntry {
     pub content: String,
     pub source_uri: String,
@@ -39493,6 +39593,12 @@ pub struct KnowledgeBulkEntry {
         deserialize_with = "present_nullable"
     )]
     pub expected_draft_sha256: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub access: Option<Option<AccessListIn>>,
 }
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
@@ -39510,6 +39616,7 @@ impl KnowledgeBulkEntry {
             replaces: None,
             change_note: None,
             expected_draft_sha256: None,
+            access: None,
         }
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -39578,6 +39685,14 @@ impl KnowledgeBulkEntry {
     }
     pub fn expected_draft_sha256_null(mut self) -> Self {
         self.expected_draft_sha256 = Some(None);
+        self
+    }
+    pub fn access(mut self, access: AccessListIn) -> Self {
+        self.access = Some(Some(access));
+        self
+    }
+    pub fn access_null(mut self) -> Self {
+        self.access = Some(None);
         self
     }
 }
@@ -53125,6 +53240,15 @@ pub struct KnowledgeSourceWorkerItem {
     pub id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerTurnAccess {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "mirrored")]
+    Mirrored,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerTurn {
@@ -53147,6 +53271,10 @@ pub struct KnowledgeSourceWorkerTurn {
     pub remaining_documents: Integer,
     #[serde(default = "default_knowledge_source_worker_turn_excluded")]
     pub excluded: Vec<String>,
+    #[serde(default = "default_knowledge_source_worker_turn_access")]
+    pub access: KnowledgeSourceWorkerTurnAccess,
+    #[serde(default = "default_knowledge_source_worker_turn_permission_lag_bound_s")]
+    pub permission_lag_bound_s: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53310,6 +53438,18 @@ pub struct KnowledgeSourceWorkerCounts {
         deserialize_with = "present_value"
     )]
     pub absent: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub access_missing: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub withheld_n1: Option<Integer>,
 }
 impl Default for KnowledgeSourceWorkerCounts {
     fn default() -> Self {
@@ -53327,6 +53467,8 @@ impl KnowledgeSourceWorkerCounts {
             over_cap: None,
             over_budget: None,
             absent: None,
+            access_missing: None,
+            withheld_n1: None,
         }
     }
     pub fn listed(mut self, listed: impl Into<Integer>) -> Self {
@@ -53359,6 +53501,14 @@ impl KnowledgeSourceWorkerCounts {
     }
     pub fn absent(mut self, absent: impl Into<Integer>) -> Self {
         self.absent = Some(absent.into());
+        self
+    }
+    pub fn access_missing(mut self, access_missing: impl Into<Integer>) -> Self {
+        self.access_missing = Some(access_missing.into());
+        self
+    }
+    pub fn withheld_n1(mut self, withheld_n1: impl Into<Integer>) -> Self {
+        self.withheld_n1 = Some(withheld_n1.into());
         self
     }
 }
@@ -53690,6 +53840,8 @@ pub struct KnowledgeSourceWorkerPutOutput {
     pub status: String,
     #[serde(default = "default_knowledge_source_worker_put_output_source_uri")]
     pub source_uri: String,
+    #[serde(default = "default_knowledge_source_worker_put_output_reason")]
+    pub reason: String,
     #[serde(default = "default_knowledge_source_worker_put_output_budget")]
     pub budget: Option<KnowledgeSourceWorkerBudget>,
 }
@@ -53768,6 +53920,12 @@ pub struct KnowledgeSourceWorkerPutInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub access: Option<Option<AccessListIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub budget_want_rps: Option<Option<f64>>,
     #[serde(
         default,
@@ -53793,6 +53951,7 @@ impl KnowledgeSourceWorkerPutInput {
             tags: None,
             payload: required.payload,
             payload_encoding: None,
+            access: None,
             budget_want_rps: None,
             rate_limit_answers: None,
         }
@@ -53822,6 +53981,14 @@ impl KnowledgeSourceWorkerPutInput {
         payload_encoding: KnowledgeSourceWorkerPutInputPayloadEncoding,
     ) -> Self {
         self.payload_encoding = Some(payload_encoding);
+        self
+    }
+    pub fn access(mut self, access: AccessListIn) -> Self {
+        self.access = Some(Some(access));
+        self
+    }
+    pub fn access_null(mut self) -> Self {
+        self.access = Some(None);
         self
     }
     pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
@@ -53926,6 +54093,8 @@ pub struct KnowledgeSourceWorkerStoredItem {
     pub revision: String,
     pub content_sha256: String,
     pub searchable: bool,
+    #[serde(default = "default_knowledge_source_worker_stored_item_access_checked_at")]
+    pub access_checked_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54309,6 +54478,15 @@ impl KnowledgeSourceAssignedItem {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignInputAccess {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "mirrored")]
+    Mirrored,
+}
+
 /// Required fields for the request constructor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KnowledgeSourceWorkerAssignInputRequired {
@@ -54364,6 +54542,18 @@ pub struct KnowledgeSourceWorkerAssignInput {
         deserialize_with = "present_value"
     )]
     pub paused: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub access: Option<Option<KnowledgeSourceWorkerAssignInputAccess>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub permission_lag_bound_s: Option<Option<Integer>>,
 }
 impl KnowledgeSourceWorkerAssignInput {
     pub fn new(required: KnowledgeSourceWorkerAssignInputRequired) -> Self {
@@ -54381,6 +54571,8 @@ impl KnowledgeSourceWorkerAssignInput {
             items: required.items,
             max_documents: None,
             paused: None,
+            access: None,
+            permission_lag_bound_s: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -54401,6 +54593,22 @@ impl KnowledgeSourceWorkerAssignInput {
     }
     pub fn paused(mut self, paused: bool) -> Self {
         self.paused = Some(paused);
+        self
+    }
+    pub fn access(mut self, access: KnowledgeSourceWorkerAssignInputAccess) -> Self {
+        self.access = Some(Some(access));
+        self
+    }
+    pub fn access_null(mut self) -> Self {
+        self.access = Some(None);
+        self
+    }
+    pub fn permission_lag_bound_s(mut self, permission_lag_bound_s: impl Into<Integer>) -> Self {
+        self.permission_lag_bound_s = Some(Some(permission_lag_bound_s.into()));
+        self
+    }
+    pub fn permission_lag_bound_s_null(mut self) -> Self {
+        self.permission_lag_bound_s = Some(None);
         self
     }
     pub async fn send(
@@ -54426,6 +54634,27 @@ pub struct KnowledgeSourceWorkerAssignPreviewOutput {
     pub stores_copy: bool,
     pub includes_later_matches: bool,
     pub item_count: Integer,
+    #[serde(
+        default = "default_knowledge_source_worker_assign_preview_output_permission_lag_bound_min_s"
+    )]
+    pub permission_lag_bound_min_s: Integer,
+    #[serde(
+        default = "default_knowledge_source_worker_assign_preview_output_permission_lag_bound_max_s"
+    )]
+    pub permission_lag_bound_max_s: Integer,
+    #[serde(
+        default = "default_knowledge_source_worker_assign_preview_output_permission_lag_bound_default_s"
+    )]
+    pub permission_lag_bound_default_s: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignPreviewInputAccess {
+    #[serde(rename = "namespace")]
+    Namespace,
+    #[serde(rename = "mirrored")]
+    Mirrored,
 }
 
 /// Required fields for the request constructor.
@@ -54483,6 +54712,18 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
         deserialize_with = "present_value"
     )]
     pub paused: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub access: Option<Option<KnowledgeSourceWorkerAssignPreviewInputAccess>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub permission_lag_bound_s: Option<Option<Integer>>,
 }
 impl KnowledgeSourceWorkerAssignPreviewInput {
     pub fn new(required: KnowledgeSourceWorkerAssignPreviewInputRequired) -> Self {
@@ -54500,6 +54741,8 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             items: required.items,
             max_documents: None,
             paused: None,
+            access: None,
+            permission_lag_bound_s: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -54520,6 +54763,22 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn paused(mut self, paused: bool) -> Self {
         self.paused = Some(paused);
+        self
+    }
+    pub fn access(mut self, access: KnowledgeSourceWorkerAssignPreviewInputAccess) -> Self {
+        self.access = Some(Some(access));
+        self
+    }
+    pub fn access_null(mut self) -> Self {
+        self.access = Some(None);
+        self
+    }
+    pub fn permission_lag_bound_s(mut self, permission_lag_bound_s: impl Into<Integer>) -> Self {
+        self.permission_lag_bound_s = Some(Some(permission_lag_bound_s.into()));
+        self
+    }
+    pub fn permission_lag_bound_s_null(mut self) -> Self {
+        self.permission_lag_bound_s = Some(None);
         self
     }
     pub async fn send(
@@ -97344,6 +97603,24 @@ pub struct SearchOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum SearchInputMatch {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputLiteral {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SearchInputNamespaceScope {
     #[serde(rename = "this")]
     This,
@@ -97447,7 +97724,38 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub phrase: Option<Option<String>>,
+    pub contains: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub contains_whole: Option<bool>,
+    #[serde(
+        rename = "match",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#match: Option<SearchInputMatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub uri_prefix: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub literal: Option<SearchInputLiteral>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub min_similarity: Option<Option<f64>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -97588,7 +97896,12 @@ impl SearchInput {
             namespace: None,
             agent: None,
             query: query.into(),
-            phrase: None,
+            contains: None,
+            contains_whole: None,
+            r#match: None,
+            uri_prefix: None,
+            literal: None,
+            min_similarity: None,
             top_k: None,
             tags: None,
             tags_every: None,
@@ -97625,12 +97938,36 @@ impl SearchInput {
         self.agent = Some(agent.into());
         self
     }
-    pub fn phrase(mut self, phrase: impl Into<String>) -> Self {
-        self.phrase = Some(Some(phrase.into()));
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(Some(contains.into()));
         self
     }
-    pub fn phrase_null(mut self) -> Self {
-        self.phrase = Some(None);
+    pub fn contains_null(mut self) -> Self {
+        self.contains = Some(None);
+        self
+    }
+    pub fn contains_whole(mut self, contains_whole: bool) -> Self {
+        self.contains_whole = Some(contains_whole);
+        self
+    }
+    pub fn r#match(mut self, r#match: SearchInputMatch) -> Self {
+        self.r#match = Some(r#match);
+        self
+    }
+    pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.uri_prefix = Some(uri_prefix.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn literal(mut self, literal: SearchInputLiteral) -> Self {
+        self.literal = Some(literal);
+        self
+    }
+    pub fn min_similarity(mut self, min_similarity: f64) -> Self {
+        self.min_similarity = Some(Some(min_similarity));
+        self
+    }
+    pub fn min_similarity_null(mut self) -> Self {
+        self.min_similarity = Some(None);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {
@@ -108901,6 +109238,9 @@ fn default_ops_capabilities_output_hidden_text_unchecked() -> Vec<String> {
 fn default_ops_capabilities_output_egress() -> OpsCapabilitiesOutputEgress {
     serde_json::from_str("\"off\"").expect("schema default")
 }
+fn default_ops_capabilities_output_access_lists() -> OpsCapabilitiesOutputAccessLists {
+    serde_json::from_str("\"pending\"").expect("schema default")
+}
 fn default_ops_health_check_detail() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -117164,6 +117504,12 @@ fn default_knowledge_source_worker_turn_remaining_documents() -> Integer {
 fn default_knowledge_source_worker_turn_excluded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_worker_turn_access() -> KnowledgeSourceWorkerTurnAccess {
+    serde_json::from_str("\"namespace\"").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_permission_lag_bound_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_worker_claim_output_source() -> Option<KnowledgeSourceWorkerTurn> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -117203,8 +117549,14 @@ fn default_knowledge_source_worker_commit_output_budget() -> Option<KnowledgeSou
 fn default_knowledge_source_worker_put_output_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_worker_put_output_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_source_worker_put_output_budget() -> Option<KnowledgeSourceWorkerBudget> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_worker_stored_item_access_checked_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_knowledge_source_worker_stored_output_items() -> Vec<KnowledgeSourceWorkerStoredItem> {
     serde_json::from_str("[]").expect("schema default")
@@ -117238,6 +117590,16 @@ fn default_knowledge_source_worker_assign_output_changed() -> bool {
 }
 fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_permission_lag_bound_min_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_permission_lag_bound_max_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_permission_lag_bound_default_s() -> Integer
+{
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_worker_capabilities_output_listing() -> Option<WorkerCapabilitiesOutputListing> {
     serde_json::from_str("null").expect("schema default")

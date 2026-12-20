@@ -21,6 +21,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 
 from server.core import gcra
 from server.core.input_bounds import ClosedModel
+from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_worker_observations import (
@@ -204,6 +205,14 @@ class KnowledgeSourceWorkerTurn(BaseModel):
     # The host's ids of the documents on the source's exclusion list, as this claim
     # read it: the turn skips them, and an upload of one stores nothing.
     excluded: list[str] = Field(default_factory=list, max_length=MAX_ENTRIES)
+    # `namespace`: every reader of the namespace reads the copies; `mirrored`: each copy is
+    # read by the readers its upload's access list admits, and an upload without one is
+    # not stored.
+    access: Literal["namespace", "mirrored"] = "namespace"
+    # With `mirrored`: seconds a stored list is trusted after its `checked_at`; every
+    # turn lists everything, and a document whose stored list is older than half of this
+    # is uploaded again. 0 for `namespace`.
+    permission_lag_bound_s: int = 0
 
 
 class KnowledgeSourceWorkerAttention(BaseModel):
@@ -233,7 +242,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     attention: list[KnowledgeSourceWorkerAttention] = Field(default_factory=list)
     # What this server serves of the worker protocol, one word each: a worker sends a field
     # only when its word is listed. `budget_reservations`: the turn ops answer and renew a
-    # `budget`, and `knowledge.source.worker.renew` is served.
+    # `budget`, and `knowledge.source.worker.renew` is served. `access_lists`: a put takes
+    # `access` and stores it, and a mirrored source's turn is offered.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
@@ -264,6 +274,17 @@ class KnowledgeSourceWorkerCounts(BaseModel):
         description="Copies the turn's complete listing no longer names, all of them: the "
         "total its `absent` observations add up to over the turn's commits; 0 until the "
         "listing completed.",
+    )
+    access_missing: int = Field(
+        default=0,
+        ge=0,
+        description="Documents not stored: a mirrored source's upload had no usable access list.",
+    )
+    withheld_n1: int = Field(
+        default=0,
+        ge=0,
+        description="Documents the worker kept back: they carry an access list and the "
+        "server stores none.",
     )
 
 
@@ -424,6 +445,9 @@ class KnowledgeSourceWorkerStoredItem(BaseModel):
     content_sha256: str
     # Whether the copy's chunks are live: one that is not is uploaded again.
     searchable: bool
+    # When the copy's access list was read upstream, ISO 8601; '' for a copy stored
+    # without one.
+    access_checked_at: str = ""
 
 
 class KnowledgeSourceWorkerStoredOutput(BaseModel):
@@ -450,7 +474,13 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     embeds the text and writes chunks. 409 SOURCE_ADDRESS_TAKEN when a
     document another writer made is at the copy's address. The copy carries the three
     tags that mark it as its source's (`source-kind:design_doc`, `source:<name>`,
-    `source-id:<id>`) and after them the upload's `tags`."""
+    `source-id:<id>`) and after them the upload's `tags`. On a mirrored source (the
+    claim's `access`) the copy is stored in the namespace's mirror, read by the readers
+    `access` admits, and a document without `access`, or with one this server cannot
+    store, is not stored and answers `access_missing` with its `reason`; at the same
+    revision, text and tags, a changed list, or one older than half the turn's
+    `permission_lag_bound_s`, rewrites the document row alone and answers `unchanged`. On
+    a namespace source `access` is refused as invalid input."""
 
     model_config = _PRIVATE
 
@@ -513,15 +543,23 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     payload_encoding: Literal["identity", "gzip"] = Field(
         "identity", description="How `payload` carries the text."
     )
+    access: AccessListIn | None = Field(
+        None,
+        description="Who may read the document, as the upstream listed it: required on a "
+        "mirrored source, refused on a namespace source.",
+    )
     budget_want_rps: float | None = _want_rps()
     rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
 
 class KnowledgeSourceWorkerPutOutput(BaseModel):
-    # `stored`, `unchanged`, `too_large`, `over_cap` or `over_budget`.
+    # `stored`, `unchanged`, `too_large`, `over_cap`, `over_budget` or `access_missing`.
     status: str
-    # With `stored` and `unchanged`: the copy's address in the namespace.
+    # With `stored` and `unchanged`: the copy's address in the namespace, or in its mirror.
     source_uri: str = ""
+    # With `access_missing`: `absent`, `too_many_entries` or `checked_at`. Left out of
+    # every other answer, so a worker that sends no list reads the answer it read before.
+    reason: str = Field(default="", exclude_if=lambda reason: not reason)
     # With `budget_want_rps`: the turn's renewed share.
     budget: KnowledgeSourceWorkerBudget | None = _share()
 

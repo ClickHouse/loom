@@ -117,7 +117,7 @@ export interface AssistantCitation {
   source_kind?: string;
   /** The item's tags, at most 20. */
   tags?: string[];
-  /** The start of the cited item's text, at most 200 characters. */
+  /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
   snippet?: string;
   /** For sql: the digest of the statement the read ran. */
   sql_digest?: string;
@@ -6810,6 +6810,21 @@ export interface KnowledgeBulkEntry {
   replaces?: string[] | null;
   change_note?: string;
   expected_draft_sha256?: string | null;
+  /** An access list, refused with the whole call (422 VALIDATION_FAILED, reason `access_needs_source`): only an upload to a mirrored source stores one. An entry with */
+  access?: AccessListIn | null;
+}
+
+export interface AccessListIn {
+  /** Addresses that may read the document, each 1-320 characters. */
+  emails?: string[];
+  /** Upstream group names, each 1-256 characters; a group admits nobody until the source's memberships are known. */
+  groups?: string[];
+  /** Mail domains whose verified addresses may read the document, each 1-253 characters. */
+  domains?: string[];
+  /** Every signed-in reader may read the document. */
+  anyone?: boolean;
+  /** When the list was read upstream, ISO 8601 with an offset. */
+  checked_at: string; // date-time
 }
 
 export interface KnowledgeBulkAddInput {
@@ -9624,6 +9639,7 @@ export interface KnowledgeSearchInput {
   contains?: string | null;
   /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
   contains_whole?: boolean;
+  literal?: "auto" | "off";
   lexical_weight?: number;
   narrow_spans?: boolean;
   include_turns?: boolean;
@@ -11052,6 +11068,8 @@ export interface KnowledgeSourceWorkerTurn {
   checkpoint?: string;
   remaining_documents?: number;
   excluded?: string[];
+  access?: "namespace" | "mirrored";
+  permission_lag_bound_s?: number;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -11100,6 +11118,10 @@ export interface KnowledgeSourceWorkerCounts {
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
   absent?: number;
+  /** Documents not stored: a mirrored source's upload had no usable access list. */
+  access_missing?: number;
+  /** Documents the worker kept back: they carry an access list and the server stores none. */
+  withheld_n1?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -11188,6 +11210,8 @@ export interface KnowledgeSourceWorkerPutInput {
   payload: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
+  /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
+  access?: AccessListIn | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -11197,6 +11221,7 @@ export interface KnowledgeSourceWorkerPutInput {
 export interface KnowledgeSourceWorkerPutOutput {
   status: string;
   source_uri?: string;
+  reason?: string;
   budget?: KnowledgeSourceWorkerBudget | null;
 }
 
@@ -11244,6 +11269,7 @@ export interface KnowledgeSourceWorkerStoredItem {
   revision: string;
   content_sha256: string;
   searchable: boolean;
+  access_checked_at?: string;
 }
 
 export interface KnowledgeSourceWorkerStoredOutput {
@@ -11357,6 +11383,10 @@ export interface KnowledgeSourceWorkerAssignInput {
   max_documents?: number;
   /** Keep the assignment and stop its sync. */
   paused?: boolean;
+  /** `namespace`: every reader of the namespace reads the copies. `mirrored`: each copy is read only by the readers its upload's access list admits, through the name */
+  access?: "namespace" | "mirrored" | null;
+  /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. */
+  permission_lag_bound_s?: number | null;
 }
 
 export interface KnowledgeSourceWorkerAssignOutput {
@@ -11393,6 +11423,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   max_documents?: number;
   /** Keep the assignment and stop its sync. */
   paused?: boolean;
+  /** `namespace`: every reader of the namespace reads the copies. `mirrored`: each copy is read only by the readers its upload's access list admits, through the name */
+  access?: "namespace" | "mirrored" | null;
+  /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. */
+  permission_lag_bound_s?: number | null;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
@@ -11404,6 +11438,9 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   stores_copy: boolean;
   includes_later_matches: boolean;
   item_count: number;
+  permission_lag_bound_min_s?: number;
+  permission_lag_bound_max_s?: number;
+  permission_lag_bound_default_s?: number;
 }
 
 export interface KnowledgeSourceWorkerCapabilitiesInput {
@@ -18144,6 +18181,7 @@ export interface OpsCapabilitiesOutput {
   extractors?: ExtractorRoute[];
   hidden_text_unchecked?: string[];
   egress?: "off" | "report" | "pending" | "enforced";
+  access_lists?: "pending" | "enforced";
 }
 
 export interface OpsHealthInput {
@@ -20075,7 +20113,13 @@ export interface SearchQueryInput {
   namespace: string;
   agent?: string;
   query: string;
-  phrase?: string | null;
+  contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
+  match?: "any" | "all";
+  uri_prefix?: string[];
+  literal?: "auto" | "off";
+  min_similarity?: number | null;
   top_k?: number;
   tags?: string[];
   tags_every?: boolean;
@@ -23289,8 +23333,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false },
+  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": ""} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": ""} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },
@@ -23527,7 +23571,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "since": "", "tags_every": "", "until": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "since": "", "tags_every": "", "until": "", "uri_prefix": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

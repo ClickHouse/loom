@@ -8199,6 +8199,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "lifecycle": "",
     },
+    "knowledge.source.worker_assign": {"access": "", "permission_lag_bound_s": ""},
+    "knowledge.source.worker_assign_preview": {"access": "", "permission_lag_bound_s": ""},
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -8225,13 +8227,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {
+        "contains": "",
+        "contains_whole": "",
         "exclude_tags": "",
         "include_turns": "",
         "lifecycle": "",
         "live_deadline_ms": "",
+        "match": "",
         "since": "",
         "tags_every": "",
         "until": "",
+        "uri_prefix": "",
     },
     "session.brief_list": {
         "branch": "",
@@ -17664,6 +17670,17 @@ class KnowledgeBulkEntry(TypedDict, total=False):
     replaces: NotRequired[Optional[list[str]]]
     change_note: NotRequired[str]
     expected_draft_sha256: NotRequired[Optional[str]]
+    access: NotRequired[Optional["AccessListIn"]]
+
+
+class AccessListIn(TypedDict, total=False):
+    "Who may read one document, as the upstream listed it when `checked_at` says."
+
+    emails: NotRequired[list[str]]
+    groups: NotRequired[list[str]]
+    domains: NotRequired[list[str]]
+    anyone: NotRequired[bool]
+    checked_at: Required[str]  # date-time as ISO-8601 text
 
 
 class KnowledgeBulkAddBody(TypedDict, total=False):
@@ -21329,6 +21346,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
     contains_whole: NotRequired[bool]
+    literal: NotRequired[Literal["auto", "off"]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -21375,6 +21393,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     match: NotRequired[Literal["any", "all"]]
     contains: NotRequired[Optional[str]]
     contains_whole: NotRequired[bool]
+    literal: NotRequired[Literal["auto", "off"]]
     lexical_weight: NotRequired[float]
     narrow_spans: NotRequired[bool]
     include_turns: NotRequired[bool]
@@ -22801,6 +22820,8 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
     checkpoint: NotRequired[str]
     remaining_documents: NotRequired[int]
     excluded: NotRequired[list[str]]
+    access: NotRequired[Literal["namespace", "mirrored"]]
+    permission_lag_bound_s: NotRequired[int]
 
 
 class KnowledgeSourceWorkerItem(TypedDict, total=False):
@@ -22859,6 +22880,8 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     over_cap: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
+    access_missing: NotRequired[int]
+    withheld_n1: NotRequired[int]
 
 
 class KnowledgeSourceWorkerObservation(TypedDict, total=False):
@@ -22924,6 +22947,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
+    access: NotRequired[Optional["AccessListIn"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -22945,6 +22969,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
+    access: NotRequired[Optional["AccessListIn"]]
     budget_want_rps: NotRequired[Optional[float]]
     rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
@@ -22952,6 +22977,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
 class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     status: Required[str]
     source_uri: NotRequired[str]
+    reason: NotRequired[str]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
@@ -23019,6 +23045,7 @@ class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
     revision: Required[str]
     content_sha256: Required[str]
     searchable: Required[bool]
+    access_checked_at: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
@@ -23110,6 +23137,8 @@ class KnowledgeSourceWorkerAssignInput(TypedDict, total=False):
     items: Required[list["KnowledgeSourceAssignedItem"]]
     max_documents: NotRequired[int]
     paused: NotRequired[bool]
+    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    permission_lag_bound_s: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceAssignedItem(TypedDict, total=False):
@@ -23132,6 +23161,8 @@ class KnowledgeSourceWorkerAssignBody(TypedDict, total=False):
     items: Required[list["KnowledgeSourceAssignedItem"]]
     max_documents: NotRequired[int]
     paused: NotRequired[bool]
+    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    permission_lag_bound_s: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceWorkerAssignOutput(TypedDict, total=False):
@@ -23157,6 +23188,8 @@ class KnowledgeSourceWorkerAssignPreviewInput(TypedDict, total=False):
     items: Required[list["KnowledgeSourceAssignedItem"]]
     max_documents: NotRequired[int]
     paused: NotRequired[bool]
+    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    permission_lag_bound_s: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
@@ -23175,6 +23208,8 @@ class KnowledgeSourceWorkerAssignPreviewBody(TypedDict, total=False):
     items: Required[list["KnowledgeSourceAssignedItem"]]
     max_documents: NotRequired[int]
     paused: NotRequired[bool]
+    access: NotRequired[Optional[Literal["namespace", "mirrored"]]]
+    permission_lag_bound_s: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
@@ -23186,6 +23221,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(TypedDict, total=False):
     stores_copy: Required[bool]
     includes_later_matches: Required[bool]
     item_count: Required[int]
+    permission_lag_bound_min_s: NotRequired[int]
+    permission_lag_bound_max_s: NotRequired[int]
+    permission_lag_bound_default_s: NotRequired[int]
 
 
 class KnowledgeSourceWorkerCapabilitiesInput(TypedDict, total=False):
@@ -32733,6 +32771,7 @@ class OpsCapabilitiesOutput(TypedDict, total=False):
     extractors: NotRequired[list["ExtractorRoute"]]
     hidden_text_unchecked: NotRequired[list[str]]
     egress: NotRequired[Literal["off", "report", "pending", "enforced"]]
+    access_lists: NotRequired[Literal["pending", "enforced"]]
 
 
 class OpCapability(TypedDict, total=False):
@@ -35368,7 +35407,12 @@ class SearchQueryInput(TypedDict, total=False):
     namespace: Required[str]
     agent: NotRequired[str]
     query: Required[str]
-    phrase: NotRequired[Optional[str]]
+    contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
+    match: NotRequired[Literal["any", "all"]]
+    uri_prefix: NotRequired[list[str]]
+    literal: NotRequired[Literal["auto", "off"]]
+    min_similarity: NotRequired[Optional[float]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
@@ -35404,7 +35448,12 @@ class SearchQueryBody(TypedDict, total=False):
     namespace: NotRequired[str]
     agent: NotRequired[str]
     query: Required[str]
-    phrase: NotRequired[Optional[str]]
+    contains: NotRequired[Optional[str]]
+    contains_whole: NotRequired[bool]
+    match: NotRequired[Literal["any", "all"]]
+    uri_prefix: NotRequired[list[str]]
+    literal: NotRequired[Literal["auto", "off"]]
+    min_similarity: NotRequired[Optional[float]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]

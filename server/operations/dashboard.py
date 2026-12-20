@@ -209,7 +209,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "memory.recall",
             "observe.crystallize",
             "observe.record",
-            "ops.capabilities",
             # polled by clients; the dashboard shows deployment health on its own pages
             "ops.incidents",
             "run.retract_credit",

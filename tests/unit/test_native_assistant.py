@@ -748,9 +748,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             yield turn.text
 
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
-    monkeypatch.setattr(
-        service, "current_definition", lambda: service.Definition("fake", "claude-haiku-4-5")
-    )
+    definition = service.Definition("fake", "claude-haiku-4-5")
 
     async def scenario():
         acc = cost_accumulator.begin_op()
@@ -759,7 +757,7 @@ def test_zero_input_usage_retains_the_reservation(offline, monkeypatch):
             _ = [
                 frame
                 async for frame in agent._model(
-                    state, [{"role": "user", "content": "policy"}], [], model.Turn()
+                    state, [{"role": "user", "content": "policy"}], [], model.Turn(), definition
                 )
             ]
         assert state.spent == acc.cost_usd > 0 and acc.cost_estimated

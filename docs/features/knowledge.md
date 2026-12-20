@@ -1203,6 +1203,20 @@ nothing was written." and exits 2.
   other worker subject only in a shared namespace; every reader of the namespace reads
   its copies (`access_rule` answers `collection_wide`). Any other pairing answers
   `SOURCE_WORKER_NAMESPACE` (422).
+- With `access: mirrored` (`--access mirrored`) each upload carries the access list the
+  worker read upstream, and a copy is read only by the namespace's readers its list
+  admits, while the list is younger than `permission_lag_bound_s`
+  (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
+  least twice the sync interval and at most
+  `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`): `access_rule` answers
+  `source_permission_checked`, and a group admits nobody (`groups_not_expanded`). The
+  preview answers the deployment's limits on the bound. A source keeps the access it
+  was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
+  `changed_since` on a mirrored source, which lists every document each turn. Until every
+  process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
+  (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
+  No source worker release sends a list yet, so such a source stores no copy until one
+  does.
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -2314,14 +2328,14 @@ collection it is registered on. Every entry of `knowledge.source.list`,
 `knowledge.source.inspect` and every `knowledge.source.add` answer, a dry run's too,
 states it in `access_rule`, as codes:
 
-| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                               |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                         |
-| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
-| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                   |
-| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                               |
-| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
-| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                              |
+| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. For a source assigned to a worker subject with `access: mirrored`, the permissions are the access list the worker sent with each copy, current while it is younger than the source's `permission_lag_bound_s` ([access lists on worker uploads](../architecture/access-lists.md)). |
+| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
@@ -3521,6 +3535,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
 | `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
 | `lifecycle`         | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
+| `literal`           | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -3783,6 +3798,31 @@ a primary-key range. `bench/documents_scale.py --leg literal`
 measures both part states and holds the lookups on merged parts to a p95 of 1,500 ms
 over a namespace of 1,500,000 chunks and 500 ms inside a source of 500,000, one search
 at a time.
+
+### Identifiers in the query
+
+`literal: "auto"` adds a literal leg to a hybrid search ordered by relevance that sends
+no `contains`. It takes up to 3 identifiers of the query, such as a ticket code
+(`x-ab-12`) or a dotted or camelCase name, each matched as `contains_whole` matches a
+string: in any case, and only where it does not continue into an identifier character.
+The leg is one statement over `loom.chunks` that keeps the chunks holding any of them,
+nearest the query first, under the request's other filters. It fuses with the other legs
+by reciprocal rank, and its matches rank first, in their fused order, through the
+reranker and the noise section; each carries `literal` in `matched_by`. A query that
+names no identifier runs no such statement. The default, `off`, runs none either, and the
+MCP tool schemas do not list the field.
+
+The text index takes from each identifier its whole inner tokens, or the runs of ASCII
+letters and digits at its ends when it has none, so the leg can miss a chunk where a `~` or
+a letter outside ASCII touches the identifier; the other legs still rank that chunk. In
+one mode, ordered by date, or at a record time no literal leg runs, and `applied` names
+`literal` served `off`. Under `namespace_scope: "all_mine"` a search whose literal leg
+runs reads every namespace in one pass rather than private first, so a close private hit
+that holds no identifier never leaves a public document that holds one unread. A literal
+leg that fails, over the documents or over their mirrored copies, leaves the search to the
+other legs, names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's
+`literal` to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor
+carries the field: a page read with it is not continued by the same search without it.
 
 ### Filtering by date
 
@@ -4200,8 +4240,9 @@ tools), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000) besides th
 addressed one; the rest come back in `namespaces_skipped`. The addressed namespace and
 the private ones are searched first, whatever the addressed one's visibility; public team
 namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
-A search ordered by date, or with a `lifecycle` other than `include`
-([archived sources](#archived-sources)), reads every namespace in one pass.
+A search ordered by date, with a `lifecycle` other than `include`
+([archived sources](#archived-sources)), or whose literal leg runs
+([identifiers in the query](#identifiers-in-the-query)), reads every namespace in one pass.
 
 **A collection and the collections inside it.** Under `this`, a search addressed to a
 [collection](../architecture/sharing.md) also reads the collections inside it that the

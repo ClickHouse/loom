@@ -106,7 +106,10 @@ class AssistantCitation(BaseModel):
     snippet: str = Field(
         default="",
         max_length=SNIPPET_CHARS,
-        description="The start of the cited item's text, at most 200 characters.",
+        description=(
+            "The passage of the cited item that a provider citation points at, else the "
+            "start of its text, at most 200 characters."
+        ),
     )
     sql_digest: str = Field(
         default="", description="For sql: the digest of the statement the read ran."
