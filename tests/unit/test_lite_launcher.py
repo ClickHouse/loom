@@ -99,7 +99,12 @@ def _lite(
     monkeypatch.setattr(lite, "_running", running)
     monkeypatch.setattr(lite, "_readiness", readiness)
     monkeypatch.setattr(lite, "_fetch_model", lambda settings, env, service_stop: True)
-    monkeypatch.setattr(lite.time, "sleep", lambda s: None)
+
+    def sleep(seconds: float) -> None:
+        # A longer sleep is a wait in which a recorded stop signal goes unseen.
+        assert seconds <= lite._HEALTH_POLL_S
+
+    monkeypatch.setattr(lite.time, "sleep", sleep)
     monkeypatch.setattr(
         lite, "print_connect", lambda **kw: shown.append((data / "lite.json").read_text())
     )
@@ -416,7 +421,7 @@ def test_a_second_signal_while_stopping_kills_both_children_and_cleans_up(
 def test_a_stop_signal_is_recorded_and_its_handler_raises_nothing() -> None:
     try:
         for signum in (signal.SIGTERM, signal.SIGINT):
-            lite._interrupted(signum, None)
+            lite._record_stop(signum, None)
     except KeyboardInterrupt:  # left to pytest, it would end the run with no failure
         pytest.fail("the handler of a stop signal raised")
     try:
@@ -435,7 +440,7 @@ def test_a_pause_ends_at_a_stop_signal(monkeypatch: pytest.MonkeyPatch) -> None:
     def sleep(seconds: float) -> None:
         slept.append(seconds)
         if len(slept) == 2:
-            lite._interrupted(signal.SIGTERM, None)
+            lite._record_stop(signal.SIGTERM, None)
 
     monkeypatch.setattr(lite.time, "sleep", sleep)
     try:
@@ -893,7 +898,7 @@ def test_a_stop_request_during_the_model_fetch_kills_the_download(
             if self.looks == 3 and came == "Ctrl-C":
                 raise KeyboardInterrupt
             if self.looks == 3:
-                lite._interrupted(signal.SIGTERM, None)
+                lite._record_stop(signal.SIGTERM, None)
             assert self.looks < 10, "the request was lost"
             return None
 

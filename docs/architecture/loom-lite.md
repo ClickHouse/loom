@@ -188,6 +188,9 @@ can stop both when it receives Ctrl-C.
     requests to the server: up to three health requests of 2 seconds each as the
     server starts, and behind the banner two settings requests of 5 seconds each and
     one of 2 seconds to a local model server.
+  - A write of the supervisor's own output is one more wait. While its standard
+    output is a pipe that is full and that nobody reads, the write does not return,
+    and the stop begins when the pipe is read.
   - So a child that was starting as the signal came is stopped with the other, and
     two signals at once make one stop.
   - A signal that comes while the children stop kills them at once, so no child is

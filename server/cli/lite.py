@@ -401,7 +401,7 @@ def _say(notice: str) -> None:
 _STOPPING: list[int] = []
 
 
-def _interrupted(signum: int, frame: object) -> None:
+def _record_stop(signum: int, frame: object) -> None:
     _STOPPING.append(signum)
 
 
@@ -432,7 +432,7 @@ def _stop_signals() -> list[int]:
 
 def _take_stop_signals() -> None:
     for signum in _stop_signals():
-        signal.signal(signum, _interrupted)
+        signal.signal(signum, _record_stop)
 
 
 def _settings(args: argparse.Namespace) -> Any:
