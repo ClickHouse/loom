@@ -303,7 +303,7 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
         g.written.append((ns, digest))
 
     monkeypatch.setattr(a.store, "namespaces_with_lists", listed)
-    monkeypatch.setattr(a.store, "read_states", states)
+    monkeypatch.setattr(a.store, "read_leg_states", states)
     monkeypatch.setattr(a.store, "write_leg_state", write_leg_state)
     monkeypatch.setattr(a, "rewrite_namespace", rewrite)
     monkeypatch.setattr(a, "utc_now", lambda: AT)

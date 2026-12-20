@@ -383,7 +383,7 @@ async def optout_leg(*, stop_at: float) -> LegTally:
     after = ("", "")
     while True:
         listed = await store.namespaces_with_lists(after=after)
-        states = await store.read_states([(n.org, n.namespace) for n in listed])
+        states = await store.read_leg_states([(n.org, n.namespace) for n in listed])
         now = utc_now()
         for n in listed:
             if _fresh(states.get((n.org, n.namespace)), n.digest, now):
