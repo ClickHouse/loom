@@ -289,6 +289,28 @@ async def test_a_move_of_a_row_a_write_replaced_is_dropped(world: dict[str, Any]
     assert wave.anchors == [] and not wave.marks
 
 
+async def test_a_covered_lost_row_keeps_the_time_it_was_lost_at(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full recheck (a force-push) covers every row it finds unchanged. A lost one keeps
+    its `checked_at`, which `lost_rows` counts its search days from."""
+    lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
+    rows = [
+        _row(anchor_key=key, state=state, checked_at=lost_at)
+        for key, state in (("k1", "missing"), ("k2", "unresolved"), ("k3", "fresh"))
+    ]
+    world["stored"][DOC] = rows
+    monkeypatch.setattr(anchor_subject, "naive_utc_now_ms", lambda: now)
+    await _subject(world).write_covered(ORG, CNS, rows, HEAD)
+    (wave,) = world["waves"]
+    assert {r["anchor_key"]: r["checked_at"] for r in wave.anchors} == {
+        "k1": lost_at,
+        "k2": lost_at,
+        "k3": now,
+    }
+    assert all(r["covered"] == 1 for r in wave.anchors)
+
+
 async def test_a_busy_document_goes_to_the_retry_cursor(world: dict[str, Any]) -> None:
     world["claims"].busy.add(source_claims.claim_name(ORG, *DOC))
     world["stored"][DOC] = [_row()]
