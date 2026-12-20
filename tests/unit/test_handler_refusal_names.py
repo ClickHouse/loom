@@ -42,7 +42,7 @@ import server.auth.authz as authz
 import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
 from server.assistant.app import runtime
-from server.auth import delegation, grant_claims, local_orgs
+from server.auth import delegation, grant_claims, local_orgs, tenancy
 from server.auth.jwt import AuthInfo
 from server.code.app import coverage_watch, repo_admin, search_fanout
 from server.code.app.index import maintainers
@@ -76,6 +76,7 @@ from server.identity.app import (
 from server.identity.app import namespace as namespace_app
 from server.identity.app import orgs as org_ops
 from server.identity.store import namespaces as namespaces_repo
+from server.insights.app import admin_routes
 from server.knowledge.app import conversations
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.app import verify
@@ -1265,6 +1266,46 @@ def test_the_routers_org_directory_names_the_org_through_the_rule(
     _reads(refused.value.reason, expected, org)
 
 
+class _NothingPlaced(_RouterRows):
+    """The router's directory as a new placement reads it: no org is placed, and `row`
+    answers every other read of one row."""
+
+    async def fetchrow(self, statement: str, *args: Any) -> dict[str, Any] | None:
+        return None if statement == router_directory._WINNER else self.row
+
+
+# An org of the longest name an op's input admits, which no answer lists.
+_ORG_AT_THE_INPUT_BOUND = "x" * 2_048
+# A plain org, the org with both quote marks, the one with characters that render as
+# nothing, and that longest one: each reaches a text an op or a route builds for the org.
+_EACH_ORG_A_CALL_SENDS = pytest.mark.parametrize(
+    "org",
+    ["team-alpha", _NAMES["both-marks"], _NAMES["invisible"], _ORG_AT_THE_INPUT_BOUND],
+    ids=["plain", "both-marks", "invisible", "past-bound"],
+)
+
+
+@_EACH_ORG_A_CALL_SENDS
+def test_a_placement_of_another_spelling_names_both_orgs_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, org: str
+) -> None:
+    """Fails when the refusal of a new placement of an org whose other spelling is placed
+    writes the org, or the spelling that is placed, another way than the rule does, or
+    changes a byte for a plain org."""
+    rows = _NothingPlaced(dict.fromkeys(router_directory._CELL_FIELDS))
+
+    async def _spelling(conn: Any, org: str) -> str:
+        return org.swapcase()
+
+    monkeypatch.setattr(router_directory, "_connection", rows.session)
+    monkeypatch.setattr(router_directory, "case_variant", _spelling)
+    with pytest.raises(router_directory.PlacementRefused) as refused:
+        asyncio.run(router_directory.place(org, _CELL, lambda cell: "", actor="admin"))
+    spelling = quoted_name(org.swapcase())
+    expected = f"org {quoted_name(org)} is another spelling of org {spelling}"
+    _reads(refused.value.reason, expected, org)
+
+
 # The words of each busy refusal that names an org alone, before the org.
 _BUSY: dict[str, tuple[Callable[[str], Any], str]] = {
     "collections": (grant_claims.collections_change, "the collections of "),
@@ -1298,8 +1339,6 @@ def test_a_busy_refusal_of_an_orgs_change_names_the_org_through_the_rule(
     _reads(busy.value.message, expected, org)
 
 
-# An org of the longest name an op's input admits, which no answer lists.
-_ORG_AT_THE_INPUT_BOUND = "x" * 2_048
 _UPDATES: dict[str, tuple[dict[str, Any], str]] = {
     "suspension-by-its-own-token": (
         {"state": "suspended"},
@@ -1313,11 +1352,7 @@ _UPDATES: dict[str, tuple[dict[str, Any], str]] = {
 }
 
 
-@pytest.mark.parametrize(
-    "org",
-    ["team-alpha", _NAMES["both-marks"], _NAMES["invisible"], _ORG_AT_THE_INPUT_BOUND],
-    ids=["plain", "both-marks", "invisible", "past-bound"],
-)
+@_EACH_ORG_A_CALL_SENDS
 @pytest.mark.parametrize("text", sorted(_UPDATES))
 def test_an_org_update_refusal_names_the_org_through_the_rule(
     monkeypatch: pytest.MonkeyPatch, text: str, org: str
@@ -1336,6 +1371,29 @@ def test_an_org_update_refusal_names_the_org_through_the_rule(
     with pytest.raises(LoomServerError) as refused:
         asyncio.run(org_ops.handle_update(OrgUpdateInput(name=org, version=1, **change)))
     _reads(refused.value.message, words.format(org=quoted_name(org)), org)
+
+
+@_EACH_ORG_A_CALL_SENDS
+def test_an_admin_route_names_the_org_it_refuses_through_the_rule(
+    monkeypatch: pytest.MonkeyPatch, org: str
+) -> None:
+    """Fails when the 403 of an admin route whose caller the org's own check refuses
+    writes the org its body named another way than the rule does, or changes a byte for a
+    plain org."""
+
+    async def _refuses(org: str | None, auth: Any) -> None:
+        raise authz.ActedForRefused("the subject is deprovisioned")
+
+    monkeypatch.setattr(tenancy, "acted_for_and_held", _refuses)
+    caller = AuthInfo(
+        subject="alice", org=org, namespaces=("*",), roles=(), is_service_account=False
+    )
+    message = _raised(admin_routes.admit_org(caller, org, "mint a token for"), HTTPException)
+    expected = (
+        f"cannot mint a token for org {quoted_name(org)}: the subject this token acts for "
+        "is refused there"
+    )
+    _reads(message, expected, org)
 
 
 @_EACH_ORG
