@@ -1886,8 +1886,9 @@ def test_a_from_value_the_header_parser_cannot_read_is_refused_at_load(
         raise error
 
     monkeypatch.setattr(AddressHeader, "value_parser", staticmethod(unreadable))
+    # A value every interpreter accepts, so only the stand-in's error refuses it.
     with pytest.raises(ValidationError, match="mail_from"):
-        Settings(_env_file=None, mail_from="loom@")  # type: ignore[call-arg]
+        Settings(_env_file=None, mail_from="Loom <loom@example.com>")  # type: ignore[call-arg]
 
 
 class _SMTP:
