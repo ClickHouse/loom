@@ -6652,15 +6652,16 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
-     `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
-     partition key, and `table_copied:instances`, which copies every process's heartbeat
-     row, stopped and old ones too, before the first beat and keeps the KeeperMap. A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
-     ClickHouse authority N runs no step and reads no record. A rollback is the full
-     stop's restore; N-1 ignores the table.
+     487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
+     their field rows' copies (rule 553), `shared_copy` and `shared_unpartition`, which copy
+     each shared copy's newest `loom.shared` row into its Postgres head, then rebuild
+     `loom.shared` without its partition key, and `table_copied:instances`, which copies
+     every process's heartbeat row, stopped and old ones too, before the first beat and
+     keeps the KeeperMap. A step may be added only by a release whose upgrade is a full
+     stop: a process of the build before it would run sagas while the step copies. N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
+     N's first boot. Under the ClickHouse authority N runs no step and reads no record. A
+     rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -10179,17 +10180,15 @@ in ClickHouse as before.
      and `tests/integration/test_text_index_merges.py` check N's side; the mixed-version
      gate does not check this rule.
 
-490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
-     its field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N
-     holds the tables, the `record.publish` publisher that sends a job's rows to
-     `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that
-     order, the retention sweep of its finished jobs (`swept_record_jobs`), the erasure
-     step `pg_records.delete`, and the Postgres steps of a redaction and of the decision
-     purge. No record write of N commits a head or a job yet: under the Postgres
-     authority a record write inserts into ClickHouse as N-1 does, and the new steps find
-     nothing. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N. Under the ClickHouse authority N sends the statements N-1
-     sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables.
+490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with its
+     field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N holds the
+     tables, the `record.publish` publisher that sends a job's rows to `memory_records`,
+     `memory_record_fields` and `memory_record_conflicts` in that order, the retention sweep
+     of its finished jobs (`swept_record_jobs`), the erasure step `pg_records.delete`, and
+     the Postgres steps of a redaction and of the decision purge; its record writers are
+     rule 553. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N. Under the ClickHouse authority N sends the statements N-1 sends.
+     A rollback is the full stop's restore: N-1 ignores the Postgres tables.
      `tests/unit/test_pg_records.py` and `tests/integration/test_pg_records.py` check the
      paths; the mixed-version gate does not check this rule.
 
@@ -11549,7 +11548,49 @@ in ClickHouse as before.
      `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_row_namespace.py`
      check N's side; the mixed-version gate does not check this rule.
 
-552. **An erasure's audit rows around its ledger rows** (migration
+552. **The `Server-Timing` header of a request that reads below the whole namespace has
+     no `ch` and no `pg` part** (no migration, no stored form, no wire field): N leaves
+     the two parts out for a request whose token is pinned to a user, whose read scope is
+     `own_user` or `own_session` by its token or its body, or whose scope does not
+     resolve, on `POST /v1/{op}`, where the header carries `app`, `handler` and
+     `provider`, and on the `/v1/me/*` routes, and sends them to a request that reads the
+     whole namespace. No client reads the two parts: the SDKs read `app`. The ledger row
+     carries every store figure. A rollback needs no step.
+     `tests/unit/test_server_timing.py` and `tests/unit/test_me_routes_measured.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+553. **Record writes commit their heads in Postgres under the Postgres authority** (Postgres
+     migration `130_record_writer_heads.sql`, which keys `loom.records` by writer): a keyed
+     `memory.record.write`, decision.record's record write and the record write of
+     `requirement.record`, `hypothesis.record` and `experiment.record` take the key's record
+     lock, draw the version under it, fold onto the head and its field rows, and replace the
+     head in one transaction, which inserts a `record.publish` job its writer holds
+     (`jobs.enqueue_held`) and sends before it answers. A key holds one head, and one for
+     each writer (agent, user and session) of a requirement, hypothesis or experiment, whose
+     record is its writer's own (rule 372). A send that fails leaves the job to the publish
+     loop; `memory.record.write` answers 503 `PUBLICATION_PENDING` with `committed` and the
+     `record_id`, and a decision or kind op, whose reads serve the head, goes on as after a
+     send. A record with no key commits its job alone. Every closing of a keyed record goes
+     through its head: the record of a deleted kind row retires in the delivery's
+     transaction, which deletes the heads whose writer has no live row of the kind and
+     clears the delivery's target (`pg_records.retire`); a decision.record that supersedes
+     earlier decisions closes their heads as `superseded` with the same statement; and a
+     kind's or a decision's record write keeps no head for a writer whose row was deleted
+     first. The reads by key, by writer, by id and by run, and the namespaces holding a
+     decision, read the heads, and the record history and the records with no key stay
+     ClickHouse reads with no FINAL. N's first boot runs the steps `heads_copied:records`,
+     which writes the newest active ClickHouse record of each head as that head and closes
+     the head's other active records in ready jobs, and `heads_copied:record_fields`, which
+     copies the field rows of the records the heads hold (rule 335); `loom reconcile` makes
+     the projection's active records the heads again after a restore. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process writes records beside N.
+     Under the ClickHouse authority N sends the statements N-1 sends. A rollback is the full
+     stop's restore: N-1 ignores the Postgres tables, and the projection holds every record
+     N wrote once its jobs are sent. `tests/unit/test_pg_records.py`,
+     `tests/unit/test_records_boot.py` and `tests/integration/test_records_writers_pg.py`
+     check the paths; the mixed-version gate does not check this rule.
+
+554. **An erasure's audit rows around its ledger rows** (migration
      `306_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
@@ -11623,7 +11664,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-553. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+555. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

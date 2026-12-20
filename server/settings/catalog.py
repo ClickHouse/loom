@@ -7520,11 +7520,12 @@ class StorageSettings(BaseModel):
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
     # of its own for, and how long a knowledge write holds its document's delivery, a
-    # session digest its delivery rows, and a shared copy's promotion, demote or vector
-    # repair its `shared.publish` job for its own send (a demote adds its wait for the sends
-    # it scrubbed; a promotion or demote whose send outlasts the lease answers
-    # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it
-    # answers PUBLICATION_PENDING.
+    # session digest its delivery rows, a shared copy's promotion, demote or vector repair
+    # its `shared.publish` job, and a record write or retirement its `record.publish` job,
+    # for its own send (a demote adds its wait for the sends it scrubbed; a promotion,
+    # demote or record write whose send outlasts the lease answers PUBLICATION_PENDING). At
+    # least 5, so a memory write waits at least 5 seconds before it answers
+    # PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
     # security mirror's sender its claimed rows, before another may take them; also the

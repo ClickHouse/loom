@@ -30,6 +30,7 @@ from typing import Any, NamedTuple
 from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed
 from server.core.ch_writes import Partition, partition_blocks
 from server.core.error_summary import error_summary
+from server.memory.app import record_publish
 from server.memory.store import pg_memory, pg_publish, refusals, visibility
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
@@ -237,8 +238,7 @@ async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool =
             for c in claims
             if c.targets & pg_memory.DECISION_RECORD
         ],
-        deadline=deadline,
-        ch=ch,
+        send=record_publish.send_held,
     )
     failed = refused or old_vectors or unretired
     if failed is not None:

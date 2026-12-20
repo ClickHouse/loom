@@ -294,8 +294,10 @@ async def dev_caller(request: Request, params: Mapping[str, object]) -> tuple[st
     `self_signup_org`, who holds the default namespace's admin grant
     (`server.auth.default_namespace`). Every route that saves, lists or revokes
     a token reads it, so a token minted with auth off is in the list it is
-    revoked from."""
+    revoked from. It records the caller's read scope for the answer's `Server-Timing`
+    (`me_callers.remember_read_scope`) and no caller for the ledger row."""
     info = await dev_bearer(request)
+    me_callers.remember_read_scope(request, info)
     if info is not None:
         return info.subject, info.org
     subject = params.get("subject") or auth_off_subject()
