@@ -1273,52 +1273,71 @@ async def test_a_waiter_woken_by_a_release_keeps_its_turn_from_another_org(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["release", "slice end", "waiter"])
-async def test_a_waiter_displaced_as_the_slot_comes_free_keeps_its_order_holding_nothing(
-    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, first: str
+@pytest.mark.parametrize("release", ["with the displacement", "after it"])
+async def test_a_waiter_displaced_as_the_running_inference_ends_holds_nothing(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, release: str
 ) -> None:
-    """A search of another org takes the seat as the running inference ends, so the slot's
-    release, the end of the displaced waiter's slice and the waiter's next step can come in
-    any order. In each, the waiter keeps its order as busy holding nothing, the search that
-    displaced it runs, and a later search takes the slot at once. Release first: the
-    waiter's won acquire is cancelled and hands the slot on (`Semaphore.acquire`). Slice end
-    first: the waiter's acquire is cancelled before the release, which wakes the other.
-    Waiter first: its acquire returns before its slice ends, and it releases the slot to
-    the search that displaced it."""
+    """A search of another org can take the seat in the loop turn the running inference
+    ends. Taking it queues the end of the displaced waiter's slice, so the waiter is
+    cancelled before it resumes: with the release in the same callback it had won the slot,
+    which its cancelled acquire hands on (`Semaphore.acquire`); with the release queued
+    after, the release passes it by. Either way it keeps its order as busy holding nothing,
+    the displacing search runs, the slot ends free, and a later search takes it at once."""
     await _loaded()
     monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
     reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
     turns = local_rerank._turns()
     loop = asyncio.get_running_loop()
-    clock = ManualClock(t=1000.0)
-    monkeypatch.setattr(loop, "time", clock.monotonic)
     await turns.slot.acquire()  # the running inference, of org a
     turns.holder = "a"
     waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
-    seat = cast(Any, turns.seat)
-    displacing = asyncio.eager_task_factory(loop, reranker.scores("q", ["d 1"], 30, org="b"))
-    assert seat.displaced and cast(Any, turns.seat).org == "b"
-    # The displacing search queued the end of the waiter's slice; it is moved to a timer
-    # here. Timers that come due together run in the order of their times, after the steps
-    # queued before them.
-    now = loop.time()
-    if first == "release":
-        loop.call_at(now + 1.0, turns.release)
-        seat.slice.reschedule(now + 2.0)
-    elif first == "slice end":
-        seat.slice.reschedule(now + 1.0)
-        loop.call_at(now + 2.0, turns.release)
-    else:
-        seat.slice.reschedule(now + 1.0)
-        turns.release()  # queues the waiter's step ahead of its slice's end
-    clock.advance(3.0)
+    displacing: list[asyncio.Task[list[float]]] = []
+
+    def displace() -> None:
+        search = reranker.scores("q", ["d 1"], 30, org="b")
+        displacing.append(asyncio.eager_task_factory(loop, search))
+        if release == "with the displacement":
+            turns.release()
+        else:
+            loop.call_soon(turns.release)
+
+    loop.call_soon(displace)
     with pytest.raises(local_rerank.Busy):
         await waiter
-    assert await displacing == [1.0]
+    assert await displacing[0] == [1.0]
     assert stub_model.calls == [("q", ["d 1"])]
     assert not turns.slot.locked() and turns.holder is None and turns.seat is None
     assert await asyncio.wait_for(reranker.scores("q", ["l 1"], 5, org="c"), 5) == [1.0]
     assert not turns.slot.locked()
+
+
+@pytest.mark.asyncio
+async def test_a_release_queued_before_another_orgs_search_leaves_the_waiter_its_turn(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release queued ahead of another org's search clears the holder before that search
+    runs, so it takes no seat: it keeps its order as busy, and the waiter the release woke
+    runs."""
+    await _loaded()
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 30.0)
+    reranker = local_rerank.reranker(catalog.DEFAULT_LOCAL_RERANK_MODEL)
+    turns = local_rerank._turns()
+    loop = asyncio.get_running_loop()
+    await turns.slot.acquire()  # the running inference, of org a
+    turns.holder = "a"
+    waiter = asyncio.eager_task_factory(loop, reranker.scores("q", ["w 1"], 30, org="a"))
+    arrived: list[asyncio.Task[list[float]]] = []
+    loop.call_soon(turns.release)
+    loop.call_soon(
+        lambda: arrived.append(
+            asyncio.eager_task_factory(loop, reranker.scores("q", ["n 1"], 30, org="b"))
+        )
+    )
+    assert await waiter == [1.0]
+    with pytest.raises(local_rerank.Busy):
+        await arrived[0]
+    assert stub_model.calls == [("q", ["w 1"])]
+    assert not turns.slot.locked() and turns.seat is None
 
 
 @pytest.mark.asyncio
@@ -1907,6 +1926,39 @@ async def test_code_search_takes_no_seat_its_deadline_would_cut(
     await running
     out = await waiting
     assert [c.content_excerpt for c in out] == ["w 2", "w 1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("left_ms", "timeout_s"),
+    [(None, None), (2_600.0, 2.5), (20_000.0, 8.0)],
+    ids=["no budget", "stage first", "setting first"],
+)
+async def test_code_search_bounds_builtin_local_by_its_stage_or_the_setting(
+    monkeypatch: pytest.MonkeyPatch, left_ms: float | None, timeout_s: float | None
+) -> None:
+    """code.search gives builtin:local what its `deadline_ms` leaves the rerank stage or
+    LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, whichever ends first, and no timeout of its own
+    with no budget, where the rerank takes the setting."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
+    seen: list[float | None] = []
+
+    async def _rerank(*, candidates: list[Any], timeout_s: float | None, **_kw: Any) -> Any:
+        seen.append(timeout_s)
+        return candidates
+
+    monkeypatch.setattr(R, "rerank", _rerank)
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
+    budget = None
+    if left_ms is not None:
+        budget = SimpleNamespace(left_ms=lambda: left_ms, drop=lambda reason: None)
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    plan = ("builtin:local", 50, 300, None)
+    await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
+    assert seen == [timeout_s]
 
 
 @pytest.mark.asyncio

@@ -371,8 +371,10 @@ async def _rerank_with_builtin_local(
     `LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
     then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does. `timeout_s`, None for LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, counts
-    from this call, the checks before the inference included (`_rerank_units` says why);
-    with `own_deadline` it is the caller's, and an inference it cuts counts no provider
+    from this call: the slot judges a search by its deadline (`_Turns.admit`), so the
+    checks before the inference, which can wait on a store read, count against it, and a
+    caller that cuts at the timeout's end is not judged by a later one. With
+    `own_deadline` it is the caller's, and an inference it cuts counts no provider
     failure. Fail-open: an alias this install does not serve (`local_rerankers` does not
     list it, or fastembed is missing), a model still loading or that failed to load, a busy
     slot, a timeout or an inference error keeps the input order; a timeout the checks
