@@ -5,11 +5,11 @@
   loom export --out ./memory                         # every namespace, ./memory/<ns>/
   loom import ./memory                               # each folder into its namespace
 
-Both talk to a running Loom over HTTP with the caller's JWT, so they work
-against any deployment and go through the same authz, conflict detection
-and audit as every other write. The mapping lives in
-`server/memory/domain/okf_bundle.py` (pure, unit-tested); this module is the
-transport and the file system.
+Both talk to a running Loom over HTTP with the caller's JWT, or with none on a
+server without sign-in (Loom Lite's default), so they work against any deployment
+and go through the same authz, conflict detection and audit as every other write.
+The mapping lives in `server/memory/domain/okf_bundle.py` (pure, unit-tested); this
+module is the transport and the file system.
 
 Export writes nothing to Loom: `memory.list` pages every live row of the namespace
 (all agents), `memory.bulk_get` fetches full values in batches, and the
@@ -60,6 +60,7 @@ from server.cli._client import (
     error_line,
     jwt_claims,
     not_signed_in,
+    printed_command,
     refused_for_agent,
     renewed,
     run_notes,
@@ -824,7 +825,7 @@ async def _export_namespace(
             + ", ".join(orphans[:5])
             + (" …" if len(orphans) > 5 else "")
         )
-    print("  check with: loom lint", out_dir)
+    print("  check with:", printed_command(["loom", "lint", str(out_dir)]))
     return 0
 
 
@@ -914,7 +915,11 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     token = _resolve_token(args)
     org = _resolve_org(args, token)
     if args.namespace:
-        return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
+        try:
+            return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
+        except RuntimeError as e:
+            print(f"could not export {args.namespace}: {e}", file=sys.stderr)
+            return 1
     # Every memory namespace, each into a folder of its name, which `loom import` reads back.
     try:
         names = asyncio.run(_memory_namespaces(args, token, org))
@@ -1102,7 +1107,8 @@ def _lint_before_import(root: Path, args: argparse.Namespace) -> int | None:
 
 def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict[str, Any]:
     """The memory.set body for one concept, identity included."""
-    payload = okf.concept_to_memory(c, target_org=org, target_namespace=args.namespace)
+    # A blank org (no token) is the one the server fills: unknown here, not a name.
+    payload = okf.concept_to_memory(c, target_org=org or None, target_namespace=args.namespace)
     bundle_actor = okf.human_verified_actor(c)
     if bundle_actor:
         payload["tags"] = [*payload["tags"], f"okf:verified_by:{bundle_actor}"]
@@ -1517,10 +1523,10 @@ async def _prune(
     actor: str,
 ) -> Counter[str]:
     """Delete each row an earlier import wrote whose key has left the bundle. Only rows
-    under the import's identity that this token wrote and nobody locked, still at the
-    version the listing saw with the import's source_trace, qualify. memory.delete_version
-    removes exactly that version: a row rewritten since is kept, and an older server,
-    which does not know the op, deletes nothing."""
+    under the import's identity that this token (or a run without one) wrote and nobody
+    locked, still at the version the listing saw with the import's source_trace,
+    qualify. memory.delete_version removes exactly that version: a row rewritten since is
+    kept, and an older server, which does not know the op, deletes nothing."""
     gone = sorted(
         k
         for k, r in live.items()
@@ -1771,8 +1777,12 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                 claims = jwt_claims(token)
                 # The writer the server stamped on our rows; the agent name is the client's.
                 # A server without sign-in stamps none on a call sent without a token.
-                actor = token and actor_for(
-                    str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
+                actor = (
+                    actor_for(
+                        str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
+                    )
+                    if token
+                    else ""
                 )
                 n.update(await _prune(client, org, args, live, keep, actor))
             n.update(await _import_concepts(client, org, args, planned, live, waiting))

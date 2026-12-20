@@ -141,8 +141,8 @@ unless `--force-import` (`--no-lint` skips the gate). It then writes each concep
 (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that names
 no agent). With `--agent`, every row is written under that agent, and under `--user-id`
 and `--session-id`, or each concept's own session with `--keep-sessions`; those three
-flags need `--agent`. The actor is always the token's subject (none without a token). Afterwards it re-creates
-`relates_to` edges with `memory.link` (`--no-links` skips this).
+flags need `--agent`. The actor is the token's subject, or none without a token.
+Afterwards it re-creates `relates_to` edges with `memory.link` (`--no-links` skips this).
 
 A folder whose own `index.md`, if any, declares no `okf_version`, but whose folders have
 an `index.md` that does, is read as one bundle per folder: `loom import DIR` writes each
@@ -215,10 +215,11 @@ vector and is not searchable
 | `--prune`         | delete the rows an earlier import with this `--agent` and token wrote (an `okf:` `source_trace`) whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent` |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
-deletes the rows of that agent with an `okf:` trace, written by its token (or without one), that
-the bundle lacks. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder
-imported through the folder that holds it) and one whose concept files do not hash
-to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives deletes. A
+deletes the rows of that agent with an `okf:` trace, written by its token (or without one),
+that the bundle lacks. `--prune` refuses a bundle with no concepts (unless it is a
+namespace's folder imported through the folder that holds it) and one whose concept files
+do not hash to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives
+deletes. A
 bundle whose root index does not carry `loom.complete: true` is written but not pruned.
 Export writes the marker only when it read every row: every row `memory.keys` reads in
 one statement after the listing was listed, and every listed row came back from

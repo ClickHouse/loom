@@ -39,7 +39,15 @@ def _loom(url: str, token: str, *argv: str, rc: int = 0, home: Path | None = Non
     holds no saved one."""
     env = {**os.environ, "LOOM_ENV_FILE": ""}
     if not token:
-        for name in ("LOOM_API_KEY", "LOOM_CONFIG_FILE", "LOOM_PROFILE"):
+        for name in (
+            "LOOM_API_KEY",
+            "LOOM_API_KEY_FILE",
+            "LOOM_CONFIG_FILE",
+            "LOOM_PROFILE",
+            "LOOM_CLIENT_ID",
+            "LOOM_WORKLOAD_TOKEN",
+            "LOOM_WORKLOAD_TOKEN_FILE",
+        ):
             env.pop(name, None)
         env["HOME"] = str(home)
     p = subprocess.run(
