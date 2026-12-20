@@ -11629,6 +11629,18 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
      check N's side; the mixed-version gate does not check this rule.
 
+555. **`search.query`'s window reaches the scoped repository's documents** (no migration;
+     nothing stored). Under a code scope N searches the repository's documents with the
+     request's `since` and `until`, so its knowledge section serves only the documents
+     dated inside the window, a repository file by its last commit. N-1 searches them
+     without the window and merges those dated outside it into the knowledge section. No
+     field changes, so no `ignored_args` names the difference and no SDK raises: during
+     the rollout a windowed call answers as the build that serves it does, and a `page`
+     call, whose knowledge leg runs again, can answer otherwise than its first page. A
+     rollback restores N-1's answer. `tests/unit/test_search_date_window.py` and
+     `tests/integration/test_repo_documents.py` check N's side; the mixed-version gate
+     does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
