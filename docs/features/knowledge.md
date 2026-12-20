@@ -3488,6 +3488,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `uri_prefix`        | `[]`        | Up to 8 prefixes (`docs/guides/`); a primary-key range on `loom.chunks`, not a post-filter. An assigned source's `uri_prefix` [searches that source alone](#searching-one-source-and-reading-a-copy-by-its-id).                                  |
 | `tags`              | `[]`        | Keep chunks carrying any of these tags, exact case.                                                                                                                                                                                              |
 | `tags_every`        | `false`     | Require every one of `tags` on the chunk's document instead of any one.                                                                                                                                                                          |
+| `exclude_tags`      | `[]`        | Up to 64 tags: leave out the chunks of a document carrying any of them, exact case ([leaving tagged documents out](#leaving-tagged-documents-out-of-a-search)).                                                                                  |
 | `since_seconds`     | unset       | Only chunks Loom wrote in the window: the write time, whatever the source's date.                                                                                                                                                                |
 | `since`, `until`    | unset       | Only chunks of documents dated inside the range, both bounds inclusive ([filtering by date](#filtering-by-date)).                                                                                                                                |
 | `formats`           | `[]`        | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or `""` for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
@@ -3583,9 +3584,9 @@ a request can only ask for the more exact method.
 | `failed`     | a read of the index failed, passed its one-second limit or could not fill the page; the index is left for 30 s | yes           |
 
 A filtered search is always ranked by the scan, which filters before it ranks and is
-exact. The filters are `tags`, `since_seconds`, `since`, `until`, `uri_prefix`,
-`session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"` and
-`contains`: an index would apply
+exact. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
+`uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match: "all"`
+and `contains`: an index would apply
 them to the rows its graph returned and give short pages. The vector leg reads more
 rows than `top_k`: three times as many with `collapse_sections`, three times that
 again in hybrid mode, and at least a reranker's head. A hybrid search with the default
@@ -3619,7 +3620,7 @@ One whose [upstream budget](../architecture/upstream-budgets.md) refused the cal
 whose upstream answered with a rate limit, reads `rate_limited`, never `searched` with
 no hits; the next search asks it again. A source's
 namespace must be one the request reads, so name it in `namespaces` when it is not the
-addressed one. The filters on stored chunks (`tags`,
+addressed one. The filters on stored chunks (`tags`, `exclude_tags`,
 the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
 `block_types`, `match: "all"`, `contains`) are refused beside `live_sources` (422). Without `live_sources` the
 answer has no `live` key. The statuses, their reasons and what a caller may learn about
@@ -3794,6 +3795,23 @@ under its **Dates** button, and on **Find a passage** one row with the date rang
 tag, the order by date, every word and an exact text
 ([the Documents page's filters](dashboard.md#the-pages)).
 
+### Leaving tagged documents out of a search
+
+`exclude_tags` on `knowledge.search` leaves out every chunk whose document carries any
+one of the tags it names, at most 64, each compared as written, as `memory.search`
+compares its own `exclude_tags`. Like `tags`, it is a term of every leg's statement, of
+the pass over a [mirrored source's](#who-reads-a-sources-copies) copies and of a search
+with `known_as_of`, so a page fills from the documents outside it; sent with `tags`, a
+document must pass both. A blank tag in either list is dropped where the request is
+read, so it filters nothing and counts as no filter. A search that sends `exclude_tags`
+records no [knowledge gap](../architecture/knowledge-gaps.md) when it finds nothing, and
+`live_sources` is refused beside it. A server a release behind does not know the field:
+it leaves no document out and names the field in `ignored_args`.
+
+```bash
+loom call knowledge.search query="deploy window" exclude_tags:='["draft","deprecated"]'
+```
+
 ### Leaving tagged documents out of a list
 
 `tags_none` on `knowledge.list` leaves out every document carrying any one of the tags
@@ -3950,8 +3968,9 @@ while True:
   bounds a statement that reads none of that namespace's rows. Nothing is stored for a
   cursor, and it does not expire.
 - **What must stay the same.** The query's words, `namespace`, `namespace_scope`,
-  `namespaces`, `tags`, `tags_every`, `since_seconds`, `since`, `until`, `uri_prefix`,
-  `session_ids`, `source_classes`, `formats`, `block_types`, `match` and `contains`.
+  `namespaces`, `tags`, `tags_every`, `exclude_tags`, `since_seconds`, `since`, `until`,
+  `uri_prefix`, `session_ids`, `source_classes`, `formats`, `block_types`, `match` and
+  `contains`.
   `since_seconds` is
   compared as sent, so its window moves with the clock between pages. `top_k` may change
   from page to page.

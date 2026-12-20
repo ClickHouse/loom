@@ -2992,6 +2992,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "knowledge.search",
         &[
             ("contains_whole", ""),
+            ("exclude_tags", ""),
             ("include_hidden", ""),
             ("include_turns", ""),
             ("lifecycle", ""),
@@ -3045,10 +3046,12 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "search.query",
         &[
+            ("exclude_tags", ""),
             ("include_turns", ""),
             ("lifecycle", ""),
             ("live_deadline_ms", ""),
             ("since", ""),
+            ("tags_every", ""),
             ("until", ""),
         ],
     ),
@@ -7007,6 +7010,12 @@ pub struct KnowledgeSearchInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub exclude_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub since_seconds: Option<Option<Integer>>,
@@ -7194,6 +7203,7 @@ impl KnowledgeSearchInput {
             query: query.into(),
             tags: None,
             tags_every: None,
+            exclude_tags: None,
             since_seconds: None,
             since: None,
             until: None,
@@ -7240,6 +7250,13 @@ impl KnowledgeSearchInput {
     }
     pub fn tags_every(mut self, tags_every: bool) -> Self {
         self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn exclude_tags(
+        mut self,
+        exclude_tags: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.exclude_tags = Some(exclude_tags.into_iter().map(Into::into).collect());
         self
     }
     pub fn since_seconds(mut self, since_seconds: impl Into<Integer>) -> Self {
@@ -96847,6 +96864,18 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub tags_every: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub exclude_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub kinds_first: Option<Vec<String>>,
     #[serde(
         default,
@@ -96961,6 +96990,8 @@ impl SearchInput {
             phrase: None,
             top_k: None,
             tags: None,
+            tags_every: None,
+            exclude_tags: None,
             kinds_first: None,
             namespace_scope: None,
             known_as_of: None,
@@ -97007,6 +97038,17 @@ impl SearchInput {
     }
     pub fn tags(mut self, tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.tags = Some(tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn tags_every(mut self, tags_every: bool) -> Self {
+        self.tags_every = Some(tags_every);
+        self
+    }
+    pub fn exclude_tags(
+        mut self,
+        exclude_tags: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.exclude_tags = Some(exclude_tags.into_iter().map(Into::into).collect());
         self
     }
     pub fn kinds_first(mut self, kinds_first: impl IntoIterator<Item = impl Into<String>>) -> Self {
