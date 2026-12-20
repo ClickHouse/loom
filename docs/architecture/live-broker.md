@@ -284,11 +284,14 @@ Each kind registers one reader (`server/knowledge/app/read_item.py`):
 
 A not-found the kind's evidence does not confirm reads `unknown`, which answers
 `unavailable`, never `gone`: the evidence is the one the kind's sync removes a copy on,
-so a slack thread that may be below the oldest history Slack returns, whose copy the sync
-keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
-nothing. The text is read after the state, in a call of its own: any error its client
+so a slack thread that may be below the oldest history Slack returns, whose copy the
+sync keeps, reads `unknown` too. A reader maps only its client's typed errors and logs
+nothing. The text is read after the state, in a call of its own: an error its client
 answers there, a text past the size bound included, keeps the state read and drops only
-the text. The live plane imports the readers inside its functions.
+the text. A connected account whose standing fails during the text call, or whose
+checkout expires, is no client error and still fails the read: `read_item.read_once`
+answers `credential` or `deadline`, which the fresh read answers as `unavailable` or
+`deadline`. The live plane imports the readers inside its functions.
 
 - **Who may read.** The caller's role on the source's namespace is read first, so a
   namespace the caller may not read says nothing of its sources (`not_permitted`); a
