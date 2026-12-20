@@ -2316,7 +2316,9 @@ async def test_code_search_keeps_its_fused_order_within_the_bound(
         )
     finally:
         gate.set()
+        await _loaded()  # the loader's write to `made` lands in this test, not a later one
     assert scored == 0 and ordered == units
+    assert len(stub_model.made) == 1
 
 
 def _doc_hits(n: int) -> list[Any]:
@@ -2746,7 +2748,9 @@ async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
         out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3, org="o"), 2)
     finally:
         gate.set()
+        await _loaded()  # the loader's write to `made` lands in this test, not a later one
     assert ordered == 0 and out == hits
+    assert len(stub_model.made) == 1
 
 
 def _hit(key: str, score: float, text: str) -> _MemorySearchHit:

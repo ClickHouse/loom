@@ -445,22 +445,37 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   membership Postgres gives a role that creates another. With it Loom's role may alter the
   surface's role, so that role stays Loom's and each `loom migrate` gives it a new password.
   `loom doctor` checks the role as Postgres holds it now, so a limit or grant changed in
-  Postgres since the last `loom migrate` fails it. For a role Loom owns, `loom migrate`
-  resets its limit, its bounds and the privileges in schema `loom` that the owner of the
-  schema or of a relation granted it, with any grant the role made on the schema or a
-  relation through such a grant option. Postgres keeps a grant to the role that another role
-  made, and the setup names that role before any column grant the surface's role made; that
-  role revokes the grant, with `CASCADE` if the surface's role granted the privilege on. A
-  revoke of a grant option on a table does not reach a column grant the role made through
-  it, so the setup refuses a role that made any grant on a column. Once the role holds the
-  grant option on that column from no other role, the owner of the table clears such a grant
-  alone by granting the role that privilege on the column `WITH GRANT OPTION`, then revoking
-  it from the role with `CASCADE`. The setup refuses any other difference, or an admin's
-  role that differs, and closes the surface, leaving a role Loom owns unaltered when it
-  holds what the setup cannot reset or made a grant on a column. The doctor names
-  `loom migrate` only when that run would open the surface; otherwise it asks an admin to
-  fix the role first, and it does so for a sound role too once Loom's own role may no longer
-  set it up.
+  Postgres since the last `loom migrate` fails it. The rule it and the setup check: the ACLs
+  of `loom.sql_access` and the three views, with their columns, hold no grant to `PUBLIC`
+  and none their owner did not make, and the role holds `USAGE` on schema `loom`, `SELECT`
+  on the three views and nothing else (`CONNECT` on Loom's database aside): no other
+  privilege, grant option, membership, attribute or object it owns, no grant it made or that
+  a role made through an option it passed on, unless the setup's cascade leaves that role
+  the option, and no member that inherits it or may `SET` it but Loom's own role. A grant
+  the owner made to a named role, such as a backup role's `SELECT` on every table of schema
+  `loom`, is an admin's and stays. Both name every entry beyond that in one run, each as
+  `<object>: <privilege> to <grantee> granted by <grantor>` (grantor `unknown` for an object
+  whose ACL Postgres lists only as a shared dependency of the role), an object the role owns
+  as `<object>: owned by <role>`, and an attribute as `role <role>: <attribute>`. For a role
+  Loom owns, `loom migrate` revokes, as the owner of schema `loom` and its relations, every
+  privilege the owner granted the role there, with `CASCADE`, which takes each grant made
+  through such an option in the same ACL, down the chain. The cascade leaves a role the
+  option when the role has the owner's privileges, or when it, or a role whose privileges it
+  has, holds the option by grants that do not start at the surface's role, which loses its
+  own option first. When a role that loses the option by that rule has the privileges of
+  another role down the chain that loses it too, the other may still hold the option when
+  the cascade checks the first, which then keeps it, so the first role's grants are left to
+  an admin. A column grant made through an option on its table stays. Postgres refuses these
+  revokes on a relation of schema `loom` that Loom's role neither owns nor holds a privilege
+  on, so the setup names such a relation and the `GRANT SELECT` that lets them run. The
+  doctor names `loom migrate` only when those revokes take back every entry and Loom's role
+  may set the role up. Otherwise the setup refuses the role before it alters it, so a
+  superuser role is refused rather than failing on Postgres's error, and both name the
+  entries an admin removes first. A grant is revoked by its grantor. A column grant whose
+  grantor no longer holds its grant option, which a revoke of the option on the table
+  leaves, the table's owner takes by granting the grantor the privilege on the column
+  `WITH GRANT OPTION`, then revoking it from the grantor with `CASCADE`. An admin fixes
+  every difference in an admin's role, which Loom never alters.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper
