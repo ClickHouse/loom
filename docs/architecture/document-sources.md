@@ -3044,18 +3044,26 @@ failed`). A cut listing, or an unread list of the older sources or notice, keeps
 the channels already `reading` that the listing shows and the patterns still match
 (`slack_follow.still_read`), the channel check reusing that listing; a failed listing
 reads none. One the listing misses waits for a complete listing, which alone can count it
-missing. A complete resolution and a confirmation store how many channels wait for their notice
-and the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
-since) in the sync state, for a reader of the state alone; a notice changed since moves
-them only at the next turn. A list or inspect answer, which builds the notice, counts the
-waiting channels itself, from the entries and the confirmations against the notice as it
-reads now, so a confirmation or a notice change shows at once. A channel item the patterns match is read as the item.
+missing. A channel item the patterns match is read as the item.
+
+Every reader of the waiting channels applies one rule (`slack_follow.waits`): the entry
+is `pending_notice`, the current patterns still match its name (one whose name no listing
+gave yet counts as matched), and no confirmation of the notice as it reads now started
+it. A new `exclude` pattern therefore takes a waiting channel out of the count, the
+source's details and the worklist at once, and a confirmation naming it is refused
+(`not_pending`), before the next turn drops it with nothing read. A complete resolution
+and a confirmation store how many channels wait for their notice and the one waiting
+longest (`follow_pending_count`, `follow_pending_oldest`: id, name and since) in the sync
+state, for a reader of the state alone; a notice or follow item changed since moves them
+only at the next turn, which a follow item change asks for. A list or inspect answer,
+which builds the notice, counts the waiting channels itself, from the entries, the
+patterns and the confirmations against the notice as it reads now, so a confirmation, a
+notice change or a new pattern shows at once.
 
 Three readers take the waiting channels from the sync state. The namespace worklist's
-`channel_pending_notice` kind lists each one to an admin of the namespace, from the
-entries less the confirmations given since each began to wait
-(`slack_follow.waiting`), and leaves out at once a named channel the current patterns no
-longer match, so neither a confirmation nor a new `exclude` pattern waits for a turn.
+`channel_pending_notice` kind lists each one to an admin of the namespace by the same
+rule (`slack_follow.waiting`), so neither a confirmation nor a new `exclude` pattern
+waits for a turn.
 `ops.incidents` reads `follow_pending_oldest` of the org's served Slack sources and
 names each whose oldest wait began
 `knowledge_source_pending_notice_incident_days` ago or earlier (`notice_waiting`). Under

@@ -2411,12 +2411,18 @@ export function slackChannelIds(text: string): string[] {
 }
 
 /** What keeps a slack form's channels, follow patterns and window from being checked: a
- *  source with Follow channels on may name no channel. */
+ *  source with Follow channels on may name no channel, and its follow item takes one of
+ *  the MAX_SLACK_CHANNELS items, as the server counts it. */
 function slackProblems(f: SourceForm): string[] {
   const ids = slackChannelIds(f.channels);
   const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
-  if (ids.length > MAX_SLACK_CHANNELS) problems.push(`At most ${MAX_SLACK_CHANNELS} channels.`);
+  if (ids.length + (f.follow ? 1 : 0) > MAX_SLACK_CHANNELS)
+    problems.push(
+      f.follow
+        ? `At most ${MAX_SLACK_CHANNELS - 1} channels beside the follow item.`
+        : `At most ${MAX_SLACK_CHANNELS} channels.`,
+    );
   for (const line of ids.filter((id) => !CHANNEL_ID_RE.test(id))) {
     problems.push(
       MESSAGE_LINK_RE.test(line)

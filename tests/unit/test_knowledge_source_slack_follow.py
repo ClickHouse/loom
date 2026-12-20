@@ -676,6 +676,52 @@ def test_a_channel_confirmed_for_a_notice_changed_since_is_shown_waiting(
     assert listed() == [ENG_API, ENG_WEB]
 
 
+def test_an_exclude_pattern_over_a_waiting_channel_settles_it_on_every_reader_at_once(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the work list, the source's details, its waiting count or the confirm
+    path disagree on a waiting channel a new exclude pattern matches: each leaves it out
+    at once, before the next turn drops it with nothing read."""
+    from server.knowledge.app import worklist as knowledge_worklist
+
+    monkeypatch.setattr(knowledge_worklist, "sources_store", world.store)
+    _turn(world, _following(world), monkeypatch)
+    since = slack_domain.iso_second(world.now[0])
+    world.advance(60)
+    narrowed = {"type": "follow", "include": ["eng-*"], "exclude": ["eng-old", "eng-api"]}
+    out = asyncio.run(app.handle_knowledge_source_update(_update(add_items=[narrowed])))
+    # No turn ran since: the stored entry still waits.
+    assert _entries(world)[ENG_API]["follow"] == "pending_notice"
+
+    _, _, listed = asyncio.run(knowledge_worklist.channels_waiting(ORG, NS, 10, None))
+    seen = asyncio.run(
+        app.handle_knowledge_source_inspect(
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name="eng-slack")
+        )
+    )
+    assert [e.ref for e in listed] == [ENG_WEB]
+    for channels in (out.channels, seen.channels):
+        assert [(c.id, c.follow) for c in channels] == [(ENG_WEB, "pending_notice")]
+    for follow in (seen.follow, _follow(world)):
+        assert follow is not None
+        assert (follow.pending, follow.oldest_pending_since) == (1, since)
+    before = dict(world.store.states)
+    with pytest.raises(LoomServerError) as e:
+        _confirm(world, monkeypatch, ENG_API, ENG_WEB)
+    detail = e.value.to_detail()
+    assert (detail["reason"], [c["id"] for c in detail["channels"]]) == ("not_pending", [ENG_API])
+    assert world.store.states == before
+
+    assert _confirm(world, monkeypatch, ENG_WEB).confirmed == [ENG_WEB]
+    # The stored count and oldest wait, which ops.incidents and the gauge read, agree.
+    stored = _detail(world)
+    assert (stored["follow_pending_count"], stored["follow_pending_oldest"]) == (0, {})
+    world.advance(60)
+    _turn(world, _stored(world), monkeypatch)
+    assert ENG_API not in _entries(world) and _read(world) == {ENG_WEB}
+    assert docs.items == []
+
+
 @pytest.mark.parametrize(
     ("body", "message"),
     [

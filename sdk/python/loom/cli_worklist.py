@@ -262,9 +262,8 @@ def _command_line(
 def _server_command(namespace: str, session: Sequence[str], words: Sequence[str]) -> str:
     """A command of the server CLI as a shell takes it: `loom`, whatever program this
     command was run as, then `words` with the namespace in place of `{ns}` and the session
-    flags this run was given. Apart from `_command_line`: a function that names the
-    program `loom` prints the command through `cli_output` itself, so no printed command
-    loses the session flags."""
+    flags this run was given. It names the server's `loom` program, which the SDK CLI
+    cannot run, so the caller prints it for the user to run on the server."""
     placed = [word.replace("{ns}", namespace) for word in words]
     return cli_output.printed_command(["loom", *placed], session)
 

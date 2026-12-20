@@ -312,6 +312,7 @@ function SourceRow({
     ? `${channelStatusWords(stoppedChannels[0].status, channelName(stoppedChannels[0]))}${stoppedChannels.length > 1 ? ` +${stoppedChannels.length - 1} more` : ""}`
     : "";
   const follow = slack ? slackFollowLine(s.sync) : null;
+  const waiting = waitingNote(s);
   const errorShown =
     !!s.sync.error && s.sync.status !== "ok" && (s.kind !== "slack" || slackErrorShown(s.sync, stoppedChannels));
   // Its retention, each confirmed change that deletes documents once its hour has passed
@@ -340,7 +341,7 @@ function SourceRow({
           {s.kind === "slack" && <span className="text-xs text-text-muted">{slackRowLine(s)}</span>}
           {/* Channels the follow item found that wait for their notice, apart from the
               sync badge, which keeps its status. */}
-          {waitingNote(s) && <Badge text={waitingNote(s)} state="warning" size="sm" />}
+          {waiting && <Badge text={waiting} state="warning" size="sm" />}
           {/* Every reader of the place is answered whether a worker source is paused. */}
           {s.paused === true && <Badge text="Paused" state="neutral" size="sm" />}
           {/* Answered to a namespace admin alone: a link to the hold that names it, opened
