@@ -1018,7 +1018,8 @@ def test_a_removal_that_needs_confirming_names_the_repository_by_its_host_and_pa
 
 
 IN_BRACKETS = "[2001:db8::1]/acme/api"
-COLON_IN_NAME = "git.example:acme/api:v2"
+COLON_IN_NAME = "git.example/acme/api:v2"
+GIT_TWICE = "git.example/acme/api.git.git"
 
 
 @pytest.mark.parametrize(
@@ -1038,6 +1039,10 @@ COLON_IN_NAME = "git.example:acme/api:v2"
         ("ci:made-up@[2001:db8::1]/acme/api.git", IN_BRACKETS),
         ("git@git.example:1234/api.git", "git.example/1234/api"),
         (COLON_IN_NAME, COLON_IN_NAME),
+        ("git.example:acme/api:v2", COLON_IN_NAME),
+        ("git@git.example:acme/api:v2", COLON_IN_NAME),
+        ("https://git.example:8443/acme:team/api.git", "git.example/acme:team/api"),
+        (GIT_TWICE, GIT_TWICE),
         ("git.example/acme/.git.git", "git.example/acme/.git.git"),
     ],
 )
@@ -1046,9 +1051,10 @@ def test_the_server_stores_one_target_for_a_repository_as_typed_and_as_sent(
 ) -> None:
     """Fails when a repository option changes a `repo:<id>`, an id or an owner/name;
     sends a remote or a host/owner/name as anything but its host and every part of its
-    path, a host in brackets and an owner of digits included; sends that reduction for a
-    value whose reduction the server reads as another repository (a `:` left in a part)
-    or as none (a name of `.git` alone) in place of the value read; prints another value
+    path, a host in brackets, an owner of digits and a `:` in an owner or a name
+    included; sends that reduction for a value whose reduction the server reads as
+    another repository (a name that ends in `.git` twice) or as none (a name of `.git`
+    alone) in place of the value read; prints another value
     than it sends; or when the server stores another target for the value sent than for
     the value typed (`normalized_targets`)."""
     wire = wired((200, {"placed": False, "hold": HELD_ELSEWHERE}))
@@ -1087,7 +1093,7 @@ def test_what_a_repository_option_sends_for_a_reference_names_its_target_and_no_
         "https://git.example/acme/api.git?token=made-up",
         "https://git.example/acme/api.git#made-up",
         "https://ci:made-up@git.example/api.git",
-        "git@git.example:acme/api:v2",
+        "git@git.example:acme/api.git.git",
         "/srv/git/acme/api.git",
         "git.example/acme/api\\1234",
     ],
@@ -1096,7 +1102,7 @@ def test_what_a_repository_option_sends_for_a_reference_names_its_target_and_no_
         "query",
         "fragment",
         "one-part-path",
-        "colon-in-name",
+        "git-suffix-twice",
         "path-on-the-machine",
         "backslash",
     ],

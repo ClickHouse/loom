@@ -420,7 +420,9 @@ def _address(remote: str) -> str:
 def _parts(address: str) -> list[str]:
     """The reduction `remote_parts` describes, of an address (`_address`), so a caller
     that judges the address first reads the value once."""
-    u, schemes = re.subn(r"^[a-z+]+://", "", address, flags=re.I)
+    # git hands a URL to the program its scheme names, whatever the name: a letter, a
+    # digit or a `+`, then any of those, `.` and `-`.
+    u, schemes = re.subn(r"^[a-z0-9+][a-z0-9+.-]*://", "", address, flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
@@ -428,9 +430,17 @@ def _parts(address: str) -> list[str]:
     # without its scheme, where a port can follow the host.
     portless = not schemes and login is not None and ":" not in login.group()
     host = _BRACKETED.match(u)
-    at = host.end() if host else 0
-    rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
+    # The host ends at the first `/` after a host in brackets, or after the slashes the
+    # value starts with. A `:` ends it only in that text: one after the `/` is a
+    # character of the owner or the name it stands in, as git keeps it in the path.
+    at = host.end() if host else len(u) - len(u.lstrip("/"))
+    head, slash, tail = u[at:].partition("/")
+    # A port ends that text, in a URL with a scheme or before the `/`. With neither,
+    # the `:` stands between a host and a path, digits alone included.
+    ported = not portless and bool(schemes or slash)
+    head = re.sub(r":\d*\Z|:" if ported else r":", "/", head, count=1)
+    u = u[:at] + head + slash + tail
+    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
     parts = [p for p in u.split("/") if p]
     # A path on the machine of two parts has an owner and no host before its name, and
     # the owner keeps its `@`: `repo_slug` in server/code/app/repos.py reads the key of a
@@ -444,12 +454,17 @@ def remote_parts(remote: str) -> list[str]:
     """The path parts of a remote or a `host/owner/name` reference as `without_user_info`
     reads it, lower-cased, with the remote-helper prefixes it starts with, the scheme,
     the login of `login@host:path`, a port and `.git` dropped. The prefixes name the
-    program git hands the address to, and the address names the repository. A port
+    program git hands the address to, and the address names the repository. A scheme is
+    any name of letters, digits, `+`, `.` and `-` before `://`. A port
     stands after the host of a URL with a scheme, of a `host:port/path` written with
     none, and of a value with no scheme whose text before the `@` holds a `:`; in
     `login@host:path` the digits after the `:` are a part of the path, as git reads
-    them. A host written in brackets is one part, with the `:` it holds. The first part
-    is read after its last `@`: a host holds no `@`, so what stands before it is a
+    them. A `:` ends the host only before the first `/` that follows the host: one
+    after that `/` stays in the owner or the name it stands in, and is read there again
+    in the `host/owner/name` the reduction gives. A URL that ends with its port has the
+    host alone; with no scheme and no `/`, `host:digits` is a host and a path, as git
+    reads it. A host written in brackets is one part, with the `:` it holds. The first
+    part is read after its last `@`: a host holds no `@`, so what stands before it is a
     login. Where nothing follows that `@` the first part is the empty text, so no
     later part stands in the host's place. A path on the machine (`_LOCAL_PATH`) that
     has two parts is the one exception: they are an owner and a name, and the owner

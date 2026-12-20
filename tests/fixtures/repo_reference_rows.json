@@ -62,7 +62,7 @@
     ["\u212a-proto://ci:made-up@git.example/acme/api", "\u212a-proto://git.example/acme/api"],
     ["https://a:b@c:d@e:f/g@h", "https://h"]
   ],
-  "identities_about": "A reference and the host/owner/name it names, the empty text for one that names none: a path on the machine (after its remote-helper prefixes the reference starts with file:// in any letter case, /, ~/, ./, ../, or one letter followed by : and a / or a \\; or it holds no : before its first / and its login, the text up to its first @, stands right before /, ~/, ./ or ../ or holds a \\), one whose reduction holds an @, a ? or a #, written or percent-encoded (%40, %3F, %23, hex digits in either case), or a \\ in any part once the host part is read after its last @, one with an empty host, or one with fewer than three parts. An escape inside a user info the reader cuts, or inside the login of login@host:path that the reduction drops, goes with it, and an escaped % is none of the three. The remote-helper prefixes a reference starts with are no part of its reduction, and a host written in brackets is one part with the : it holds. The server (identity_parts in server/code/domain/index/remote.py), the Python SDK (canonical_remote in loom/_checkout.py) and the coding-agent plugins (identityParts in integrations/claude-code-plugin/lib/code-shunt.mjs) each reduce every row as it says. A row is [reference, host/owner/name]; every character outside printable ASCII is written as an escape.",
+  "identities_about": "A reference and the host/owner/name it names, the empty text for one that names none: a path on the machine (after its remote-helper prefixes the reference starts with file:// in any letter case, /, ~/, ./, ../, or one letter followed by : and a / or a \\; or it holds no : before its first / and its login, the text up to its first @, stands right before /, ~/, ./ or ../ or holds a \\), one whose reduction holds an @, a ? or a #, written or percent-encoded (%40, %3F, %23, hex digits in either case), or a \\ in any part once the host part is read after its last @, one with an empty host, or one with fewer than three parts, as a URL that ends with its port has. A scheme is any name of letters, digits, +, . and - before ://, and none is a part of the reduction. A : ends the host only before the first / that follows it: a port is dropped there, and a : after that / stays in its owner or its name. An escape inside a user info the reader cuts, or inside the login of login@host:path that the reduction drops, goes with it, and an escaped % is none of the three. The remote-helper prefixes a reference starts with are no part of its reduction, and a host written in brackets is one part with the : it holds. The server (identity_parts in server/code/domain/index/remote.py), the Python SDK (canonical_remote in loom/_checkout.py) and the coding-agent plugins (identityParts in integrations/claude-code-plugin/lib/code-shunt.mjs) each reduce every row as it says. A row is [reference, host/owner/name]; every character outside printable ASCII is written as an escape.",
   "identities": [
     ["https://git.example/acme/api.git", "git.example/acme/api"],
     ["https://ci:made-up@git.example/acme/api.git", "git.example/acme/api"],
@@ -167,6 +167,23 @@
     ["acme/api%3Fteam", ""],
     ["https://ci%40corp:made-up@git.example/acme/api.git", "git.example/acme/api"],
     ["ci%40corp@git.example:acme/api.git", "git.example/acme/api"],
-    ["https://git.example/acme/api%2540team", "git.example/acme/api%2540team"]
+    ["https://git.example/acme/api%2540team", "git.example/acme/api%2540team"],
+    ["x-proto://git.example/acme/api.git", "git.example/acme/api"],
+    ["x-1.y+z://git.example/acme/api.git", "git.example/acme/api"],
+    ["1x-proto://git.example/acme/api", "git.example/acme/api"],
+    ["helper::x-proto://git.example/acme/api", "git.example/acme/api"],
+    ["x-proto://git.example:8443/acme/api.git", "git.example/acme/api"],
+    ["x-proto://ci:made-up@git.example/acme/api", "git.example/acme/api"],
+    ["\u017fsh://git.example/acme/api", "git.example/acme/api"],
+    ["https://git.example/acme:team/api.git", "git.example/acme:team/api"],
+    ["https://git.example/acme/api:team", "git.example/acme/api:team"],
+    ["git.example/acme/api:1234", "git.example/acme/api:1234"],
+    ["git.example/acme:1234/api", "git.example/acme:1234/api"],
+    ["https://git.example:8443/acme/api:team", "git.example/acme/api:team"],
+    ["ssh://git@git.example:2222/acme/api:1234", "git.example/acme/api:1234"],
+    ["https://[2001:db8::1]:8443/acme:team/api.git", "[2001:db8::1]/acme:team/api"],
+    ["git.example:acme/api", "git.example/acme/api"],
+    ["https://git.example:8443", ""],
+    ["ssh://git@git.example:2222", ""]
   ]
 }

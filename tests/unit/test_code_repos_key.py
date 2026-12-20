@@ -1,14 +1,15 @@
 """The key `code.repos` matches a candidate and a configured entry by (`repo_slug`): the
 last two parts of the registry's reduction of a remote (`remote_parts`), where a value
 with no `:` before its first `/` is a path and holds no login. The key of a URL that
-starts with a scheme of letters and `+` alone and names a path, or of `user@host:path`,
-holds neither its port nor its login, and for a reference with a repository identity
-that is no path with an `@` in its first part the key is the name the Python client
-gives a checkout (`owner_name`). A key that holds no `:`, does not end in `.git`,
-written with an `i` or with a dotless one (U+0131), and has no white space at either
-end is its own key, so it names the entry it is the key of. The values swept are the
-shared table of reference forms (tests/fixtures/repo_reference_rows.json) and the rows
-of `KEYS`."""
+starts with a scheme and names a path, or of `user@host:path`, holds neither its port
+nor its login, a `:` after the host stays in the owner or the name it stands in, and
+for a reference with a repository identity that is no path with an `@` in its first
+part the key is the name the Python client gives a checkout (`owner_name`). A key
+whose owner holds no `:` outside a host in brackets, that does not end in `.git`,
+written with an `i` or with a dotless one (U+0131), and that has no white space at
+either end is its own key, so it names the entry it is the key of. The values swept are
+the shared table of reference forms (tests/fixtures/repo_reference_rows.json) and the
+rows of `KEYS`."""
 
 from __future__ import annotations
 
@@ -50,9 +51,8 @@ LOGIN = "the login before a host is no part of a key"
 SUFFIX = "`.git` is dropped in any letter case"
 INVISIBLE = "a character that renders as nothing is dropped"
 HOST_ALONE = "a host alone has no key"
-COLON = "only the first `:` left after the port separates two parts"
+COLON = "a `:` ends the host only before the first `/` that follows it"
 BRACKETS = "a host in brackets is one part with the `:` it holds"
-PORT_KEPT = "a port the reduction does not read stays in the key"
 PATH = "a value with no `:` before its first `/` is a path, and a path holds no login"
 NO_IDENTITY = "a value with no repository identity is keyed by the same two parts"
 # Each value whose key is pinned: the key, and the class of the value. A swept value
@@ -87,10 +87,10 @@ KEYS: dict[str, tuple[str, str]] = {
     "/srv/git/acme/api.git": ("acme/api", LAST_TWO),
     "file:///srv/git/acme/api.git": ("acme/api", LAST_TWO),
     "ci@git.example/acme/api": ("acme/api", LAST_TWO),
-    # The one `:` of each is the first left after the port, and separates two parts.
-    "https://git.example/acme/api:v2": ("api/v2", LAST_TWO),
-    "git.example/acme/api:v2": ("api/v2", LAST_TWO),
-    "acme/api:v2": ("api/v2", LAST_TWO),
+    # A `:` in the name stays in it, with a host before the owner or without one.
+    "https://git.example/acme/api:v2": ("acme/api:v2", COLON),
+    "git.example/acme/api:v2": ("acme/api:v2", COLON),
+    "acme/api:v2": ("acme/api:v2", COLON),
     "https://git.example:8443/api.git": ("git.example/api", PORT),
     "ssh://git@git.example:2222/api.git": ("git.example/api", PORT),
     "ssh://git.example:2222/api.git": ("git.example/api", PORT),
@@ -114,6 +114,8 @@ KEYS: dict[str, tuple[str, str]] = {
     "https://v2.git": ("", HOST_ALONE),
     "ssh://v2.git": ("", HOST_ALONE),
     "https://h": ("", HOST_ALONE),
+    # The port a URL ends with is no name.
+    "https://git.example:8443": ("", HOST_ALONE),
     # Read without its user info (`without_user_info`), each is a URL with a host alone.
     "https://git.example:made-up/acme/api@v2.git": ("", HOST_ALONE),
     "ssh://git@git.example:acme/api@v2.git": ("", HOST_ALONE),
@@ -122,18 +124,18 @@ KEYS: dict[str, tuple[str, str]] = {
     "helper::address@thing": ("", HOST_ALONE),
     "https://[2001:db8::1]/api.git": ("[2001:db8::1]/api", BRACKETS),
     "https://[2001:db8::1]:8443/api.git": ("[2001:db8::1]/api", BRACKETS),
-    # A second `:` in the last two parts.
+    # No host stands before the first `:` of a value with no scheme and no login: what
+    # stands before it is read as one.
     "acme:team/api:v2": ("team/api:v2", COLON),
-    "https://git.example/acme:team/api:v2": ("team/api:v2", COLON),
+    "https://git.example/acme:team/api:v2": ("acme:team/api:v2", COLON),
     "git@git.example:acme/api:v2": ("acme/api:v2", COLON),
     # In `login@host:path` digits after a `:` are a part of the path, never a port.
     "git@git.example:acme/api:80/x": ("api:80/x", COLON),
     # A remote-helper prefix is no part of the reduction: the port of the URL is dropped.
     "helper::https://git.example:8443/api": ("git.example/api", PORT),
-    # The reduction reads no scheme that holds a character other than a letter and a
-    # `+`, and no port that no `/` follows.
-    "x-proto://git.example:8443/api": ("8443/api", PORT_KEPT),
-    "https://git.example:8443": ("git.example/8443", PORT_KEPT),
+    # A scheme is any name of letters, digits, `+`, `.` and `-`: the port of its URL is
+    # dropped too.
+    "x-proto://git.example:8443/api": ("git.example/api", PORT),
     # An `@` in the first part of a path is a character of the owner.
     "acme@corp/api": ("acme@corp/api", PATH),
     "Acme@Corp/Api.git": ("acme@corp/api", PATH),
@@ -212,17 +214,19 @@ KEYS: dict[str, tuple[str, str]] = {
 SWEPT = list(dict.fromkeys([*SHARED, *KEYS]))
 _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]
 
-# Each swept value whose key is read as another key, and that key: a key that holds a
-# `:` outside a host in brackets is read as a remote or split at it, one that ends in
-# `.git` loses the suffix, and one with white space at an end loses that white space.
+# Each swept value whose key is read as another key, and that key: a key whose owner
+# holds a `:` outside a host in brackets is read as a host and a path, or as a host and
+# a port, one that ends in `.git` loses the suffix, and one with white space at an end
+# loses that white space.
 # The pattern that drops `.git` in any letter case reads a dotless `\u0131` as an `i`,
 # so a key that ends in `.g\u0131t` loses a suffix too. Its key names no entry: such a
 # repository is named by the value its entry holds, by its `repo:<id>` or by its code
 # namespace.
 READ_AGAIN = {
-    "acme:team/api:v2": "api/v2",
-    "https://git.example/acme:team/api:v2": "api/v2",
-    "git@git.example:acme/api:v2": "api/v2",
+    "https://git.example/acme:team/api:v2": "team/api:v2",
+    "https://git.example/acme:team/api.git": "team/api",
+    "https://[2001:db8::1]:8443/acme:team/api.git": "team/api",
+    "git.example/acme:1234/api": "acme/api",
     "git@git.example:acme/api:80/x": "api/x",
     "acme/api.git.git": "acme/api",
     "acme/api.g\u0131t.git": "acme/api",
@@ -304,29 +308,42 @@ def test_the_key_of_every_listed_value_is_the_one_its_row_gives() -> None:
             assert identity_parts(value), ascii(value)
 
 
-def test_a_key_with_no_colon_no_git_suffix_and_no_white_space_at_an_end_is_its_own_key() -> None:
+def test_a_key_with_no_colon_in_its_owner_no_git_suffix_and_no_end_space_is_its_own_key() -> None:
     """Fails when the key of a swept value is read as another key, so that the key of
-    an entry would not name it; when a key that holds a `:` outside a host in brackets,
-    ends in `.git`, written with an `i` or with a dotless one (U+0131), or has white
-    space at an end is read as another key than its row of `READ_AGAIN` gives; or when
-    a value listed there has a key that is its own key after all."""
+    an entry would not name it, a key with a `:` in its name included; when a key whose
+    owner holds a `:` outside a host in brackets, or that ends in `.git`, written with
+    an `i` or with a dotless one (U+0131), or has white space at an end is read as
+    another key than its row of `READ_AGAIN` gives; or when a value listed there has a
+    key that is its own key after all."""
     assert set(READ_AGAIN) <= set(SWEPT)
     for value in SWEPT:
         key = repo_slug(value)
         assert repo_slug(key) == READ_AGAIN.get(value, key), ascii(value)
-        colon = ":" in key.rpartition("]")[2]
+        colon = ":" in key.partition("/")[0].rpartition("]")[2]
         read_again = colon or key.endswith((".git", ".g\u0131t")) or key != key.strip()
         assert (value in READ_AGAIN) == read_again, ascii(value)
     assert all(repo_slug(value) != again for value, again in READ_AGAIN.items())
 
 
-def test_a_port_the_reduction_does_not_read_stays_in_the_key() -> None:
-    """Fails when the key of a URL whose scheme holds a character other than a letter
-    and a `+`, or of a URL with a port and no path, does not hold the port."""
-    kept = {value: key for value, (key, why) in KEYS.items() if why == PORT_KEPT}
-    assert len(kept) == 2
-    for value, key in kept.items():
-        assert repo_slug(value) == key and "8443" in key.split("/"), value
+def test_the_owner_name_of_a_repository_whose_owner_holds_a_colon_is_not_its_key() -> None:
+    """Fails when the key of the entry `code.repo.add` stores for a repository whose
+    owner or name holds a `:` is not the key of the host and path a client sends for
+    its checkout; when the `owner/name` a client sends alone for a name that holds the
+    `:` has another key; or when the one a client sends alone for an owner that holds
+    it has the entry's key after all: no host stands before that `:`, so the value
+    reads as a host and a path, and such a repository is found by its host and path or
+    its `repo:<id>`."""
+    url = "https://git.example/acme:team/api.git"
+    stored = parse_remote(url).repo
+    assert stored == _checkout.repo_reference(url) == "git.example/acme:team/api"
+    alone = _checkout.owner_name(url)
+    assert alone == repo_slug(stored) == "acme:team/api"
+    assert repo_slug(alone) == "team/api"
+    url = "https://git.example/acme/api:team"
+    stored = parse_remote(url).repo
+    assert stored == _checkout.repo_reference(url) == "git.example/acme/api:team"
+    alone = _checkout.owner_name(url)
+    assert alone == repo_slug(stored) == repo_slug(alone) == "acme/api:team"
 
 
 def test_the_key_of_a_reference_with_an_identity_is_the_name_the_client_gives_it() -> None:
@@ -410,26 +427,48 @@ def test_an_entry_whose_owner_holds_an_at_sign_is_found_by_its_key(
     assert repo_scope.shown_reference("acme", rid, "corp/api") == ""
 
 
-def test_an_entry_whose_key_holds_a_colon_is_named_by_its_remote_its_id_or_its_namespace(
+def test_an_entry_whose_owner_holds_a_colon_is_named_by_its_remote_its_id_or_its_namespace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an entry whose key holds a `:` is not found by the value it is
-    configured by, by its `repo:<id>` or by its code namespace, or when its key read
-    again names it: a `:` in a value of two parts separates two parts, as it does in
-    the `host/owner/name` of the same repository."""
-    remote = "git@git.example:acme/api:v2"
+    """Fails when an entry whose owner holds a `:` is not found by the value it is
+    configured by, by its host and path, by its `repo:<id>` or by its code namespace,
+    or when its key read again names it: no host stands before the `:` of an owner
+    written alone, so the key reads as a host and a path."""
+    remote = "git@git.example:acme:team/api.git"
     entry = code_registry_fake.entry("code-api", remote, remote)
     code_registry_fake.configure(monkeypatch, entry)
     key = repo_slug(remote)
-    assert key == "acme/api:v2"
-    assert repo_slug(key) == repo_slug("git.example/acme/api:v2") == "api/v2"
+    assert key == repo_slug("git.example/acme:team/api") == "acme:team/api"
+    assert repo_slug(key) == "team/api"
     assert repos_mod._candidate_slugs(CodeReposInput(org="acme", repos=[remote])) == [key]
     assert repo_scope.repo_trunk("acme", remote)[0] == "code-api"
     assert repo_scope.repo_trunk("acme", key) == ("", "")
     found = repo_scope.Repository(code_registry_fake.repo_id(entry), key, "code-api")
-    for ref in (f"repo:{found.repo_id}", remote, "code-api"):
+    assert found.repo_id == "ecb1bd00b5"
+    for ref in (f"repo:{found.repo_id}", remote, "git.example/acme:team/api", "code-api"):
         assert repo_scope.resolve_repository("acme", ref) == found, ref
     assert repo_scope.resolve_repository("acme", key) is None
+
+
+def test_an_entry_whose_name_holds_a_colon_is_named_by_its_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the key of an entry whose name holds a `:` does not find that entry
+    where a key is looked up, or when the key of the parts around the `:` finds it: a
+    `:` after the first `/` of a value is a character of the part it stands in."""
+    remote = "git@git.example:acme/api:v2"
+    entry = code_registry_fake.entry("code-api", remote, remote)
+    code_registry_fake.configure(monkeypatch, entry)
+    key = repo_slug(remote)
+    assert key == repo_slug(key) == repo_slug("git.example/acme/api:v2") == "acme/api:v2"
+    assert repos_mod._candidate_slugs(CodeReposInput(org="acme", repos=[key])) == [key]
+    assert repos_mod._rows_for([entry], key) == [entry]
+    assert repo_scope.repo_trunk("acme", key)[0] == "code-api"
+    assert repo_scope.repo_trunk("acme", "api/v2") == ("", "")
+    found = repo_scope.Repository(code_registry_fake.repo_id(entry), key, "code-api")
+    for ref in (f"repo:{found.repo_id}", remote, "git.example/acme/api:v2", key, "code-api"):
+        assert repo_scope.resolve_repository("acme", ref) == found, ref
+    assert repo_scope.resolve_repository("acme", "api/v2") is None
 
 
 def test_a_request_that_names_a_host_alone_names_no_candidate() -> None:

@@ -41,10 +41,11 @@ def repo_tag(remote: str) -> str:
     scheme, a login, a port and ``.git`` dropped. It reads a URL with a scheme and
     ``login@host:owner/name``, and for those it is the tag the server derives
     (``server.code.domain.index.remote.reference_tag``). It reads no remote-helper
-    prefix and no host in brackets, reads digits after ``login@host:`` as a port,
-    and hashes the first three folders of a path on the machine and a part that
-    holds an ``@``, a ``?`` or a ``#``: for those the server derives another tag,
-    or none.
+    prefix, no host in brackets and no scheme whose name holds a digit, a ``.`` or a
+    ``-``, reads digits after ``login@host:`` as a port, splits an owner or a name at
+    a ``:``, and hashes the first three folders of a path on the machine and a part
+    that holds an ``@``, a ``?`` or a ``#``: for those the server derives another
+    tag, or none.
     """
     text = re.sub(r"^[a-z+]+://", "", (remote or "").strip(), flags=re.I)
     text = re.sub(r"^[^@/]+@", "", text)

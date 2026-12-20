@@ -233,11 +233,16 @@ def _identity_parts(reference: str) -> list[str]:
     identity: read by `without_user_info`, lowercased, with the remote-helper prefixes
     it starts with, the scheme, the login of `login@host:path`, a port and `.git`
     dropped, and split at `/`. The prefixes name the program git hands the address to,
-    and the address names the repository. A port stands after the host of a URL with a
+    and the address names the repository. A scheme is any name of letters, digits, `+`,
+    `.` and `-` before `://`. A port stands after the host of a URL with a
     scheme, of a `host:port/path` written with none, and of a value with no scheme
     whose text before the `@` holds a `:`; in `login@host:path` the digits after the
-    `:` are a part of the path, as git reads them. A host written in brackets is one
-    part, with the `:` it holds. The host part is read after its last `@`: a host holds
+    `:` are a part of the path, as git reads them. A `:` ends the host only before the
+    first `/` that follows the host: one after that `/` stays in the owner or the name
+    it stands in, and is read there again in the host and path a command sends. A URL
+    that ends with its port has the host alone; with no scheme and no `/`,
+    `host:digits` is a host and a path, as git reads it. A host written in brackets is
+    one part, with the `:` it holds. The host part is read after its last `@`: a host holds
     no `@`, so what stands before it is a login. [] for a reference with no identity:
     a path on the machine (`LOCAL_PATH`), one with an empty host, or one with an `@`, a
     `?` or a `#`, written or percent-encoded (`ESCAPED`), or a `\\` in any part, the
@@ -250,7 +255,9 @@ def _identity_parts(reference: str) -> list[str]:
     read = _address(reference)
     if LOCAL_PATH.match(read):
         return []
-    u, schemes = re.subn(r"^[a-z+]+://", "", read, flags=re.I)
+    # git hands a URL to the program its scheme names, whatever the name: a letter, a
+    # digit or a `+`, then any of those, `.` and `-`.
+    u, schemes = re.subn(r"^[a-z0-9+][a-z0-9+.-]*://", "", read, flags=re.I)
     login = re.match(r"[^@/]+@", u)
     if login:
         u = u[login.end() :]
@@ -258,9 +265,17 @@ def _identity_parts(reference: str) -> list[str]:
     # without its scheme, where a port can follow the host.
     portless = not schemes and login is not None and ":" not in login.group()
     host = BRACKETED.match(u)
-    at = host.end() if host else 0
-    rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
-    u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
+    # The host ends at the first `/` after a host in brackets, or after the slashes the
+    # value starts with. A `:` ends it only in that text: one after the `/` is a
+    # character of the owner or the name it stands in, as git keeps it in the path.
+    at = host.end() if host else len(u) - len(u.lstrip("/"))
+    head, slash, tail = u[at:].partition("/")
+    # A port ends that text, in a URL with a scheme or before the `/`. With neither,
+    # the `:` stands between a host and a path, digits alone included.
+    ported = not portless and bool(schemes or slash)
+    head = re.sub(r":\d*\Z|:" if ported else r":", "/", head, count=1)
+    u = u[:at] + head + slash + tail
+    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
     parts = [p for p in u.split("/") if p]
     if parts:
         parts[0] = parts[0].rpartition("@")[2]

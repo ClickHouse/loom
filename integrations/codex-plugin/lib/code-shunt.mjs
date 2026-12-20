@@ -125,14 +125,15 @@ const NO_PORT = /(?:\[[^\]/?#@]*\]|(?!\[)[^/?#@:]*):(?![0-9]*(?:[/?#]|$))[^@]*@/
 // value, the empty text where the value starts with none.
 const REDUCED_HELPERS = new RegExp(`^${HELPER_PREFIX}`, "i");
 // The scheme the reduction drops, written with the letters the reader takes
-// (`LETTER`).
-const REDUCED_SCHEME = new RegExp(`^[${LETTER}+]+://`, "i");
+// (`LETTER`): a letter, a digit or a `+`, then any of those, `.` and `-`. git
+// hands a URL to the program its scheme names, whatever the name.
+const REDUCED_SCHEME = new RegExp(`^[${LETTER}0-9+][${LETTER}0-9+.-]*://`, "i");
 // The login of `user@host:path`: one run with no `/` before the first `@`.
 const REDUCED_LOGIN = /^[^@/]+@/;
-// A port is a run of decimal digits of any script, as the server's `\d` is.
-const REDUCED_PORT = /:(\p{Nd}+)?\//u;
-// What is dropped in its place where no port stands: a `:` right before a `/`.
-const REDUCED_NO_PORT = /:\//;
+// What ends the host, in the text up to the first `/` that follows it: a port
+// that ends that text, a run of decimal digits of any script as the server's
+// `\d` is, an empty one too; else the first `:`.
+const REDUCED_PORT = /:\p{Nd}*$|:/u;
 // A host in brackets, after what a login that holds an `@` leaves before it:
 // read whole, with the `:` it holds.
 const REDUCED_BRACKETED = /^(?:[^@/:[]*@)*\[[^\]/?#@]*\]/;
@@ -256,11 +257,17 @@ export function onTheMachine(reference) {
  *  the value `readReference` reads, lower-cased, with the remote-helper
  *  prefixes it starts with, the scheme, the login of `login@host:path`, a
  *  port and `.git` dropped, split at `/`. The prefixes name the program git
- *  hands the address to, and the address names the repository. A port
+ *  hands the address to, and the address names the repository. A scheme is
+ *  any name of letters, digits, `+`, `.` and `-` before `://`. A port
  *  stands after the host of a URL with a scheme, of a `host:port/path`
  *  written with none, and of a value with no scheme whose text before the
  *  `@` holds a `:`; in `login@host:path` the digits after the `:` are a
- *  part of the path, as git reads them. A host written in brackets is one
+ *  part of the path, as git reads them. A `:` ends the host only before the
+ *  first `/` that follows the host: one after that `/` stays in the owner
+ *  or the name it stands in, and is read there again in the
+ *  `host/owner/name` the reduction gives. A URL that ends with its port has
+ *  the host alone; with no scheme and no `/`, `host:digits` is a host and a
+ *  path, as git reads it. A host written in brackets is one
  *  part, with the `:` it holds. The host part is read after its last `@`: a
  *  host holds no `@`, so what stands before it is a login. [] for a
  *  reference with no identity: a path on the machine (`LOCAL_PATH`), one
@@ -285,13 +292,19 @@ export function identityParts(remoteUrl) {
   // written without its scheme, where a port can follow the host.
   const portless = !schemed && login !== null && !login[0].includes(":");
   const host = u.match(REDUCED_BRACKETED);
-  const at = host ? host[0].length : 0;
-  // host:port/ and host:owner both end the host: the first `:` left is a `/`.
-  const rest = u
-    .slice(at)
-    .replace(portless ? REDUCED_NO_PORT : REDUCED_PORT, "/")
-    .replace(":", "/");
-  u = withoutTrailingSlashes(withoutTrailingSlashes(u.slice(0, at) + rest).replace(REDUCED_SUFFIX, "")).toLowerCase();
+  // The host ends at the first `/` after a host in brackets, or after the
+  // slashes the value starts with. A `:` ends it only in that text: one after
+  // the `/` is a character of the owner or the name it stands in, as git
+  // keeps it in the path.
+  let at = host ? host[0].length : 0;
+  if (!host) while (u[at] === "/") at += 1;
+  const slash = u.indexOf("/", at);
+  const head = slash < 0 ? u.slice(at) : u.slice(at, slash);
+  // A port ends that text, in a URL with a scheme or before the `/`. With
+  // neither, the `:` stands between a host and a path, digits alone included.
+  const ported = !portless && (schemed || slash >= 0);
+  u = u.slice(0, at) + head.replace(ported ? REDUCED_PORT : ":", "/") + (slash < 0 ? "" : u.slice(slash));
+  u = withoutTrailingSlashes(withoutTrailingSlashes(u).replace(REDUCED_SUFFIX, "")).toLowerCase();
   const parts = u.split("/").filter(Boolean);
   if (parts.length) parts[0] = parts[0].slice(parts[0].lastIndexOf("@") + 1);
   if (!parts.length || !parts[0] || parts.some((part) => NO_IDENTITY.test(part))) return [];

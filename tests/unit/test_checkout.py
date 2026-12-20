@@ -205,13 +205,32 @@ def test_a_reference_names_one_host_owner_name_on_the_server_and_in_the_sdk(
     `#`, written or percent-encoded, or a `\\` in any part names none, an escape in a
     user info the reader cuts and an escaped `%` cost a reference nothing, the host
     part is read after its last `@`, an empty host names none, the remote-helper
-    prefixes a reference starts with are no part of the reduction, and a host written
-    in brackets is one part with the `:` it holds. The id is 10 hex of sha256 over that
-    text, and '' where there is none."""
+    prefixes a reference starts with and a scheme of any name are no part of the
+    reduction, a host written in brackets is one part with the `:` it holds, a `:`
+    after the first `/` that follows the host stays in its owner or its name, and a URL
+    that ends with its port names none. The id is 10 hex of sha256 over that text, and
+    '' where there is none."""
     assert _server_reduction(ref) == named == _checkout.canonical_remote(ref)
     tag = "repo:" + hashlib.sha256(named.encode()).hexdigest()[:10] if named else ""
     assert reference_tag(ref) == tag
     assert repo_id_of(ref) == tag.removeprefix("repo:")
+
+
+@pytest.mark.parametrize(
+    "parts_of", [identity_parts, _checkout._identity_parts], ids=["server", "sdk"]
+)
+@pytest.mark.parametrize("ref", [ref for ref, named in IDENTITIES if named])
+def test_the_host_and_path_a_reference_reduces_to_reduce_to_themselves(
+    parts_of: Callable[[str], list[str]], ref: str
+) -> None:
+    """Fails when the server or the SDK reads other parts in the host and path it
+    reduces a reference of the shared section to: a `:` after the host that splits an
+    owner or a name, or digits after one that are dropped as a port. A command sends
+    that text for a checkout and for a `--repo`, and the server derives from it the id
+    the checkout names."""
+    parts = parts_of(ref)
+    assert len(parts) >= 3
+    assert parts_of("/".join(parts)) == parts
 
 
 @pytest.mark.parametrize("ref", UNNAMED)
@@ -679,6 +698,51 @@ def test_a_repo_of_the_origins_url_reads_the_checkout(tmp_path: Path, origin: st
     found = _checkout.find(str(work))
     assert found is not None and found.remote == _checkout.repo_reference(origin)
     assert _checkout.reads_checkout(found, origin, None)
+
+
+@pytest.mark.parametrize(
+    ("origin", "tag", "reads"),
+    [
+        (
+            "git@git.example:acme/api:1234",
+            "repo:dbc5c6f4f7",
+            {
+                "git.example/acme/api:1234": True,
+                "acme/api:1234": True,
+                # The name split at its `:`, and the name without what follows it.
+                "api/1234": False,
+                "acme/api": False,
+            },
+        ),
+        (
+            "git@git.example:acme:1234/api",
+            "repo:fa7cd4d6e6",
+            {
+                "git.example/acme:1234/api": True,
+                # No host stands before the `:` of an owner written alone, so the value
+                # reads as a host and a port: the `owner/name` of another repository.
+                "acme:1234/api": False,
+                "acme/api": False,
+            },
+        ),
+    ],
+    ids=["a colon in the name", "a colon in the owner"],
+)
+def test_a_colon_after_the_host_stays_in_the_name_a_checkout_is_read_by(
+    tmp_path: Path, origin: str, tag: str, reads: dict[str, bool]
+) -> None:
+    """Fails when a `:` in the owner or the name of a checkout's origin splits a part of
+    the text the checkout is named by: the server then derives another id from that
+    text than from the origin, a `--repo` of the origin's host and path does not read
+    as the checkout, and one that names the parts around the `:` does. An `owner/name`
+    whose owner holds a `:` is the one name that does not read as the checkout: written
+    alone it is a host and a path, or a host and a port."""
+    work = _repo(tmp_path)
+    git(work, "remote", "set-url", "origin", origin)
+    found = _checkout.find(str(work))
+    assert found is not None and found.remote == next(iter(reads))
+    assert reference_tag(found.remote) == reference_tag(origin) == tag
+    assert {repo: _checkout.reads_checkout(found, repo, None) for repo in reads} == reads
 
 
 def test_the_push_remote_is_the_one_git_pushes_the_branch_to(

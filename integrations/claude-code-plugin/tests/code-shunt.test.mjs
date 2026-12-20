@@ -315,6 +315,42 @@ test("repoSlug reads the digits after the `:` of `login@host:path` as the owner"
   assert.equal(repoSlug("git.example:8443/api"), "git.example/api");
 });
 
+test("repoSlug keeps a `:` after the host in its owner or its name, whatever the scheme is called", () => {
+  // A `:` ends the host only before the first `/` that follows it.
+  for (const [url, slug] of [
+    ["https://git.example/acme:team/api.git", "acme:team/api"],
+    ["https://git.example/acme/api:team", "acme/api:team"],
+    ["git.example/acme/api:1234", "acme/api:1234"],
+    ["git.example/acme:1234/api", "acme:1234/api"],
+    ["https://git.example:8443/acme/api:team", "acme/api:team"],
+    ["ssh://git@git.example:2222/acme/api:1234", "acme/api:1234"],
+    ["https://[2001:db8::1]:8443/acme:team/api.git", "acme:team/api"],
+    ["git@git.example:acme/api:1234", "acme/api:1234"],
+    ["git@git.example:acme:1234/api", "acme:1234/api"],
+  ]) {
+    assert.equal(repoSlug(url), slug, url);
+    // The owner and name of a host and path are read as they stand.
+    assert.equal(repoSlug(`git.example/${slug}`), slug, slug);
+  }
+  // A scheme is any name of letters, digits, `+`, `.` and `-`: no part of the name.
+  for (const url of [
+    "x-proto://git.example/acme/api.git",
+    "x-1.y+z://git.example/acme/api.git",
+    "1x-proto://git.example/acme/api",
+    "x-proto://git.example:8443/acme/api.git",
+  ]) {
+    assert.equal(repoSlug(url), "acme/api", url);
+  }
+  assert.equal(repoSlug("x-proto://git.example:8443/api"), "git.example/api");
+  // A URL that ends with its port names a host alone.
+  for (const url of ["https://git.example:8443", "ssh://git@git.example:2222", "x-proto://git.example:8443"]) {
+    assert.equal(repoSlug(url), "", url);
+  }
+  // With no scheme and no `/`, a `:` stands between a host and a path, as git reads it.
+  assert.equal(repoSlug("git.example:2222"), "git.example/2222");
+  assert.equal(repoSlug("git.example:acme/api"), "acme/api");
+});
+
 test("pathUnder and prefixes", () => {
   assert.equal(pathUnder("/r", "/r/src/a.cpp"), "src/a.cpp");
   assert.equal(pathUnder("/r", "/elsewhere/x"), null);
