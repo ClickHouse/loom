@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _http, _retry
-from server.core.diagnostics import private_work
+from server.core.diagnostics import public_log
 from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
 from server.llm import client as llm_client
 from server.llm import customer, gateway, identity
@@ -31,6 +31,7 @@ from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.model_client import through_the_model_client
 from tests.unit.switch_state import switch_off
+from tests.unit.test_observability_egress import _not_public
 
 _BUSY = "The agent has too many inference requests in progress. Retry later."
 
@@ -224,20 +225,22 @@ def test_a_budget_refusal_is_the_requests_error_and_touches_nothing_else(wire) -
     assert wire.agents == ["agent-a", "agent-b", "agent-a"]
 
 
-def test_a_refusal_under_private_work_leaves_the_minutes_log_line_to_a_public_one(
-    wire, caplog
+@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
+    wire, caplog, kind: str
 ) -> None:
     caplog.set_level(logging.WARNING, logger=gateway.log.name)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
 
     def logged() -> list[str]:
         return [r.getMessage() for r in caplog.records if r.name == gateway.log.name]
 
     _as("agent-a")
-    with private_work(), pytest.raises(ModelCallRefused):
+    with _not_public(kind), pytest.raises(ModelCallRefused):
         _complete()
-    assert logged() == []  # private work logs nothing
+    assert logged() == []
     with pytest.raises(ModelCallRefused):
-        _complete()  # the same answer within the minute, outside private work
+        _complete()  # the same answer within the minute, under an ordinary request
     assert len(logged()) == 1
     assert "refused a model call for its identity (429 budget_exceeded)" in logged()[0]
 

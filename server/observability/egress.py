@@ -62,9 +62,9 @@ def observe(host: str, component: str, mode: str) -> None:
     """The refusal observer: counts the call and, once a minute per host, component and
     mode in this process, logs it and writes its ledger row; none of it under private work
     or while a mirror-marked request's HTTP owner is bound (`public_diagnostics`)."""
-    # There the tick and the line would be dropped (`public_only`, `public_log`) and no
-    # shared row may follow a mirror. A slot or host label taken anyway would leave the
-    # next public call within the minute without its line and row.
+    # There the tick and the line would be dropped (`public_only`, `public_log`), and no
+    # shared row may depend on what a mirror holds. A slot or host label taken anyway would
+    # leave the next public call within the minute without its line and row.
     if not public_diagnostics():
         return
     key = (host, component, mode)

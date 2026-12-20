@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server.core import hosts, request_work
-from server.core.diagnostics import private_work, public_diagnostics
+from server.core.diagnostics import private_work, public_diagnostics, public_log
 from server.observability import egress, events, metrics
 from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
@@ -117,6 +117,7 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
     rows: list[bool] = []  # whether diagnostics were public when each row was emitted
     monkeypatch.setattr(emitter, "emit_threadsafe", lambda event: rows.append(public_diagnostics()))
     caplog.set_level(logging.WARNING, logger=egress.log.name)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     with _not_public(kind):
         assert not public_diagnostics()
         egress.observe("unlisted.example.com", "web", "report")

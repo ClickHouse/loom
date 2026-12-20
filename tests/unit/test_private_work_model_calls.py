@@ -27,7 +27,7 @@ import server.embedding._cache as ec
 from server.auth import directory as directory_mod
 from server.clients import _http
 from server.core import provider_keys
-from server.core.diagnostics import private_work
+from server.core.diagnostics import private_work, public_log
 from server.embedding import local_rerank
 from server.llm import customer
 from server.llm import endpoint_posture as ep
@@ -39,6 +39,7 @@ from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
 from tests.unit.test_model_cache_per_org import _CH, _settle
 from tests.unit.test_model_call_identity import directory  # noqa: F401
 from tests.unit.test_model_client_posture import _hit
+from tests.unit.test_observability_egress import _not_public
 
 OFF = "off"  # an org whose admin switched its model calls off
 
@@ -391,23 +392,28 @@ def spans(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
     provider.shutdown()
 
 
-async def test_private_work_logs_and_spans_still_name_no_org(
+@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     plain_http_wire: list[httpx.Request],
     spans: InMemorySpanExporter,
     caplog: pytest.LogCaptureFixture,
+    kind: str,
 ) -> None:
     from server.knowledge.app.knowledge_search import _rerank
 
     _admitted(ORG)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     with caplog.at_level(logging.WARNING, logger=ep.__name__):
-        with private_work():
-            assert (genai.cache_org(), genai.admitted_org()) == ("", ORG)
+        with _not_public(kind):
+            assert (genai.admitted_org(), genai.cache_org() == "") == (ORG, kind == "private_work")
             await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held
-        assert spans.get_finished_spans() == ()
+        traced_before = [s.name for s in spans.get_finished_spans()]
         assert ORG not in caplog.text and MIRROR not in caplog.text
-        # The same hold outside private work is traced, and logged naming the org: the
-        # private one used up no minute of its log line.
+        # The same hold under an ordinary request is logged naming the org: the first used
+        # up no minute of its log line.
         await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)
     assert f"a call for {ORG}/team carrying text of {ORG}/{MIRROR} " in caplog.text
-    assert [s.name for s in spans.get_finished_spans()] == ["rerank.http"]
     assert plain_http_wire == []
+    if kind == "private_work":  # private work opens no span
+        assert traced_before == []
+        assert [s.name for s in spans.get_finished_spans()] == ["rerank.http"]

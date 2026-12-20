@@ -322,17 +322,20 @@ def test_a_refusal_is_logged_once_a_minute_by_its_code(metered, monkeypatch, cap
     assert len(logged) == 2
 
 
-def test_a_refusal_under_private_work_leaves_the_minutes_log_line_to_a_public_one(
-    metered, monkeypatch, caplog
+@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
+    metered, monkeypatch, caplog, kind: str
 ) -> None:
-    from server.core.diagnostics import private_work
+    from server.core.diagnostics import public_log
+    from tests.unit.test_observability_egress import _not_public
 
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     monkeypatch.setattr(customer.time, "monotonic", lambda: 1000.0)
-    _request("*")  # names no single org, inside private work or outside it
-    with private_work(), pytest.raises(customer.Unattributed):
+    _request("*")  # names no single org, whatever the diagnostics
+    with _not_public(kind), pytest.raises(customer.Unattributed):
         asyncio.run(customer.require())
-    with pytest.raises(customer.Unattributed):
-        asyncio.run(customer.require())  # the same path within the minute, outside it
+    with pytest.raises(customer.Unattributed):  # the same path, diagnostics public
+        asyncio.run(customer.require())
     logged = [r for r in caplog.records if "MODEL_CALL_UNATTRIBUTED" in r.getMessage()]
     assert [r.getMessage() for r in logged] == [
         "MODEL_CALL_UNATTRIBUTED: a model call (memory.search) names no customer"

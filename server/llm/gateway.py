@@ -411,8 +411,8 @@ def _hold(response: httpx.Response, entry: Mapping[str, Any], *, wait: bool) -> 
         routes[_route(request)] = _Hold(started + seconds, status, code, wait)
         _held.put(identity, routes, ttl_s=max(h.until for h in routes.values()) - started)
     now = time.monotonic()
-    # There the line would be dropped (`public_log`): it takes no slot, or the next public
-    # answer within the minute goes unlogged.
+    # Where diagnostics are not public, `public_log` drops the line: such an answer takes
+    # no slot, or the next public one within the minute goes unlogged.
     last = _logged_at.get((status, code), -_LOG_EVERY_S)
     if public_diagnostics() and now - last >= _LOG_EVERY_S:
         _logged_at[(status, code)] = now
