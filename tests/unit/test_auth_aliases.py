@@ -193,12 +193,17 @@ async def test_restricted_gate_reads_the_pair(monkeypatch) -> None:
     assert params["subs"] == ["jdoe", "avery@example.com"]
 
 
-# The Postgres statement of the unverified read (`aliases._rows_in_postgres`), whole.
+# The Postgres statement of the unverified read (`aliases._rows_in_postgres`), whole: each
+# side matched on its index key, then whole (`pg_registry.equals`).
 _UNVERIFIED_TIES = (
     "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
     " WHERE n.org = $1 AND n.active AND n.contact_email <> ''"
-    ' AND (lower(n.owner_email COLLATE "C") = lower($2::text COLLATE "C")'
-    ' OR lower(n.contact_email COLLATE "C") = lower($2::text COLLATE "C")) LIMIT 8'
+    ' AND ((loom.email_key(lower(n.owner_email COLLATE "C"))'
+    ' = loom.email_key(lower($2::text COLLATE "C"))'
+    ' AND lower(n.owner_email COLLATE "C") = lower($2::text COLLATE "C"))'
+    ' OR (loom.email_key(lower(n.contact_email COLLATE "C"))'
+    ' = loom.email_key(lower($2::text COLLATE "C"))'
+    ' AND lower(n.contact_email COLLATE "C") = lower($2::text COLLATE "C"))) LIMIT 8'
 )
 
 

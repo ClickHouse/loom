@@ -145,6 +145,34 @@ async def test_a_write_that_keeps_the_date_versions_one_above_the_stored_row() -
     assert w.changes == [("acme", ["a@x.io"])]
 
 
+async def test_the_store_sends_an_erasures_rewrite_to_the_head_with_its_date_kept(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the grants store's write, which goes through the governance journal,
+    sends an erasure's rewrite as a writer's, or a writer's row as an erasure's."""
+    from contextlib import asynccontextmanager
+
+    from server.core import grant_cache
+    from server.identity.store import grants
+
+    w = _Writing({"a@x.io": 50})
+
+    @asynccontextmanager
+    async def writing() -> Any:
+        yield w
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(grant_cache, "writing", writing)
+    await grants.insert_row(_row(role="viewer", granted_by=""), keep_date=True)
+    await grants.insert_row(_row(role="viewer"))
+    await grants.insert_rows([_row(role="viewer")])
+    assert [sql for sql, _ in w.sent] == [
+        pg_grants._UPSERT_KEPT_DATE,
+        pg_grants._UPSERT,
+        pg_grants._UPSERT,
+    ]
+
+
 async def test_a_versioned_write_refuses_a_version_postgres_cannot_hold_before_any_row() -> None:
     w = _Writing({})
     rows = [_row(subject="a@x.io", version=1), _row(subject="b@x.io", version=2**63)]
