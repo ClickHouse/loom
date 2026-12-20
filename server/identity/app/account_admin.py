@@ -965,12 +965,11 @@ async def _save_checked(
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
     replaces, active or disabled. SaveUnfinished for a failure once the save began, but
-    machines.Moved, raised as itself, as the save wrote nothing. The
-    save runs to its end within the claims, so a cancellation cannot hide that it landed,
-    and the change's bound running out once it answered is no failure. A cancellation once
-    it answered, or a save that raised (it may have landed), is finished here, failing
-    closed: the old tokens cut off whatever the save did, the rows written for a save that
-    answered."""
+    machines.Moved, raised as itself, as the save wrote nothing. The save runs to its end
+    within the claims, so a cancellation cannot hide that it landed, and the change's
+    bound running out once it answered is no failure. A cancellation once it answered, or
+    a save that raised (it may have landed), is finished here, failing closed: the old
+    tokens cut off whatever the save did, the rows written for a save that answered."""
     from server.identity.store import namespaces
 
     name, org = bot["name"], bot["org"]
