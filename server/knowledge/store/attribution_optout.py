@@ -110,7 +110,7 @@ async def read_states(
     return out
 
 
-async def write_state(
+async def write_leg_state(
     org: str, namespace: str, *, digest: str, ran_at: datetime, ch: _CHClient | None = None
 ) -> None:
     """A new full version of the leg's state of the namespace."""
@@ -138,5 +138,5 @@ __all__ = [
     "namespaces_with_lists",
     "read_list",
     "read_states",
-    "write_state",
+    "write_leg_state",
 ]

@@ -419,7 +419,7 @@ async def _run_listed(n: store.Listed, now: datetime, *, stop_at: float) -> Tall
     """One listed namespace's rewrite, its digest and time recorded when it settled."""
     done = await rewrite_namespace(n.org, n.namespace, stop_at=stop_at, actor=ACTOR)
     if done.settled():
-        await store.write_state(n.org, n.namespace, digest=n.digest, ran_at=now)
+        await store.write_leg_state(n.org, n.namespace, digest=n.digest, ran_at=now)
     return done
 
 

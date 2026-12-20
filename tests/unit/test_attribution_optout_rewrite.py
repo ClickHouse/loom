@@ -299,12 +299,12 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> Leg:
     def note_failure(exc: BaseException, what: str = "") -> None:
         g.noted.append(what)
 
-    async def write_state(org: str, ns: str, *, digest: str, ran_at: datetime) -> None:
+    async def write_leg_state(org: str, ns: str, *, digest: str, ran_at: datetime) -> None:
         g.written.append((ns, digest))
 
     monkeypatch.setattr(a.store, "namespaces_with_lists", listed)
     monkeypatch.setattr(a.store, "read_states", states)
-    monkeypatch.setattr(a.store, "write_state", write_state)
+    monkeypatch.setattr(a.store, "write_leg_state", write_leg_state)
     monkeypatch.setattr(a, "rewrite_namespace", rewrite)
     monkeypatch.setattr(a, "utc_now", lambda: AT)
     monkeypatch.setattr(a.pass_context, "note_failure", note_failure)
