@@ -40,6 +40,21 @@ async def test_fallback_returns_fused_order_and_counts_no_rerank(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_an_unscored_reply_in_fused_order_counts_no_rerank(monkeypatch) -> None:
+    """Fails when the count reads whether the reply is the input list, not its order: an
+    unscored reply that names no unit, as builtin:openai's `_in_index_order(candidates,
+    [])` is, comes back as a new list in fused order and counts no rerank either."""
+
+    async def fresh_list(*, endpoint, prompt_template, query, candidates, **_kw):
+        return rerank_mod._in_index_order(candidates, [])
+
+    monkeypatch.setattr("server.memory.app.rerank.rerank", fresh_list)
+    out, ordered = await _rerank_units("builtin:openai", "q", _units(), org="o")
+    assert ordered == 0
+    assert [u.unit_id for u in out] == ["u0", "u1", "u2"]
+
+
+@pytest.mark.asyncio
 async def test_a_real_reorder_is_counted(monkeypatch):
     async def reversed_list(*, endpoint, prompt_template, query, candidates, **_kw):
         return list(reversed(candidates))

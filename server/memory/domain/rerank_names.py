@@ -32,12 +32,6 @@ BUILTIN_PICK = "builtin:pick"
 LOCAL_RERANK_TOP = 30
 
 
-def scored_top(endpoint: str, top: int) -> int:
-    """How many of the first `top` candidates the reranker `endpoint` orders: at most
-    LOCAL_RERANK_TOP for `builtin:local[:<alias>]`, all of them for any other."""
-    return min(top, LOCAL_RERANK_TOP) if local_rerank_alias(endpoint) is not None else top
-
-
 def is_builtin(name: str) -> bool:
     """`builtin:openai` / `builtin:cohere`, optionally with `:<model>`, or `builtin:local`
     with no alias or a pinned one. A stored `builtin:local` on an install without

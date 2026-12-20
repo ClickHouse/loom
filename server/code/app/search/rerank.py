@@ -18,7 +18,7 @@ from server.core.errors import ModelCallRefused
 from server.core.llm_free import reads_llm_free
 from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
-from server.memory.domain.rerank_names import BUILTIN_PICK, scored_top
+from server.memory.domain.rerank_names import BUILTIN_PICK
 from server.observability import degradations
 from server.settings import local_rerank_alias, settings
 
@@ -99,20 +99,20 @@ def _rerank_plan(
     """(endpoint, top, excerpt_chars, pick client) of the reranker `_rerank_stage` calls
     for this search, or ("", 0, 0, None) when it has none to call: the request's endpoint
     over the top 50, or the deployment's kind-gated default over its own top and excerpt
-    size when the request names none and the question is prose, either cut to the
-    candidates the reranker orders (`scored_top`: builtin:local's 30), so the units the
-    stage names as ordered are the ones it scored; "none" turns both off. A
-    request's `builtin:pick` is the listwise pick (`_pick_units`) over its own pool, for
-    an issue-shaped query (`issue`) on a deployment that names a pick model; anywhere
-    else it has none to call. Resolved once, before the kind stage, which reads whether
-    there is one."""
+    size when the request names none and the question is prose; "none" turns both off.
+    builtin:local scores at most the first 30 of them, and `_rerank_units` counts as
+    ordered only the units a reranker ordered (`ordered_count`). A request's
+    `builtin:pick` is the listwise pick (`_pick_units`) over its own pool, for an
+    issue-shaped query (`issue`) on a deployment that names a pick model; anywhere else it
+    has none to call. Resolved once, before the kind stage, which reads whether there is
+    one."""
     if rerank_endpoint == "none" or not ranked:
         return "", 0, 0, None
     if rerank_endpoint == BUILTIN_PICK:
         picker = _pick_client(issue=issue)
         return ("", 0, 0, None) if picker is None else (rerank_endpoint, _PICK_POOL, 0, picker)
     if rerank_endpoint:
-        return rerank_endpoint, scored_top(rerank_endpoint, 50), 300, None
+        return rerank_endpoint, 50, 300, None
     return (*_default_rerank(work), None) if prose else ("", 0, 0, None)
 
 
@@ -147,7 +147,7 @@ def _default_rerank(work: dict[str, Any]) -> tuple[str, int, int]:
     work["rerank_default"] = 1
     return (
         endpoint,
-        scored_top(endpoint, max(1, int(settings.code_search_rerank_top))),
+        max(1, int(settings.code_search_rerank_top)),
         max(60, int(settings.code_search_rerank_excerpt_chars)),
     )
 
@@ -166,8 +166,8 @@ async def _rerank_units(
     Returns the units and how many of the first ones the reranker ordered
     (`ordered_count`): 0 when the call failed and the fused order was kept, so the caller
     counts only real rerank assists, and fewer than `top` when the reranker scored fewer,
-    as builtin:local does past the head its time fits. `left_s` is what the request's
-    budget leaves the stage, which cuts the call there."""
+    as builtin:local does past its first 30 or the head its time fits. `left_s` is what
+    the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
 
     # builtin:local fits the head it scores to its timeout and judges its turn at the

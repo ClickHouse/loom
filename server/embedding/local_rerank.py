@@ -132,13 +132,14 @@ def _warn_read_ahead() -> None:
 def score(
     model: _CrossEncoder, query: str, passages: list[str], batch: int, until: float | None = None
 ) -> list[float]:
-    """The scores of the first passages, in input order, `batch` pairs per ONNX run. With
-    `until`, a `_clock` time, it stops before a batch that would end past it, were each of
-    its pairs as long as a pair of the longest batch so far, or were it as long as this
-    run's seconds per character take for its text, whichever is longer, the text at its
-    padded size (`_head_sizes`); the first batch always runs. A model that reads passages
-    past the batch it scores is not stopped (`_warn_read_ahead`). Raises ValueError when
-    the model answers another count for the passages it scored."""
+    """The scores of the first passages, in input order, `batch` pairs per ONNX run.
+
+    With `until`, a `_clock` time, it stops before a batch whose estimated end falls past
+    `until`: now plus the larger of the slowest batch's seconds per pair times the batch's
+    pairs, and the run's seconds per padded character times the batch's padded characters
+    (`_head_sizes`). The first batch always runs. A model that reads passages past the
+    batch it scores is not stopped (`_warn_read_ahead`). Raises ValueError when the model
+    answers another count for the passages it scored."""
     heads = _head_sizes(query, passages, batch)
     scores: list[float] = []
     read = 0

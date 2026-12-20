@@ -1914,7 +1914,7 @@ async def test_an_inference_judges_its_next_batch_by_its_text_too(
     """A long passage after short ones takes longer than any batch before it: the run judges
     the next batch by its own seconds per character over that batch's text as well. Two
     short pairs take 1.04 s each and the long one 3.93 s, so with 5 s the run stops before
-    it, where the longest batch so far would have let it run to 6.01 s."""
+    it, where the slowest batch so far would have let it run to 6.01 s."""
     await _loaded()
     clock = ManualClock(t=0.0)
     monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
@@ -2558,11 +2558,13 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
     await _until(lambda: not local_rerank._turns().slot.locked())  # no thread outlives it
 
 
-def test_code_search_default_builtin_local_scores_at_most_its_cap(
+def test_code_search_default_rerank_reads_its_top_whichever_the_reranker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The deployment's code.search default rerank takes `code_search_rerank_top` units, and
-    builtin:local at most LOCAL_RERANK_TOP of them, as a request naming it does."""
+    """The deployment's code.search default rerank hands `code_search_rerank_top` units to
+    whichever reranker it names: builtin:local scores at most the first LOCAL_RERANK_TOP of
+    them, and the stage counts only the units it scored as ordered, as for a request naming
+    it (`test_code_search_names_only_the_units_builtin_local_scored`)."""
     from server.code.app.search import rerank as code_rerank
 
     monkeypatch.setattr(settings, "code_search_rerank_kinds", "responsibility")
@@ -2571,23 +2573,22 @@ def test_code_search_default_builtin_local_scores_at_most_its_cap(
     for endpoint in ("builtin:local", "builtin:openai"):
         monkeypatch.setattr(settings, "code_search_rerank_default", endpoint)
         tops[endpoint] = code_rerank._default_rerank({"question_kind": "responsibility"})[1]
-    assert tops == {"builtin:local": LOCAL_RERANK_TOP, "builtin:openai": 50}
+    assert tops == {"builtin:local": 50, "builtin:openai": 50}
 
 
 @pytest.mark.asyncio
 async def test_code_search_names_only_the_units_builtin_local_scored(
     stub_model: type[_StubCrossEncoder],
 ) -> None:
-    """A request's reranker gets 50 units; builtin:local scores 30, so the stage names those
-    30 as ordered and leaves the rest in fused order."""
+    """A request's reranker gets 50 units, builtin:local too; it scores the first 30, so the
+    stage names those 30 as ordered (`ordered_count`) and leaves the rest in fused order."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
     await _loaded()
     units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(60)]
     plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
-    assert plan[:3] == ("builtin:local", LOCAL_RERANK_TOP, 300)
-    assert code_rerank._rerank_plan("builtin:openai", units, {}, prose=False)[1] == 50
+    assert plan[:3] == ("builtin:local", 50, 300)
     result = SimpleNamespace(budget=None, score_explanation_extra="", pick_confidence="")
     ranked, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
     assert len(stub_model.calls[0][1]) == LOCAL_RERANK_TOP

@@ -13,7 +13,9 @@ import sys
 import tempfile
 import types
 import urllib.error
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -27,6 +29,7 @@ from server.embedding.local_models import (
 )
 from server.settings import settings
 from server.settings.catalog import (
+    DEFAULT_LOCAL_RERANK_MODEL,
     LOCAL_EMBEDDING_MODELS,
     LOCAL_RERANK_MODELS,
     fastembed_installed,
@@ -450,6 +453,28 @@ class _CrossEncoder:
     def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
         _CrossEncoder.batch_sizes.append(batch_size)
         return [float("model file" in d) for d in documents]
+
+
+class _OneScore:
+    """A cross-encoder that answers one score however many passages it reads."""
+
+    def rerank(self, query: str, documents: Any, batch_size: int = 64) -> Iterator[float]:
+        list(documents)
+        yield 1.0
+
+
+def test_fetch_reranker_refuses_a_model_that_answers_another_count_of_scores(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A model that answers one score for the check's two passages fails the image check
+    as a model file that is not the pinned one, as one that ranks them wrongly does, not
+    with the ValueError `local_rerank.score` raises for the count."""
+    from server.embedding import local_rerank
+
+    monkeypatch.setattr(local_rerank, "load_model", lambda alias, path, threads: _OneScore())
+    monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: 4)
+    with pytest.raises(ModelFileMismatch, match="answers 1 scores for 2 passages"):
+        local_models._reranks(DEFAULT_LOCAL_RERANK_MODEL, tmp_path)
 
 
 @pytest.mark.parametrize(("threads", "batch"), [(4, 1), (8, 4)])
