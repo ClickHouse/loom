@@ -37,11 +37,12 @@ from server.memory.app.loom_search.sections import (
     BudgetDeadline,
     SearchPlan,
     SectionResult,
+    plan_filters,
     register_section,
     run_sections,
 )
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan
-from tests.unit._search_plan import NO_DEADLINE, search_plan
+from tests.unit._search_plan import NO_DEADLINE, knowledge_plan, search_plan
 
 ORG = "acme"
 HOME = "home"
@@ -140,6 +141,8 @@ def _plan(*names: str, **fields: Any) -> SearchPlan:
         narrowed=False,
         view="summary",
         knowledge=None,
+        min_similarity=0.3,
+        filters=plan_filters(input),
     )
 
 
@@ -803,7 +806,9 @@ async def test_the_knowledge_section_takes_the_notes_of_the_search_it_serves(
             raise BackendUnavailableError("the wider search failed")
         return wider
 
-    section, _, notes, *_ = await fanout._filtered_knowledge(first, widen, "support-bot", 2)
+    section, _, notes, *_ = await fanout._filtered_knowledge(
+        first, widen, knowledge_plan("support-bot"), 2
+    )
     assert bool(asked) is drops_a_hit
     assert notes.recheck_unavailable == [served]
     assert "_coverage_notes" not in section
@@ -862,7 +867,7 @@ async def test_the_knowledge_section_hands_its_lifecycle_to_the_answer(
         raise AssertionError("no hit asks for a wider search")
 
     async def published(*_args: Any) -> Any:
-        return await fanout._filtered_knowledge(searched, unwidened, "a", 1)
+        return await fanout._filtered_knowledge(searched, unwidened, knowledge_plan(), 1)
 
     async def nothing(*_args: Any, **_kwargs: Any) -> None:
         return None
@@ -910,7 +915,9 @@ async def test_the_knowledge_section_serves_the_notes_of_the_repository_search_t
         ),
         *(knowledge_search.CheckedSearch(out, None, unmarked, [], 0) for out in (base, repo)),
     )
-    result = await fanout._knowledge_result(merged, ReadPlan(ORG), "support-bot", [])
+    result = await fanout._knowledge_result(
+        merged, ReadPlan(ORG), knowledge_plan("support-bot"), []
+    )
     cov = finish_coverage(
         fanout._coverage([result], {"knowledge": result.value}, {}), empty=False, view="full"
     )
@@ -955,7 +962,9 @@ async def test_the_repository_search_applies_the_lifecycle_and_counts_what_it_le
         request,
         *(knowledge_search.CheckedSearch(out, None, unmarked, [], 0) for out in (base, repo)),
     )
-    result = await fanout._knowledge_result(merged, ReadPlan(ORG), "support-bot", [])
+    result = await fanout._knowledge_result(
+        merged, ReadPlan(ORG), knowledge_plan("support-bot"), []
+    )
     assert result.trimmed["archived"] == 3
     assert result.applied == [own, setting]
     assert (base._archived_trimmed, base.applied) == (1, [own])  # the base output unchanged

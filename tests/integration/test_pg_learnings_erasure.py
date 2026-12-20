@@ -148,17 +148,17 @@ async def test_a_row_committed_behind_a_read_is_counted_and_the_next_run_takes_i
     """A filing that commits a key the walk has passed is left to the census, which runs
     the step again; that run starts from the namespace's first key."""
     await _seed(admin, "a", 1500, 0)
-    lock = steps_pg._lock_learnings
+    lock = steps_pg._lock_alone
     behind: list[int] = []
 
-    async def _lock_after_a_filing(conn: Any, org: str) -> None:
+    async def _lock_after_a_filing(conn: Any, key: str, org: str) -> None:
         if not behind:
             # Before the lowest key: the first page's read has passed it.
             await _candidate(admin, ORG, "a", 0)
             behind.append(0)
-        await lock(conn, org)
+        await lock(conn, key, org)
 
-    monkeypatch.setattr(steps_pg, "_lock_learnings", _lock_after_a_filing)
+    monkeypatch.setattr(steps_pg, "_lock_alone", _lock_after_a_filing)
     assert await steps_pg.delete_pg_learnings_by_namespace(ORG, "a") == 1500
     residue = await steps_pg.pg_residue(ORG, "namespace", ["a"])
     assert residue["pg:loom.learning_candidates"] == 1

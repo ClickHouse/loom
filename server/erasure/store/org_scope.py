@@ -183,6 +183,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.document_uploaders",
         tuple((c, "text") for c in ("user_id", "namespace", "sha256", "location")),
     ),
+    Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch(
         "loom.knowledge_datasets",
         (

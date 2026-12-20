@@ -199,9 +199,10 @@ describe("groupRows", () => {
   });
 
   // Fails when an attribution opt-out's rewrites read as a speaker erasure that removed
-  // words, or a line drops the count of turns renamed.
+  // words, or a line drops the count of turns renamed or, for a participant who never
+  // spoke, of participants removed.
   it("labels an attribution opt-out's rewritten meetings", () => {
-    const rewritten = [3, 1].map((turns) =>
+    const rewritten = [3, 1, 0].map((turns) =>
       row("knowledge.document.rewritten", {
         address_sha256: "h",
         cause: "attribution_opt_out",
@@ -212,11 +213,22 @@ describe("groupRows", () => {
       }),
     );
     const [item] = groupRows(rewritten, false);
-    expect(labelText(item)).toBe("Names removed from 2 meetings for the attribution opt-out");
+    expect(labelText(item)).toBe("Names removed from 3 meetings for the attribution opt-out");
     expect(rewritten.map((r) => groupLine(r, rewritten, {}))).toEqual([
       "3 turns renamed Participant",
       "1 turn renamed Participant",
+      "1 participant removed",
     ]);
+  });
+
+  // Fails when an attribution opt-out's purge of older versions reads as purged documents:
+  // every meeting it touched stays.
+  it("labels an attribution opt-out's purge of older versions", () => {
+    const purged = ["a", "b"].map((h) =>
+      row("knowledge.document.purged", { address_sha256: h, purge_cause: "attribution_opt_out", pass_id: "oo_1" }),
+    );
+    const [item] = groupRows(purged, false);
+    expect(labelText(item)).toBe("Older versions purged from 2 meetings for the attribution opt-out");
   });
 
   it("leaves a row of no pass as it is", () => {

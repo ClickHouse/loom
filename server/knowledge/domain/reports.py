@@ -19,6 +19,8 @@ import re
 from collections.abc import Collection, Mapping
 from typing import Any, Literal, get_args
 
+from server.erasure.domain.person_keys import person_keys
+
 ReportKind = Literal["missing", "incorrect", "outdated", "remove"]
 # knowledge.reports.submit never files `remove`: knowledge.reports.request_removal does.
 SubmitKind = Literal["missing", "incorrect", "outdated"]
@@ -70,6 +72,17 @@ _RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
 def writer_lease_name(org: str) -> str:
     """The durable write fence every report write and both report erasers take."""
     return f"knowledge_reports.writer/{org}"
+
+
+# The names on a report a user erasure reads (`predicates.REPORT_PERSON`): the reporter and
+# the user id it was filed under, its assignee, who gave its reason and who wrote its version.
+PERSON_COLUMNS: tuple[str, ...] = ("reporter", "user_id", "assignee", "reason_by", "written_by")
+
+
+def row_person_keys(row: Mapping[str, Any]) -> list[str]:
+    """The `person_keys` of a report row under the Postgres authority, from its
+    PERSON_COLUMNS."""
+    return person_keys(str(row["org"]), (str(row[c]) for c in PERSON_COLUMNS))
 
 
 # Why a resolution was refused: the `reason` of the refusal's detail. A refusal that is not
@@ -410,6 +423,10 @@ def resolution_action_text(
     if saga_completed:
         action["saga"] = SAGA_COMPLETED
     return json.dumps(action, sort_keys=True)
+
+
+# What a user erasure leaves of a declined removal request's action: its kind, no reason.
+DECLINED_SCRUBBED = resolution_action_text("declined", "", "")
 
 
 def parse_resolution_action(text: str) -> dict[str, str] | None:

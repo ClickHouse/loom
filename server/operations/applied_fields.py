@@ -220,15 +220,21 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "run.active": {"my_repos": "", "pr_number": ""},
     # A window and the tag fields, as for memory.search; `include_turns` as for
     # knowledge.search. A server a release behind gives the live sources its own deadline
-    # and names `live_deadline_ms` in `ignored_args`.
+    # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
+    # without the literal filters, and names `contains`, `contains_whole`, `match` and
+    # `uri_prefix` in `ignored_args`.
     "search.query": {
+        "contains": "",
+        "contains_whole": "",
         "exclude_tags": "",
         "include_turns": "",
         "lifecycle": "",
         "live_deadline_ms": "",
+        "match": "",
         "since": "",
         "tags_every": "",
         "until": "",
+        "uri_prefix": "",
     },
     # A server a release behind lists the namespace's briefs unfiltered, closed workstreams
     # among them, and names the filters in `ignored_args`; an empty list proves nothing.

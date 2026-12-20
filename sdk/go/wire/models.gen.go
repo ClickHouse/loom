@@ -10559,6 +10559,7 @@ type KnowledgeSearchInput struct {
 	Match              *string          `json:"match,omitempty"`
 	Contains           Optional[string] `json:"contains,omitempty"`
 	ContainsWhole      *bool            `json:"contains_whole,omitempty"`
+	Literal            *string          `json:"literal,omitempty"`
 	LexicalWeight      *float64         `json:"lexical_weight,omitempty"`
 	NarrowSpans        *bool            `json:"narrow_spans,omitempty"`
 	IncludeTurns       *bool            `json:"include_turns,omitempty"`
@@ -21034,7 +21035,12 @@ type SearchInput struct {
 	Namespace      string             `json:"namespace"`
 	Agent          *string            `json:"agent,omitempty"`
 	Query          string             `json:"query"`
-	Phrase         Optional[string]   `json:"phrase,omitempty"`
+	Contains       Optional[string]   `json:"contains,omitempty"`
+	ContainsWhole  *bool              `json:"contains_whole,omitempty"`
+	Match          *string            `json:"match,omitempty"`
+	URIPrefix      *[]string          `json:"uri_prefix,omitempty"`
+	Literal        *string            `json:"literal,omitempty"`
+	MinSimilarity  Optional[float64]  `json:"min_similarity,omitempty"`
 	TopK           *int64             `json:"top_k,omitempty"`
 	Tags           *[]string          `json:"tags,omitempty"`
 	TagsEvery      *bool              `json:"tags_every,omitempty"`

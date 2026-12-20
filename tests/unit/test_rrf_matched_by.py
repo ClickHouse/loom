@@ -41,6 +41,13 @@ def test_the_keys_leg_gives_key() -> None:
     assert _matched(fused) == {"a": ("meaning", "key"), "k": ("key",)}
 
 
+def test_the_literal_leg_gives_literal() -> None:
+    """Fails when a chunk only the literal leg found claims another kind, or a chunk it
+    found beside the vector leg drops either."""
+    fused = fuse_rrf([_hit("a")], [], literal=[_hit("a"), _hit("l")], top_k=5)
+    assert _matched(fused) == {"a": ("literal", "meaning"), "l": ("literal",)}
+
+
 def test_a_single_leg_page_names_its_leg() -> None:
     """Fails when a page served from one leg, unfused, loses what matched, or when a
     leg ordered by date claims a kind."""

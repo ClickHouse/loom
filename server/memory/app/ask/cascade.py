@@ -13,7 +13,6 @@ from server.core.background import create_deferred_task
 from server.core.diagnostics import codes_only
 from server.knowledge.app.source_corpus import LostCorpus
 from server.llm import endpoint_posture
-from server.memory.app.ask.identifiers import _technical_identifiers
 from server.memory.app.ask.pool import _AskRun
 from server.memory.app.ask.reader import _AskReader
 from server.memory.app.ask.result import _keys_cited, _keys_of
@@ -22,6 +21,7 @@ from server.memory.app.ask.source_context import cancel_and_drain
 from server.memory.app.ask.state import _LAST_SYNTH_MODEL, _retain_task_result
 from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
 from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
+from server.memory.domain.query_planner import technical_identifiers
 from server.observability import degradations
 
 
@@ -93,7 +93,7 @@ def _route_tier(
                 retrieval_risk=str(getattr(run.retrieval, "retrieval_risk", "") or ""),
                 route_agreement=float(getattr(run.retrieval, "route_agreement", 0.0) or 0.0),
                 hedged=bool(hedge_ident),
-                has_identifier=bool(run.idents) or bool(_technical_identifiers(run.query_text)),
+                has_identifier=bool(run.idents) or bool(technical_identifiers(run.query_text)),
                 evidence_tokens=sum(
                     len(str(getattr(m, "content_excerpt", "") or "")) for m in run.memories
                 )
