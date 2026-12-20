@@ -353,7 +353,7 @@ def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
             if p.poll() is None:
                 p.kill()
 
-    for signum in (signal.SIGINT, *_TERMINATION):
+    for signum in _stop_signals():
         signal.signal(signum, escalate)
     live = [p for p in children if p.poll() is None]
     if live:
@@ -384,29 +384,39 @@ def _say(notice: str) -> None:
             os.dup2(null.fileno(), sys.stdout.fileno())
 
 
-# The stop signals that came. Python drops an exception raised where none can
-# propagate (a destructor, a garbage collection), so `_check_stop` looks here too.
-# A list, not an event: a handler can run inside another, where a lock is not free.
-_TERMINATED: list[int] = []
+# Why Lite is stopping, empty while it starts and serves: each stop signal that came,
+# and `_OWN_STOP` once the supervisor stops the children, whatever began that (a signal,
+# the server's exit, standard input at its end). Python drops an exception raised where
+# none can propagate (a destructor, a garbage collection), so `_check_stop` looks here
+# too. A list, not an event: a handler can run inside another, where a lock is not free.
+_STOPPING: list[int] = []
+_OWN_STOP = 0  # no signal has this number
 
 
 def _interrupted(signum: int, frame: object) -> None:
-    """A stop signal. The first interrupts the start. One that comes with it or after
-    it is only recorded: raised too, it would interrupt the stop of the children
-    before `_stop` has its own handlers in, and leave them running."""
-    first = not _TERMINATED
-    _TERMINATED.append(signum)
+    """A stop signal. The first interrupts the start. One that comes with it, after it
+    or once the children are being stopped is only recorded: raised too, it would
+    interrupt that stop before `_stop` has its own handlers in, and leave them running."""
+    first = not _STOPPING
+    _STOPPING.append(signum)
     if first:
         raise KeyboardInterrupt
 
 
+def _stop_signals() -> list[int]:
+    """Ctrl-C and the termination signals Lite acts on. A Ctrl-C or a hangup the process
+    started out ignoring (a shell's background job, `nohup`) stays ignored. SIGTERM is
+    always acted on: it is the request to stop."""
+    return [
+        signum
+        for signum in (signal.SIGINT, *_TERMINATION)
+        if signum == signal.SIGTERM or signal.getsignal(signum) is not signal.SIG_IGN
+    ]
+
+
 def _take_stop_signals() -> None:
-    """Send the termination signals and Ctrl-C to `_interrupted`. A Ctrl-C the process
-    started out ignoring (a shell's background job) stays ignored."""
-    for signum in _TERMINATION:
+    for signum in _stop_signals():
         signal.signal(signum, _interrupted)
-    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
-        signal.signal(signal.SIGINT, _interrupted)
 
 
 def _settings(args: argparse.Namespace) -> Any:
@@ -596,7 +606,7 @@ def run(args: argparse.Namespace) -> int:
             _remove(scratch)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        _TERMINATED.clear()
+        _STOPPING.clear()
 
 
 def _ignore_stop_signals() -> None:
@@ -675,7 +685,7 @@ def _start(args: argparse.Namespace) -> int:
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        _TERMINATED.clear()
+        _STOPPING.clear()
         os.close(lock)
 
 
@@ -724,7 +734,7 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
 def _check_stop(
     data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
 ) -> None:
-    if _TERMINATED:  # a stop signal whose exception Python dropped
+    if _STOPPING:  # a stop signal whose exception Python dropped
         raise KeyboardInterrupt
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
@@ -860,6 +870,9 @@ def _supervise(
             webbrowser.open(f"{url}/")
         return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
+        # Before anything else: from here a stop signal is only recorded, also where no
+        # signal began this stop.
+        _STOPPING.append(_OWN_STOP)
         try:
             _stop([server, extractor.proc if extractor else None])
         finally:

@@ -317,22 +317,27 @@ def test_a_termination_signal_that_lands_in_a_destructor_still_stops_lite(
 
 @pytest.mark.parametrize(
     "together",
-    [(signal.SIGTERM, signal.SIGHUP), (signal.SIGTERM, signal.SIGINT)],
+    [("SIGTERM", "SIGHUP"), ("SIGTERM", "SIGINT")],  # by name: Windows has no SIGHUP
     ids=["two terminations", "a termination and Ctrl-C"],
 )
 def test_two_stop_signals_at_once_still_stop_the_server(
-    tmp_path: Path, together: tuple[signal.Signals, signal.Signals]
+    tmp_path: Path, together: tuple[str, str]
 ) -> None:
-    """Both are pending when the supervisor wakes: the second is handled as the stop
-    of the children begins."""
+    """Both are pending when the supervisor runs again: the second is handled as the
+    stop of the children begins."""
     run = _Run(tmp_path)
     ready = tmp_path / "ready.json"
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
     known: dict[str, Any] = {}
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), lite)
-        for signum in together:
-            os.kill(lite.pid, signum)
+        # Held while both are sent, so neither is handled before the other is pending.
+        os.kill(lite.pid, signal.SIGSTOP)
+        try:
+            for name in together:
+                os.kill(lite.pid, getattr(signal, name))
+        finally:
+            os.kill(lite.pid, signal.SIGCONT)
         assert run.stopped(lite) == 0, run.said()
         with pytest.raises(ProcessLookupError):
             os.kill(known["server_pid"], 0)

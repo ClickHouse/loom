@@ -182,11 +182,13 @@ can stop both when it receives Ctrl-C.
   The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
   up to 30 seconds for both children to exit, then kills any that remain. The first
-  Ctrl-C or termination signal starts the stop. One that comes with it or after it
-  does not interrupt the stop, and one that comes while the children stop kills them
-  at once, so no child is left running. `lite.json` is removed even when the stop is
-  cut short. A Ctrl-C while it waits for another start on
-  the directory exits with 130.
+  Ctrl-C or termination signal starts the stop. One that comes with it, after it or
+  once the stop began another way (the server exited, standard input closed) does not
+  interrupt the stop, and one that comes while the children stop kills them at once,
+  so no child is left running. A Ctrl-C or a hangup the process started out ignoring
+  (a shell's background job, `nohup`) stays ignored. `lite.json` is removed even when
+  the stop is cut short. A Ctrl-C while it waits for another start on the directory
+  exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
 - The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An
   application that embeds Loom does the same: `loom.lite.start(path)` returns the URL of

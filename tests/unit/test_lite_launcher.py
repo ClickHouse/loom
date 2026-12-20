@@ -382,7 +382,7 @@ def test_a_termination_signal_python_dropped_stops_lite_at_its_next_look(
 
     (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=Signalled)
     assert code == 0 and len(shown) == 1 and server.terminated and extractor.terminated
-    assert not (data / "lite.json").exists() and lite._TERMINATED == []
+    assert not (data / "lite.json").exists() and lite._STOPPING == []
 
 
 def test_a_second_signal_while_stopping_kills_both_children_and_cleans_up(
@@ -405,20 +405,21 @@ def ctrl_c_interrupts() -> Iterator[None]:
     """Ctrl-C as a start from a terminal has it, whatever this test run started with: a
     shell's background job starts out ignoring it."""
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
-    try:
-        yield
-    finally:
-        signal.signal(signal.SIGINT, before)
+    yield
+    signal.signal(signal.SIGINT, before)
 
 
 def test_only_the_first_stop_signal_interrupts() -> None:
     try:
         with pytest.raises(KeyboardInterrupt):
             lite._interrupted(signal.SIGTERM, None)
-        lite._interrupted(signal.SIGINT, None)
-        assert lite._TERMINATED == [signal.SIGTERM, signal.SIGINT]
+        try:
+            lite._interrupted(signal.SIGINT, None)
+        except KeyboardInterrupt:  # left to pytest, it would end the run with no failure
+            pytest.fail("the second stop signal interrupted too")
+        assert lite._STOPPING == [signal.SIGTERM, signal.SIGINT]
     finally:
-        lite._TERMINATED.clear()
+        lite._STOPPING.clear()
 
 
 @pytest.mark.parametrize("second", [lite._TERMINATION[-1], signal.SIGINT])
@@ -453,31 +454,39 @@ def test_a_stop_signal_that_comes_with_another_does_not_interrupt_the_stop(
     monkeypatch.setattr(lite, "_stop", stop)
     (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=Signalled)
     assert code == 0 and len(shown) == 1 and server.terminated and extractor.terminated
-    assert not (data / "lite.json").exists() and lite._TERMINATED == []
+    assert not (data / "lite.json").exists() and lite._STOPPING == []
 
 
+@pytest.mark.parametrize("signum", [signal.SIGINT, *lite._TERMINATION[1:]])  # a hangup off Windows
 @pytest.mark.parametrize("ignored", [False, True])
-def test_ctrl_c_stops_a_serving_lite_unless_the_process_started_out_ignoring_it(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ignored: bool
+def test_ctrl_c_or_a_hangup_stops_a_serving_lite_unless_the_process_started_out_ignoring_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signum: int, ignored: bool
 ) -> None:
-    seen: list[Any] = []
+    sent: list[int] = []
 
-    class Looked(_Proc):
+    class Signalled(_Proc):
         def poll(self) -> int | None:
-            # While the start's handlers are in: the stop of the children has its own.
-            if signal.getsignal(signal.SIGTERM) is lite._interrupted:
-                seen.append(signal.getsignal(signal.SIGINT))
+            # Once, while the start's handlers are in.
+            serving = signal.getsignal(signal.SIGTERM) is lite._interrupted
+            if "server.cli" in self.argv and serving and not sent:
+                sent.append(signum)
+                signal.raise_signal(signum)
             return super().poll()
 
-    given = signal.SIG_IGN if ignored else signal.default_int_handler
-    before = signal.signal(signal.SIGINT, given)
+    # A handler of the test's own where it is not ignored: the signal's default action
+    # would end the test run if the start did not take it.
+    given: Any = signal.SIG_IGN if ignored else (lambda signum, frame: None)
+    before = signal.signal(signum, given)
     try:
-        _, _, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP], proc=Looked)
-        assert signal.getsignal(signal.SIGINT) is given
+        (extractor, server), _, code = _lite(
+            monkeypatch, tmp_path / "lite", health=[None, _UP], proc=Signalled
+        )
+        assert signal.getsignal(signum) is given
     finally:
-        signal.signal(signal.SIGINT, before)
-    assert code == 0 and seen
-    assert set(seen) == {signal.SIG_IGN if ignored else lite._interrupted}
+        signal.signal(signum, before)
+    assert code == 0 and sent == [signum]
+    # Ignored, it stops nothing: the server runs until it exits by itself.
+    assert server.terminated is not ignored and extractor.terminated
 
 
 def test_a_start_while_another_holds_the_directory_waits_for_it(
@@ -1389,7 +1398,7 @@ def test_a_signal_during_the_removal_of_an_ephemeral_directory_is_ignored(
 
 
 def test_a_stop_request_repeated_as_the_removal_begins_is_dropped(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ctrl_c_interrupts: None
+    ctrl_c_interrupts: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The signal lands after the start returned and before it is ignored."""
     scratch = _ephemeral(monkeypatch, tmp_path)
@@ -1662,6 +1671,34 @@ def test_a_start_stops_when_its_standard_input_closes(
     assert server.terminated and extractor.terminated and not server.killed
     assert not (data / "lite.json").exists()
     assert "Standard input closed (--stop-on-stdin-close)." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("began", ["standard input closed", "the server exited"])
+def test_a_stop_signal_as_lite_stops_by_itself_does_not_interrupt_the_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, began: str
+) -> None:
+    """No signal began this stop: the first one is handled as the stop of the children
+    begins."""
+    data = tmp_path / "lite"
+    real = lite._stop
+
+    def stop(procs: list[Any]) -> None:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+        real(procs)
+
+    monkeypatch.setattr(lite, "_stop", stop)
+    polls, flags = 5, None
+    if began == "standard input closed":
+        _stdin(monkeypatch, lambda: (data / "lite.json").exists())
+        polls, flags = 1000, _PIPED
+    (extractor, server), shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], server_polls=polls, flags=flags
+    )
+    assert code == 0 and len(shown) == 1 and extractor.terminated
+    assert server.terminated is (began == "standard input closed")
+    assert not (data / "lite.json").exists() and lite._STOPPING == []
 
 
 def test_a_caller_that_took_standard_output_with_it_still_stops_the_children(
