@@ -761,11 +761,23 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
 ) -> None:
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     assert _run(_bundle(tmp_path / "seed", [_entry("a"), _entry("b"), _entry("c")])) == 0
-    # b's stored value ends in a newline, which its file cannot carry
-    loom.rows[("okf-sync", "-", "b")].update(value="b\n", content_sha256=sha256_value("b\n"))
+    # Stored values a file cannot carry as they are: one ending in a newline, one with a
+    # line break a reader gets back as \n, and one with no value (so no hash).
+    shapes = {"b": "b\n", "crlf": "one\r\ntwo", "unset": None}
+    for key, value in shapes.items():
+        hashed = "" if value is None else sha256_value(value)
+        a = loom.rows[("okf-sync", "-", "a")]
+        loom.rows[("okf-sync", "-", key)] = {
+            **a,
+            "memory_key": key,
+            "value": value,
+            "content_sha256": hashed,
+        }
     repo = tmp_path / "repo"
     _export(repo)
-    del loom.rows[("okf-sync", "-", "b")]
+    assert all((repo / "semantic" / f"{key}.md").exists() for key in shapes)
+    for key in shapes:
+        del loom.rows[("okf-sync", "-", key)]
     mine = {
         "notes.md": "plain notes\n",
         "semantic/broken.md": "---\nloom: [unclosed\n---\nbody\n",
@@ -801,9 +813,13 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
     # Short of every row, a missing file says nothing about its row.
     assert "complete" not in _export(repo, "--limit", "1")
     assert (repo / "semantic" / "b.md").exists()
-    _export(repo)
-    assert not (repo / "semantic" / "b.md").exists()
+    pointer = _export(repo)
+    assert not any((repo / "semantic" / f"{key}.md").exists() for key in shapes)
     assert all((repo / rel).read_text() == text for rel, text in mine.items())
+    assert pointer["corpus_digest"] != okf_lint.bundle_digest(okf_lint.read_bundle(repo))  # mine
+    for rel in mine:
+        (repo / rel).unlink()
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
 
 
 def test_a_complete_export_removes_the_evidence_of_rows_that_left(
