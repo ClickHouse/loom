@@ -2180,3 +2180,139 @@ def test_the_indexing_fields_of_a_row_reach_its_entry() -> None:
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("typescript",), ("web",))
     assert cfg.include_contrib and cfg.include_contrib_paths == ("contrib/weave",)
     assert cfg.ignore_file == ".indexignore"
+
+
+# --- a branch of an operator entry whose remote is a path on the server ------------------
+
+# The read itself: `plane` puts a stand-in in its place.
+_remote_has_branch = reg.remote_has_branch
+_HEADS = {"main": "a" * 40, "release/1.2": "b" * 40}
+
+
+def _operator_entry(
+    monkeypatch: pytest.MonkeyPatch, plane: Any, remote: str, repo: str
+) -> list[tuple[list[str], dict[str, Any]]]:
+    """An operator entry `code-widgets` of `repo` over `remote`, restricted, with path
+    rules and a first index. Returns the repository jobs a read of it starts, each
+    answered as a repository holding `_HEADS` would."""
+    from server.code.app.index import sandbox
+    from server.settings import settings
+
+    entry = {
+        "namespace": "code-widgets",
+        "repo": repo,
+        "git_remote": remote,
+        "git_branch": "main",
+        "classification": "restricted",
+        "path_prefixes": "src/",
+        "exclude": ["src/gen/**"],
+        "exclude_generated": False,  # a row's own default is True
+        "scip_producer": "python",
+    }
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps([entry]))
+    reg.reset_for_tests()
+    plane.ch.heads["code-widgets"] = "c" * 40
+    started: list[tuple[list[str], dict[str, Any]]] = []
+
+    async def _run(argv: Any, **options: Any) -> Any:
+        started.append((list(argv), options))
+        sha = _HEADS.get(argv[-1].removeprefix("refs/heads/"))
+        return sandbox.JobResult(0, f"{sha}\t{argv[-1]}\n".encode() if sha else b"", b"")
+
+    monkeypatch.setattr(sandbox, "run_job", _run)
+    monkeypatch.setattr(reg, "remote_has_branch", _remote_has_branch)
+    return started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("repo", "provider"),
+    [("git.example.com/team/widgets", "git"), ("acme/widgets", "github")],
+    ids=["named-by-host", "named-as-github"],
+)
+async def test_a_branch_of_an_operator_entry_over_a_path_is_registered(
+    plane, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, repo: str, provider: str
+) -> None:
+    """The operator's entry reads a repository at a path on the server. An admin of it
+    names a branch, no path: the read runs on the entry's path with no network, and the
+    row holds that path, the entry's name, classification and rules. The provider is the
+    one the entry's index status names, read from its name where the remote is a path."""
+    from server.code.app.index import gitrepo
+
+    mirror = str(tmp_path / "mirrors" / "widgets.git")
+    started = _operator_entry(monkeypatch, plane, mirror, repo)
+    out = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+    )
+    ((argv, options),) = started
+    assert argv[:2] == ["git", "ls-remote"] and argv[-2:] == [mirror, "refs/heads/release/1.2"]
+    assert options["readonly"] == [Path(mirror)] and "network" not in options
+    namespace = "code-widgets-release-1-2"
+    assert out.model_dump() == {
+        "org": ORG,
+        "namespace": namespace,
+        "repo": repo,
+        "remote": mirror,
+        "provider": provider,
+        "branch": "release/1.2",
+        "join_policy": "approval",
+        "classification": "restricted",
+        "index_stage": "queued",
+        "my_role": "admin",
+        "remote_head": "b" * 40,
+        "also": [],
+        "skipped": [],
+    }
+    (row,) = _registered(plane)
+    stamps = {"created_at", "updated_at", "version"}
+    assert {k: v for k, v in row.items() if k not in stamps} == {
+        "org": ORG,
+        "namespace": namespace,
+        "repo": repo,
+        "git_remote": mirror,
+        "git_branch": "release/1.2",
+        "path_prefixes": ["src/"],
+        "exclude": ["src/gen/**"],
+        "exclude_generated": False,
+        "scip_producer": "python",
+        "row_kind": "page",
+        "classification": "restricted",
+        "join_policy": "approval",
+        "github_token_enc": "",
+        "git_proxy_identity": "",
+        "base_namespace": "code-widgets",
+        "created_by": "alice@x",
+        "active": True,
+        **reg.indexing_columns(repos.repo_for_namespace(ORG, "code-widgets")),
+    }
+    # read back: an entry of the registry over a path, which the workers clone as they
+    # clone any such entry
+    cfg = repos.repo_for_namespace(ORG, namespace)
+    assert cfg is not None and (cfg.source, cfg.git_remote) == ("registry", mirror)
+    assert gitrepo.is_local_remote(cfg.git_remote) and cfg.provider == out.provider
+    # a branch the repository lacks
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="nope")
+        )
+    assert ei.value.to_detail()["code"] == "REMOTE_REFUSED"
+    assert ei.value.to_detail()["message"] == f"{repo} has no branch named 'nope'"
+    assert len(_registered(plane)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_branch_of_an_operator_entry_whose_url_holds_a_credential_is_refused(
+    plane, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An operator's remote can carry a credential in its URL, which the clone uses. A
+    branch of that entry is refused before any job: its row and the answer would hold
+    the URL."""
+    remote = "https://x-access-token:ghp_operator@github.com/acme/widgets.git"
+    started = _operator_entry(monkeypatch, plane, remote, "acme/widgets")
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add_branch(
+            CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="release/1.2")
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "REMOTE_REFUSED" and "ghp_operator" not in detail["message"]
+    assert started == [] and _registered(plane) == []

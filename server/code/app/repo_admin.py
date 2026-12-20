@@ -1180,7 +1180,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         namespace=namespace,
         repo=src.repo,
         git_remote=src.git_remote,
-        provider=reg.normalize_remote(src.git_remote)[2],
+        # The one the entry's index status gives: a remote that is a path parses as none.
+        provider=src.provider,
         branch=branch,
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,

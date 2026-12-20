@@ -914,6 +914,50 @@ async def test_tier_jobs_run_in_a_checkout_sharing_the_mirrors_packs(
     assert (mirror_pack.stat().st_mode, mirror_pack.read_bytes()) == before
 
 
+async def test_the_read_before_an_add_lists_the_branches_of_a_repository_at_a_path(
+    tmp_path: Path,
+) -> None:
+    """An operator entry's remote can be a path on the server, and a branch of it is
+    added after `git ls-remote` read that path: inside the sandbox, the path mounted
+    read-only and no network. The read lists every head, takes the checked-out branch
+    for the default and none where HEAD names no branch, and answers one branch's head."""
+    from server.code.app.index import repo_registry
+    from tests.unit.git_repo import git
+
+    source = tmp_path / "source"
+    source.mkdir()
+    git(source, "init", "-q", "-b", "main")
+    (source / "main.py").write_text("print('ok')\n")
+    git(source, "add", "main.py")
+    git(source, "commit", "-qm", "initial")
+    git(source, "branch", "release/1.2")
+    (source / "main.py").write_text("print('later')\n")
+    git(source, "commit", "-qam", "later")
+    heads = {b: git(source, "rev-parse", b).strip() for b in ("main", "release/1.2")}
+    assert heads["main"] != heads["release/1.2"]
+    branches = [{"name": b, "sha": heads[b]} for b in ("main", "release/1.2")]
+
+    listed = await repo_registry.remote_branches("acme/widgets", "", git_remote=str(source))
+    assert listed == {"default_branch": "main", "branches": branches}
+    for branch, head in heads.items():
+        answered = await repo_registry.remote_has_branch(
+            "acme/widgets", branch, "", git_remote=str(source)
+        )
+        assert answered == head
+    with pytest.raises(ValueError, match="acme/widgets has no branch named 'gone'"):
+        await repo_registry.remote_has_branch("acme/widgets", "gone", "", git_remote=str(source))
+
+    git(source, "checkout", "-q", "--detach")
+    detached = await repo_registry.remote_branches("acme/widgets", "", git_remote=str(source))
+    # no default, so the release-shaped branch leads
+    assert detached == {"default_branch": "", "branches": branches[::-1]}
+
+    # a path that holds no repository is the entry's fault to name, not a token's
+    with pytest.raises(ValueError) as unread:
+        await repo_registry.remote_branches("acme/widgets", "", git_remote=str(tmp_path / "none"))
+    assert str(unread.value) == "could not read the repository acme/widgets at its path"
+
+
 _SCIP_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
 _POM = (
     '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'

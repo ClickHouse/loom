@@ -652,16 +652,29 @@ async def _ls_remote(
     """`git ls-remote <flag> <remote> <refs>` against the repository's remote: its
     stdout, or ValueError with a sentence a person can act on. Authenticates through the
     environment (the token never reaches argv); the child never outlives the call.
-    `proxy_identity` names the repository to an operator's git proxy: no row holds it yet."""
+    `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
+    A remote that is a path on this host (an operator entry's) is named as the clone and
+    the fetch name it (`job_remote`, `upload_pack_args`), so the three read one
+    repository: the path absolute and mounted read-only, with no network."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
-    from server.code.app.index.gitrepo import auth_env, remote_access
+    from server.code.app.index.gitrepo import (
+        auth_env,
+        is_local_remote,
+        job_remote,
+        remote_access,
+        upload_pack_args,
+    )
     from server.code.app.index.sandbox import run_job
 
-    remote = git_remote or remote_for(repo)
-    provider = parse_remote(remote).provider
+    remote = job_remote(git_remote or remote_for(repo))
+    local = is_local_remote(remote)
+    # A path has no provider to name. Any other remote is parsed before a job starts,
+    # which refuses an entry's URL that holds a credential: the row and the answer of
+    # an add would carry it.
+    provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
-            ["git", "ls-remote", flag, remote, *refs],
+            ["git", "ls-remote", *upload_pack_args(remote), flag, remote, *refs],
             env=auth_env(token, remote),
             timeout_s=timeout_s,
             keep_stdout=True,
@@ -680,6 +693,9 @@ async def _ls_remote(
             raise ValueError(f"git ls-remote failed for {repo}: {refused}")
         text = said.lower()
         if "not found" in text or "authentication" in text or "could not read" in text:
+            if local:
+                # No token reads a path, and the caller named the entry, not its path.
+                raise ValueError(f"could not read the repository {repo} at its path")
             raise ValueError(
                 f"{provider} remote refused {repo}: the repository does not exist, "
                 "or it is private "

@@ -786,6 +786,21 @@ repository only where the agent holds a read-only token;
 `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY` leaves adding to platform admins
 ([repositories](../features/code-index/repositories.md#self-service-repositories)).
 
+A branch that `code.repo.add_branch` registers takes the remote of the entry it is added
+from, and an operator entry's remote can be a path on the server. The caller names a
+branch and no path: the path is the one the operator configured, and the registered row
+holds it. Before the row is written the op reads the repository at that path with
+`git ls-remote`, as a repository job: inside the sandbox the path is mounted read-only
+and the job has no network. The row is a registry entry with a local remote, and its
+clone and fetches follow the rule for such an entry
+([repository-job sandbox](../operations/code-index-operations.md#repository-job-sandbox)):
+inside the sandbox where the host runs it, as plain processes with no build-based tier
+where it does not, and not at all there under `LOOM_CODE_SANDBOX_REQUIRED`. The answer
+gives the path as `remote` to the admin who added the branch, as it gives the URL of a
+network remote, and a refusal names the entry and not the path. An operator entry whose
+remote is a URL that holds a credential takes no branch: the call answers
+`REMOTE_REFUSED` before any job, since the row and the answer would hold the URL.
+
 The tracker source writes name no namespace either (`tracker.source.add`,
 `tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask
 for `writer` the same way: `add` stores a credential and makes the source's namespaces
