@@ -2411,6 +2411,9 @@ class _Apply:
     failed_sweeps: set[tuple[str, str, str]] = field(default_factory=set)
     # The redactions a dry run would run: (org, memory id, time, the version's hash).
     redactions: set[tuple[str, str, str, str]] = field(default_factory=set)
+    # The (org, memory key) pairs whose cached answers and precedents this run deleted (or,
+    # in a dry run, would): a later entry of the key finds none (`_key_caches`).
+    cleared_keys: set[tuple[str, str]] = field(default_factory=set)
     # The keys the delete step tombstoned (or, in a dry run, would), and the refusal
     # fingerprints the refusal step wrote (or would): (org, `_FINGERPRINT_KEY`).
     tombstoned: set[tuple[str, ...]] = field(default_factory=set)
@@ -2852,6 +2855,7 @@ async def _scrub_beside(
     from server.memory.app.curation import record_schemas
 
     if not run.apply:
+        run.cleared_keys.add((str(e["org"]), target.memory_key))
         return f"{WOULD}, {_VALUE_KEPT}"
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
@@ -2880,22 +2884,26 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
     the version, which the store's redaction deleted with the key's others: those of the
     entry's memory key are deleted, on every apply, as `_scrub_beside` deletes them. The
     dry run counts them."""
-    if not await _key_caches(run, str(e["org"]), str(e["memory_key"]), apply=run.apply):
+    if not await _key_caches(run, str(e["org"]), str(e["memory_key"])):
         return _NOT_HELD
     return f"{ISSUED if run.apply else WOULD}, {_CACHES_ONLY}"
 
 
-async def _key_caches(run: _Apply, org: str, memory_key: str, *, apply: bool = True) -> bool:
+async def _key_caches(run: _Apply, org: str, memory_key: str) -> bool:
     """The cached answers and precedents of `memory_key` deleted, as `memory.redact`
-    deletes them, or without `apply` counted: whether there were any."""
+    deletes them, or in a dry run counted: whether there were any. None for a key an
+    earlier entry of this run cleared, or would have."""
     import server.memory.store as memory_repo
 
+    if (org, memory_key) in run.cleared_keys:
+        return False
     deletes = (
         memory_repo.delete_llm_response_cache_by_key,
         memory_repo.delete_code_answers_by_key,
         memory_repo.delete_ask_precedents_by_key,
     )
-    found = [await delete(org, memory_key, apply=apply, ch=run.ch) for delete in deletes]
+    found = [await delete(org, memory_key, apply=run.apply, ch=run.ch) for delete in deletes]
+    run.cleared_keys.add((org, memory_key))
     return any(found)
 
 

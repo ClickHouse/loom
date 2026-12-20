@@ -341,10 +341,11 @@ async def _abandon(
     never missing). A speaker saga then hands back the removal requests it took
     (`speaker_saga.after_abandoned`).
 
-    A session saga whose latest row is `loom restore-carry apply`'s is left as it is: the
-    listing was behind that row, or the run's read of it failed, and a failed row over the
-    apply's checkpoint would have the next resume run every step (`saga._run_steps`). That
-    read raises when it fails, before either write."""
+    A session saga whose latest row `carried_head` takes, the checkpoint `loom
+    restore-carry apply` writes or its completed row, is left as it is: the listing was
+    behind that row, or the run's read of it failed, and a failed row over the apply's
+    checkpoint would have the next resume run every step (`saga._run_steps`). That read
+    raises when it fails, before either write."""
     from server.erasure.app.saga import (
         RECOVERY_WORKER_ACTOR,
         audit_namespace,

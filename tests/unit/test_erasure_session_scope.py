@@ -996,7 +996,9 @@ async def test_an_abandon_leaves_the_apply_s_checkpoint_in_place(
     assert ran == [] and written == [] and result.failed_permanently == 0
     assert len(reads) == (1 if listed == "exhausted" else 2)
     assert (noted == ["erasure.abandon"]) is (read == "fails")
-    assert {e["erasure_id"] for e in result.errors} <= {erasure_id}
+    # The fifth attempt's run counts its own failed read; a failed abandon counts too.
+    errors = (listed == "fifth attempt") + (read == "fails")
+    assert [e["erasure_id"] for e in result.errors] == [erasure_id] * errors
 
 
 @needs_clickhouse

@@ -1096,7 +1096,8 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_q
     cache tables once an answer and a precedent quoting it were stored, the key in their
     windows. After the backup the store replaced the version and redacted it, which
     deleted both. The copy does not hold the version: the apply deletes the cached answer
-    and the precedent of its key, and a second apply finds nothing left."""
+    and the precedent of its key, which the dry run counts and leaves, and a second apply
+    finds nothing left."""
     from server.cli import restore_carry
     from server.core import instances
     from server.knowledge.store import connected_accounts
@@ -1156,15 +1157,18 @@ async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_q
         _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
     for table in caches:
         assert _count(ch_client, quoting.format(table=table), o.org, k=key) == 1, table
-    for n in range(2):  # the second finds nothing left
+    cleared = "only its key's cached answers and precedents: the copy does not hold"
+    # A dry run counts them and deletes none; the second apply finds nothing left.
+    for n, apply in enumerate((False, True, True)):
         with pipeline_actor(cli_actor("restore-carry")):
             rc = await restore_carry.apply_record(
-                record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
             )
         out = capsys.readouterr().out
         assert rc == 0, out
         (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v" in x]
-        cleared = "only its key's cached answers and precedents: the copy does not hold"
-        assert (cleared in line) is (n == 0), line
+        assert (cleared in line) is (n < 2), line
+        assert line.split(": ", 1)[1].startswith("would issue") is (n == 0), line
         for table in caches:
-            assert _count(ch_client, quoting.format(table=table), o.org, k=key) == 0, (table, out)
+            held = _count(ch_client, quoting.format(table=table), o.org, k=key)
+            assert held == (0 if apply else 1), (table, out)

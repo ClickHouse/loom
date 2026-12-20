@@ -2563,7 +2563,9 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_cache
     from a version written in between, which the copy does not hold: the store's
     redaction of the version deleted the cached answers and precedents of its key. The
     dry run counts those of the entry's memory key, the apply deletes them and writes no
-    audit row, and the next apply finds none and skips the entry, as the dry run does."""
+    audit row, and the next apply finds none and skips the entry, as the dry run does. A
+    copy of its text on the key that the redaction marked too is an entry of its own,
+    whose key's caches the first entry's run already took."""
     import server.memory.store as memory_repo
 
     held = {
@@ -2586,18 +2588,23 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_cache
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND (memory_id, version) IN", [])))
     for name in held:
         monkeypatch.setattr(memory_repo, name, deleting(name))
-    path = _record(tmp_path, _redaction(AFTER))
-    line = f"v4 at {_iso(AFTER)}: "
+    path = _record(tmp_path, _redaction(AFTER), _redaction(AFTER) | {"version": 5})
+    line, copied = f"v4 at {_iso(AFTER)}: ", f"v5 at {_iso(AFTER)}: "
     only = "only its key's cached answers and precedents: the copy does not hold the version"
-    each = [(name, "o", "k") for name in held]
+    skipped = "skipped: the copy does not hold the version\n"
+    each = [(name, "o", "k") for name in held]  # one read of the key a run
     assert _run(path, apply=False, ch=copy.ch) == 0
-    assert f"{line}would issue, {only}\n" in capsys.readouterr().out and asked == each
+    out = capsys.readouterr().out
+    assert f"{line}would issue, {only}\n" in out and f"{copied}{skipped}" in out
+    assert asked == each
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert f"{line}issued, {only}\n" in capsys.readouterr().out and asked == each * 2
-    skipped = f"{line}skipped: the copy does not hold the version\n"
+    out = capsys.readouterr().out
+    assert f"{line}issued, {only}\n" in out and f"{copied}{skipped}" in out
+    assert asked == each * 2
     for apply in (True, False):
         assert _run(path, apply=apply, ch=copy.ch) == 0
-        assert skipped in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert f"{line}{skipped}" in out and f"{copied}{skipped}" in out
     assert copy.audits == [] and copy.issued == []
 
 
