@@ -166,3 +166,51 @@ verified, when its next turn is due, when its copies are withheld and deleted) a
 of its counts: no documents seen, changed, removed or refused, no copies held back, no
 reader counts and no held puts, since each describes documents only some readers may
 know of. A native mirrored source's counts are shown to none either.
+
+## Explaining access
+
+`knowledge.access.explain` answers whether one person can read one item of a namespace
+now, and why, as reason codes only: `{reads, codes}`. It never names a title, a text, a
+source, a group or a count, writes nothing, and its ledger row keeps neither the item nor
+the person.
+
+The item is the namespace's own document at the address and each copy the namespace's
+mirrored sources keep of it, of any source kind. The person is an email or a sign-in
+subject, matched as a read matches its reader: by the verified emails and hosted domain of
+the one account the address ties to, never by the address alone. `reads` is true when a
+grant gives the person viewer on the namespace, and either the namespace holds the
+document or a copy's list admits the person within its source's bound, judged by the rule
+a read applies. The grant is the person's own standing, never a token's claim: their own
+grant on the namespace, on a shared collection also a group's or everyone's there or on a
+collection above it, or the namespace is their personal one. A copy a worker keeps for
+its owner admits its owner alone, as a read admits it. A source's own authority, such as a
+crawl's delegation or a connection, is not checked again.
+
+A namespace admin explains the items of the namespace's shared sources, the ones no person
+owns; a platform admin explains any item, a person's connected source included. Which
+sources the caller may explain is decided from the registry before any document row is
+read, so an item of a personal source costs a namespace admin the same reads, and gets the
+same answer, as an item that does not exist: `item_not_found`. Any other code tells the
+admin that the one item they named exists, which is the op's one disclosure.
+
+| Code                 | Meaning                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------ |
+| `item_not_found`     | No such item in the namespace, or one the caller may not explain                     |
+| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                 |
+| `no_namespace_grant` | No grant gives the person viewer on the namespace                                    |
+| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                     |
+| `identity_ambiguous` | The address ties to more than one account, so no list entry matches it               |
+| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches         |
+| `list_unread`        | The copy has no current access list: nobody reads it                                 |
+| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound           |
+| `anyone`             | The list admits anyone                                                               |
+| `listed_owner`       | The person owns the copy                                                             |
+| `listed_email`       | A verified email of the person is on the list                                        |
+| `listed_domain`      | The person's verified domain is on the list                                          |
+| `listed_group`       | The person is in a listed group whose membership was read within the bound           |
+| `membership_stale`   | A listed group holds the person, but its membership was read past the bound          |
+| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone |
+
+Each code appears once, in the table's order. A grant, list, membership or directory row
+that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no code: a failed grant read is
+never `no_namespace_grant`.

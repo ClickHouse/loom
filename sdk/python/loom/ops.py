@@ -228,6 +228,7 @@ OpName = Literal[
     "instance.transfer.delete",
     "instance.transfer.get",
     "instance.transfer.list",
+    "knowledge.access.explain",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
@@ -793,6 +794,7 @@ OP_NAMES: tuple[str, ...] = (
     "instance.transfer.delete",
     "instance.transfer.get",
     "instance.transfer.list",
+    "knowledge.access.explain",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
@@ -3309,6 +3311,19 @@ OPS: dict[str, OpSpec] = {
         "platform_admin",
         "experimental",
         100,
+        False,
+        False,
+        replays=False,
+    ),
+    "knowledge.access.explain": OpSpec(
+        "knowledge.access.explain",
+        "KnowledgeAccessExplainInput",
+        "KnowledgeAccessExplainBody",
+        "KnowledgeAccessExplainOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
         False,
         False,
         replays=False,
@@ -17480,6 +17495,49 @@ class InstanceTransferListBody(TypedDict, total=False):
 
 class InstanceTransferListOutput(TypedDict, total=False):
     transfers: Required[list["Transfer"]]
+
+
+class KnowledgeAccessExplainInput(TypedDict, total=False):
+    "Say why a person can or cannot read one item of the namespace, as reason codes:"
+
+    org: Required[str]
+    namespace: Required[str]
+    item: Required[str]
+    principal: Required[str]
+
+
+class KnowledgeAccessExplainBody(TypedDict, total=False):
+    "Say why a person can or cannot read one item of the namespace, as reason codes:"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    item: Required[str]
+    principal: Required[str]
+
+
+class KnowledgeAccessExplainOutput(TypedDict, total=False):
+    reads: Required[bool]
+    codes: Required[
+        list[
+            Literal[
+                "item_not_found",
+                "namespace_grant",
+                "no_namespace_grant",
+                "not_a_person",
+                "identity_ambiguous",
+                "no_verified_email",
+                "list_unread",
+                "list_stale",
+                "anyone",
+                "listed_owner",
+                "listed_email",
+                "listed_domain",
+                "listed_group",
+                "membership_stale",
+                "not_listed",
+            ]
+        ]
+    ]
 
 
 class KnowledgeAddInput(TypedDict, total=False):

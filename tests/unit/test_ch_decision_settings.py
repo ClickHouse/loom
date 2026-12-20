@@ -33,7 +33,8 @@ from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import namespace_classification
 from server.identity.store import instance_transfers
-from server.knowledge.app import source_access, source_search
+from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
+from server.knowledge.app import access_explain, source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
@@ -202,6 +203,53 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
     assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
 
 
+async def _access_explanation(client: _SettingsRecorder) -> None:
+    """An admin's explanation of why a person can or cannot read an item: the registry,
+    the namespace's mirror, the copy, the person's verified identity and grant, the
+    source's listing and its group evidence."""
+    record = client.query_all
+    mirror = "acl-" + "1" * 24
+    answers = {
+        "FROM loom.knowledge_sources": {
+            "namespace": "docs",
+            "name": "notes",
+            "credential_mode": "shared",
+            "source_id": "s1",
+            "owner_subject": "",
+            "worker_subject": "",
+        },
+        "FROM loom.knowledge_mirrors": {"mirror": mirror, "namespace": "docs"},
+        "FROM loom.documents": {
+            "namespace": mirror,
+            "source_uri": "kb://acme/notes.md#s1",
+            "superseded_at": None,
+            "access_json": to_json(AccessList(groups=("eng@example.com",))),
+        },
+        "s.hosted_domain": {
+            "namespace": "ada",
+            "owner_email": "ada",
+            "contact_email": "ada@example.com",
+            "password_hash": "",
+            "hosted_domain": "",
+            "issuer": "",
+        },
+    }
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **kw: Any
+    ) -> list[dict[str, Any]]:
+        rows = await record(sql, params, settings, **kw)
+        return [row for marker, row in answers.items() if marker in sql] or rows
+
+    body = KnowledgeAccessExplainInput(
+        org="acme", namespace="docs", item="kb://acme/notes.md", principal="ada"
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        await access_explain.handle_knowledge_access_explain(body)
+    assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded."""
 
@@ -338,6 +386,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
+    "access explanation": _access_explanation,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "retirement pending": lambda c: source_retirements.pending(_ITEM, ch=c),  # type: ignore[arg-type]
     "removal copy page": lambda c: source_governance.stored_addresses(

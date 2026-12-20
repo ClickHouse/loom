@@ -2,7 +2,7 @@
 
 require_relative "test_helper"
 
-# The shared read parity vectors: one call per read-only op of the server's surface census.
+# The shared read parity vectors: one call per read op of the server's surface census.
 # The client sends each vector's request as given and returns the answer unchanged, or raises
 # the refusal's code and status. The other SDKs and the live parity test read the same files;
 # tests/read_parity.py states the comparison every one of them makes.

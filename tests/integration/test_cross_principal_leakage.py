@@ -14862,3 +14862,58 @@ def test_a_maintainer_not_admin_of_the_collection_is_answered_as_for_a_missing_o
     listed = _post(base, owner, "code.repos", {"org": p.org})
     (row,) = [row for row in listed.json()["repos"] if row["namespace"] == p.code_ns]
     assert row["documents"]["collection"] == ""
+
+
+async def test_knowledge_access_explain_out_of_reach_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """Namespace A holds a mirrored copy whose list names member m. The admin of namespace
+    B asks why m can or cannot read it. Fails when the answer about A differs from the one
+    about a namespace nobody has but the name and the request's id, when the same address
+    asked in B answers anything but `item_not_found`, or when either names the source, its
+    mirror or the copy; A's admin is told the list names m (the positive control)."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-explain"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"exp-a-{tag}", f"exp-b-{tag}", f"exp-x-{tag}"
+    member = f"member-{tag}@example.com"
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns_a, "a private plan", AccessList(owner=member), name=f"private-{tag}"
+        )
+
+    def admin(ns: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["admin"],
+                subject=f"admin-{ns}",
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def explain(token: str, ns: str) -> tuple[int, str]:
+        body = {"org": org, "namespace": ns, "item": copy.public_uri, "principal": member}
+        r = _post(control_plane_url, token, "knowledge.access.explain", body)
+        rid = r.headers.get("X-Request-ID", "")
+        text = r.text.replace(rid, "<id>") if rid else r.text
+        return r.status_code, text.replace(ns, "<ns>")
+
+    seen = explain(admin(ns_a), ns_a)
+    assert seen[0] == 200, seen
+    assert json.loads(seen[1]) == {
+        "reads": False,
+        "codes": ["no_namespace_grant", "no_verified_email", "listed_owner"],
+    }
+    admin_b = admin(ns_b)
+    theirs, absent = explain(admin_b, ns_a), explain(admin_b, nobody)
+    assert theirs[0] == 403, theirs
+    assert theirs == absent
+    own = explain(admin_b, ns_b)
+    assert own[0] == 200 and json.loads(own[1]) == {"reads": False, "codes": ["item_not_found"]}
+    for trace in (copy.mirror, copy.source, copy.uri, f"private-{tag}", "private plan"):
+        assert trace not in theirs[1] + own[1], trace

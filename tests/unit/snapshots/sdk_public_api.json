@@ -1102,6 +1102,10 @@
         "knowledge": {
           "class": "KnowledgeOps",
           "methods": {
+            "access_explain": [
+              "body",
+              "options"
+            ],
             "add": [
               "body",
               "options"

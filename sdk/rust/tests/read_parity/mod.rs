@@ -1,4 +1,4 @@
-//! The shared read parity vectors: one call per read-only op of the server's surface
+//! The shared read parity vectors: one call per read op of the server's surface
 //! census. The typed method sends each vector's request and returns the answer, or the
 //! refusal's code and status. The other SDKs and the live parity test read the same files;
 //! `tests/read_parity.py` states the comparison every one of them makes.
@@ -48,6 +48,7 @@ parity! {
     "erasure.list" => erasure_list(ErasureListInput),
     "erasure.status" => erasure_status(ErasureStatusInput),
     "insights.query" => insights_query(InsightsQueryInput),
+    "knowledge.access.explain" => knowledge_access_explain(KnowledgeAccessExplainInput),
     "knowledge.catalog" => knowledge_catalog(KnowledgeCatalogInput),
     "knowledge.citations.check" => knowledge_citations_check(KnowledgeCitationsCheckInput),
     "knowledge.get" => knowledge_get(KnowledgeGetInput),
