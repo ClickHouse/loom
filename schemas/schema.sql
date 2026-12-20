@@ -3768,7 +3768,6 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `examples` String DEFAULT '[]',
     `archived_on` Nullable(Date),
     `preferred_sources` Array(String) DEFAULT []
-    `examples` String DEFAULT '[]'
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
