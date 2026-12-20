@@ -222,6 +222,7 @@ SITES = {
     "server/identity/store/namespaces.py::holds_login_email": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::is_active": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::labels": "ch_only: the head's writer or reader under Postgres",
+    "server/identity/store/namespaces.py::lifecycle_rows": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/namespaces.py::login_emails": "ch_only: _PG_LOGIN_EMAILS joins the heads under Postgres",
     "server/identity/store/namespaces.py::unclaimed_rows": "ch_only: agent_claim._proven reads the head under Postgres",
     "server/identity/store/namespaces.py::switch": "ch_only: the head's writer or reader under Postgres",
