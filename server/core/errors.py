@@ -83,6 +83,9 @@ class ValidationError(LoomServerError):
     for item tags on an item whose copies carry no item key, and `too_many_items`;
     nothing was written. A card field sent beside another change answers `BAD_CONFIG`
     with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    A source's declared rate sent beside another change answers `reason` `rate_alone`,
+    and one the source does not take (a crawl source's, a method class its client never
+    sends) `rate_budget`.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
@@ -94,7 +97,17 @@ class ValidationError(LoomServerError):
     a check the target failed, `check_timeout` for a checklist past its bound, and
     `engine_unavailable` for an engine this build does not serve; `live.source.add` with
     `credential_required` for a call that must send the credential. Nothing was stored, and
-    a rotate keeps the stored credential."""
+    a rotate keeps the stored credential. `live.source.set_spec` answers it with `reason`
+    `spec_invalid` and `findings` (each finding's field, rule, detail, operation id and
+    sentence) for a spec that fails its checks, and `description_lint` with `findings` for
+    an operation's title, description, tags or parameter description that instructs
+    agents, names an operation or a `loom_` word, links anywhere or holds a hidden or
+    control character; `live.source.approve` with `digest_mismatch` for a digest that is
+    not the source's pending spec, `spec_incomplete` for a pending spec whose stored rows
+    no longer give its digest, `spec_invalid` for one the source's limits no longer allow,
+    and `check_failed` with `checks` for an operation whose golden parameters do not
+    return its declared columns; both with `engine_unavailable` for an engine that serves
+    no spec. Nothing was stored."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -586,6 +599,11 @@ class PreconditionFailedError(LoomServerError):
     the new counts to the person and preview again.
     `code.draft_doc` answers it with `reason: "index_not_ready"` for a repository with no
     indexed head yet: draft once its first index finishes (`code.index_status`).
+    `code.repo.remove` answers it with code `DOCUMENTS_PLACED` for a repository whose
+    Markdown documents are in a collection or still leave one, and `code.repo.remove_all`
+    lists such a branch under `refused` with that code: turn the documents off with
+    `code.repo.set_documents`, then remove it once `code.repos` shows
+    `documents.leaving` false.
     `erasure.request` with a `speaker` scope answers it with `reason: "preview_stale"` and
     `documents` (each `{namespace, source_uri}`) when the person's words in a selected
     document changed since the preview, or when Loom no longer holds the preview's record
@@ -1323,7 +1341,12 @@ class OverloadedError(LoomServerError):
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a
-    repository's documents, a `namespace.register_ontology` that sends a relation field,
+    repository's documents, a repository documents option with a collection, link rules,
+    path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
+    `collection.settings_set` that sets an archive field (`archived_on`,
+    `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
+    opt-out list (its dry run too), a
+    `namespace.register_ontology` that sends a relation field,
     an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
     or remove while a live replica lacks the live source tables; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
@@ -1453,6 +1476,11 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
+    could not be read before anything was drafted: resend the call.
+    `namespace.register` and `collection.settings_set` answer it with `reason:
+    "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
+    finds the stored list unreadable: nothing was changed, so resend the call.
     A call sent with an idempotency key answers it with `reason: "idempotency_unavailable"`
     when the store of stored answers or of in-progress claims did not answer: nothing
     ran, so resend the same call with the same key.
@@ -1460,6 +1488,8 @@ class BackendUnavailableError(LoomServerError):
     deployment's org directory within `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS`, and
     org.update answers it, with a 30 s wait, for a suspension while a live replica runs a
     build that would still serve the org: resend once the rollout ends.
+    `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
+    while its process has not read the approved live source hosts: nothing was checked.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of

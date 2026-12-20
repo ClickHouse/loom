@@ -166,16 +166,18 @@ async def unsafe_counts(max_age_s: int, *, ch: _CHClient | None = None) -> tuple
 async def approved_hosts(*, ch: _CHClient | None = None) -> dict[str, frozenset[str]]:
     """Per org, the hosts of its registrations whose approved spec passed its golden
     check on the target they name now: a re-add to another target drops that check, so its
-    hosts count only once the spec is approved there."""
-    rows = await (ch or _default_client()).query_all(
-        "SELECT org, groupUniqArray(h) AS hosts "
-        "FROM (SELECT org, arrayJoin(arrayConcat([host], replica_hosts)) AS h "
-        f"FROM {TABLE} FINAL "
-        "WHERE deleted = 0 AND active_spec != '' AND host != '' "
-        "AND arrayExists(i -> JSONExtractString(i, 'code') = 'golden' "
-        "AND JSONExtractBool(i, 'ok'), JSONExtractArrayRaw(check_items))) "
-        "GROUP BY org LIMIT 100000"
-    )
+    hosts count only once the spec is approved there. A decision statement: the outbound
+    host check lists these hosts for the org's live calls."""
+    with decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT org, groupUniqArray(h) AS hosts "
+            "FROM (SELECT org, arrayJoin(arrayConcat([host], replica_hosts)) AS h "
+            f"FROM {TABLE} FINAL "
+            "WHERE deleted = 0 AND active_spec != '' AND host != '' "
+            "AND arrayExists(i -> JSONExtractString(i, 'code') = 'golden' "
+            "AND JSONExtractBool(i, 'ok'), JSONExtractArrayRaw(check_items))) "
+            "GROUP BY org LIMIT 100000"
+        )
     return {str(r["org"]): frozenset(map(str, r["hosts"])) for r in rows}
 
 

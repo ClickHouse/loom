@@ -61,6 +61,11 @@ Every item below is a precondition attach checks, or one it cannot check and rel
 12. Postgres has a synchronous standby attached (`synchronous_standby_names` set) and
     `max_prepared_transactions = 0`; the database encoding is UTF8.
 13. No org longer than 2048 bytes is in the cell's stores (below). `--dry-run` lists any.
+14. No other `loom` command, CI job or analytics export runs on the cell's ClickHouse while
+    attach runs. Pause the CLI and CI jobs, and suspend the chart's analytics export
+    (`kubectl patch cronjob loom-analytics-export -p '{"spec":{"suspend":true}}'` with
+    release `loom`, `false` once attach ends). Attach refuses on one that ran during step
+    4's rescan, even once it finished, and a rerun repeats the rescan.
 
 Attach's Postgres role needs the privileges of `pg_read_all_stats`
 without `SET ROLE` (grant its membership with `INHERIT TRUE`), `USAGE` on schema
@@ -137,6 +142,14 @@ A refusal names what to fix. Rerun attach after fixing it: every step is idempot
 rerun resumes by the directory row and the cell's mode. On a `serving` row it verifies
 that the connected authority, configured cell and bucket match the directory registration,
 then requires `enforced` mode before printing that it is done.
+
+A refusal that names a participant (`participant <id> on <host>`) is a process that writes
+the cell's ClickHouse with no cell row in the cell's Postgres: one that beats into another
+Postgres (check its `LOOM_PG_DSN`), one under the ClickHouse authority, one booting, or a
+`loom` command run on this ClickHouse. Stop it or point it at the cell's Postgres, or let
+the command finish and start no other until attach ends (item 14), then rerun attach.
+`loom cell prepare` and `loom cell restore` refuse on such a process too ([processes on
+another Postgres](../architecture/cells.md#processes-on-another-postgres)).
 
 ## The point of no return
 

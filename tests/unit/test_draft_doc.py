@@ -369,6 +369,9 @@ def test_render_links_each_citation_to_the_commit() -> None:
     assert plain("a.py", 3, 9) == f"https://github.com/acme/shop/blob/{COMMIT}/a.py"
     _, content = dd.render(_doc(cut=cut))
     assert "- `F` (class), a.py:3-9\n" in content
+    # A template of the documentation site links no source file.
+    site = dd.citation_link("https://docs.example.com/{doc_path}", forge="github", commit=COMMIT)
+    assert site("a.py", 3, 9) is None
 
 
 def test_render_writes_frontmatter_anchors_and_decisions() -> None:

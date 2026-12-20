@@ -741,14 +741,17 @@ async def protections(
 
 class StoredCopy(NamedTuple):
     """What a comparison reads of one live document under an address prefix: its
-    address, who wrote it, and the revision, link and commit its `metadata` names
-    (`source_revision`, `source_link`, `repo_commit`; '' for none)."""
+    address, who wrote it, and the revision, link, commit, creation date and path facet
+    levels its `metadata` names (`source_revision`, `source_link`, `repo_commit`,
+    `source_created_at`, `repo_path_segments`; '' for none)."""
 
     source_uri: str
     actor: str
     revision: str
     link: str
     commit: str
+    created: str = ""
+    path_segments: str = ""
 
 
 async def copies_under(
@@ -767,7 +770,9 @@ async def copies_under(
         "SELECT source_uri, actor, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "source_link AS link, "
-        "JSONExtractString(metadata, 'repo_commit') AS commit "
+        "JSONExtractString(metadata, 'repo_commit') AS commit, "
+        "JSONExtractString(metadata, 'source_created_at') AS created, "
+        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
@@ -782,6 +787,8 @@ async def copies_under(
             revision=str(r.get("source_revision") or ""),
             link=str(r.get("link") or ""),
             commit=str(r.get("commit") or ""),
+            created=str(r.get("created") or ""),
+            path_segments=str(r.get("path_segments") or ""),
         )
         for r in rows
     ]

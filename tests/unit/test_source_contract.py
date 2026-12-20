@@ -307,6 +307,7 @@ def test_the_deletion_bound_is_clamped_to_the_deployment_maximum() -> None:
 def test_default_bounds(worker: bool, deletion_s: int) -> None:
     bounds = sc.default_bounds(
         sync_interval_s=900,
+        content_factor=3.0,
         acl_stale_s=3600,
         deletion_max_s=259200,
         worker_withhold_s=129600,
@@ -315,3 +316,10 @@ def test_default_bounds(worker: bool, deletion_s: int) -> None:
     assert bounds == sc.LagBounds(
         content_s=2700, permissions_s=3600, discoverability_s=3600, deletion_s=deletion_s
     )
+
+
+def test_the_content_bound_is_the_interval_times_the_factor_rounded_up() -> None:
+    assert sc.content_bound_s(301, 1.5) == 452
+    assert sc.content_bound_s(900, 3.0) == 2700
+    # Float noise does not add a second: 900 x 1.1 is 990, not 991.
+    assert sc.content_bound_s(900, 1.1) == 990

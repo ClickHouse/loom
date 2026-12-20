@@ -314,6 +314,29 @@ async def test_the_newest_clocks_of_every_org_are_one_read(
     assert len(ch.statements(store.TABLE_STATS)) == 1  # no org, no statement
 
 
+async def test_the_newest_rows_of_a_namespaces_sources_bind_the_kinds_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a kind is written into the statement's text rather than bound."""
+    at = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
+    row = {"source_id": "s_1", "kind": "probe", "computed_at": at, "body": "{}"}
+    ch = RecordingCH().on(f"FROM {store.TABLE_STATS}", [row]).install(monkeypatch)
+    found = await store.newest_of("acme", "support", ["s_2", "s_1", "s_1"], ["probe", "fields"])
+    assert found == {("s_1", "probe"): (at, "{}")}
+    (read,) = ch.statements(store.TABLE_STATS)
+    assert "kind IN {kinds:Array(String)}" in read.sql and "'probe'" not in read.sql
+    assert "GROUP BY org, namespace, source_id, kind" in read.sql
+    assert read.params == {
+        "kinds": ["fields", "probe"],
+        "org": "acme",
+        "ns": "support",
+        "ids": ["s_1", "s_2"],
+        "limit": 4,
+    }
+    assert await store.newest_of("acme", "support", ["s_1"], []) == {}
+    assert len(ch.statements(store.TABLE_STATS)) == 1  # no kind, no statement
+
+
 async def test_a_stats_read_takes_the_columns_a_card_shows(monkeypatch: pytest.MonkeyPatch) -> None:
     ch = RecordingCH().on(f"FROM {store.TABLE_STATS}", []).install(monkeypatch)
     at = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)

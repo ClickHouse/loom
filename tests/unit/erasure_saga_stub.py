@@ -107,6 +107,10 @@ class _TraceCH:
                     "version": 1,
                 }
             ]
+        # The namespaces' attribution opt-out lists: none here, as an entry is a whole
+        # list; the step's own tests (test_erasure_optout_adder) blank its adder.
+        if "attribution_opt_out" in sql:
+            return []
         if sql.startswith("SELECT group_id FROM loom.principal_groups"):
             return [{"group_id": "g"}]
         # A lineage scrub's round: one key until its stamp is written.

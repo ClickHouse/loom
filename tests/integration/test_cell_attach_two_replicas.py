@@ -306,10 +306,10 @@ async def _live(ch: Any, identities: list[dict[str, Any]], mode: str) -> None:
             ):
                 break
             await asyncio.sleep(0.2)
-    processes = await ch.query_all(
-        f"SELECT instance_id, pid FROM {instances.TABLE} "
-        "WHERE instance_id IN {ids:Array(String)}",
-        {"ids": sorted(expected)},
+    # Under the Postgres authority the instance rows are the cell's Postgres's too.
+    processes = await pg.fetch(
+        "SELECT instance_id, pid FROM loom.instances WHERE instance_id = ANY($1::text[])",
+        sorted(expected),
     )
     pids = {r["instance_id"]: int(r["pid"]) for r in processes}
     boot = await asyncio.to_thread(Path("/proc/sys/kernel/random/boot_id").read_text)

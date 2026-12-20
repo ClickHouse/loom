@@ -65,10 +65,9 @@ NO_OPERATOR_PROFILE = (
 # reaches it, and then logs in with the old password: so many tries, so far apart.
 _ATTEMPTS = 3  # not a setting: covers a change's arrival at a replica, not a load
 _RETRY_S = 5.0  # not a setting: as _ATTEMPTS
-# ClickHouse's code for a failed connection to Postgres, and what libpq says of a password
-# the role no longer has.
+# ClickHouse's code for a failed connection to Postgres. Postgres words the refusal of an
+# old password in its own lc_messages, so any failed connection is tried again.
 _PG_CONNECTION_FAILED = 614
-_STALE_PASSWORD = "password authentication failed"
 
 # Why this process last found the SQL surface closed: '' when it is open, None when this
 # process did not look (ClickHouse-only, or a process that runs no boot).
@@ -175,7 +174,8 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
     """Open the surface; why the probe did not run, '' when it passed. Statements go to the
     serving ClickHouse, the first of `computes`; the tables are read on each."""
     ch = computes[0]
-    # What can refuse with nothing written comes first: the link, then the replicas.
+    # What can refuse with nothing written comes first: the link, then the replicas and the
+    # split of the role's limit over them.
     link = _link()
     if problem := surface_pg.link_problem(link):
         raise Unprovisioned(problem)
@@ -190,28 +190,30 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
             "a replicated ClickHouse needs named collection storage every replica shares "
             f"(keeper or zookeeper); these replicas keep theirs apart: {listed}"
         )
-    role = surface_pg.role_name(deployment)
     limit = settings.sql_surface_pg_connections
+    replicas = len(storage)
+    if problem := surface_pg.split_problem(limit, replicas):
+        raise Unprovisioned(problem)
+    role = surface_pg.role_name(deployment)
     version = await store.version_num(conn)
     password = await _role_password(conn, role, limit, version)
     if problem := surface_pg.role_problem(await store.role_state(conn, role), limit, version):
         raise Unprovisioned(f"the Postgres role {role}: {problem}")
-    keys = surface_pg.collection_keys(
-        link, role, password, surface_pg.pool_size(limit, len(storage))
-    )
+    keys = surface_pg.collection_keys(link, role, password, surface_pg.pool_size(limit, replicas))
     await store.run(
         ch,
         [surface_pg.create_collection_sql(name, keys), surface_pg.alter_collection_sql(name, keys)],
     )
     for attempt in range(_ATTEMPTS):
         # Made again each time: a table keeps the pool, and the password, it was made with.
-        await store.make_tables(ch, name, replace=True)
+        await store.make_tables(ch, name, replace=True, split=surface_pg.Split(replicas, limit))
         try:
             for client in computes:
                 await store.read_tables(client, replicated)
             break
         except Exception as e:  # re-raised unless a replica may still hold the old password
-            if not (replicated and _stale_password(e)) or attempt == _ATTEMPTS - 1:
+            retry = replicated and error_code(e) == _PG_CONNECTION_FAILED
+            if not retry or attempt == _ATTEMPTS - 1:
                 raise
             await asyncio.sleep(_RETRY_S)
     await store.point_views(ch)
@@ -256,15 +258,10 @@ async def _analyst(host: str) -> Any:
     return client
 
 
-def _stale_password(e: Exception) -> bool:
-    """Whether a replica's login to Postgres was refused its password."""
-    return error_code(e) == _PG_CONNECTION_FAILED and _STALE_PASSWORD in str(e)
-
-
 async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     """The password the collection carries. An admin's role keeps the admin's
     (LOOM_SQL_SURFACE_PG_PASSWORD) and is never altered. A role Loom owns gets a new one, as
-    its SCRAM verifier, and everything it should hold set again."""
+    its SCRAM verifier, and its limit, bounds and grants in schema loom set again."""
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
     if not await store.creates_roles(conn):
@@ -375,10 +372,13 @@ def _read_views(user: str, password: str, host: str = "") -> str:
 async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     """`loom doctor`'s view of the surface under Postgres: whether the views read Postgres,
     the grants this ClickHouse user holds, each replica's read of both sources and its
-    collection storage, a SQL user's read of the six views, and the link each replica opens
-    (`sql_surface_link`), with the replicas of LOOM_CH_ANALYST_HOST's compute when it is
-    set: one that cannot be connected or read is a problem, and the rest is checked on the
-    serving ClickHouse alone. Empty under ClickHouse-only."""
+    collection storage, whether LOOM_SQL_SURFACE_PG_CONNECTIONS can be split over the
+    replicas, is the limit the tables record and holds every session their pools can open,
+    the surface's Postgres role as the setup checks it, a SQL user's read of the six views,
+    and the link each replica opens (`sql_surface_link`), with the replicas of
+    LOOM_CH_ANALYST_HOST's compute when it is set: one that cannot be connected or read is a
+    problem, and the rest is checked on the serving ClickHouse alone. Empty under
+    ClickHouse-only."""
     if not pg.enabled() or settings.storage == "chdb":
         return []
     name = surface_pg.collection(database())
@@ -396,6 +396,7 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
             )
         ]
     problems: list[str] = []
+    limit = settings.sql_surface_pg_connections
     if lacking := await store.lacking_grants(ch, name):
         problems.append(f"this ClickHouse user lacks {', '.join(lacking)}")
     async with _computes(ch, problems) as computes:
@@ -410,6 +411,8 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
             local := sorted(h for h, s in storage.items() if s not in surface_pg.SHARED_STORAGE)
         ):
             problems.append(f"replicas keeping named collections apart: {', '.join(local)}")
+        if overrun := surface_pg.overrun_problem(limit, found.split(), len(storage)):
+            problems.append(overrun)
         try:
             for client in computes:
                 await store.source_counts(client, replicated)
@@ -427,9 +430,13 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     unprobed = ""
     async with store.locked(wait=False) as conn:
         if conn is None:
-            problems.append("the probe did not run: a provisioning run holds the lock")
+            problems.append(
+                "the role and the probe were not checked: a provisioning run holds the lock"
+            )
         else:
             deployment = await pg_profile.deployment_id()
+            if problem := await _role_finding(conn, deployment, limit):
+                problems.append(problem)
             result = await probe(ch, deployment, analyst=analyst)
             if result.failed:
                 problems.append(f"a SQL user could not read the views: {result.failed}")
@@ -439,6 +446,23 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     if unprobed:
         return [("sql_surface", "WARN", f"reads Postgres; the probe did not run: {unprobed}"), link]
     return [("sql_surface", "PASS", "reads Postgres"), link]
+
+
+async def _role_finding(conn: Any, deployment: str, limit: int) -> str:
+    """What the setup refuses in the surface's role as Postgres holds it now, with the next
+    step, or ''. An admin fixes an admin's role and what `loom migrate` leaves in place in a
+    role Loom owns; `loom migrate` resets the rest."""
+    role = surface_pg.role_name(deployment)
+    state = await store.role_state(conn, role)
+    if not (problem := surface_pg.role_problem(state, limit, await store.version_num(conn))):
+        return ""
+    fix = "run `loom migrate`"
+    if settings.sql_surface_pg_password or surface_pg.holds_beyond_setup(state):
+        fix = (
+            "an admin fixes it before the next `loom migrate`, which refuses the role as it is "
+            "and closes the surface"
+        )
+    return f"the Postgres role {role}: {problem}: {fix}"
 
 
 def link_check(rows: list[dict[str, Any]], sslmode: str) -> tuple[str, str, str]:
