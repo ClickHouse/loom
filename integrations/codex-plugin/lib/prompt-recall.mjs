@@ -53,7 +53,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { redactHead } from "./loom-client.mjs";
+import { envNumber, redactHead } from "./loom-client.mjs";
 import { COMMIT_ID, sessionRunId } from "./run-hook.mjs";
 import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
@@ -70,6 +70,16 @@ const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION];
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
 export const DEFAULT_MAX_CHARS = 1600;
+
+/** The recall's bounds, for a prompt and for a subagent's task alike. */
+export function recallSettings(env = process.env) {
+  return {
+    minConf: envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1, env }),
+    topK: Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5, env })),
+    budget: Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000, env })),
+    maxChars: Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200, env })),
+  };
+}
 // The line the recall opens with. The server knows a transcript that quotes a
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
 const RECALL_HEADER = "Loom recall for this prompt:";
@@ -848,11 +858,32 @@ export function recallBody(
   return body;
 }
 
-export function recallPayload(text) {
+export function recallPayload(text, event = "UserPromptSubmit") {
   return {
     hookSpecificOutput: {
-      hookEventName: "UserPromptSubmit",
+      hookEventName: event,
       additionalContext: String(text || ""),
     },
   };
+}
+
+/** The search text of a subagent's recall: the prompts of the parent's Agent
+ *  (or Task) calls of `agentType` that have no result yet, in the parent
+ *  transcript's `objs`. The host starts a subagent after its call is written
+ *  and writes the result after the start. Calls started together share the
+ *  query, each cut to an equal part of the 2000 characters context.pack
+ *  takes: the event does not say which call the subagent runs. "" for none. */
+export function subagentQuery(objs, agentType) {
+  const pending = new Map();
+  for (const obj of objs) {
+    const content = obj?.message?.content;
+    for (const b of Array.isArray(content) ? content : []) {
+      const type = b?.input?.subagent_type || "general-purpose";
+      if (b?.type === "tool_use" && (b.name === "Agent" || b.name === "Task") && type === agentType) {
+        if (typeof b.input.prompt === "string") pending.set(b.id, b.input.prompt);
+      } else if (b?.type === "tool_result") pending.delete(b.tool_use_id);
+    }
+  }
+  const each = Math.floor(2000 / Math.max(1, pending.size));
+  return [...pending.values()].map((prompt) => prompt.slice(0, each)).join("\n");
 }

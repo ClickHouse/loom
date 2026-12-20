@@ -15,6 +15,7 @@ import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
 const HOOK = fileURLToPath(new URL("../hooks/loom-prompt-recall.mjs", import.meta.url));
+const SUBAGENT_HOOK = fileURLToPath(new URL("../hooks/loom-subagent-recall.mjs", import.meta.url));
 const PACK = {
   section_meta: { memories: { abstain: false, retrieval_confidence: 0.8 } },
   blocks: [
@@ -718,4 +719,65 @@ test("off asks for nothing, history cue or not", async (t) => {
   const { requests, run } = await fixture(t, packFor, "off");
   assert.deepEqual(await run("why did we drop Redis"), SILENT);
   assert.equal(requests.length, 0);
+});
+
+/** A parent session's transcript in `dir` of these lines. */
+function parentTranscript(dir, lines) {
+  const file = path.join(dir, "parent.jsonl");
+  fs.writeFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+  return file;
+}
+const agentCall = (id, prompt, type) => ({
+  type: "assistant",
+  message: {
+    content: [{ type: "tool_use", id, name: "Agent", input: { prompt, ...(type && { subagent_type: type }) } }],
+  },
+});
+const agentResult = (id) => ({
+  type: "user",
+  message: { content: [{ type: "tool_result", tool_use_id: id, content: "done" }] },
+});
+
+test("a subagent starts with the recall of its pending task, every start, and leaves the prompt's own", async (t) => {
+  const { requests, run, start, tmp } = await fixture(t, PACK);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  for (const agent_id of ["a1", "a2"]) {
+    const { code, out, err } = await start(SUBAGENT_HOOK, "SubagentStart", {
+      transcript_path,
+      agent_type: "general-purpose",
+      agent_id,
+    });
+    assert.equal(code, 0, err);
+    assert.equal(err, "");
+    const answer = JSON.parse(out).hookSpecificOutput;
+    assert.equal(answer.hookEventName, "SubagentStart");
+    assert.match(answer.additionalContext, /use the unit suite/);
+  }
+  assert.deepEqual(
+    requests.map((r) => [r.url, r.body.query, r.body.session_id]),
+    Array(2).fill(["/v1/context.pack", "Find where the canary phrase is kept", "session"]),
+  );
+  // The session's first-prompt recall is still to come.
+  assert.match(
+    JSON.parse((await run("why did this test fail?")).out).hookSpecificOutput.additionalContext,
+    /unit suite/,
+  );
+});
+
+test("a subagent asks for nothing with no pending call of its type, off the record or with recall off", async (t) => {
+  const lines = [
+    agentCall("t1", "Review the diff", "loom-reviewer"),
+    agentCall("t2", "Explore the parser"),
+    agentResult("t2"),
+  ];
+  const on = await fixture(t, PACK);
+  const transcript_path = parentTranscript(on.tmp, lines);
+  const ask = (box, payload) => box.start(SUBAGENT_HOOK, "SubagentStart", { transcript_path, ...payload });
+  assert.deepEqual(await ask(on, { agent_type: "general-purpose" }), SILENT);
+  assert.deepEqual(await ask(on, { agent_type: "loom-reviewer", loom_off_record: true }), SILENT);
+  assert.deepEqual(await ask(on, { agent_type: "loom-reviewer", transcript_path: path.join(on.tmp, "none") }), SILENT);
+  assert.equal(on.requests.length, 0);
+  const off = await fixture(t, PACK, "off");
+  assert.deepEqual(await ask(off, { agent_type: "loom-reviewer" }), SILENT);
+  assert.equal(off.requests.length, 0);
 });
