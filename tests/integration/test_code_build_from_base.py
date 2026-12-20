@@ -1285,9 +1285,10 @@ async def test_a_branch_whose_dependents_do_not_fit_the_queue_takes_the_full_bui
 async def test_a_queue_that_starts_with_files_the_drain_skips_is_drained_before_the_finish(
     env, monkeypatch
 ) -> None:
-    """The base's queue names two files the branch no longer has; the drain skips them, and the
-    pass is not idle for that: the files behind them are still owed."""
-    from server.code.app.index import seed
+    """The base's queue names two files the branch no longer has: they are not queued on the
+    branch, nor are the files it deleted that the base's rows were left out for, and the
+    files behind them are drained."""
+    from server.code.app.index import dependents, gitrepo, seed
     from server.code.app.index.dependents import read_pending, write_pending
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.settings import settings
@@ -1305,6 +1306,15 @@ async def test_a_queue_that_starts_with_files_the_drain_skips_is_drained_before_
     await _build_full(repo, entries["full"], feat_sha)
     await write_pending(repo, base.org, base.namespace, [*extra, "src/b.py"], head=main_sha)
     monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 2)
+    queued: set[str] = set()
+    real_write = dependents.write_pending
+
+    async def spy(repo_: Any, org: str, ns: str, paths: list[str], **kw: Any) -> None:
+        if ns == seeded.namespace:
+            queued.update(paths)
+        await real_write(repo_, org, ns, paths, **kw)
+
+    monkeypatch.setattr(dependents, "write_pending", spy)
 
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     for _ in range(40):
@@ -1315,6 +1325,7 @@ async def test_a_queue_that_starts_with_files_the_drain_skips_is_drained_before_
     else:
         raise AssertionError("not built in forty calls")
 
+    assert queued and queued <= set(await gitrepo.ls_tree(seeded.git_dir, feat_sha, ("src/", "tests/")))
     assert (await read_pending(repo, seeded.org, seeded.namespace))[0] == []
     await _assert_same_as_full(repo, seeded, entries["full"])
 

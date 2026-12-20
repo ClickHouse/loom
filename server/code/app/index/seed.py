@@ -35,6 +35,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Collection
 from typing import Any
 
 from server.code.app.index import id_seed, seed_state
@@ -59,7 +60,6 @@ _DONE_COUNTS = (
     "backfilled",
     "gone_tombstoned",
     "dependents_drained",
-    "dependents_skipped",
 )
 _EDGES_OWED_KEY = "backfill_edges_owed:index"
 _STAMP_PREFIX = "extractor_stamp"
@@ -503,7 +503,7 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
         len(unbound),
         sorted(before[2]),
     )
-    return await _carry(repo, cfg, head, before[2], keys, unbound)
+    return await _carry(repo, cfg, head, before[2], keys, unbound, wanted.keys())
 
 
 async def _owed_state(repo: Any, org: str, ns: str) -> dict[str, tuple[str, str]]:
@@ -530,12 +530,13 @@ async def _carry(
     owed: dict[str, tuple[str, str]],
     left_out: dict[str, Any],
     unbound: list[str],
+    tree: Collection[str],
 ) -> str:
     """Give the branch the base's owed state as of the copied mark, so that its own passes
     owe what the base's owe: the dependents queue, the record of the dependents steps owed,
     and the extractor stamps with the migration's cursor (the copied files up to `through`
     are at the running extractor, the rest are not). `left_out` joins that record and
-    `unbound` the queue. A row a previous try carried and the base no longer holds is
+    `unbound` the queue, which keeps the files of `tree` only. A row a previous try carried and the base no longer holds is
     cleared. Returns why the branch takes the full build when the queue has no room."""
     from server.code.app.index.dependents import PENDING_KEY, owe, read_pending, write_pending
 
@@ -543,7 +544,7 @@ async def _carry(
     held = {k for k in await repo.all_state(org, ns) if carries(k)}
     for key in sorted(set(owed) | held):
         await _write_owed(repo, org, ns, key, *owed.get(key, ("", "")))
-    queued = sorted({*(await read_pending(repo, org, ns))[0], *unbound})
+    queued = sorted({*(await read_pending(repo, org, ns))[0], *unbound} & set(tree))
     if len(queued) > int(settings.code_ingest_dependents_pending_max):
         return _QUEUE_FULL
     if PENDING_KEY in owed or queued:
@@ -609,11 +610,12 @@ async def _repair(
                 forget_index_reads()
                 files_only, left = False, len(owed)
                 if owed:
+                    present = {p for p, _c, _b in await repo.file_identities(org, ns)}
                     _, left, dropped = await enqueue_pending(
                         repo,
                         org,
                         ns,
-                        sorted(owed),
+                        sorted(owed.keys() & present),
                         head=head,
                         pending_max=int(settings.code_ingest_dependents_pending_max),
                     )

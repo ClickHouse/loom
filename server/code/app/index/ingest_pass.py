@@ -1177,7 +1177,6 @@ async def _maybe_reconcile(
                     "backfilled": backfilled.files - len(refused) if backfilled else 0,
                     "unindexable": kept,
                     "dependents_drained": drained.files if drained else 0,
-                    "dependents_skipped": drained.skipped if drained else 0,
                     "dependents_pending": (
                         deps.pending_total
                         if deps is not None and deps.enqueued
