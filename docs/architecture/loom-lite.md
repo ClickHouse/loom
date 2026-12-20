@@ -147,8 +147,8 @@ can stop both when it receives Ctrl-C.
   the server, and `lite.json` and the banner name it. A service takes a fixed port.
   - The server binds its port at the end of its start, after the migrations, so
     another process can take a picked port first. The server then exits, and the
-    supervisor stops the extractor, picks another port and starts both again: three
-    picks in all, then the start fails.
+    supervisor picks another port and starts the server again while the extractor
+    runs on: three picks in all, then the start fails.
   - A server that exits while its picked port is still free failed for a reason of
     its own, and a named port is the caller's: neither is started again.
 - `--ready-file FILE` is for a caller that does not know the data directory or the

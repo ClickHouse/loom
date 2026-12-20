@@ -982,7 +982,9 @@ def test_a_free_port_for_the_server_is_never_the_extractors(
 
 def _lost(monkeypatch: pytest.MonkeyPatch, *ports: int) -> None:
     """The ports another process holds by the time the server would bind them."""
-    monkeypatch.setattr(lite, "_taken", lambda port: port in ports)
+    monkeypatch.setattr(
+        lite, "_port_error", lambda port: OSError("in use") if port in ports else None
+    )
 
 
 def test_a_picked_port_another_process_took_is_picked_again(
@@ -1000,10 +1002,47 @@ def test_a_picked_port_another_process_took_is_picked_again(
     assert code == 0 and first.argv[-2:] == ["--port", "7802"]
     assert second.argv[-2:] == ["--port", "7803"]
     assert second.env["LOOM_INSTANCE_LABEL"] == "lite:7803"
-    # Both children went down with the lost port and came up again.
-    assert len(started) == 4 and started[0].terminated
+    # Only the server started again: the extractor has a port of its own.
+    assert len(started) == 3
     assert [json.loads(s)["port"] for s in shown] == [7803]
     assert "! port 7802 went to another process as the server started" in capsys.readouterr().out
+
+
+def test_a_stop_signal_after_a_port_was_picked_again_stops_lite(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+    _free_ports(monkeypatch, 7801, 7802, 7803)
+    _lost(monkeypatch, 7802)
+
+    class Signalled(_Proc):
+        """The server on the second port stays up, and a termination signal comes once
+        it serves."""
+
+        looks = 0
+
+        def poll(self) -> int | None:
+            if self.argv[-1] != "7803" or self.terminated:
+                return super().poll()
+            self.looks += 1
+            if self.looks == 5:
+                handler = signal.getsignal(signal.SIGTERM)
+                assert callable(handler)
+                handler(signal.SIGTERM, None)
+                pytest.fail("the signal did not reach the supervisor")
+            return None
+
+    (extractor, _, second), shown, code = _lite(
+        monkeypatch,
+        data,
+        health=[None, None, _UP],
+        server_polls=2,
+        proc=Signalled,
+        flags={"port": 0},
+    )
+    assert code == 0 and [json.loads(s)["port"] for s in shown] == [7803]
+    assert second.terminated and extractor.terminated
+    assert not (data / "lite.json").exists()
 
 
 def test_a_start_gives_up_once_every_picked_port_was_taken(
@@ -1014,8 +1053,13 @@ def test_a_start_gives_up_once_every_picked_port_was_taken(
     started, shown, code = _lite(
         monkeypatch, tmp_path / "lite", health=[None], server_polls=2, flags={"port": 0}
     )
-    assert (code, shown) == (1, []) and len(started) == 2 * lite._PORT_PICKS
-    assert "✗ 3 free ports each went to another process" in capsys.readouterr().err
+    # The extractor, and a server on each of the three picks.
+    assert (code, shown) == (1, []) and len(started) == 1 + lite._PORT_PICKS
+    said = capsys.readouterr().out
+    assert all(
+        f"! port {port} went to another process as the server started" in said
+        for port in (7802, 7803, 7804)
+    )
     assert not (tmp_path / "lite" / "lite.json").exists()
 
 
@@ -1043,10 +1087,10 @@ def test_a_port_is_taken_while_a_process_holds_it() -> None:
     with socket.socket() as held:
         held.bind(("127.0.0.1", 0))
         port = held.getsockname()[1]
-        assert lite._taken(port)
+        assert isinstance(lite._port_error(port), OSError)
         held.listen()
-        assert lite._taken(port)
-    assert not lite._taken(port)
+        assert isinstance(lite._port_error(port), OSError)
+    assert lite._port_error(port) is None
 
 
 @pytest.mark.skipif(os.name != "posix", reason="a closed connection holds a port on POSIX")
@@ -1064,7 +1108,7 @@ def test_a_port_is_not_taken_by_the_connections_its_server_closed() -> None:
             answered, _ = server.accept()
             answered.close()  # the server closes first, as it does after a health poll
             assert caller.recv(1) == b""
-    assert not lite._taken(port)
+    assert lite._port_error(port) is None
 
 
 def test_a_named_port_is_served_as_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

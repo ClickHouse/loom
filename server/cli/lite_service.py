@@ -9,7 +9,6 @@ import plistlib
 import re
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -284,18 +283,8 @@ def _check_start(config: _Config, running: _Config | None) -> None:
         if lock is None:
             raise ServiceError(f"Another Loom Lite holds {config.data}. Stop it first.")
         os.close(lock)
-    if not running or running.port != config.port:
-        with socket.socket() as probe:
-            # On Windows SO_REUSEADDR can take over another listener's port.
-            if not lite._WINDOWS:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                probe.bind(("127.0.0.1", config.port))
-                probe.listen()
-            except OSError as exc:
-                raise ServiceError(
-                    f"Port {config.port} is unavailable. Pass --port. {exc}"
-                ) from exc
+    if (not running or running.port != config.port) and (exc := lite._port_error(config.port)):
+        raise ServiceError(f"Port {config.port} is unavailable. Pass --port. {exc}") from exc
 
 
 def _wait_ready(manager: _Manager, config: _Config) -> None:

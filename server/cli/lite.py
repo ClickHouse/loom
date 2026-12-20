@@ -175,27 +175,20 @@ def _server_port(extractor: _Extractor | None) -> int:
     return port
 
 
-def _taken(port: int) -> bool:
-    """Whether another process holds `port` on loopback."""
+def _port_error(port: int) -> OSError | None:
+    """Why a server cannot listen on loopback `port` now (another process holds it),
+    or None when it can."""
     with socket.socket() as probe:
-        if os.name == "posix":
-            # As the server binds: connections it closed before it exited hold nothing.
+        # As the server binds: connections a server closed before it exited hold
+        # nothing. On Windows SO_REUSEADDR can take over another listener's port.
+        if not _WINDOWS:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind(("127.0.0.1", port))
-        except OSError:
-            return True
-    return False
-
-
-class _PortLost(Exception):
-    """The server exited without serving, and another process holds the port picked
-    for it: the server binds its port at the end of its boot, after the schema is
-    applied, so a free port can go to another process first."""
-
-    def __init__(self, port: int) -> None:
-        super().__init__(port)
-        self.port = port
+            probe.listen()
+        except OSError as exc:
+            return exc
+    return None
 
 
 def port_of(args: argparse.Namespace) -> int:
@@ -654,7 +647,7 @@ def _start(args: argparse.Namespace) -> int:
         for signum in _TERMINATION:
             signal.signal(signum, _interrupted)
         try:
-            return _supervise_on(port, args, settings, data, env, extractor, ready)
+            return _supervise(args, settings, data, env, extractor, port, ready)
         except KeyboardInterrupt:
             return 0
     except KeyboardInterrupt:  # Ctrl-C before a child started (the model fetch, say)
@@ -663,29 +656,6 @@ def _start(args: argparse.Namespace) -> int:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
         os.close(lock)
-
-
-def _supervise_on(
-    port: int,
-    args: argparse.Namespace,
-    settings: Any,
-    data: Path,
-    env: dict[str, str],
-    extractor: _Extractor | None,
-    ready: Path | None,
-) -> int:
-    """`_supervise` on `port`, or for `--port 0` on a free one, picked here, after the
-    extractor's. A picked port that went to another process before the server bound
-    it is picked again, and both children start again, `_PORT_PICKS` times in all."""
-    if port:
-        return _supervise(args, settings, data, env, extractor, port, ready)
-    for _ in range(_PORT_PICKS):
-        try:
-            return _supervise(args, settings, data, env, extractor, _server_port(extractor), ready)
-        except _PortLost as lost:
-            print(f"! port {lost.port} went to another process as the server started", flush=True)
-    print(f"✗ {_PORT_PICKS} free ports each went to another process", file=sys.stderr)
-    return 1
 
 
 def _ready_file(args: argparse.Namespace) -> Path | None:
@@ -807,16 +777,16 @@ def _supervise(
     data: Path,
     env: dict[str, str],
     extractor: _Extractor | None,
-    port: int,
+    named: int,
     ready: Path | None,
 ) -> int:
     """Run the children until the server exits, then stop them; the running file, and
     `ready` (the `--ready-file` copy of it, which also names the directory), name the
-    server while it serves."""
-    url = f"http://127.0.0.1:{port}"
+    server while it serves. `named` is the port to serve; 0 takes a free one, picked
+    here, after the extractor's."""
     running = data / RUNNING_FILE
     # A fresh process: the settings this one loaded name no chDB.
-    serve = ["serve", "--host", "127.0.0.1", "--port", str(port)]
+    serve = ["serve", "--host", "127.0.0.1", "--port"]
     server: subprocess.Popen[bytes] | None = None
     wrote = False
     try:
@@ -824,15 +794,25 @@ def _supervise(
             extractor.start()
         service_stop = getattr(args, "service_stop", None)
         stop_on_stdin_close = getattr(args, "stop_on_stdin_close", False)
-        if _WINDOWS:
-            (data / "lite.pid").unlink(missing_ok=True)
-            if service_stop is not None:
-                serve[:0] = ["--service-dir", str(service_stop.parent)]
-        server = _child("server.cli", serve, _labelled(env, port))
-        body = _wait_until_serving(server, url, data, service_stop, stop_on_stdin_close)
+        if _WINDOWS and service_stop is not None:
+            serve[:0] = ["--service-dir", str(service_stop.parent)]
+        picks = _PORT_PICKS
+        while True:
+            port = named or _server_port(extractor)
+            url = f"http://127.0.0.1:{port}"
+            if _WINDOWS:
+                (data / "lite.pid").unlink(missing_ok=True)
+            server = _child("server.cli", [*serve, str(port)], _labelled(env, port))
+            body = _wait_until_serving(server, url, data, service_stop, stop_on_stdin_close)
+            # The server binds its port at the end of its boot, after the schema is
+            # applied: a picked port can go to another process first. Only the server
+            # starts again; the extractor has a port of its own.
+            if body is not None or named or _port_error(port) is None:
+                break
+            print(f"! port {port} went to another process as the server started", flush=True)
+            if not (picks := picks - 1):
+                break
         if body is None:
-            if not port_of(args) and _taken(port):
-                raise _PortLost(port)
             return server.returncode or 1
         known = {
             "pid": os.getpid(),
@@ -849,12 +829,7 @@ def _supervise(
             import webbrowser
 
             webbrowser.open(f"{url}/")
-        while server.poll() is None:
-            _check_stop(data, service_stop, stop_on_stdin_close)
-            if extractor is not None:
-                extractor.keep_up()
-            time.sleep(1.0)
-        return server.returncode
+        return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
         try:
             _stop([server, extractor.proc if extractor else None])
@@ -865,6 +840,22 @@ def _supervise(
             if _WINDOWS:
                 (data / "lite.pid").unlink(missing_ok=True)
                 (data / "lite.stop").unlink(missing_ok=True)
+
+
+def _until_exit(
+    server: subprocess.Popen[bytes],
+    extractor: _Extractor | None,
+    data: Path,
+    service_stop: Path | None,
+    stop_on_stdin_close: bool,
+) -> int:
+    """The exit code of `server`, once it exits; the extractor is kept up until then."""
+    while server.poll() is None:
+        _check_stop(data, service_stop, stop_on_stdin_close)
+        if extractor is not None:
+            extractor.keep_up()
+        time.sleep(1.0)
+    return server.returncode
 
 
 def _banner(settings: Any, url: str, health: dict[str, Any], *, ephemeral: bool = False) -> None:
