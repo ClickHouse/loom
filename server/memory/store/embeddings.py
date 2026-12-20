@@ -1219,20 +1219,29 @@ async def published_vectors(
     model: str,
     ch: _CHClient | None = None,
 ) -> list[list[float] | None]:
-    """The live vector of `model` of each revision's key (`live_vectors`) when it carries
-    the revision's real content hash: what a semantic admission measures a gap's published
-    rows by. None for a key with none, or whose vector holds another text, such as the one a
-    restore replaced: a restore commits no search document, and the embedding worker writes
-    its rows' vectors later. A placeholder hash proves no shared text (`_mirrored`)."""
+    """The live vector of `model` of each revision's key (`live_vectors`) when it is one of
+    the revision's text, by content hash: what a semantic admission measures a gap's
+    published rows by. An empty vector when ClickHouse holds none of that text: the key's
+    live row is a stub, or another text's, such as the one a restore replaced until the
+    restore's send writes its stub (a restore commits no search document). A check reading
+    ClickHouse finds no peer there either. None for a key with no live row, or when a hash
+    is a placeholder, which proves neither a shared text nor another (`_mirrored`)."""
     idents = sorted({key_in_namespace(r) for r in revisions})
     rows = await _live_vector_rows(org, namespace, idents, model, sequential=True, ch=ch)
-    held = {
-        (key_in_namespace(r), hash_text(r["content_sha256"])): list(r["embedding"]) for r in rows
-    }
+    live = {key_in_namespace(r): r for r in rows}
     out: list[list[float] | None] = []
     for r in revisions:
-        sha = str(r.get("content_sha256") or "")
-        out.append(held.get((key_in_namespace(r), sha)) if is_content_hash(sha) else None)
+        row = live.get(key_in_namespace(r))
+        if row is None:
+            out.append(None)
+            continue
+        sha, held = hash_text(r.get("content_sha256")), hash_text(row["content_sha256"])
+        if not (is_content_hash(sha) and is_content_hash(held)):
+            out.append(None)
+        elif held != sha or not row["embedding_dim"]:
+            out.append([])
+        else:
+            out.append(list(row["embedding"]))
     return out
 
 
@@ -1253,7 +1262,7 @@ async def _live_vector_rows(
     return await query_all_sliced(
         ch or _default_client(),
         f"""
-        SELECT agent, user_id, session_id, memory_key, content_sha256, embedding
+        SELECT agent, user_id, session_id, memory_key, content_sha256, embedding_dim, embedding
         FROM loom.memory_embeddings FINAL
         PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND embedding_model = {{model:String}}

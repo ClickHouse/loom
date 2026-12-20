@@ -10733,17 +10733,17 @@ async def test_a_gap_key_whose_newest_revision_cannot_be_a_peer_is_not_measured(
     assert await clear(peer) is None
 
 
-async def test_a_gap_key_whose_live_vector_holds_another_text_is_not_measured_on_it(
+async def test_a_gap_key_whose_live_vector_holds_another_text_is_no_peer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A restore commits its rows with no search document, and the embedding worker writes
-    their vectors later: until then ClickHouse's live vector of a restored key is the one of
-    the text the restore replaced. A gap check does not measure the key on it, however far
-    it is: `memory.set` reads its peers anew and a batch starts over. Once the live vector
-    carries the restored text's content hash, the key is measured on it."""
+    """A restore commits its rows with no search document. Until its send writes the stub
+    that queues a restored row for the embedding worker, ClickHouse's live vector of the key
+    is the one of the text the restore replaced, here within reach. Neither that vector nor
+    the stub measures the restored text, so the key is no peer: `memory.set` keeps no peer
+    for it and a batch clears. A live vector of the restored text within reach is a peer."""
     from server.memory.store import embeddings
 
-    before, restored_sha = "a" * 64, "b" * 64
+    replaced_sha, restored_sha = "a" * 64, "b" * 64
     restored = _gap_peer("restored", content_sha256=restored_sha, seq=12)
     _gap_publication(
         monkeypatch,
@@ -10753,8 +10753,11 @@ async def test_a_gap_key_whose_live_vector_holds_another_text_is_not_measured_on
         owes={12: pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW},
     )
     _staging(monkeypatch, {})
-    # Out of every reach; the hash as ClickHouse reads a FixedString back.
-    live = {"content_sha256": before.encode(), "embedding": [0.0, 1.0]}
+    live: dict[str, Any] = {
+        "content_sha256": replaced_sha,
+        "embedding_dim": 2,
+        "embedding": [1.0, 0.0],
+    }
     ident = {"agent": "a", "user_id": "u", "session_id": "s", "memory_key": "restored"}
 
     class _ClickHouse:
@@ -10776,39 +10779,16 @@ async def test_a_gap_key_whose_live_vector_holds_another_text_is_not_measured_on
             deadline=time.monotonic() + 0.5,
         )
 
-    assert await _absorb_gap(time.monotonic() + 0.5) is None
-    assert await clear() is None
-    live["content_sha256"] = restored_sha.encode()
     assert await _absorb_gap(time.monotonic() + 0.5) == ({("o", "n"): 12}, [])
     assert await clear() == {("o", "n"): 12}
-
-
-async def test_a_live_vector_serves_a_revision_only_by_its_real_content_hash() -> None:
-    """ClickHouse's live vector of a key serves a revision only when it carries that
-    revision's content hash, a real one: not a vector of another text, nor one of a row
-    written before hashes (two placeholders prove no shared text), nor a key with none."""
-    from server.memory.store import embeddings
-
-    a, b = "a" * 64, "b" * 64
-    ident = {"agent": "a", "user_id": "u", "session_id": "s"}
-    held = [
-        {**ident, "memory_key": "k", "content_sha256": a.encode(), "embedding": [1.0, 0.0]},
-        {**ident, "memory_key": "old", "content_sha256": b"0", "embedding": [0.0, 1.0]},
-    ]
-
-    class _ClickHouse:
-        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            assert sorted(key for *_, key in params["ids"]) == ["k", "none", "old"]
-            return held
-
-    revisions = [
-        _row("k", content_sha256=a),
-        _row("k", content_sha256=b),
-        _row("old", content_sha256="0"),
-        _row("none", content_sha256=a),
-    ]
-    vectors = await embeddings.published_vectors("o", "n", revisions, model="m", ch=_ClickHouse())
-    assert vectors == [[1.0, 0.0], None, None, None]
+    live.update(content_sha256=restored_sha, embedding_dim=0, embedding=[0.0, 0.0])  # the stub
+    assert await _absorb_gap(time.monotonic() + 0.5) == ({("o", "n"): 12}, [])
+    assert await clear() == {("o", "n"): 12}
+    live.update(embedding_dim=2, embedding=[1.0, 0.0])
+    absorbed = await _absorb_gap(time.monotonic() + 0.5)
+    assert absorbed is not None
+    assert [p["memory_key"] for p in absorbed[1]] == ["restored"]
+    assert await clear() is None
 
 
 async def test_staged_vectors_serve_only_their_writers_vectors_of_the_embedders_model(

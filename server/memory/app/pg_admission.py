@@ -12,20 +12,15 @@ the gap are read from Postgres:
 - `memory.bulk_set` commits when none of them is one of its verdicts' peers or can
   be a peer of any entry (`gap_is_clear`) and starts over otherwise.
 
-A key the gap wrote is judged by its newest revision there, what the commit lands over: a
-revision within reach that the gap then deleted, relabelled 'high' or redacted is no peer. A
-gap row of one of the verdict's peers sends the write back whatever its key's newest
-revision. A row is ruled out when it cannot count as a peer (`could_be_peer`), by its type,
-its key, or a vector clearly farther than the check reaches, measured on this process's copy
-of the vectors it committed; a row near the reach is never ruled out on the local copy.
-Outside the transaction, a row another process committed is measured on the vectors its
-commit staged in Postgres while ClickHouse lacks its search document, and on ClickHouse's
-copy once it is published (`_measure`). ClickHouse's live vector measures a row only when it
-carries the row's content hash: a revision committed with no search document (a restore's
-rows, whose vectors the embedding worker writes later) leaves the vector of the text it
-replaced live, so its key has no vector to measure until then and the write goes back to its
-verdict. A policy generation that moved (a blacklist or access change) always sends the
-write back to its check.
+Each key the gap wrote is judged by its newest revision there, and a gap row of one of the
+verdict's peers sends the write back whatever that revision. A row is ruled out when it
+cannot count as a peer (`could_be_peer`), by its type, its key, or a vector clearly farther
+than the check reaches, measured on this process's copy of the vectors it committed; a row
+near the reach is never ruled out on the local copy. Outside the transaction, a row another
+process committed is measured on the vectors its commit staged in Postgres while ClickHouse
+lacks its search document, and on ClickHouse's copy of its text once it is published
+(`_measure`, `embeddings.published_vectors`). A policy generation that moved (a blacklist or
+access change) always sends the write back to its check.
 """
 
 from __future__ import annotations
@@ -111,7 +106,7 @@ def _local_vector(row: dict[str, Any]) -> list[float] | None:
 
 def distances(vectors: list[list[float] | None], embedding: list[float]) -> list[float | None]:
     """Each vector's cosine distance from `embedding`; None for a missing one, 2.0 (out
-    of any reach) for one of another width or with no norm."""
+    of any reach) for an empty one, one of another width or one with no norm."""
     import numpy as np
 
     out: list[float | None] = [None if v is None else 2.0 for v in vectors]
@@ -310,8 +305,8 @@ async def _measure(
     keys' gap revisions owe, then reads ClickHouse's copy: a key published since owes none
     and is read at once. Nothing else is waited for: not a copy's memory row, not a
     retirement of older vectors (it tombstones only the versions below its own), not other
-    keys' revisions. A live vector of another text than the row's is no measure of it
-    (`embeddings.published_vectors`): None, as for a key with no vector.
+    keys' revisions. A published row is measured on a vector of its own text alone: empty
+    when ClickHouse holds none, None when it cannot tell (`embeddings.published_vectors`).
     ProjectionBehindError when the write's admission `deadline` passes first."""
     from server.embedding import get_embedder
 
@@ -505,22 +500,23 @@ def _clear(
     vectors: list[list[float] | None], pairs: list[tuple[int, int]], entries: list[BatchEntry]
 ) -> bool:
     """Whether each (row, entry) pair (`_peer_pairs`) is out of the entry's reach by the
-    margin, `vectors` holding the rows'; a row with no vector to measure is not. One
-    matrix product for the whole gap."""
+    margin, `vectors` holding the rows'; a row with no vector to measure (None) is not, and
+    one with an empty vector, of a text ClickHouse holds no vector of (`_measure`), is out
+    of every reach. One matrix product for the whole gap."""
     if not pairs:
         return True
     width = len(entries[0].vector)
     if any(len(e.vector) != width for e in entries):
         return False
-    if any(v is None or len(v) != width for v in vectors):
+    if any(v is None or len(v) not in (0, width) for v in vectors):
         return False
     import numpy as np
 
-    m = _unit(np.asarray(vectors, dtype=np.float32))
+    m = _unit(np.asarray([v or [0.0] * width for v in vectors], dtype=np.float32))
     e = _unit(np.asarray([x.vector for x in entries], dtype=np.float32))
     dist = 1.0 - m @ e.T
     reach = np.asarray([x.reach for x in entries], dtype=np.float32) + _LOCAL_MARGIN
-    return all(dist[i, j] > reach[j] for i, j in pairs)
+    return all(not vectors[i] or dist[i, j] > reach[j] for i, j in pairs)
 
 
 def _unit(m: Any) -> Any:

@@ -1225,8 +1225,8 @@ rows that could be its peers on their stored vectors, adds the ones within reach
 rows (`pg_admission.absorb`) and reaches its verdict again on them, without reading its
 peers anew; `memory.bulk_set` starts over at once when the gap changed one of its verdicts'
 peers, else measures the rows that could be an entry's peer the same way and starts over if
-one is within that entry's reach or holds no live vector of its text under the embedder's
-model to measure (deleted since, or not embedded yet under it).
+one is within that entry's reach or holds no live vector of the embedder's model to measure
+(deleted since, or not embedded yet under it).
 
 A key is measured by the search document its newest gap revision serves: its own, or for a
 revision that copies its key's content (an unpin, a status change) the one before it. While
@@ -1241,14 +1241,16 @@ published finds nothing to wait for and is read at once; a key whose stage a cra
 or whose stage row is a stub, waits for its documents. Nothing else is waited for: not a
 copy's memory row, as the measure reads none, and not a retirement of older vectors, which
 tombstones only the versions below its own, never a newer document's vectors. ClickHouse's
-live vector measures a key only when it carries the content hash of the key's newest gap
-revision, a real one (`embeddings.published_vectors`). A revision committed with no search
-document, such as a `namespace.restore`'s rows, whose vectors the embedding worker writes
-later, leaves the vector of the text before it live until then: the key has no vector to
-measure, so `memory.set` reads its peers anew and a batch starts over. Other keys' revisions
-are not waited for, so another writer's unpublished write to another key does not hold the
-wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission deadline
-(`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's first commit).
+copy measures a key only on a vector of its newest gap revision's text, told by content hash
+(`embeddings.published_vectors`). A key whose live row is a stub, or holds another text, has
+no vector of that text and is no peer, as a check reading ClickHouse finds: a revision
+committed with no search document, such as a `namespace.restore`'s rows, leaves the replaced
+text's vector live until its send writes the stub that queues it for the embedding worker. A
+placeholder hash proves neither a shared text nor another, so its key counts as one with no
+vector to measure. Other keys' revisions are not waited for, so another writer's unpublished
+write to another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the
+write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from
+a batch's first commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503
