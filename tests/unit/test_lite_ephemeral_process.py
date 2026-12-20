@@ -8,9 +8,9 @@ Each case takes a few seconds, most of it the supervisor's imports. They stay in
 unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
 test runs the supervisor as a process of its own.
 
-Each process runs in a session of its own, so the end of the test run stops none. The
-process ID of each is recorded as it starts, and when a case ends, passed or failed,
-what was recorded is killed."""
+No process is in the test run's session, so the end of the run stops none. The process
+ID of each is recorded as it starts, and when a case ends, passed or failed, what was
+recorded is killed."""
 
 from __future__ import annotations
 
@@ -282,14 +282,22 @@ def _runs(pid: int) -> bool:
 
 def _stop_recorded(file: Path) -> None:
     """Kill every process `file` records, and wait until each is gone. One that starts
-    another is recorded before it, so it is killed before it can start one more."""
+    another is recorded before it, so it is killed before it can start one more.
+
+    A killed process answers a signal until it is reaped, and one whose parent is gone
+    is reaped by the first process of the system. That process has to be an init: in a
+    container whose first process reaps nothing, the wait runs to its deadline."""
     pids = _recorded(file)
     for pid in pids:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGKILL)
     deadline = time.monotonic() + _WAIT_S
     while left := [pid for pid in pids if _runs(pid)]:
-        assert time.monotonic() < deadline, f"stand-ins still running: {left}"
+        assert time.monotonic() < deadline, (
+            f"killed, and still answering a signal after {_WAIT_S:g} s: {left}. A dead "
+            "process answers until it is reaped, an orphan by the first process of the "
+            "system, which has to be an init"
+        )
         time.sleep(0.05)
 
 
@@ -479,6 +487,8 @@ def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(tmp_path: P
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        # The supervisor by itself, then the server by the supervisor.
+        assert _recorded(run.pids) == [lite.pid, known["server_pid"]]
         lite.kill()  # no stop of the server runs
         lite.wait()
         os.kill(known["server_pid"], 0)  # still running
@@ -489,6 +499,12 @@ def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(tmp_path: P
         _end(lite)
 
 
+def test_a_case_gets_the_cleanup_without_asking_for_it(request: pytest.FixtureRequest) -> None:
+    """A case that had to ask for it would leave its stand-ins once it forgot. This
+    one starts none, and the cleanup then finds no record."""
+    assert "_stand_ins_stopped" in request.fixturenames
+
+
 def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path) -> None:
     run = _Run(tmp_path)
     ready = tmp_path / "ready.json"
@@ -497,6 +513,8 @@ def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), launched)
         assert known["pid"] != launched.pid and _answers(known["url"])
+        # The launcher, the Lite it started and that Lite's server: a starter comes first.
+        assert _recorded(run.pids) == [launched.pid, known["pid"], known["server_pid"]]
         assert launched.stdin is not None
         launched.stdin.close()
         assert run.stopped(launched) == 0, run.said()
@@ -521,13 +539,16 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
         known = _serving(ready[0])
         (data,) = run.directories()
         assert data == Path(known["path"]) and _answers(known["url"])
+        # In the order they started: the application, its Lite, that Lite's server.
+        started = [holder.pid, known["pid"], known["server_pid"]]
         if forks:
             forked = int(
                 run.until(
                     "no worker was forked", lambda: worker.exists() and worker.read_text(), holder
                 )
             )
-            assert forked in _recorded(run.pids)  # nothing else stops it
+            started.append(forked)  # nothing but the record stops it
+        assert _recorded(run.pids) == started
         holder.kill()  # no `finally` of the application runs
         holder.wait()
         run.until("Lite outlived the application", lambda: not run.directories())
