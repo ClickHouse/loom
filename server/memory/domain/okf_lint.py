@@ -338,20 +338,30 @@ def _check_relates_to(
         links.setdefault(tgt, set()).add(rel)
 
 
+def edited_since_export(fm: dict[str, Any], body: str, loom: dict[str, Any]) -> bool:
+    """Whether a concept's body no longer hashes to the `loom.content_sha256` its export
+    wrote, or to the `loom.body_sha256` of the value the body carries; False for a concept
+    that carries neither."""
+    expected = {str(loom.get(k) or "").strip() for k in ("content_sha256", "body_sha256")} - {""}
+    if not expected:
+        return False
+    carried = okf.carried_values(body, str(fm.get("title") or ""))
+    return all(sha256_value(v) not in expected for v in carried)
+
+
+def written_by_export(fm: dict[str, Any], body: str, loom: dict[str, Any]) -> bool:
+    """Whether a concept's body is still the one an export wrote: it hashes to a hash the
+    export recorded, or, with none recorded, it carries no value, the one concept an export
+    writes without a hash."""
+    if not (loom.get("content_sha256") or loom.get("body_sha256")):
+        return not any(okf.carried_values(body, str(fm.get("title") or "")))
+    return not edited_since_export(fm, body, loom)
+
+
 def _check_content_hash(
     rep: LintReport, rel: str, fm: dict[str, Any], body: str, loom: dict[str, Any]
 ) -> None:
-    expected = str(loom.get("content_sha256") or "").strip()
-    if not expected:
-        return
-    title = str(fm.get("title") or "")
-    stripped = okf.strip_generated_sections(body.strip("\n"), title)
-    candidates = [okf.body_to_value(stripped)]
-    first = stripped.split("\n", 1)[0].strip()
-    if first.startswith("# "):
-        # the exporter's `# <title>` heading survives a frontmatter title edit
-        candidates.append(okf.body_to_value(stripped.split("\n", 1)[1] if "\n" in stripped else ""))
-    if all(sha256_value(v) != expected for v in candidates):
+    if edited_since_export(fm, body, loom):
         rep.add(
             "edited_since_export",
             rel,

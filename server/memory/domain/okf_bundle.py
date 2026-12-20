@@ -55,6 +55,7 @@ from typing import Any
 
 import yaml  # stubs: types-PyYAML (dev extra)
 
+from server.core.hashing import sha256_value
 from server.knowledge.domain.section_split import frontmatter_block
 from server.memory.domain.sensitivity import LEVELS, is_high
 
@@ -310,6 +311,12 @@ def memory_to_concept(
         "verification": entry.get("verification") or "none",
         "entities": [str(e) for e in (entry.get("entities") or [])],
     }
+    # A body loses a value's outer whitespace, and a reader strips a leading `# <title>`
+    # line or a `# Related` section the value holds. When that changes the hash, the hash
+    # of what a reader gets back tells an unedited file from an edited one.
+    carried = [sha256_value(v) for v in carried_values(body_text, title)]
+    if loom_extra["content_sha256"] and loom_extra["content_sha256"] not in carried:
+        loom_extra["body_sha256"] = carried[0]
     if entry.get("valid_at"):
         loom_extra["valid_at"] = _iso(entry["valid_at"])
     if entry.get("updated_at"):
@@ -477,6 +484,17 @@ def _parse_relates_to(raw: Any) -> list[dict[str, str]]:
 # ------------------------------------------------------------------
 # concept → memory.set payload
 # ------------------------------------------------------------------
+
+
+def carried_values(body: str, title: str) -> list[Any]:
+    """The values a concept body stands for, as an import reads it: the body without the
+    generated sections, and, when it then starts with a `# ` heading, without that too
+    (the exporter's heading survives a frontmatter title edit)."""
+    stripped = strip_generated_sections(body.strip("\n"), title)
+    values = [body_to_value(stripped)]
+    if stripped.split("\n", 1)[0].strip().startswith("# "):
+        values.append(body_to_value(stripped.split("\n", 1)[1] if "\n" in stripped else ""))
+    return values
 
 
 def strip_generated_sections(body: str, title: str) -> str:

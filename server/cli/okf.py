@@ -586,15 +586,14 @@ def _plan_export(
     return files, orphans, len(entries) - len(kept)
 
 
-def _loom_block(text: str) -> dict[str, Any]:
-    """A file's `loom:` frontmatter mapping; {} when it has none."""
-    fm_text, _body, has_fm = okf.split_frontmatter(text)
+def _frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """A file's frontmatter mapping and body; {} when it has none."""
+    fm_text, body, has_fm = okf.split_frontmatter(text)
     try:
         fm = yaml.safe_load(fm_text) if has_fm else None
     except Exception:  # noqa: BLE001 — a file Loom cannot parse is not one it wrote
-        return {}
-    loom = fm.get("loom") if isinstance(fm, dict) else None
-    return loom if isinstance(loom, dict) else {}
+        return {}, body
+    return (fm if isinstance(fm, dict) else {}), body
 
 
 def _export_shaped(rel: str) -> bool:
@@ -605,11 +604,15 @@ def _export_shaped(rel: str) -> bool:
     return len(parts) == (3 if parts[0] == okf_ev.EVIDENCE_DIR else 2)
 
 
-def _written_kind(rel: str, loom: dict[str, Any], namespace: str) -> str:
-    """What an export of `namespace` wrote at the export-shaped `rel`, read from its `loom:`
-    block: `concept`, `chunk`, `digest`, or "" for a file it did not write. A concept
-    names the namespace and sits in its type's directory, as export writes it; a file a
-    person adds before importing it carries no namespace, so it stays."""
+def _written_kind(rel: str, text: str, namespace: str) -> str:
+    """What an export of `namespace` wrote at the export-shaped `rel`, read from its
+    frontmatter: `concept`, `chunk`, `digest`, or "" for a file it did not write. A concept
+    names the namespace, sits in its type's directory and its body is still the one an
+    export wrote (`okf_lint.written_by_export`), so a file whose body a person writes or
+    edits, even in a copy of an exported one, stays."""
+    fm, body = _frontmatter(text)
+    raw = fm.get("loom")
+    loom: dict[str, Any] = raw if isinstance(raw, dict) else {}
     if okf_ev.is_evidence_path(rel):
         return str(loom.get("kind") or "")
     ours = (
@@ -617,6 +620,7 @@ def _written_kind(rel: str, loom: dict[str, Any], namespace: str) -> str:
         and loom.get("memory_key")
         and loom.get("namespace") == namespace
         and rel.split("/")[0] == okf.type_directory(str(loom.get("memory_type") or ""))
+        and okf_lint.written_by_export(fm, body, loom)
     )
     return "concept" if ours else ""
 
@@ -632,13 +636,10 @@ def _stale_files(
     stale = [
         rel
         for rel, text in bundle.items()
-        if rel not in files
-        and _export_shaped(rel)
-        and _written_kind(rel, _loom_block(text), namespace) in kinds
+        if rel not in files and _export_shaped(rel) and _written_kind(rel, text, namespace) in kinds
     ]
     gone = set(stale)
     for d in {rel.split("/")[0] for rel in stale if not okf_ev.is_evidence_path(rel)}:
-        # The index of a type directory the removals leave holding nothing else.
         left = [
             c
             for c in (out_dir / d).iterdir()
@@ -1284,7 +1285,8 @@ def _prune_refusal(files: dict[str, str], concepts: list[okf.Concept]) -> str:
     if declared != okf_lint.bundle_digest(files):
         return (
             "the concept files do not match index.md's loom.corpus_digest: a partial or "
-            "edited export, or one written into a directory that held an older bundle"
+            "edited export, an incomplete export over an older bundle, or a concept file the "
+            "export did not write (added or edited by hand, or another namespace's)"
         )
     return ""
 
