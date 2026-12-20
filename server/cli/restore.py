@@ -680,9 +680,10 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
 async def _land_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
     """After a Postgres restore, once the erasures ran: the registry's mirror rebuilt from
     its head again when it is owed a delivery, parked or not. A replayed user erasure
-    rewrites registry rows (the user's personal collection, the collections they made) and
-    only a sender lands their mirror rows. A reconcile of a stopped deployment runs beside
-    no sender, so that run ends with the mirror equal to the head. It runs whatever an
+    rewrites registry rows (the user's personal collection, the collections they made, a
+    namespace whose attribution opt-out list they added an entry to) and only a sender
+    lands their mirror rows. A reconcile of a stopped deployment runs beside no sender, so
+    that run ends with the mirror equal to the head. It runs whatever an
     erasure did; with `--allow-live`, beside live processes, it runs as the first rebuild
     does, with that rebuild's exposure to a registry write committed while it runs."""
     from server.core import pg_mirrors, pg_registry

@@ -4449,7 +4449,12 @@ _STEP_ONLY = {
 # or a tree row's version is its writer's clock in nanoseconds. An invitation has no
 # version: `created_at` is its only time, which a rewrite keeps, so the count is of the
 # invitations the user made since. A registry row's `updated_at` is cut to whole seconds,
-# so one written in the second `$3` names counts.
+# so one written in the second `$3` names counts. A user erasure's rewrite of a registry
+# row that names another user (the attribution opt-out adder's, on a collection that user
+# made) takes a second above the row and never the clock (`pg_registry.put`, `keep_date`):
+# each such rewrite moves the row's date one second, one for each erased user who added an
+# entry to its list, so the row counts for its owner's erasure only once those seconds
+# reach `$3`.
 _ACCESS_WRITES = {
     # A user erasure's rewrite of a grant or a group takes one version above the row and
     # never the clock, so a version dates the row's last write by a writer: a row that only

@@ -3091,6 +3091,157 @@ async def test_a_postgres_restore_takes_an_erased_user_off_their_invitations_aga
         assert await stored() == erased
 
 
+# -- The admin who added an attribution opt-out entry ------------------------------------
+
+
+async def _opt_out(o: _Org, mint: Any, admin: str, person: str) -> None:
+    """`person` added to the namespace's attribution opt-out list by the person `admin`:
+    the dry run, then the confirm with its hash."""
+    token = mint(
+        org=o.org, namespaces=[o.ns], roles=["admin"], subject=admin, is_service_account=False
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    change = {
+        "org": o.org,
+        "namespace": o.ns,
+        "owner_email": "owner@example.com",
+        "attribution_opt_out_add": [person],
+    }
+    async with httpx.AsyncClient(base_url=o.url, timeout=90, headers=headers) as c:
+        dry = await c.post("/v1/namespace.register", json={**change, "dry_run": True})
+        assert dry.status_code == 200, dry.text
+        sha = dry.json()["attribution_preview"]["preview_sha256"]
+        done = await c.post("/v1/namespace.register", json={**change, "preview_sha256": sha})
+        assert done.status_code == 200, done.text
+
+
+def _adders(stored: object) -> list[tuple[str, str]]:
+    """Each entry of a stored attribution opt-out list: its person's hash and its adder."""
+    from server.knowledge.domain.attribution_optout import decode
+
+    return [(e.sha256, e.added_by) for e in decode(stored)]
+
+
+@contextlib.asynccontextmanager
+async def _no_registry_sender(monkeypatch: pytest.MonkeyPatch, org: str) -> AsyncIterator[None]:
+    """Inside the block no sender lands `org`'s registry mirror rows. A reconcile runs with
+    every process stopped, and the server under test runs a sender: each registry delivery
+    this process owes for the org is parked in the transaction that owes it, which a
+    mirror read counts as owed and no sender claims. A parked delivery stays, so the org's
+    are deleted when the block ends."""
+    from server.core import pg, pg_mirrors, pg_registry
+
+    owe = pg_mirrors.owe
+
+    async def parked(conn: Any, owing: str, table: str, key: Any) -> int:
+        seq = await owe(conn, owing, table, key)
+        if owing == org and table == pg_registry.TABLE:
+            await conn.execute(
+                "UPDATE loom.mirror_deliveries SET lease_until = 'infinity', fenced_until = now()"
+                " WHERE org = $1 AND seq = $2",
+                owing,
+                seq,
+            )
+        return seq
+
+    monkeypatch.setattr(pg_mirrors, "owe", parked)
+    try:
+        yield
+    finally:
+        await pg.execute("DELETE FROM loom.mirror_deliveries WHERE org = $1", org)
+
+
+async def test_a_postgres_restore_takes_an_erased_user_off_the_opt_out_entries_they_added_again(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a namespace's attribution opt-out list is a column of
+    its registry head. A user erasure blanks the user as the admin who added an entry and
+    keeps the entry. A Postgres restore to a point before the erasure puts the head back
+    as it was, and the reconcile runs the step again: the head and its mirror row name no
+    adder on the user's entry, every entry stays, another admin's keeps its adder, no
+    registry delivery of the org is owed, and a second run changes nothing. An entry the
+    same user adds in a second after the erasure completed is a new write: it keeps its
+    adder through both runs. The reconcile runs beside no sender of the org's registry
+    mirror, as with every process stopped (`_no_registry_sender`)."""
+    from datetime import timedelta
+
+    from server.core import pg
+
+    o = _Org(control_plane_url, mint_test_token)
+    user, other = f"ada-{uuid.uuid4().hex[:8]}", f"bea-{uuid.uuid4().hex[:8]}"
+    await o.set(user, "k1", "the harbour office opens at nine")
+    await _opt_out(o, mint_test_token, user, "Cy Moss <cy.moss@example.com>")
+    await _opt_out(o, mint_test_token, other, "Di Vale <di.vale@example.com>")
+
+    async def head() -> list[tuple[str, str]]:
+        return _adders(
+            await pg.fetchval(
+                "SELECT attribution_opt_out FROM loom.namespaces WHERE org = $1 AND namespace = $2",
+                o.org,
+                o.ns,
+            )
+        )
+
+    def mirror() -> list[tuple[str, str]]:
+        [(stored,)] = ch_client.query(
+            "SELECT attribution_opt_out FROM loom.namespaces FINAL"
+            " WHERE org = {o:String} AND namespace = {n:String}",
+            settings=_SEQUENTIAL,
+            parameters={"o": o.org, "n": o.ns},
+        ).result_rows
+        return _adders(stored)
+
+    await _settled(o.org)
+    await _registry_landed(o.org)
+    added = await head()
+    assert [adder for _, adder in added] == [f"human:{user}", f"human:{other}"]
+    assert mirror() == added
+    tables = (*_PG_TABLES, "namespaces")
+    tag = await _copy_authority_rows(o.org, tables=tables)
+    point = datetime.now(UTC)
+    done = await o.call(
+        "erasure.request",
+        {"scope_type": "user_id", "scope_value": user, "purge": True, "requester": "drill"},
+    )
+    assert done["status"] == "completed", done
+    erased = [(added[0][0], ""), added[1]]
+    assert await head() == erased
+    await _settled(o.org)
+    await _registry_landed(o.org)
+    assert mirror() == erased
+
+    await _put_back(o.org, tag, tables=tables)
+    assert await head() == added  # the user is the adder of the first entry again
+
+    # The ledger keeps the completion's whole second: an entry of a later second is a
+    # write made after the erasure.
+    completed = datetime.fromisoformat(done["completed_at"]).replace(tzinfo=UTC)
+
+    async def a_later_second() -> bool:
+        return datetime.now(UTC) >= completed.replace(microsecond=0) + timedelta(seconds=1)
+
+    await eventually(a_later_second, description="the second after the erasure completed")
+    await _opt_out(o, mint_test_token, user, "Eli Park <eli.park@example.com>")
+    await _registry_landed(o.org)
+    [*_, later] = await head()
+    assert await head() == [*added, later] and later[1] == f"human:{user}"
+
+    async with _no_registry_sender(monkeypatch, o.org):
+        for _ in range(2):
+            rc = await reconciled_live("postgres", point, apply=True, ch=stores)
+            assert rc == 0
+            assert await head() == [*erased, later]
+            assert mirror() == [*erased, later]
+            owed = await pg.fetchval(
+                "SELECT count(*) FROM loom.mirror_deliveries WHERE org = $1", o.org
+            )
+            assert owed == 0
+
+
 # What a user erasure's access steps rewrite, beside the tables a memory drill restores; a
 # group before its members (the put-back deletes in reverse order and inserts in order).
 _ACCESS_TABLES = (
@@ -3103,11 +3254,15 @@ _ACCESS_TABLES = (
 )
 _USERS = ("u1", "u2")
 _PRINCIPALS = [f"user:{u}" for u in _USERS]
-# The rows of an org's access heads that name one of `$2`, or are the live personal
-# collection `$3` names.
+# The rows of an org's access heads that name one of `$2`, as an owner, a member, a
+# grantee, a granter or the admin who added an attribution opt-out entry, or are the live
+# personal collection `$3` names.
 _NAMED = """
 SELECT (SELECT count(*) FROM loom.namespaces WHERE org = $1
           AND (owner_email = ANY($2::text[]) OR (namespace = ANY($3::text[]) AND active)))
+     + (SELECT count(*) FROM loom.namespaces n WHERE org = $1 AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(NULLIF(n.attribution_opt_out, '')::jsonb) e
+          WHERE e->>'added_by' = ANY($2::text[])))
      + (SELECT count(*) FROM loom.collections WHERE org = $1 AND owner = ANY($2::text[]))
      + (SELECT count(*) FROM loom.principal_group_members
           WHERE org = $1 AND member = ANY($2::text[]))
@@ -3148,12 +3303,15 @@ async def _registry_landed(org: str) -> None:
 
 async def _two_erased_users(url: str, mint: Any) -> _Erased:
     """Two users of one org, each with a memory, a personal collection, a collection they
-    made and a grant, one group listing both and a grant the first gave the second; both
+    made and a grant, one group listing both, a grant the first gave the second and an
+    attribution opt-out entry the first added to the collection the second made; both
     erased after the copy; then the org's rows put back as the copy holds them."""
     from server.core import pg_grants, pg_groups, pg_registry
     from server.core.principals import personal_name
+    from server.knowledge.domain.attribution_optout import COLUMN, encode, entry_of
 
     o = _Org(url, mint)
+    listed = [entry_of(o.org, "cy.moss@example.com", actor=_PRINCIPALS[0], at=datetime.now(UTC))]
     for user, principal in zip(_USERS, _PRINCIPALS, strict=True):
         await o.set(user, f"k-{user}", f"{user} keeps the tide tables")
         made = f"col-{user}-{o.ns}"
@@ -3161,6 +3319,8 @@ async def _two_erased_users(url: str, mint: Any) -> _Erased:
             {"org": o.org, "namespace": name, "kind": "collection", "owner_email": principal}
             for name in (personal_name(o.org, principal), made)
         ]
+        if user == _USERS[1]:
+            registry[1][COLUMN] = encode(listed)
         await pg_registry.write(registry)
         await pg_groups.write_collections([{"org": o.org, "namespace": made, "owner": principal}])
     await pg_groups.write_group({"org": o.org, "group_id": "crew", "members": _PRINCIPALS})
@@ -3190,7 +3350,7 @@ async def _two_erased_users(url: str, mint: Any) -> _Erased:
     await _settled(o.org)
     await _registry_landed(o.org)
     await _put_back(o.org, tag, tables=_ACCESS_TABLES)
-    assert await drill.named() == 10  # both users' names are back
+    assert await drill.named() == 11  # both users' names are back
     return drill
 
 
@@ -3198,32 +3358,11 @@ async def _two_erased_users(url: str, mint: Any) -> _Erased:
 async def erased(
     control_plane_url: str, mint_test_token: Any, stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> Any:
-    """`_two_erased_users`, with no sender for the org's registry mirror. A reconcile runs
-    with every process stopped, and the server under test runs a sender: each registry
-    delivery this process owes for the org is parked in the transaction that owes it, which
-    a mirror read counts as owed and no sender claims. A parked delivery stays, so the
-    org's are deleted when the test ends."""
-    from server.core import pg, pg_mirrors, pg_registry
-
+    """`_two_erased_users`, with no sender for the org's registry mirror
+    (`_no_registry_sender`), as with every process stopped."""
     drill = await _two_erased_users(control_plane_url, mint_test_token)
-    owe = pg_mirrors.owe
-
-    async def parked(conn: Any, org: str, table: str, key: Any) -> int:
-        seq = await owe(conn, org, table, key)
-        if org == drill.o.org and table == pg_registry.TABLE:
-            await conn.execute(
-                "UPDATE loom.mirror_deliveries SET lease_until = 'infinity', fenced_until = now()"
-                " WHERE org = $1 AND seq = $2",
-                org,
-                seq,
-            )
-        return seq
-
-    monkeypatch.setattr(pg_mirrors, "owe", parked)
-    try:
+    async with _no_registry_sender(monkeypatch, drill.o.org):
         yield drill
-    finally:
-        await pg.execute("DELETE FROM loom.mirror_deliveries WHERE org = $1", drill.o.org)
 
 
 async def _ran(point: datetime, ch: Any, *, apply: bool = True) -> tuple[int, str]:
@@ -3294,9 +3433,11 @@ async def test_a_postgres_restore_runs_two_user_erasures_of_one_org_again_in_one
 async def test_a_reconcile_cut_off_at_a_group_removal_is_run_again(
     erased: _Erased, stores: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first user's erasure takes them out of the group both users are in, and the
-    second user's removal is cut off. The group's version keeps the date of its last
-    writer, so the next runs count no write after the second erasure and complete it."""
+    """The first user's erasure takes them out of the group both users are in and off the
+    opt-out entry they added to the collection the second user made, and the second user's
+    group removal is cut off, before the step that takes them off that collection. The
+    group's version and the collection's registry row keep the date of their last writer,
+    so the next runs count no write after the second erasure and complete it."""
     from server.core import pg_groups
 
     _stops_once(monkeypatch, pg_groups, "remove_member", "u2", at=2)

@@ -800,8 +800,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   of since
   ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules)). A
   user erasure the reconcile then runs again revokes the user's grants, takes the user off
-  the invitations they made and out of their groups, retires their personal collection and
-  takes their id off the collections they made;
+  the invitations they made and out of their groups, retires their personal collection,
+  takes their id off the collections they made and blanks them as the admin who added an
+  entry of a namespace's attribution opt-out list by the time the erasure completed, which
+  keeps the entry;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -822,17 +824,21 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again: a memory written and erased after that point keeps its refusals in Postgres alone,
   which a later Postgres restore to a point between the write and the erasure loses
   ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
-- after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
-  on the restored copy, and every redaction ClickHouse records after the point; a
-  redacted version that is the copy's live head again (the write that replaced it was
-  lost) is scrubbed in place. A user erasure's replay ends with the Postgres side of the
-  rewrite of the user's name on other writers' documents (`document_people.scrub`),
-  whatever the restored ledger row records: `<erased>` stands in for a name set up to the
-  second the erasure completed in, in the restored heads and owed rows but those of a held
-  document the erasure waits on (one it skipped keeps the name until its release). A name
-  set after that second stays, ClickHouse is sent no rewrite, and the erasure's restored
-  ledger row reads completed, and the reconcile reports the erasure completed, only once
-  the rewrite ran. A deployment whose Postgres restore an earlier build reconciled runs
+- after a Postgres restore: runs the erasures' Postgres steps, the replay answers' and a
+  user erasure's step that blanks the admin who added an attribution opt-out entry
+  (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
+  in no ledger row, so it runs with every such erasure and changes only a list that still
+  names the user on an entry added by the second the erasure completed in) on the restored
+  copy, and every redaction ClickHouse records after the point; a redacted version that is
+  the copy's live head again (the write that replaced it was lost) is scrubbed in place. A
+  user erasure's replay ends with the Postgres side of the rewrite of the user's name on
+  other writers' documents (`document_people.scrub`), whatever the restored ledger row
+  records: `<erased>` stands in for a name set up to the second the erasure completed in,
+  in the restored heads and owed rows but those of a held document the erasure waits on
+  (one it skipped keeps the name until its release). A name set after that second stays,
+  ClickHouse is sent no rewrite, and the erasure's restored ledger row reads completed,
+  and the reconcile reports the erasure completed, only once the rewrite ran. A deployment
+  whose Postgres restore an earlier build reconciled runs
   `loom erasure-re-verify --completed-since <a time before the restore point> --resume`,
   which counts those rows and rewrites them ([maintenance](maintenance.md#erasure)). The
   command selects an erasure by the time of its census, which precedes its completion,
@@ -961,8 +967,9 @@ it held are listed as parked by `GET /v1/health?include=postgres` until a run co
 An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
 erasures. After a Postgres restore it rebuilds it again after them when the registry has a
 delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
-user's personal collection, the collections they made), so a run with every process stopped
-ends with the mirror equal to the head.
+user's personal collection, the collections they made, a namespace whose attribution
+opt-out list they added an entry to), so a run with every process stopped ends with the
+mirror equal to the head.
 
 ### Republication
 
@@ -1037,7 +1044,15 @@ store](#restoring-one-store)) and run the reconcile on that copy: what was writt
 point is lost, as after any restore. A grant, a group and a collection tree row are dated by
 their `version`, an invitation by `created_at`, and a registry row by `updated_at`. A user
 erasure's rewrite of a group or a grant takes one version above the row and keeps its date,
-so it is not such a write. The count dates a memory revision by its oldest row in
+so it is not such a write. Nor is its rewrite of a registry row whose attribution opt-out
+list names the user as the admin who added an entry: it takes one second above the row's
+`updated_at`, never the clock, so the row counts for its owner's erasure only once such
+rewrites, one second each, carry its `updated_at` to the second after that erasure
+completed. An entry the same user added to such a list in a second after the erasure
+completed is a write made after it: the erasure run again leaves that entry as it is, its
+adder included. The reconcile counts no entry of a list: adding one writes the registry
+row, which counts only when it is the user's personal collection or a collection that
+names them as its owner. The count dates a memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
