@@ -364,10 +364,10 @@ class Unpublished(NamedTuple):
     """The held heads committed in Postgres and not yet published (`_unpublished`)."""
 
     # The scope's: every head, or for a user those they wrote or that name them; under a
-    # bound on commit time, of those only the heads committed before it.
+    # replay's bound, of those only the heads its erasure covered.
     mine: list[_Head]
-    # The rest: for a user the other writers', and under a bound the heads committed from
-    # it on. None of the scope's documents, and held all the same.
+    # The rest: for a user the other writers', and under a replay's bound the heads its
+    # erasure did not cover. None of the scope's documents, and held all the same.
     others: list[_Head]
 
 

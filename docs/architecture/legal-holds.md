@@ -355,21 +355,24 @@ second (`ingested_at` of its row), and another writer's head that names the user
 person column (`PERSON_COLUMNS`) with a name set up to that second. For a namespace's
 scope or a list's it is also a head first committed in its namespace up to that second
 (`first_committed_at`, which the head's insert sets and no commit changes) whose text was
-written up to it. A commit that writes no text (a metadata edit, a protection, a retag,
-a recheck, the restore of a deleted document) carries the writer, the text's time and
-each name's time from the row it replaces, so a document the erasure kept is recorded
-however often it was committed again since. A head whose text was written after that
-second gets no row, at an address the erasure kept too, since the head holds only the
-later text: a document first written after the erasure, and a text the user wrote after
-it over their own document or another writer's, whatever name of the user the head
-carries from before. A head that names the user only since after that second gets none,
-and for a namespace a document moved in after the erasure gets none: it keeps the time
-of its text and has a later first commit. Such a document stays after its hold is
-released, until an erasure requested after the release reaches it. Another writer's head
-that names the user since before is recorded whenever its text was written, and the
-release leg stands `<erased>` in for the name and leaves the text. A document the
-restored ClickHouse lists is recorded whatever its head's times. A head stored before
-the `first_committed_at` column reads the time the column was added, so for a namespace
+written up to it. A commit that stores no text (a metadata edit without `reindex`, a
+protection, a retag, a recheck, the restore of a deleted document) carries the writer,
+the text's time and the time of each name it does not set from the row it replaces, so
+a kept document the user wrote, or any of a namespace's, is recorded however often such
+a commit followed. A head whose text was written after that second gets no row, at an
+address the erasure kept too: a document first written after the erasure, a text the
+user wrote after it over their own document or another writer's, whatever name of the
+user the head carries from before, and a text stored again unchanged after it
+(`knowledge.update_metadata` with `reindex`, an unguarded write that sends the same
+text), which takes the time of that write. A head that names the user only since after
+that second gets none, and for a namespace a document moved in after the erasure gets
+none: it keeps the time of its text and has a later first commit. Such a document stays
+after its hold is released, until an erasure requested after the release reaches it.
+Another writer's head that names the user since before is recorded whenever its text
+was written, and the release leg stands `<erased>` in for the name and leaves the text.
+A document the restored ClickHouse lists is recorded whatever its head's times. A head
+stored before the `first_committed_at` column reads the time the column was added, and
+a head `loom authority migrate` copied reads the time of its copy, so for a namespace
 erasure completed before that time the record takes the heads last committed up to the
 erasure's second. After a Postgres restore it writes no wait row, since ClickHouse has
 them, and reads them to keep the held documents the erasure waits on (the filter by

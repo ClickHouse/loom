@@ -11361,6 +11361,7 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` and
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
+
 546. **The time of a knowledge head's first commit** (`first_committed_at` on
      `loom.knowledge_heads`, Postgres migration `127_knowledge_head_first_commit.sql`):
      no build writes the column. Each insert of a head names its columns, so a head

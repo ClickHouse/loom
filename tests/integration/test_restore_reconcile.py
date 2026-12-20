@@ -1268,10 +1268,12 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
     """The read of the held heads a delivery still owes, with a replay's bound, on
     Postgres. A user's scope takes a head the user wrote whose text is older than the
     bound, whenever it was last committed, and another writer's head that names the user
-    since before the bound, whenever its text was written. It takes no text the user
-    wrote from the bound on, whatever name of the user its head keeps from before or
-    whoever first committed its address, no head that names the user only from the
-    bound on, and no head of another writer that names nobody. A namespace's scope
+    since before the bound, whenever its text was written; the name of who published a
+    revision is as old as its text. It takes no text the user wrote from the bound on,
+    whatever name of the user its head keeps from before or whoever first committed its
+    address, and a text of the user's stored again unchanged from the bound on reads as
+    one; no head that names the user only from the bound on, and no head of another
+    writer that names nobody. A namespace's scope
     takes a head first committed before the bound whose text is older than it,
     whenever it was last committed, and a head last committed before the bound whatever
     its first commit reads; it takes no text written from the bound on and no head first
@@ -1325,6 +1327,21 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
             False,
         ),
         "written-over": (_owed_head(org, ns, "written-over", user, **rewritten), False, False),
+        # A text the user wrote before the bound and stored again unchanged from it on:
+        # the write keeps the writer and stores the time of the text again, so the head
+        # reads as `written-over` does.
+        "stored-again": (_owed_head(org, ns, "stored-again", user, **rewritten), False, False),
+        # The name of who published a revision is set at its text's time.
+        "published-edited": (
+            _owed_head(org, ns, "published-edited", other, **edited, published_by=name),
+            True,
+            True,
+        ),
+        "published-rewritten": (
+            _owed_head(org, ns, "published-rewritten", other, **rewritten, published_by=name),
+            False,
+            False,
+        ),
         "named-after": (
             _owed_head(
                 org, ns, "named-after", other, **edited, protected_by=name, protected_at=late
@@ -1376,7 +1393,14 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
         assert await mine(before=bound) == {
             uri: of_namespace for uri, (_, _, of_namespace) in heads.items()
         }
-        named = {"named-edited", "own-rewritten-named", "others-rewritten-named", "named-after"}
+        named = {
+            "named-edited",
+            "own-rewritten-named",
+            "others-rewritten-named",
+            "published-edited",
+            "published-rewritten",
+            "named-after",
+        }
         assert await mine(spellings=[user]) == {
             uri: head[3] == user or uri in named for uri, (head, _, _) in heads.items()
         }

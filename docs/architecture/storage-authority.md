@@ -2591,10 +2591,12 @@ chunk versions), its own copy of the row, a lease and its token
 A head also keeps the time of its first commit, `first_committed_at`
 (`127_knowledge_head_first_commit.sql`): the column's default sets it when the head is
 inserted, by a write or by `loom authority migrate`'s copy, and no commit writes it, so
-it says since when the address has had a head in its namespace. A write over a deleted
-document's head is a commit and keeps it; a head an erasure removed and a later write
-inserts again takes a new time. The replay of a namespace erasure after a ClickHouse
-restore reads it ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)).
+it is no earlier than the address's first head in its namespace: a head stored before
+the column reads the time the column was added, and a head `loom authority migrate`
+copied the time of its copy. A write over a deleted document's head is a commit and
+keeps it; a head an erasure removed and a later write inserts again takes a new time.
+The replay of a namespace erasure after a ClickHouse restore reads it
+([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)).
 
 Every document write reaches Postgres through one funnel,
 `documents.insert_one` / `insert_many` (`server/knowledge/store/documents.py`), which

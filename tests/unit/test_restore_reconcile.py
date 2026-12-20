@@ -3040,7 +3040,7 @@ def _owed_held_heads(
 
 @pytest.mark.legal_holds
 @pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES[:2])
-def test_a_clickhouse_replay_records_the_held_heads_committed_up_to_its_erasures_completion(
+def test_a_clickhouse_replay_passes_its_bound_to_the_read_of_the_owed_held_heads(
     monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str
 ) -> None:
     """After a ClickHouse restore every head committed since the point is owed to

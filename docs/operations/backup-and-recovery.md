@@ -669,23 +669,28 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   those the erasure covered, read from the head's own times: a head last committed up to
   the second the erasure completed in; for a user's erasure also a head the user wrote
   whose text was written up to that second, and another writer's head that names the
-  user since up to that second; for a namespace's also a head first committed in the
-  namespace up to that second whose text was written up to it. A commit that writes no
-  text (a metadata edit, a protection, a retag) changes none of those times, so a
-  document the erasure kept is recorded however often it was committed again since. A
-  document whose text was written after that second gets no row, at an address the
-  erasure kept too: one first written after the erasure, and a text the user wrote after
-  it over their own document or another writer's, whatever name of the user it carries
-  from before. A document that names the user only since after that second gets none,
-  nor does one moved into an erased namespace after its erasure. Such a document stays
-  once its hold is released, until an erasure requested after the release reaches it.
-  Another writer's document that names the user since before is recorded whenever its
-  text was written: the release leg replaces the name and leaves the text. A document
-  the restored ClickHouse lists is recorded whatever its head's times. A head stored
-  before the migration that adds a head's first commit time reads the time that
-  migration ran, so for a namespace erasure completed before then the replay records
-  the heads last committed up to the erasure's second. In the restored table a hold
-  released after the point is in force again,
+  user with a name set up to that second; for a namespace's also a head first committed
+  in the namespace up to that second whose text was written up to it. A commit that
+  stores no text (a metadata edit without `reindex`, a protection, a retag) moves the
+  head's last commit and nothing else the record reads but a name it sets: the writer,
+  the text's time, the first commit and the time of every name it does not set stay, so
+  a kept document the user wrote, or any of a namespace's, is recorded however often such
+  a commit followed. A document whose text was written after that second gets no row,
+  at an address the erasure kept too: one first written after the erasure, a text the
+  user wrote after it over their own document or another writer's, whatever name of the
+  user it carries from before, and a text stored again unchanged after it (a metadata
+  edit with `reindex`, an unguarded write that sends the same text), which takes the
+  time of that write. A document that names the user only since after that second gets
+  none, nor does one moved into an erased namespace after its erasure. Such a document
+  stays once its hold is released, until an erasure requested after the release reaches
+  it. Another writer's document that names the user since before is recorded whenever
+  its text was written: the release leg replaces the name and leaves the text. A
+  document the restored ClickHouse lists is recorded whatever its head's times. A head
+  stored before the migration that adds a head's first commit time reads the time that
+  migration ran, and a head `loom authority migrate` copied reads the time of its copy,
+  so for a namespace erasure completed before then the replay records the heads last
+  committed up to the erasure's second. In the restored table a hold released after the
+  point is in force again,
   so the replay keeps its documents: release it again once the deployment is started,
   and the release leg erases them. A hold placed after the point is not in the restored
   table: the replay keeps no document for it, and erases from the restored store the
