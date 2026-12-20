@@ -3470,9 +3470,11 @@ and the file host it redirects to; the object store's AWS host
 the setting, a request goes to the endpoint's own host); the STS host the analytics
 export's role assumption reaches; or the metadata or token service a cloud provider's
 credential refresh reaches. Run `report` first and list what Health names. Health leaves
-out the calls made under private work or while a mirror-marked request's HTTP owner is
-bound (reads of a namespace that holds a mirrored source; below): before `enforce`, also
-check that every host those reads reach is listed.
+out the calls made under [private work](live-broker.md#private-work) or while a
+mirror-marked request's HTTP owner is bound (below): a mirrored source's private sync
+pass, a crawl source's operations, a connected source's native searches and fresh
+re-reads, and reads of a namespace that holds a mirrored source. Before `enforce`, also
+check that every host those reach is listed, the sync pass's fetches included.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a

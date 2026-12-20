@@ -28,6 +28,7 @@ from server.auth import directory as directory_mod
 from server.clients import _http
 from server.core import provider_keys
 from server.core.diagnostics import private_work, public_log
+from server.core.errors import ModelEndpointInsecure
 from server.embedding import local_rerank
 from server.llm import customer
 from server.llm import endpoint_posture as ep
@@ -172,9 +173,17 @@ async def test_a_metered_call_under_private_work_names_its_customer(
     assert (headers["X-Customer"], headers["X-Feature"]) == (ORG, "search.query")
 
 
-def _plain_search(monkeypatch: pytest.MonkeyPatch, org: str, *, marked: bool) -> Any:
-    """A knowledge.search of `org`'s `team` over two ordinary documents, reranked by
-    Cohere, its query embedded by the fake embedder (which checks the call's customer).
+def _plain_search(
+    monkeypatch: pytest.MonkeyPatch,
+    org: str,
+    *,
+    marked: bool,
+    namespace: str = "team",
+    embedder: Any = None,
+) -> Any:
+    """A knowledge.search of `org`'s `namespace` over two ordinary documents, reranked by
+    Cohere, its query embedded by `embedder`, by default the fake embedder (which checks
+    the call's customer).
     `marked` is the plan `source_access.prepare` binds when a searched namespace holds an
     active mirrored source, whatever the hits: the whole search then runs under private
     work (`run_checked_search`)."""
@@ -185,12 +194,12 @@ def _plain_search(monkeypatch: pytest.MonkeyPatch, org: str, *, marked: bool) ->
     from server.knowledge.app.search import ChunkHit
     from server.observability import degradations
 
-    hits = [("team", [ChunkHit("team", f"doc:{n}", 0, n, [], 0.1, score=0.9) for n in "ab"])]
+    hits = [(namespace, [ChunkHit(namespace, f"doc:{n}", 0, n, [], 0.1, score=0.9) for n in "ab"])]
     proofs = SimpleNamespace(mirrored=False)
     monkeypatch.setattr(
         source_search_passes, "SearchPasses", lambda _plan: SimpleNamespace(proofs=proofs)
     )
-    monkeypatch.setattr(app, "get_embedder", lambda: FakeNGramEmbedder(dim=8))
+    monkeypatch.setattr(app, "get_embedder", lambda: embedder or FakeNGramEmbedder(dim=8))
     monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: "builtin:cohere")
     monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
     monkeypatch.setattr(app, "_search_marked", AsyncMock(return_value=(hits, hits, 0)))
@@ -200,9 +209,9 @@ def _plain_search(monkeypatch: pytest.MonkeyPatch, org: str, *, marked: bool) ->
         app.hit_marks, "read", AsyncMock(return_value=app.hit_marks.ServedPage({}, {}))
     )
     degradations.begin()
-    genai.set_identity(org=org, namespace="team", user_id="ada", operation="knowledge.search")
+    genai.set_identity(org=org, namespace=namespace, user_id="ada", operation="knowledge.search")
     request = app.SearchRequest(
-        KnowledgeSearchInput(org=org, namespace="team", query="q"), ("team",), ()
+        KnowledgeSearchInput(org=org, namespace=namespace, query="q"), (namespace,), ()
     )
     return app.run_checked_search(request, source_access.ReadPlan(org, marked=marked))
 
@@ -352,6 +361,9 @@ class _WireEmbedder:
         await _http.get_model_client().post(url, json={"input": texts})
         return [[1.0, 0.0] for _ in texts]
 
+    async def embed(self, text: str) -> list[float]:
+        return (await self.embed_many([text]))[0]
+
 
 @pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize("stored", ["mirror", "restricted"])
@@ -374,6 +386,21 @@ async def test_span_narrowing_of_a_mirrors_or_restricted_hit_is_held_from_an_ins
         assert [n.split(" (")[0] for n in notes] == ["knowledge: spans_unnarrowed"]
         await _narrow_spans(_WireEmbedder(), [1.0, 0.0], [ordinary])
     assert len(plain_http_wire) == 1 and ordinary.span
+
+
+@pytest.mark.parametrize("marked", [False, True])
+async def test_a_query_embedding_for_a_restricted_namespace_is_held_from_an_insecure_embedder(
+    monkeypatch: pytest.MonkeyPatch, plain_http_wire: list[httpx.Request], marked: bool
+) -> None:
+    """A knowledge.search of restricted `secret` embeds its query for that namespace, marked
+    or not: held from a keyless plain-HTTP embedder, it answers 503 and sends nothing."""
+    search = _plain_search(
+        monkeypatch, ORG, marked=marked, namespace="secret", embedder=_WireEmbedder()
+    )
+    with pytest.raises(ModelEndpointInsecure) as held:
+        await search
+    assert held.value.status_code == 503
+    assert plain_http_wire == []
 
 
 @pytest.fixture
