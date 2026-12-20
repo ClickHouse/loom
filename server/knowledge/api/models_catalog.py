@@ -333,6 +333,31 @@ class ProbeView(BaseModel):
     examples: list[ExampleResult] = Field(default_factory=list)
 
 
+class KnowledgeSourceRate(BaseModel):
+    """A source's upstream budget as the budget store holds it, shown to namespace admins:
+    on `knowledge.source.list` entries, `knowledge.source.inspect` and the catalogue
+    card. A connected source's budget is its account connection's: only an admin who owns
+    the source reads it, on the list and inspect."""
+
+    # ok, throttled (rate-limit answers in the last 24 hours), paused or unknown (no
+    # budget recorded yet).
+    state: Literal["ok", "throttled", "paused", "unknown"] = "unknown"
+    # Requests a second declared for the source's calls, the lowest over its method
+    # classes: an admin's rate_budget, else the upstream's documented rate; null for none.
+    declared_rps: float | None = None
+    # Requests a second learned from the upstream's rate-limit answers, the lowest over
+    # its method classes; null for none.
+    learned_rps: float | None = None
+    # Requests a second the budget lets out now: the declared or learned limit, else the
+    # upstream's stated one, else upstream_budget_unknown_rps.
+    rate_rps: float | None = None
+    # When the budget lets the next request out, ISO UTC to the second on the store's
+    # clock: the same instant on every surface. Empty when not paused.
+    paused_until: str = ""
+    # Rate-limit answers in the last 24 hours.
+    rate_limited_24h: int = Field(default=0, ge=0)
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: Literal["source", "repository_set", "registration"] = "source"
@@ -396,6 +421,10 @@ class CatalogCard(BaseModel):
     # provide, which flag the card; [] before a complete listing was read, for a mirrored
     # source, or when `fields` leaves `probe` out.
     missing_fields: list[str] = Field(default_factory=list)
+    # The source's upstream budget, to a namespace admin; null for anyone else, for a
+    # connected source, when `fields` leaves `rate` out, or when the budget store did not
+    # answer.
+    rate: KnowledgeSourceRate | None = None
 
 
 class KnowledgeCatalogInput(BaseModel):

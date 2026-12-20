@@ -22,6 +22,7 @@ from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import sha256_text
+from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -1376,9 +1377,10 @@ def test_a_retry_after_ends_the_turn_and_pauses_the_method_until_it_passes(
     world.slack.queue("conversations.info", httpx.Response(429, headers={"Retry-After": "120"}))
     result = _turn(world, src, monkeypatch)
     assert result.status == "rate_limited"
-    # The pause the answer named, to the second; no next_due_at is kept.
+    # The pause the answer named, to the second on the budget store's clock; no
+    # next_due_at is kept.
     paused = datetime.fromisoformat(result.paused_until).timestamp()
-    assert paused == pytest.approx(time.time() + 120, abs=2)
+    assert paused == pytest.approx(world.budgets.now + 120, abs=1)
     assert result.kind_state["next_due_at"] == ""
     world.advance(100)
     again = _turn(world, src, monkeypatch)
@@ -1420,9 +1422,20 @@ def test_another_source_on_the_token_draws_its_own_budget_and_takes_its_own_paus
     world.slack.queue("users.conversations", httpx.Response(429, headers={"Retry-After": "60"}))
     paused = _turn(world, other, monkeypatch)
     assert paused.status == "rate_limited"
+    # The pause is the budget store's instant, on the clock the test moved forward.
     until = datetime.fromisoformat(paused.paused_until).timestamp()
-    assert until == pytest.approx(time.time() + 60, abs=2)
+    assert until == pytest.approx(world.budgets.now + 60, abs=2)
     assert _turn(world, src, monkeypatch).status == "ok"
+
+
+def test_a_declared_rate_reaches_the_draws(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn's history reads run at the rate an administrator declared, not at the
+    documented one."""
+    src = _added(world, rate_budget={"declared_rps": 0.5})
+    assert _turn(world, src, monkeypatch).status == "ok"
+    assert "conversations.history" in world.slack.methods()
+    history = BudgetKey(ORG, f"source:{src.source_id}", "slack", "conversations.history")
+    assert world.budgets.state(history).declared_rps == 0.5
 
 
 @pytest.mark.parametrize(

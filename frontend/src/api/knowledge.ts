@@ -1328,8 +1328,8 @@ export interface LiveSourceRef {
 }
 
 /** What happened to one named source, in the server's words: `status` is `searched`,
- *  `skipped`, `unavailable`, `cut_off` or `not_found`, and `reason` says why it was
- *  skipped or cut off. A later server may send another word. */
+ *  `skipped`, `unavailable`, `rate_limited`, `cut_off` or `not_found`, and `reason`
+ *  says why it was skipped or cut off. A later server may send another word. */
 export interface LiveSourceOutcome extends LiveSourceRef {
   status: string;
   /** How many of the section's `results` came from this source. */

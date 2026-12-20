@@ -910,31 +910,32 @@ type CascadeCounts struct {
 
 // CatalogCard is a model used by Loom operations.
 type CatalogCard struct {
-	Type          *string                     `json:"type,omitempty"`
-	Name          string                      `json:"name"`
-	Namespace     string                      `json:"namespace"`
-	Kind          string                      `json:"kind"`
-	Engine        string                      `json:"engine"`
-	Authority     *string                     `json:"authority,omitempty"`
-	Owner         string                      `json:"owner"`
-	State         string                      `json:"state"`
-	Description   Optional[string]            `json:"description,omitempty"`
-	Tags          *[]string                   `json:"tags,omitempty"`
-	DateKind      *string                     `json:"date_kind,omitempty"`
-	Documents     Optional[int64]             `json:"documents,omitempty"`
-	FacetPrefixes *[]string                   `json:"facet_prefixes,omitempty"`
-	Mode          Optional[ModeView]          `json:"mode,omitempty"`
-	QualityTier   Optional[string]            `json:"quality_tier,omitempty"`
-	Capabilities  *map[string]WordView        `json:"capabilities,omitempty"`
-	Clocks        Optional[ClocksView]        `json:"clocks,omitempty"`
-	DataSets      *[]DataSetView              `json:"data_sets,omitempty"`
-	Items         *[]CatalogItem              `json:"items,omitempty"`
-	TagsPending   Optional[bool]              `json:"tags_pending,omitempty"`
-	Lifecycle     Optional[CardLifecycle]     `json:"lifecycle,omitempty"`
-	CardLint      Optional[[]CardLintFinding] `json:"card_lint,omitempty"`
-	Examples      *[]CardExample              `json:"examples,omitempty"`
-	Probe         Optional[ProbeView]         `json:"probe,omitempty"`
-	MissingFields *[]string                   `json:"missing_fields,omitempty"`
+	Type          *string                       `json:"type,omitempty"`
+	Name          string                        `json:"name"`
+	Namespace     string                        `json:"namespace"`
+	Kind          string                        `json:"kind"`
+	Engine        string                        `json:"engine"`
+	Authority     *string                       `json:"authority,omitempty"`
+	Owner         string                        `json:"owner"`
+	State         string                        `json:"state"`
+	Description   Optional[string]              `json:"description,omitempty"`
+	Tags          *[]string                     `json:"tags,omitempty"`
+	DateKind      *string                       `json:"date_kind,omitempty"`
+	Documents     Optional[int64]               `json:"documents,omitempty"`
+	FacetPrefixes *[]string                     `json:"facet_prefixes,omitempty"`
+	Mode          Optional[ModeView]            `json:"mode,omitempty"`
+	QualityTier   Optional[string]              `json:"quality_tier,omitempty"`
+	Capabilities  *map[string]WordView          `json:"capabilities,omitempty"`
+	Clocks        Optional[ClocksView]          `json:"clocks,omitempty"`
+	DataSets      *[]DataSetView                `json:"data_sets,omitempty"`
+	Items         *[]CatalogItem                `json:"items,omitempty"`
+	TagsPending   Optional[bool]                `json:"tags_pending,omitempty"`
+	Lifecycle     Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
+	CardLint      Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
+	Examples      *[]CardExample                `json:"examples,omitempty"`
+	Probe         Optional[ProbeView]           `json:"probe,omitempty"`
+	MissingFields *[]string                     `json:"missing_fields,omitempty"`
+	Rate          Optional[KnowledgeSourceRate] `json:"rate,omitempty"`
 }
 
 // CatalogColumn is a model used by Loom operations.
@@ -10604,6 +10605,7 @@ type KnowledgeSourceAddInput struct {
 	Authority        Optional[string]                       `json:"authority,omitempty"`
 	ArchivedOn       json.RawMessage                        `json:"archived_on,omitempty"`
 	PreferredSources Optional[[]string]                     `json:"preferred_sources,omitempty"`
+	RateBudget       Optional[KnowledgeSourceRateBudget]    `json:"rate_budget,omitempty"`
 	DryRun           *bool                                  `json:"dry_run,omitempty"`
 }
 
@@ -10803,6 +10805,7 @@ type KnowledgeSourceEntry struct {
 	Rules                Optional[[]RuleOut]                  `json:"rules,omitempty"`
 	Cascade              Optional[CascadeCounts]              `json:"cascade,omitempty"`
 	Card                 Optional[SourceCardSummary]          `json:"card,omitempty"`
+	Rate                 Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
 }
 
 // KnowledgeSourceExcludeInput is the request to knowledge.source.exclude.
@@ -10945,6 +10948,8 @@ type KnowledgeSourceInspectOutput struct {
 	Cascade              *CascadeCounts                       `json:"cascade,omitempty"`
 	Decisions            *SourceDecisions                     `json:"decisions,omitempty"`
 	Card                 Optional[SourceCardSummary]          `json:"card,omitempty"`
+	RateBudget           Optional[KnowledgeSourceRateBudget]  `json:"rate_budget,omitempty"`
+	Rate                 Optional[KnowledgeSourceRate]        `json:"rate,omitempty"`
 	ArchiveImports       *[]KnowledgeSourceArchiveImport      `json:"archive_imports,omitempty"`
 }
 
@@ -11056,6 +11061,23 @@ type KnowledgeSourcePushStatusInput = PushStatusInput
 
 // KnowledgeSourcePushStatusOutput is the response from knowledge.source.push_status.
 type KnowledgeSourcePushStatusOutput = PushStatusOutput
+
+// KnowledgeSourceRate is a model used by Loom operations.
+type KnowledgeSourceRate struct {
+	State          *string           `json:"state,omitempty"`
+	DeclaredRps    Optional[float64] `json:"declared_rps,omitempty"`
+	LearnedRps     Optional[float64] `json:"learned_rps,omitempty"`
+	RateRps        Optional[float64] `json:"rate_rps,omitempty"`
+	PausedUntil    *string           `json:"paused_until,omitempty"`
+	RateLimited24H *int64            `json:"rate_limited_24h,omitempty"`
+}
+
+// KnowledgeSourceRateBudget is a model used by Loom operations.
+type KnowledgeSourceRateBudget struct {
+	DeclaredRps Optional[float64]   `json:"declared_rps,omitempty"`
+	Burst       Optional[float64]   `json:"burst,omitempty"`
+	Classes     *map[string]float64 `json:"classes,omitempty"`
+}
 
 // KnowledgeSourceRemoveInput is the request to knowledge.source.remove.
 type KnowledgeSourceRemoveInput struct {
@@ -11265,6 +11287,7 @@ type KnowledgeSourceUpdateInput struct {
 	Examples             Optional[[]CardExample]               `json:"examples,omitempty"`
 	ArchivedOn           json.RawMessage                       `json:"archived_on,omitempty"`
 	PreferredSources     Optional[[]string]                    `json:"preferred_sources,omitempty"`
+	RateBudget           Optional[KnowledgeSourceRateBudget]   `json:"rate_budget,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.

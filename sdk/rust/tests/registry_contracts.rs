@@ -6018,6 +6018,16 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:card"
     );
     assert_eq!(
+        encoded["rate_budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:rate_budget"
+    );
+    assert_eq!(
+        encoded["rate"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:rate"
+    );
+    assert_eq!(
         encoded["archive_imports"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.inspect:archive_imports"

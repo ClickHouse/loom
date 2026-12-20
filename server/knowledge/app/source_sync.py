@@ -165,6 +165,7 @@ from server.knowledge.app import (
     source_gate,
     suite_checks,
     suppression,
+    sync_health,
     writes,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
@@ -1198,7 +1199,8 @@ def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.
     if turn.status == BUDGET_UNAVAILABLE:
         log.info("knowledge_source_sync: %s: upstream budget store unavailable", _cursor_of(src))
     elif turn.status == "rate_limited" and draws.paused_until is not None:
-        turn.paused_until = draws.paused_until.replace(microsecond=0).isoformat()
+        # Named as the source's `rate.paused_until` names the same instant.
+        turn.paused_until = sync_health.paused_text(draws.paused_until)
 
 
 async def _end_turn(

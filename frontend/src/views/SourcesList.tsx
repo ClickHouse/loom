@@ -148,6 +148,7 @@ const EditSourceItemsDialog = lazy(() =>
   import("../flows/EditSourceItemsDialog").then((m) => ({ default: m.EditSourceItemsDialog })),
 );
 const SourcePushDialog = lazy(() => import("../flows/SourcePushDialog").then((m) => ({ default: m.SourcePushDialog })));
+const RateBudgetDialog = lazy(() => import("../flows/RateBudgetDialog").then((m) => ({ default: m.RateBudgetDialog })));
 const RetireSourceDialog = lazy(() =>
   import("../flows/KnowledgeSourceDialog").then((m) => ({ default: m.RetireSourceDialog })),
 );
@@ -217,8 +218,10 @@ type State =
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
 // `stop-deletion` stops a pending change and `privacy` opens Privacy and retention…, which
-// also saves retention settings or exclusion rules Loom couldn't read again.
+// also saves retention settings or exclusion rules Loom couldn't read again; `rate` sets a
+// source's declared upstream rate.
 type Verb =
+  | "rate"
   | "check"
   | "sync"
   | "accept-absent"
@@ -415,16 +418,35 @@ function SourceRow({
           )}
           {excluded && <span className="text-xs text-text-muted">{excluded}</span>}
         </div>
-        {/* The list's columns after the name and the state above, one line that wraps. */}
+        {/* The list's columns after the name and the state above, one line that wraps; an
+            admin's add the Rate column, whose tip names the budget's limit. */}
         <dl className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
-          {sourceColumns(s)
+          {sourceColumns(s, admin)
             .filter((c) => c.key !== "name" && c.key !== "state")
-            .map((c) => (
-              <div key={c.key} className="flex min-w-0 gap-1">
-                <dt className="text-text-muted">{c.label}</dt>
-                <dd className="min-w-0 break-words">{c.time ? <ListTime time={c.time} quiet /> : c.text}</dd>
-              </div>
-            ))}
+            .map((c) => {
+              const value = c.time ? (
+                <>
+                  {c.lead && `${c.lead} `}
+                  <ListTime time={c.time} quiet />
+                </>
+              ) : (
+                c.text
+              );
+              return (
+                <div key={c.key} className="flex min-w-0 gap-1">
+                  <dt className="text-text-muted">{c.label}</dt>
+                  <dd className="min-w-0 break-words">
+                    {c.tip ? (
+                      <TipTarget tip={c.tip} underline>
+                        {value}
+                      </TipTarget>
+                    ) : (
+                      value
+                    )}
+                  </dd>
+                </div>
+              );
+            })}
         </dl>
         {counts && (
           <div className="text-xs text-text-muted tabular-nums">
@@ -752,6 +774,11 @@ function ScopedSourcesList({
       onSelect: act("privacy"),
       reason: takesControls(s) ? null : NO_CONTROLS_REASON,
     };
+    // A namespace admin's, on a source Loom reads with its own client, and on a connected
+    // source its owner's alone: a crawl source's fetches follow its crawl options, and an
+    // assigned source's rate is in Edit assignment.
+    const rate: RowMenuItem = { label: "Rate…", icon: "speed", onSelect: act("rate") };
+    const takesRate = manageable && s.credential_mode !== "crawl";
     const withPrivacy = (items: RowMenuItem[]): RowMenuItem[] => {
       const at = items.findIndex((item) => item.label === retire.label);
       return manageable && at >= 0 ? [...items.slice(0, at), privacy, ...items.slice(at)] : items;
@@ -803,7 +830,7 @@ function ScopedSourcesList({
       return disable(withPrivacy(items));
     }
     // The namespace's admin may check, sync or retire another person's connected source; only
-    // its owner edits its items or manages its connection.
+    // its owner edits its items, sets its rate or manages its connection.
     if (connected && !(connectedManageable && owned))
       return manageable ? disable(withPrivacy(closed ? [check, retire] : [check, sync, retire])) : [];
     // Apart from a connected source, the dashboard acts only on a shared source its
@@ -824,7 +851,9 @@ function ScopedSourcesList({
     const rotates = state.kind === "ready" && state.selfService && served;
     // A hold names a source this build serves; its admin places it from here.
     const hold = [...(served ? placeHoldItems(manageable, placement, act("hold")) : []), ...opensHold];
-    const items = closed ? [check, ...hold, retire] : [check, sync, ...(rotates ? [rotate] : []), ...hold, retire];
+    const items = closed
+      ? [check, ...hold, retire]
+      : [check, sync, ...(rotates ? [rotate] : []), ...(takesRate ? [rate] : []), ...hold, retire];
     // Editing items needs the source's details, which the server may withhold from an owner
     // whose account standing it cannot confirm; check, sync, retire and the connection stay.
     if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear", "slack"].includes(s.kind))
@@ -1214,6 +1243,19 @@ function ScopedSourcesList({
               openAt={acting.rules ? { rule: "" } : undefined}
               onChanged={reload}
               onClose={() => setActing(null)}
+            />
+          )}
+          {acting.verb === "rate" && (
+            <RateBudgetDialog
+              open
+              org={org}
+              namespace={namespace}
+              name={acting.source.name}
+              onOpenChange={close}
+              onSaved={() => {
+                toast(`Saved the declared rate of ${acting.source.name}`, "ok");
+                reload();
+              }}
             />
           )}
           {acting.verb === "push" && (

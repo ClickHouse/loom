@@ -16,6 +16,7 @@ import type {
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
   RemovalAsk,
   RemovalReason,
@@ -83,6 +84,9 @@ export interface KnowledgeSourceUpdateChanges {
   archived_on?: string;
   /** The sources that replace it: a name in this place, or namespace/name; [] clears them. */
   preferred_sources?: string[];
+  /** A namespace admin's declared upstream rate, sent with no other change (beside
+   *  `paused` for a source assigned to a worker); {} clears it. */
+  rate_budget?: Partial<KnowledgeSourceRateBudget>;
 }
 
 export interface KnowledgeSourceUpdateResult {

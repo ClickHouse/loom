@@ -311,6 +311,30 @@ export interface EffectiveRetention {
 type ReaderOptionLeaf = string | number | boolean;
 export type ReaderOptions = Record<string, ReaderOptionLeaf | Record<string, ReaderOptionLeaf> | null>;
 
+/** A source's upstream budget as the budget store holds it, answered to a namespace admin
+ *  alone. `state`: "ok", "throttled" (a rate limit in the last 24 hours), "paused" or
+ *  "unknown" (no request yet); a later server may send another. */
+export interface KnowledgeSourceRate {
+  state: string;
+  /** Requests a second: declared (an admin's, else the upstream's documented rate),
+   *  learned from rate limits, and let out now; null for none. */
+  declared_rps: number | null;
+  learned_rps: number | null;
+  rate_rps: number | null;
+  /** When the budget lets the next request out, ISO UTC to the second: the instant the
+   *  sync status names. "" when not paused. */
+  paused_until: string;
+  rate_limited_24h: number;
+}
+
+/** A namespace admin's declared upstream rate for a source, as stored; null for none. */
+export interface KnowledgeSourceRateBudget {
+  declared_rps: number | null;
+  burst: number | null;
+  /** A rate per method class of the kind's client, such as a chat method. */
+  classes: Record<string, number>;
+}
+
 export interface KnowledgeSource {
   /** Whether an active legal hold names the source, the holds that do, the source's
    *  documents any hold preserves, and per cause the deletions of its documents that wait
@@ -462,6 +486,9 @@ export interface KnowledgeSource {
     /** The selected resource ids in stored order: to that owner, on inspect alone. */
     resources?: string[] | null;
   } | null;
+  /** Its upstream budget, answered to a namespace admin alone; absent for anyone else,
+   *  when the budget store did not answer and from an older server. */
+  rate?: KnowledgeSourceRate | null;
 }
 
 /** The mining switch's label, on the add form and the item editor. */
@@ -617,6 +644,9 @@ export interface KnowledgeSourceDetail extends KnowledgeSource {
    *  excluded; [] for a source with no list and for a list the server cannot read.
    *  Absent from an older server. */
   exclusions?: KnowledgeSourceExclusion[];
+  /** Its declared upstream rate, answered to a namespace admin for a source that takes
+   *  one; absent for anyone else, for a crawl source and from an older server. */
+  rate_budget?: KnowledgeSourceRateBudget | null;
   /** Decisions mined from its documents that the cascade retired, deleted for good or kept
    *  after their document was removed. Absent from an older server. */
   cascade?: CascadeCounts;
@@ -2859,6 +2889,96 @@ export function slackFollowLine(
   if (now - oldest.at!.getTime() > SLACK_BEHIND_MS)
     return { text: `Behind: messages deleted or edited in Slack since ${when} may still show in Loom.`, behind: true };
   return { text: `Messages deleted or edited in Slack are reflected up to ${when}.`, behind: false };
+}
+
+// One formatter for every rate the dashboard prints: two significant digits, so a
+// documented 50 a minute reads 0.83, not 0.8333333333333334.
+const RPS = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 2 });
+
+/** A rate in requests a second, as every surface prints it. */
+export function rpsWords(n: number): string {
+  return `${RPS.format(n)} req/s`;
+}
+
+// The server's bounds on a declared rate (`rate_budget.RPS_MIN`, `RPS_MAX`), which also
+// caps a burst.
+const RPS_MIN = 0.01;
+const RPS_MAX = 10_000;
+// The longest the requests of a declared rate hold its budget back
+// (`rate_budget.HOLD_MAX_S`): a burst is at most this many seconds of requests at the
+// lowest rate it shapes.
+const HOLD_MAX_S = 100;
+
+/** The declared rate's field, in both forms that set it. An assigned source's worker sends
+ *  its requests itself, outside Loom's budget, so its form says the rate is only stored. */
+export const RATE_WORDS = {
+  label: "Declared rate (requests a second)",
+  hint: "For each kind of request the source sends. Empty: each runs at the upstream's documented rate.",
+  assignedHint:
+    "Stored with the source and shown in its details. Its worker sends its own requests, which this rate does not pace.",
+  wrong: "A rate of at least 0.01 and at most 10,000.",
+} as const;
+
+/** A declared rate as a field holds it: null for an empty field, NaN for one that is no
+ *  rate the server takes (0.01 to 10,000; a burst at least 1). */
+export function rpsOf(text: string, least = RPS_MIN): number | null {
+  const t = text.trim();
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) && n >= least && n <= RPS_MAX ? n : Number.NaN;
+}
+
+/** The largest burst the declared `rates` take, as the server bounds it
+ *  (`rate_budget.burst_max`, rounded to a millionth); 0 for none. */
+export function burstMax(rates: readonly number[]): number {
+  return rates.length ? Math.round(HOLD_MAX_S * Math.min(...rates) * 1e6) / 1e6 : 0;
+}
+
+// A bound to a millionth, as the server computes it: fewer digits could show one it refuses.
+const bound = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 6 });
+
+/** Why a burst of `cap` at most is all its rate takes, as a burst field shows it. */
+export function burstLong(cap: number): string {
+  return `At most ${bound(cap)} at this rate, so a later change of the rate waits ${HOLD_MAX_S} seconds at most.`;
+}
+
+/** Why a stored burst of `burst` needs a higher rate, as a rate field that keeps the burst
+ *  shows it. */
+export function rateLowForBurst(burst: number): string {
+  return `At least ${bound(burst / HOLD_MAX_S)} with the stored burst of ${bound(burst)}, so a later change of the rate waits ${HOLD_MAX_S} seconds at most.`;
+}
+
+/** A source's budget as its Rate column shows it: `lead` before a time the column draws
+ *  as a list time, else `text`, with a tip that names its limit. "—" with no rate
+ *  recorded. The limit is an admin's declared rate or the upstream's documented one, which
+ *  the budget does not tell apart, so the tip calls it neither. */
+export function rateWords(rate: KnowledgeSourceRate | null | undefined): {
+  text: string;
+  lead?: string;
+  time?: string;
+  tip: string;
+} {
+  if (!rate || rate.state === "unknown") return { text: "—", tip: "" };
+  const declared = rate.declared_rps;
+  const tip = [
+    declared !== null ? `Limit ${rpsWords(declared)}` : "No declared or documented limit",
+    rate.learned_rps !== null ? `learned ${rpsWords(rate.learned_rps)} from rate limits` : "",
+    rate.rate_rps !== null ? `now ${rpsWords(rate.rate_rps)}` : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+  if (rate.state === "paused" && parseChTime(rate.paused_until))
+    return {
+      text: `Paused until ${listTimeTitle(rate.paused_until)}`,
+      lead: "Paused until",
+      time: rate.paused_until,
+      tip,
+    };
+  if (rate.state === "throttled") return { text: `Throttled · ${rate.rate_limited_24h} in 24 h`, tip };
+  const known = rate.learned_rps ?? declared;
+  if (known !== null) return { text: rpsWords(known), tip };
+  if (rate.rate_rps !== null) return { text: `${rpsWords(rate.rate_rps)} (not declared)`, tip };
+  return { text: "—", tip };
 }
 
 /** When a rate-limited source's next request goes out; "" unless that is ahead. */

@@ -4357,6 +4357,13 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_age_objective_factor": {
+          "default": 3.0,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "number",
+          "description": "A source is behind once its last sync is older than its sync interval times this factor: a read's coverage, the catalogue card's state and its content clock all read that one bound."
+        },
         "knowledge_source_archive_jobs_max_per_org": {
           "default": 2,
           "maximum": 100,

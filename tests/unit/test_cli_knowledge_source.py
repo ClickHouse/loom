@@ -46,6 +46,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"archived_on": None, "preferred": None}
     base |= {"item": [], "remove_item": [], "kind_option": []}
     base |= {"example_json": [], "clear_examples": False}
+    base |= {"declared_rps": None, "burst": None, "class_rps": [], "no_rate_budget": None}
     return SimpleNamespace(**(base | kw))
 
 
@@ -2443,3 +2444,104 @@ def test_a_kind_option_an_older_server_did_not_apply_ends_with_1(
     assert capsys.readouterr().err.splitlines() == [
         "not applied by this server: kind_options; try again after the upgrade"
     ]
+
+
+def test_the_rate_flags_build_the_declared_rate(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    add += ["--credential-file", str(key)]
+    assert _run(add) == 0 and "rate_budget" not in calls[-1][1]
+    assert _run([*add, "--declared-rps", "2", "--burst", "4"]) == 0
+    assert calls[-1][1]["rate_budget"] == {"declared_rps": 2.0, "burst": 4.0}
+    update = ["update", "--namespace", "docs", "--name", "chat"]
+    rated = ["--declared-rps", "0.5", "--class-rps", "users.info=1", "--class-rps", "a.b=0.25"]
+    assert _run([*update, *rated]) == 0
+    assert calls[-1] == (
+        "knowledge.source.update",
+        {
+            "name": "chat",
+            "rate_budget": {"declared_rps": 0.5, "classes": {"users.info": 1.0, "a.b": 0.25}},
+        },
+    )
+    assert _run([*update, "--no-rate-budget", "--pause"]) == 0
+    assert calls[-1][1] == {"name": "chat", "rate_budget": {}, "paused": True}
+
+
+@pytest.mark.parametrize(
+    "value", ["users.info", "=1", "users.info=fast", "users.info=0", "users.info=0.001"]
+)
+def test_a_bad_class_rate_exits_2_naming_its_form(
+    value: str, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as refused:
+        _run(["update", "--namespace", "docs", "--name", "chat", "--class-rps", value])
+    assert refused.value.code == 2 and calls == []
+    assert "expected CLASS=RPS, for example conversations.history=0.8" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "said"),
+    [
+        *(
+            ("--declared-rps", v, "requests a second of at least 0.01")
+            for v in ("nan", "inf", "0", "-1", "0.000001")
+        ),
+        *(("--burst", v, "a number of requests, at least 1") for v in ("nan", "inf", "0.5", "x")),
+    ],
+)
+def test_a_rate_that_is_no_finite_positive_number_exits_2_naming_its_flag(
+    flag: str, value: str, said: str, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """As --class-rps: `nan` or `inf` never goes out as a JSON number the server refuses."""
+    argv = ["update", "--namespace", "docs", "--name", "chat", "--declared-rps", "1"]
+    with pytest.raises(SystemExit) as refused:
+        _run([*argv, flag, value])
+    assert refused.value.code == 2 and calls == []
+    err = capsys.readouterr().err
+    assert f"argument {flag}: expected" in err and said in err
+
+
+@pytest.mark.parametrize(
+    ("extra", "said"),
+    [
+        (["--link", LINK], "rate options go alone, or beside --pause or --resume"),
+        (["--no-rate-budget"], "--no-rate-budget goes without --declared-rps"),
+    ],
+)
+def test_a_rate_beside_another_change_is_refused_before_any_call(
+    extra: list[str], said: str, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["update", "--namespace", "docs", "--name", "chat", "--declared-rps", "1", *extra]
+    assert _run(argv) == 2 and calls == []
+    assert said in capsys.readouterr().err
+
+
+def test_a_burst_alone_is_refused_before_any_call(
+    tmp_path: Path, calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A burst shapes a declared rate: alone it would limit no request."""
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--name", "decks", "--kind", "gdrive", "--link", LINK]
+    update = ["update", "--namespace", "docs", "--name", "chat"]
+    for argv in ([*add, "--credential-file", str(key), "--burst", "4"], [*update, "--burst", "4"]):
+        assert _run(argv) == 2 and calls == []
+        assert "--burst goes with --declared-rps or --class-rps" in capsys.readouterr().err
+
+
+def test_a_burst_past_100_seconds_at_the_lowest_rate_is_refused_before_any_call(
+    calls: list[Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requests sent back to back hold the budget back burst/rate seconds, 100 at most."""
+    update = ["update", "--namespace", "docs", "--name", "chat"]
+    for rated, cap in (
+        (["--declared-rps", "0.01"], 1),
+        (["--declared-rps", "1", "--class-rps", "a.b=0.02"], 2),
+    ):
+        assert _run([*update, *rated, "--burst", "3"]) == 2 and calls == []
+        assert f"--burst is at most {cap} at the lowest rate given" in capsys.readouterr().err
+    assert _run([*update, "--declared-rps", "0.03", "--burst", "3"]) == 0
+    assert calls[-1][1]["rate_budget"] == {"declared_rps": 0.03, "burst": 3.0}

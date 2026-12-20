@@ -1,7 +1,7 @@
 """The sources a read drew on and how current each one's copy is, for its coverage.
 
 Each namespace's active sources and their stored sync states are read together, each
-source is judged once (`coverage_state.source_state`, with the sync intervals as they
+source is judged once (`sync_health.health_rows`, with the sync intervals as they
 are then), and the judged sources are kept by this process for
 `runtime_overrides_refresh_seconds`, keyed by org and namespace, so a warm search reads
 nothing; a namespace with no source keeps an empty entry. The reads are those of
@@ -46,8 +46,8 @@ from server.core.naming import is_reserved_name
 from server.core.read_envelope import SourceCoverage, SourceState
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app.namespace_reads import NamespaceReads
-from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.sources import NAMESPACE_ACCESS, json_object
+from server.knowledge.app.sync_health import health_rows
+from server.knowledge.domain.sources import NAMESPACE_ACCESS
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -248,25 +248,20 @@ async def _read(org: str, namespaces: list[str]) -> _Read:
         if sources
         else {}
     )
-    now = utc_now()
-    sync_interval_s = int(settings.knowledge_source_sync_interval_seconds)
+    # No budget pause: a search never reads the budget store.
+    healths = health_rows(sources, states, {}, utc_now())
     judged: dict[str, list[_Listed]] = {ns: [] for ns in namespaces}
     for src in sources:
-        state = states.get((src.namespace, src.name))
-        # A stored state that is no JSON object, or an empty one, says nothing: unread.
-        detail = json_object(state["detail"]) if state else {}
-        found_state, last_synced_at, lag_bound_s = source_state(
-            src, detail or None, now=now, sync_interval_s=sync_interval_s
-        )
+        health = healths[src.source_id]
         judged[src.namespace].append(
             _Listed(
                 source_id=src.source_id,
                 shown_to_all=src.access == NAMESPACE_ACCESS,
                 name=src.name,
                 kind=src.kind,
-                state=found_state,
-                last_synced_at=last_synced_at,
-                lag_bound_s=lag_bound_s,
+                state=health.state,
+                last_synced_at=health.last_synced_at,
+                lag_bound_s=health.lag_bound_s,
             )
         )
     return {namespace: tuple(listed) for namespace, listed in judged.items()}

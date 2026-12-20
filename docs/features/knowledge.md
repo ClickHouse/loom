@@ -317,6 +317,13 @@ operation.
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
   update that sends `confirm_channels`, `members_notified` or a new `optout_reaction` is
   refused: only a person gives them.
+- A source's declared upstream rate (`rate_budget` on `knowledge.source.add` and
+  `update`): in the dashboard, a source's **Rate…** in its row menu, and the declared
+  rate field of **Edit assignment** for a source assigned to a worker;
+  `loom knowledge source add` or `update` with `--declared-rps`, `--burst`, `--class-rps`
+  and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
+  Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
+  ([a source's upstream rate](#a-sources-upstream-rate)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -1684,6 +1691,70 @@ request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
+### A source's upstream rate
+
+Every request a source's client sends draws from its credential's
+[upstream budget](../architecture/upstream-budgets.md): each kind of request runs at the
+upstream's documented rate, else at a rate learned from its answers. A namespace admin
+may declare the rate instead, when the upstream's real limit for this credential is lower
+than documented or the credential serves other callers too:
+
+```bash
+loom knowledge source update --namespace team-docs --name wiki --declared-rps 2
+loom knowledge source update --namespace team-chat --name chat \
+  --declared-rps 0.5 --class-rps conversations.history=0.8
+loom knowledge source update --namespace team-docs --name wiki --no-rate-budget
+```
+
+`rate_budget` holds `declared_rps`, the requests a second of every kind of request the
+source's client sends; `burst`, how many may go back to back; and `classes`, a rate per
+method class of the kind's client, which a chat source's client has one of per method. A
+class `classes` names runs at its own rate, and every other at `declared_rps`, else at
+its documented rate, for every request the source sends: its sync turns, the ops on it,
+its live search legs and the probes of the add that sets it. Each rate is 0.01 to
+10,000 requests a second. A request holds the budget back 1/rate seconds, so after a rate
+is raised or cleared, the requests sent at the lower one still delay the next by up to
+burst/rate seconds, 100 at most. A `burst` needs `declared_rps` or `classes` beside it,
+and is at most 100 times the lowest of those rates: 1 at 0.01 a second, 50 at 0.5 (both
+refused with `reason` `rate_budget`). An update sends it with
+no other change (`reason` `rate_alone`); `{}` clears it, and a value the source already
+holds writes nothing. Setting it needs admin on
+the namespace: a writer is refused 403 `AUTH_INSUFFICIENT` with "rate_budget is set by a
+namespace administrator". A connected source's rate paces its owner's account connection,
+which their sources in every namespace and their live searches share, so only its owner
+sets it; another admin is refused `CONNECTION_UNAVAILABLE`, as for the source's other
+owner-only changes. A crawl source takes none, since its fetches follow its crawl
+options. A source assigned to a worker subject takes it alone or beside `paused`, as
+`declared_rps` and `burst`, with `classes` naming only `default`; it is kept in the
+source's sync state, outside the assignment, and inspect shows it, but its worker sends
+its own requests, which draw on no budget of Loom's, so the stored rate paces none of
+them.
+
+A namespace admin reads each source's budget as `rate` on `knowledge.source.list`,
+`knowledge.source.inspect` (with the stored `rate_budget`) and `knowledge.catalog`. A
+connected source's budget is its owner's account connection's, drawn by their sources in
+every namespace and by their live searches: only an admin who owns the source reads it
+and its `rate_budget`, on the list and inspect, and no card carries it. Another admin
+reads neither, and its Rate column reads "—":
+
+| Field              | Meaning                                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `state`            | `paused`, `throttled` (a rate limit in the last 24 hours), `ok`, or `unknown` before the first request      |
+| `declared_rps`     | the declared rate, an admin's or the upstream's documented one, the lowest over the source's method classes |
+| `learned_rps`      | the rate learned from the upstream's rate limits; null for none                                             |
+| `rate_rps`         | the rate the budget lets out now                                                                            |
+| `paused_until`     | when the budget lets the next request out, to the second; empty when not paused                             |
+| `rate_limited_24h` | rate-limit answers in the last 24 hours                                                                     |
+
+`paused_until` is the instant the source's sync status names for a turn that ended
+`rate_limited`, so the Library row, the card and the status read the same time. In the
+dashboard the Sources table shows a namespace admin a Rate column: "Paused until" with
+that time, "Throttled · 2 in 24 h", the learned or declared rate such as "0.83 req/s",
+or the current rate marked "(not declared)", with a tip that names the limit. Anyone
+else reads no `rate` and causes no budget read. When the budget store does not answer,
+`rate` is left out of a list entry and of inspect, a card's `rate` is null, and the
+answer notes `rate_unread`.
+
 ### Source cards
 
 A namespace admin describes a source for the people and agents who choose where to look:
@@ -1906,17 +1977,19 @@ it is read and how current it is. An agent reads it to choose where to search.
 - `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
   and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
   sources named. `fields` fills only the optional parts it lists (`items`, `mode`,
-  `capabilities`, `clocks`, `data_sets`, `card_lint`, `probe`, and parts later releases
-  fill), and a part left out is not read. `include_items: false` lists no items. `lint`
-  adds the stored card's findings for a namespace admin; from anyone else it is named in
-  `ignored_args`.
+  `capabilities`, `clocks`, `data_sets`, `card_lint`, `probe`, `rate`, and parts later
+  releases fill), and a part left out is not read. `include_items: false` lists no items.
+  `lint` adds the stored card's findings for a namespace admin; from anyone else it is
+  named in `ignored_args`.
 - Each card names the source, its namespace and kind, its `engine` (`native` or
   `worker`), what kind of `owner` its copies have (`namespace`, `person` or `worker`,
   never who), its `state` as a read's coverage names it, the card's `description`,
   `tags` and `authority`, the copies the caller may read (`documents`), the tag prefixes
   its copies carry (`facet_prefixes`, which `tags` filters on), `mode` and
   `quality_tier`, each capability word's state, its data sets, its `clocks` and its
-  items. Nothing of a source's configuration or credential is in it.
+  items. Nothing of a source's configuration or credential is in it. A namespace admin's
+  card also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate)
+  as the Library row shows it, except a connected source's; anyone else's holds null.
 - Items come described first by name, then by documents, then by name. An item answers
   its key, name, follow state, confirmation, listing state, description and tags, its
   copies' count and date range, and `content_state` (`behind` past the content bound). A
@@ -1948,7 +2021,7 @@ every caller on a deployment that does not require sign-in.
 
 | Clock             | Its evidence                                                              | Past its bound                                                                                  |
 | ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `content`         | the last complete turn, else the last sync; a worker's last verified turn | `behind`, after three sync intervals                                                            |
+| `content`         | the last complete turn, else the last sync; a worker's last verified turn | `behind`, after `knowledge_source_age_objective_factor` sync intervals (3 by default)           |
 | `permissions`     | a mirrored source's last complete access listing                          | `withheld`, after `knowledge_source_acl_stale_seconds`: its copies are served to no one         |
 | `discoverability` | none yet                                                                  | `not_applicable`                                                                                |
 | `deletion`        | the last complete listing; a worker's last verified turn                  | `behind`, or `withheld` for mirrored and worker copies, which are held back by their own bounds |
@@ -3530,10 +3603,13 @@ The answer gains a `live` section. Its `results` are the sources' hits (`id`, `t
 `url`, `provider`, an excerpt in `content` and the `source` the request named), and
 Loom stores none of them. Its `sources` hold one outcome per named source, in the
 request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
-`unavailable` or `not_found`, with a `reason` where one applies. A source that had
-nothing reads `searched` with `hits: 0`, one that ran out of time reads `cut_off` with
-`time`, and one that got no slot among the org's live legs in time reads `skipped` with
-`limit` ([live broker](../architecture/live-broker.md#in-flight-shares)). A source's
+`unavailable`, `rate_limited` or `not_found`, with a `reason` where one applies. A
+source that had nothing reads `searched` with `hits: 0`, one that ran out of time reads
+`cut_off` with `time`, and one that got no slot among the org's live legs in time reads
+`skipped` with `limit` ([live broker](../architecture/live-broker.md#in-flight-shares)).
+One whose [upstream budget](../architecture/upstream-budgets.md) refused the call, or
+whose upstream answered with a rate limit, reads `rate_limited`, never `searched` with
+no hits; the next search asks it again. A source's
 namespace must be one the request reads, so name it in `namespaces` when it is not the
 addressed one. The filters on stored chunks (`tags`,
 the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
