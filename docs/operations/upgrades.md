@@ -1250,7 +1250,7 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    steps that copy the document sources' registry, their push setups and the mirrors
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
    row per source name, push setup and mirror, and the steps of rule 460 write one row per
-   pending retirement and one per exclusion list. The steps of rule 549 write the newest
+   pending retirement and one per exclusion list. The steps of rule 553 write the newest
    active record of each typed record key, and of each writer of a requirement, hypothesis
    or experiment key, as its head, then those records' field rows, measured at about 20,000
    heads and 28,000 field rows a second: about two minutes for a million keyed records of
