@@ -162,6 +162,7 @@ class _FakeLoom:
                 body["agent"],
                 body["memory_key"],
                 body["session_id"],
+                user_id=body["user_id"],
                 memory_type=body["memory_type"],
                 confidence=body["confidence"],
                 source_trace=body["source_trace"],
@@ -214,6 +215,34 @@ class _FakeLoom:
         ]
 
 
+class _Deployment:
+    """A fake Loom per namespace, and the namespace listings a caller of every namespace
+    reads: the org's for an org admin, else its own."""
+
+    def __init__(self, *, admin: bool = True) -> None:
+        self.by_namespace: dict[str, _FakeLoom] = {}
+        self.admin = admin
+
+    def __getitem__(self, namespace: str) -> _FakeLoom:
+        return self.by_namespace.setdefault(namespace, _FakeLoom())
+
+    async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        rows = [{"namespace": ns, "kind": "memory"} for ns in sorted(self.by_namespace)]
+        if op == "namespace.list":
+            if not self.admin:
+                raise cli_okf._OpRefused("namespace.list → HTTP 403 FORBIDDEN", b"{}")
+            return {"rows": [*rows, {"namespace": "code-x", "kind": "code"}], "next_cursor": None}
+        if op == "namespace.list_mine":
+            return {"rows": [*rows, {"namespace": "asked", "kind": "memory", "status": "pending"}]}
+        return await self[body["namespace"]].post(op, body)
+
+    async def __aenter__(self) -> _Deployment:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        pass
+
+
 def _prune_read(op: str, body: dict[str, Any]) -> bool:
     """Whether a call is prune's read of a candidate (the import's listing uses bulk_get too)."""
     return op == "memory.bulk_get" and body.get("fields") == cli_okf._PRUNE_FIELDS
@@ -247,12 +276,16 @@ def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
     return fake
 
 
-def _export(out: Path, *flags: str, evidence: bool = False) -> dict[str, Any]:
-    """Export namespace `dst` from the fake and return the root index's pointer."""
+def _export(
+    out: Path, *flags: str, evidence: bool = False, namespace: str | None = "dst"
+) -> dict[str, Any]:
+    """Export namespace `dst` (every namespace with `namespace=None`) from the fake and
+    return the root index's pointer."""
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["export", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
+        ["export", "--token", _TOKEN, "--org", "acme"]
+        + (["--namespace", namespace] if namespace else [])
         + ["--out", str(out), "--no-links", *flags]
         + ([] if evidence else ["--no-evidence"])
     )
@@ -264,13 +297,14 @@ def _run(
     root: Path,
     *flags: str,
     agent: str | None = "okf-sync",
-    namespace: str = "dst",
+    namespace: str | None = "dst",
     org: str | None = "acme",
 ) -> int:
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["import", str(root), "--token", _TOKEN, "--namespace", namespace]
+        ["import", str(root), "--token", _TOKEN]
+        + (["--namespace", namespace] if namespace is not None else [])
         + (["--org", org] if org is not None else [])
         + (["--agent", agent] if agent is not None else [])
         + list(flags)
@@ -809,6 +843,60 @@ def test_a_complete_export_removes_the_evidence_of_rows_that_left(
     assert (repo / "evidence" / "s2" / "00000.md").exists() and (
         repo / "digests" / "s2.md"
     ).exists()
+
+
+@pytest.mark.parametrize("admin", [True, False], ids=["org admin", "member"])
+def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], admin: bool
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    src, dst = _Deployment(admin=admin), _Deployment()
+
+    def use(deployment: _Deployment) -> None:
+        monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+
+    use(src)
+    assert _run(_bundle(tmp_path / "w", [_entry("deploy")]), agent="claude", namespace="work") == 0
+    home = _bundle(tmp_path / "h", [_entry("lesson")])
+    assert (
+        _run(home, "--user-id", "alice", "--session-id", "s1", agent="codex", namespace="home") == 0
+    )
+    repo = tmp_path / "repo"
+    _export(repo, namespace=None)
+    assert sorted(p.name for p in repo.iterdir()) == ["home", "work"]  # no code namespace
+    assert okf_lint.lint_bundle(repo / "home").exit_code == 0
+
+    use(dst)
+    assert _run(repo, agent=None, namespace=None) == 0
+    restored = {ns: {k: r["user_id"] for k, r in dst[ns].rows.items()} for ns in ("home", "work")}
+    assert restored == {
+        "home": {("codex", "s1", "lesson"): "alice"},
+        "work": {("claude", "-", "deploy"): "-"},
+    }
+    for ns in ("home", "work"):
+        dst[ns].calls.clear()
+    assert _run(repo, agent=None, namespace=None) == 0
+    assert dst["home"].writes() == dst["work"].writes() == []
+
+    # One namespace of the folder, and the lint of every one.
+    only = _Deployment()
+    use(only)
+    assert _run(repo, agent=None, namespace="work") == 0
+    assert list(only.by_namespace) == ["work"]
+    capsys.readouterr()
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    lint = parser.parse_args(["lint", str(repo)])
+    assert int(lint.func(lint)) == 0
+    assert capsys.readouterr().out.count("root=") == 2
+
+
+def test_identity_flags_without_an_agent_are_refused(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    for flags in (("--user-id", "u"), ("--session-id", "s"), ("--keep-sessions",)):
+        assert _run(root, *flags, agent=None) == 2
+    assert _run(root, agent=None, namespace=None) == 2  # a bundle names no namespace to land in
+    assert loom.calls == []
 
 
 def test_prune_needs_an_explicit_agent(tmp_path: Path, loom: _FakeLoom) -> None:

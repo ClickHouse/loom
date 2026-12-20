@@ -53876,8 +53876,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token reads into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -54148,8 +54148,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token reads into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -54164,7 +54164,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Writer agent of the imported rows (default: okf-import). Required with --prune; use one agent per bundle imported into a namespace.",
+       "help": "Write every row under this agent. Without it, each row comes back under the agent, user and session it was exported with. Required with --prune; use one agent per bundle imported into a namespace.",
        "metavar": null
       },
       {
@@ -54173,13 +54173,13 @@
        ],
        "dest": "user_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "user_id of the imported rows (default: -)",
+       "help": "With --agent: user_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54188,13 +54188,13 @@
        ],
        "dest": "session_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "session_id of the imported rows (default: -)",
+       "help": "With --agent: session_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54209,7 +54209,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
+       "help": "With --agent: write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
        "metavar": null
       },
       {

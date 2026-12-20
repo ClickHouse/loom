@@ -69,6 +69,7 @@ from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
+from server.core.naming import SENTINEL
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -86,10 +87,17 @@ _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace
 # Every concept row the import writes carries this source_trace prefix; --prune deletes
 # nothing else.
 _TRACE_PREFIX = "okf:"
+# The agent of a concept that names none, imported without --agent.
+_NO_AGENT = "okf-import"
+# A target row: (agent, user_id, session_id, memory_key).
+type Row = tuple[str, str, str, str]
 # Tags memory.set adds itself (sensitivity tier, attribute labels); a live row carrying one
 # the bundle lacks is not a change, since the next write adds it back.
 _SERVER_TAGS = (SENSITIVITY_TAG_PREFIX, ATTRIBUTE_TAG_PREFIX)
 _LIVE_FIELDS = [
+    # the writer, read when the import keeps each row's identity
+    "agent",
+    "user_id",
     "session_id",
     "memory_type",
     "confidence",
@@ -634,6 +642,7 @@ def _removable(
     out_dir: Path,
     files: dict[str, str],
     args: argparse.Namespace,
+    namespace: str,
     *,
     complete: bool,
     all_digests: bool,
@@ -645,7 +654,7 @@ def _removable(
     kinds = {"concept"}
     if not args.no_evidence:
         kinds |= {"chunk", "digest"} if all_digests else {"chunk"}
-    return _stale_files(out_dir, files, namespace=args.namespace, kinds=kinds)
+    return _stale_files(out_dir, files, namespace=namespace, kinds=kinds)
 
 
 def _write_bundle(
@@ -672,123 +681,158 @@ def _write_bundle(
     return created, updated
 
 
+async def _export_namespace(
+    args: argparse.Namespace, token: str, org: str, namespace: str, out_dir: Path
+) -> int:
+    """`loom export` of one namespace into `out_dir`."""
+    chunks: list[okf_ev.ChunkRecord] = []
+    digests: list[okf_ev.DigestRecord] = []
+    edges: list[dict[str, Any]] = []
+    held_evidence = 0
+    all_digests = True
+    async with _Client(args.server_url, token) as client:
+        entries, unreadable, why, capped = await _fetch_namespace(
+            client,
+            org,
+            namespace,
+            include_tombstoned=bool(args.include_tombstoned),
+            include_high=bool(args.include_high),
+            limit=args.limit,
+        )
+        if not args.no_evidence:
+            chunks, digests, held_evidence, all_digests = await _fetch_evidence(
+                client, org, namespace, include_high=bool(args.include_high)
+            )
+        if not args.no_links:
+            edges = await _fetch_edges(client, org, namespace)
+    if not args.include_high:
+        # The rows this export held home, which the server's rule may not cover (a level
+        # it does not know, or a server that holds nothing back).
+        held = {e["memory_key"] for e in entries if not okf.is_exportable(e)}
+        held.update(unreadable)  # left out, so their evidence is too
+        chunks, digests, held_here = okf_ev.without_high(chunks, digests, held)
+        held_evidence += held_here
+    # A bundle that keeps deleted rows says nothing about which keys left the source.
+    complete = not why and not capped and not args.include_tombstoned
+    files, orphans, skipped_high = _plan_export(
+        entries,
+        edges,
+        chunks,
+        digests,
+        namespace=namespace,
+        title=args.title,
+        include_high=bool(args.include_high),
+        server_url=args.server_url,
+        complete=complete,
+    )
+    stale = _removable(out_dir, files, args, namespace, complete=complete, all_digests=all_digests)
+    n_concepts = len(entries) - skipped_high
+    evidence_note = (
+        f", {len(chunks)} raw chunks, {len(digests)} session digests"
+        if not args.no_evidence
+        else ""
+    )
+    edge_note = "" if args.no_links else f", {len(edges)} typed edges read"
+    if args.dry_run:
+        print(
+            f"would write {len(files)} files ({n_concepts} concepts{evidence_note}"
+            f"{edge_note}) to {out_dir}"
+        )
+        for rel in sorted(files):
+            print(f"  {rel}")
+        for rel in stale:
+            print(f"  remove {rel}")
+    else:
+        created, updated = _write_bundle(out_dir, files, stale)
+        print(
+            f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
+            f"({created} new files, {updated} changed, "
+            f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
+        )
+    if not all_digests:
+        print(
+            f"  only the first {_DIGESTS} session digests were read: the files of later "
+            "sessions stay as an earlier export wrote them"
+        )
+    if skipped_high:
+        print(
+            f"  {skipped_high} row(s) with sensitivity=high, or no known sensitivity, "
+            f"stayed in the database (--include-high exports them)"
+        )
+    if held_evidence:
+        print(
+            f"  {held_evidence} raw chunk(s) or session digest(s) stayed in the database: "
+            "linked to a row kept home, or holding a high shape "
+            "(--include-high exports them)"
+        )
+    if unreadable:
+        print(
+            f"  {len(unreadable)} row(s) left out: bulk_get did not answer them (deleted "
+            "since the list, a high row past its retention window, or a deleted row whose "
+            "full value the list does not carry): "
+            + ", ".join(unreadable[:5])
+            + (" …" if len(unreadable) > 5 else "")
+        )
+    if args.include_tombstoned:
+        print("  not marked complete: --include-tombstoned keeps deleted rows, so it never prunes")
+    elif capped:
+        print(f"  not marked complete: it stopped at --limit {args.limit}")
+    elif why:
+        print(f"  not marked complete: {why}; an import with --prune writes it and skips the prune")
+    if orphans:
+        print(
+            f"  {len(orphans)} concept(s) carry no edge and share no entity with any "
+            f"other (`okf validate --strict` will list them as orphans): "
+            + ", ".join(orphans[:5])
+            + (" …" if len(orphans) > 5 else "")
+        )
+    print("  validate with: okf validate", out_dir, "--drift")
+    return 0
+
+
+async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> list[str]:
+    """The memory namespaces the token reads, in name order: the org's every one for an
+    org admin (namespace.list), else the caller's own (namespace.list_mine)."""
+    names: set[str] = set()
+    async with _Client(args.server_url, token) as client:
+        try:
+            cursor = None
+            while True:
+                page = await client.post(
+                    "namespace.list", {"org": org, "limit": 2000, "cursor": cursor}
+                )
+                names |= {r["namespace"] for r in page.get("rows") or [] if _memory_kind(r)}
+                cursor = page.get("next_cursor")
+                if not cursor:
+                    return sorted(names)
+        except _OpRefused:
+            mine = await client.post("namespace.list_mine", {"org": org})
+            rows = [r for r in mine.get("rows") or [] if r.get("status", "active") == "active"]
+            return sorted({r["namespace"] for r in rows if _memory_kind(r)})
+
+
+def _memory_kind(row: dict[str, Any]) -> bool:
+    return str(row.get("kind") or "memory") == "memory"
+
+
 @run_notes()
 def _cmd_export_okf(args: argparse.Namespace) -> int:
     token = _resolve_token(args)
     org = _resolve_org(args, token)
     out_dir = Path(args.out)
-
-    async def _go() -> int:
-        chunks: list[okf_ev.ChunkRecord] = []
-        digests: list[okf_ev.DigestRecord] = []
-        edges: list[dict[str, Any]] = []
-        held_evidence = 0
-        all_digests = True
-        async with _Client(args.server_url, token) as client:
-            entries, unreadable, why, capped = await _fetch_namespace(
-                client,
-                org,
-                args.namespace,
-                include_tombstoned=bool(args.include_tombstoned),
-                include_high=bool(args.include_high),
-                limit=args.limit,
-            )
-            if not args.no_evidence:
-                chunks, digests, held_evidence, all_digests = await _fetch_evidence(
-                    client, org, args.namespace, include_high=bool(args.include_high)
-                )
-            if not args.no_links:
-                edges = await _fetch_edges(client, org, args.namespace)
-        if not args.include_high:
-            # The rows this export held home, which the server's rule may not cover (a level
-            # it does not know, or a server that holds nothing back).
-            held = {e["memory_key"] for e in entries if not okf.is_exportable(e)}
-            held.update(unreadable)  # left out, so their evidence is too
-            chunks, digests, held_here = okf_ev.without_high(chunks, digests, held)
-            held_evidence += held_here
-        # A bundle that keeps deleted rows says nothing about which keys left the source.
-        complete = not why and not capped and not args.include_tombstoned
-        files, orphans, skipped_high = _plan_export(
-            entries,
-            edges,
-            chunks,
-            digests,
-            namespace=args.namespace,
-            title=args.title,
-            include_high=bool(args.include_high),
-            server_url=args.server_url,
-            complete=complete,
-        )
-        stale = _removable(out_dir, files, args, complete=complete, all_digests=all_digests)
-        n_concepts = len(entries) - skipped_high
-        evidence_note = (
-            f", {len(chunks)} raw chunks, {len(digests)} session digests"
-            if not args.no_evidence
-            else ""
-        )
-        edge_note = "" if args.no_links else f", {len(edges)} typed edges read"
-        if args.dry_run:
-            print(
-                f"would write {len(files)} files ({n_concepts} concepts{evidence_note}"
-                f"{edge_note}) to {out_dir}"
-            )
-            for rel in sorted(files):
-                print(f"  {rel}")
-            for rel in stale:
-                print(f"  remove {rel}")
-        else:
-            created, updated = _write_bundle(out_dir, files, stale)
-            print(
-                f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
-                f"({created} new files, {updated} changed, "
-                f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
-            )
-        if not all_digests:
-            print(
-                f"  only the first {_DIGESTS} session digests were read: the files of later "
-                "sessions stay as an earlier export wrote them"
-            )
-        if skipped_high:
-            print(
-                f"  {skipped_high} row(s) with sensitivity=high, or no known sensitivity, "
-                f"stayed in the database (--include-high exports them)"
-            )
-        if held_evidence:
-            print(
-                f"  {held_evidence} raw chunk(s) or session digest(s) stayed in the database: "
-                "linked to a row kept home, or holding a high shape "
-                "(--include-high exports them)"
-            )
-        if unreadable:
-            print(
-                f"  {len(unreadable)} row(s) left out: bulk_get did not answer them (deleted "
-                "since the list, a high row past its retention window, or a deleted row whose "
-                "full value the list does not carry): "
-                + ", ".join(unreadable[:5])
-                + (" …" if len(unreadable) > 5 else "")
-            )
-        if args.include_tombstoned:
-            print(
-                "  not marked complete: --include-tombstoned keeps deleted rows, so it never prunes"
-            )
-        elif capped:
-            print(f"  not marked complete: it stopped at --limit {args.limit}")
-        elif why:
-            print(
-                f"  not marked complete: {why}; an import with --prune writes it and skips "
-                "the prune"
-            )
-        if orphans:
-            print(
-                f"  {len(orphans)} concept(s) carry no edge and share no entity with any "
-                f"other (`okf validate --strict` will list them as orphans): "
-                + ", ".join(orphans[:5])
-                + (" …" if len(orphans) > 5 else "")
-            )
-        print("  validate with: okf validate", out_dir, "--drift")
-        return 0
-
-    return asyncio.run(_go())
+    if args.namespace:
+        return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
+    # Every memory namespace, each into a folder of its name, which `loom import` reads back.
+    rc = 0
+    for namespace in asyncio.run(_memory_namespaces(args, token, org)):
+        print(f"{namespace}:")
+        try:
+            done = asyncio.run(_export_namespace(args, token, org, namespace, out_dir / namespace))
+        except RuntimeError as e:
+            print(f"  ✗ {namespace}: {e}", file=sys.stderr)
+            done = 1
+        rc = max(rc, done)
+    return rc
 
 
 # ------------------------------------------------------------------
@@ -899,8 +943,8 @@ async def _import_evidence(
     payload_base = {
         "org": org,
         "namespace": args.namespace,
-        "agent": args.agent,
-        "user_id": args.user_id,
+        "agent": args.agent or _NO_AGENT,
+        "user_id": args.user_id or SENTINEL,
         "source_trace": "okf-import",
     }
     batches: list[dict[str, Any]] = []
@@ -947,15 +991,21 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
     bundle_actor = okf.human_verified_actor(c)
     if bundle_actor:
         payload["tags"] = [*payload["tags"], f"okf:verified_by:{bundle_actor}"]
-    session_id = args.session_id
-    if args.keep_sessions:
-        session_id = okf.concept_session_id(c) or args.session_id
+    if args.agent:
+        agent, user_id = args.agent, args.user_id or SENTINEL
+        session_id = (okf.concept_session_id(c) if args.keep_sessions else "") or (
+            args.session_id or SENTINEL
+        )
+    else:  # each row comes back under the identity it was exported with
+        agent = str(c.loom.get("agent") or _NO_AGENT)
+        user_id = str(c.loom.get("user_id") or SENTINEL)
+        session_id = okf.concept_session_id(c) or SENTINEL
     payload.update(
         {
             "org": org,
             "namespace": args.namespace,
-            "agent": args.agent,
-            "user_id": args.user_id,
+            "agent": agent,
+            "user_id": user_id,
             "session_id": session_id,
             # The path inside the bundle, not where the bundle sits on disk: a run that
             # exports to a new directory must not look like a change to every row.
@@ -965,21 +1015,32 @@ def _concept_payload(c: okf.Concept, org: str, args: argparse.Namespace) -> dict
     return payload
 
 
+def _row_of(payload: dict[str, Any]) -> Row:
+    """The target row a memory.set payload writes."""
+    return (payload["agent"], payload["user_id"], payload["session_id"], payload["memory_key"])
+
+
 async def _live_rows(
     client: _Client, org: str, args: argparse.Namespace
-) -> dict[tuple[str, str], dict[str, Any]]:
-    """The live rows under the import's identity in the target namespace, by
-    (session_id, memory_key), with every field memory.set writes that a read returns."""
-    ident = {"org": org, "namespace": args.namespace, "agent": args.agent, "user_id": args.user_id}
-    rows: dict[tuple[str, str], dict[str, Any]] = {}
+) -> dict[Row, dict[str, Any]]:
+    """The live rows the import may write in the target namespace, by (agent, user_id,
+    session_id, memory_key), with every field memory.set writes that a read returns: under
+    `--agent`, that agent's; without it, every writer's."""
+    agent = args.agent or "*"
+    user_id = (args.user_id or SENTINEL) if args.agent else "*"
+    sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
+    rows: dict[Row, dict[str, Any]] = {}
     now = _now()
     offset = 0
     while True:
         page = await client.post(
             "memory.list",
             {
-                **ident,
-                "session_id": "*" if args.keep_sessions else args.session_id,
+                "org": org,
+                "namespace": args.namespace,
+                "agent": agent,
+                "user_id": user_id,
+                "session_id": sessions,
                 "limit": _PAGE,
                 "offset": offset,
                 "sort_by": "recency",
@@ -994,20 +1055,25 @@ async def _live_rows(
             expires = _when(r.get("expires_at"))
             if isinstance(expires, datetime) and expires <= now:
                 continue  # memory.get and search already hide it, so write it again
-            rows[(str(r.get("session_id") or "-"), str(r["memory_key"]))] = r
+            # A scoped list leaves out the identity column it was scoped by.
+            who = (r.get("agent") or agent, r.get("user_id") or user_id)
+            rows[(*who, str(r.get("session_id") or SENTINEL), str(r["memory_key"]))] = r
         if not page.get("truncated") or not entries:
             break
         offset += len(entries)
 
-    by_session: dict[str, list[str]] = {}
-    for sid, key in rows:
-        by_session.setdefault(sid, []).append(key)
-    for sid, keys in by_session.items():
+    by_writer: dict[tuple[str, str, str], list[str]] = {}
+    for a, u, sid, key in rows:
+        by_writer.setdefault((a, u, sid), []).append(key)
+    for (a, u, sid), keys in by_writer.items():
         for i in range(0, len(keys), _BULK):
             got = await client.post(
                 "memory.bulk_get",
                 {
-                    **ident,
+                    "org": org,
+                    "namespace": args.namespace,
+                    "agent": a,
+                    "user_id": u,
                     "session_id": sid,
                     "memory_keys": keys[i : i + _BULK],
                     "fields": _BULK_FIELDS,
@@ -1016,7 +1082,7 @@ async def _live_rows(
             for key, g in (got.get("results") or {}).items():
                 if g.get("resolved_from"):
                     continue  # another row answered (the listed one is gone): not its fields
-                rows[(sid, key)].update({f: g.get(f) for f in _BULK_FIELDS})
+                rows[(a, u, sid, key)].update({f: g.get(f) for f in _BULK_FIELDS})
     return rows
 
 
@@ -1038,10 +1104,10 @@ def _one_per_row(
     per writer, but the import writes every concept under its own identity: of the
     concepts that land on one row, the most recently updated is written, so a run does
     not alternate between them."""
-    newest: dict[tuple[str, str], tuple[okf.Concept, dict[str, Any]]] = {}
+    newest: dict[Row, tuple[okf.Concept, dict[str, Any]]] = {}
     for c in concepts:
         p = _concept_payload(c, org, args)
-        k = (p["session_id"], p["memory_key"])
+        k = _row_of(p)
         if k not in newest or _updated_at(c) > _updated_at(newest[k][0]):
             newest[k] = (c, p)
     if len(newest) < len(concepts):
@@ -1101,7 +1167,7 @@ async def _import_concepts(
     org: str,
     args: argparse.Namespace,
     planned: list[tuple[okf.Concept, dict[str, Any]]],
-    live: dict[tuple[str, str], dict[str, Any]],
+    live: dict[Row, dict[str, Any]],
     waiting: list[str],
 ) -> Counter[str]:
     """memory.set per changed or new concept (conflict detection, blacklist and audit
@@ -1111,7 +1177,7 @@ async def _import_concepts(
     n: Counter[str] = Counter()
     for c, payload in planned:
         bundle_actor = okf.human_verified_actor(c)
-        row = live.get((payload["session_id"], payload["memory_key"]))
+        row = live.get(_row_of(payload))
         if row is not None and _unchanged(payload, row):
             n["unchanged"] += 1
             # A skipped row is re-attested when no attestation binds its current content.
@@ -1176,8 +1242,8 @@ async def _verify(
             {
                 "org": org,
                 "namespace": args.namespace,
-                "agent": args.agent,
-                "user_id": args.user_id,
+                "agent": payload["agent"],
+                "user_id": payload["user_id"],
                 "session_id": payload["session_id"],
                 "memory_key": payload["memory_key"],
             },
@@ -1283,8 +1349,8 @@ async def _prune(
     client: _Client,
     org: str,
     args: argparse.Namespace,
-    live: dict[tuple[str, str], dict[str, Any]],
-    keep: set[tuple[str, str]],
+    live: dict[Row, dict[str, Any]],
+    keep: set[Row],
     actor: str,
 ) -> Counter[str]:
     """Delete each row an earlier import wrote whose key has left the bundle. Only rows
@@ -1298,12 +1364,12 @@ async def _prune(
         if k not in keep and str(r.get("source_trace") or "").startswith(_TRACE_PREFIX)
     )
     n: Counter[str] = Counter()
-    for session_id, key in gone:
+    for agent, user_id, session_id, key in gone:
         who = {
             "org": org,
             "namespace": args.namespace,
-            "agent": args.agent,
-            "user_id": args.user_id,
+            "agent": agent,
+            "user_id": user_id,
             "session_id": session_id,
         }
         try:
@@ -1314,9 +1380,9 @@ async def _prune(
             )
             got = (answer.get("results") or {}).get(key) or {}
             # Gone, or answered by a chunk's parent fact rather than a row under the key.
-            if not got or got.get("resolved_from") or got.get("agent") != args.agent:
+            if not got or got.get("resolved_from") or got.get("agent") != agent:
                 continue
-            listed = live[(session_id, key)].get("version")
+            listed = live[(agent, user_id, session_id, key)].get("version")
             # Another writer's row, a copy someone locked to keep it, or one rewritten since
             # the listing that saw its import trace.
             if (
@@ -1423,6 +1489,20 @@ def _print_import_summary(
     print(", ".join(parts))
 
 
+def _bundles(root: Path, namespace: str | None) -> list[tuple[str | None, Path]]:
+    """The bundles in `root`: each folder of it that holds an `index.md`, named for its
+    namespace, as `loom export` of every namespace writes them (only `namespace`'s when
+    one is named); `root` itself when it holds an `index.md` or no such folder."""
+    found = [
+        (d.name, d)
+        for d in sorted(root.iterdir())
+        if d.is_dir() and not d.name.startswith(".") and (d / "index.md").is_file()
+    ]
+    if (root / "index.md").is_file() or not found:
+        return [(namespace, root)]
+    return [b for b in found if namespace in (None, b[0])]
+
+
 @run_notes()
 def _cmd_import_okf(args: argparse.Namespace) -> int:
     if args.prune and not args.agent:
@@ -1430,11 +1510,36 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
         # bundle imported into a namespace needs an agent of its own.
         print("refusing to prune: --prune needs an explicit --agent", file=sys.stderr)
         return 2
-    args.agent = args.agent or "okf-import"
+    if not args.agent and (args.user_id or args.session_id or args.keep_sessions):
+        print(
+            "--user-id, --session-id and --keep-sessions need --agent: without it each row "
+            "comes back under the identity it was exported with",
+            file=sys.stderr,
+        )
+        return 2
     root = Path(args.path)
     if not root.is_dir():
         print(f"{root} is not a directory", file=sys.stderr)
         return 2
+    bundles = _bundles(root, args.namespace)
+    if not bundles:
+        print(f"{root} holds no folder of namespace {args.namespace}", file=sys.stderr)
+        return 2
+    if bundles[0][0] is None:
+        print("pass --namespace: the namespace to import this bundle into", file=sys.stderr)
+        return 2
+    rc = 0
+    for namespace, path in bundles:
+        if len(bundles) > 1:
+            print(f"{namespace}:")
+        rc = max(
+            rc, _import_bundle(argparse.Namespace(**{**vars(args), "namespace": namespace}), path)
+        )
+    return rc
+
+
+def _import_bundle(args: argparse.Namespace, root: Path) -> int:
+    """`loom import` of the bundle at `root` into `args.namespace`."""
     refused = _lint_before_import(root, args)
     if refused is not None:
         return refused
@@ -1476,7 +1581,7 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
             if args.prune and not prune_skipped:
                 # Before the writes: a key renamed in the source would otherwise merge into
                 # its stale row, which prune then deletes.
-                keep = {(p["session_id"], p["memory_key"]) for _, p in planned}
+                keep = {_row_of(p) for _, p in planned}
                 claims = jwt_claims(token)
                 # The writer the server stamped on our rows; the agent name is the client's.
                 actor = actor_for(
@@ -1518,11 +1623,16 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
 
 
 def _cmd_okf_lint(args: argparse.Namespace) -> int:
-    """The compile gate for a bundle directory: no server, no ClickHouse.
+    """The compile gate for a bundle directory, or for each namespace folder of one
+    `loom export` of every namespace wrote: no server, no ClickHouse.
     Exit 2 on a critical finding, 1 on warnings (2 under --strict), 0 clean."""
-    rep = okf_lint.lint_bundle(Path(args.path), strict=bool(args.strict))
-    print(okf_lint.report_json(rep) if args.json else rep.render())
-    return rep.exit_code
+    root = Path(args.path)
+    rc = 0
+    for _, path in _bundles(root, None) if root.is_dir() else [(None, root)]:
+        rep = okf_lint.lint_bundle(path, strict=bool(args.strict))
+        print(okf_lint.report_json(rep) if args.json else rep.render())
+        rc = max(rc, rep.exit_code)
+    return rc
 
 
 # ------------------------------------------------------------------
@@ -1533,7 +1643,13 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
 def _common(p: argparse.ArgumentParser) -> None:
     add_client_options(p)
     p.add_argument("--org", default=None, help="Org (default: the token's `org` claim)")
-    p.add_argument("--namespace", required=True, help="Namespace to export, or to import into")
+    p.add_argument(
+        "--namespace",
+        default=None,
+        help="Namespace to export, or to import into. Without it, export writes every "
+        "memory namespace the token reads into a folder of its name, and import reads "
+        "each such folder into the namespace it names",
+    )
 
 
 def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -1600,17 +1716,22 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--agent",
         default=None,
-        help="Writer agent of the imported rows (default: okf-import). Required with "
-        "--prune; use one agent per bundle imported into a namespace.",
+        help="Write every row under this agent. Without it, each row comes back under the "
+        "agent, user and session it was exported with. Required with --prune; use one "
+        "agent per bundle imported into a namespace.",
     )
-    p_imp.add_argument("--user-id", default="-", help="user_id of the imported rows (default: -)")
     p_imp.add_argument(
-        "--session-id", default="-", help="session_id of the imported rows (default: -)"
+        "--user-id", default=None, help="With --agent: user_id of the imported rows (default: -)"
+    )
+    p_imp.add_argument(
+        "--session-id",
+        default=None,
+        help="With --agent: session_id of the imported rows (default: -)",
     )
     p_imp.add_argument(
         "--keep-sessions",
         action="store_true",
-        help="Write each concept under the session recorded in its "
+        help="With --agent: write each concept under the session recorded in its "
         "`loom.session_id` so a key that lived under "
         "several sessions stays several rows; --session-id is the fallback "
         "for rows that had none.",

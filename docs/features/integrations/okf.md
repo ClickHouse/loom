@@ -22,6 +22,8 @@ audit).
 loom export --namespace <ns> --out ./knowledge        # render
 loom lint ./knowledge                                 # offline check: exit 2 critical, 1 warnings, 0 clean
 loom import ./knowledge --namespace <ns> --dry-run    # plan the write-back
+loom export --out ./memory                            # every memory namespace, a folder each
+loom import ./memory                                  # each folder back into its namespace
 ```
 
 All three take `--server-url`, `--token` and `--org` (default: the token's `org` claim).
@@ -123,11 +125,21 @@ import to stable keys and memory types, then [preview the import in an empty tes
 
 `loom import DIR --namespace NS` lints first and refuses a bundle with critical
 findings unless `--force-import` (`--no-lint` skips the gate). It then writes each concept
-through `memory.set`, with identity from the token or the `--agent`, `--user-id` and
-`--session-id` flags, subject to conflict detection, the blacklist and the audit log.
-Afterwards it re-creates `relates_to` edges with `memory.link` (`--no-links` skips this).
+through `memory.set`, subject to conflict detection, the blacklist and the audit log.
+Without `--agent`, each row comes back under the agent, user and session the concept
+records (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that
+names no agent). With `--agent`, every row is written under that agent, and under
+`--user-id` and `--session-id`, or each concept's own session with `--keep-sessions`;
+those three flags need `--agent`. The actor is always the token's subject. Afterwards it
+re-creates `relates_to` edges with `memory.link` (`--no-links` skips this).
 
-Before writing, the import reads the live rows under its identity and skips every concept
+A folder that holds no `index.md` of its own, but folders that do, is read as one bundle
+per folder: `loom import DIR` writes each into the namespace the folder is named for, and
+`--namespace NS` imports only `DIR/NS`. That is the layout `loom export` without
+`--namespace` writes, and `loom lint DIR` checks each folder of it.
+
+Before writing, the import reads the live rows it may write (the `--agent` identity's, or
+every writer's without it) and skips every concept
 whose row already holds what the write would send: the value (`content_sha256`), type,
 tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared
 class, else `imported`), and the entities when the bundle carries them. It skips edges
@@ -258,33 +270,44 @@ read, stays in the database. The export names the count:
 `--include-high` puts those rows in the bundle. Leave it off for a repository more
 people can read than the namespace's grants.
 
-## Carry memory to another machine
+## Keep memory in a git repository
 
-A private git repository can carry one namespace from the machine that writes it to
-others, such as from a laptop's Loom Lite to a devbox's. On the writing machine, export
-into a clone of the repository and push:
+`loom export` without `--namespace` writes every memory namespace the token reads into a
+folder of its name under `--out`: every namespace of the org for an org admin, else the
+namespaces the caller is an active member of. Only namespaces of kind `memory` are
+exported; code-index, collection, tracker and benchmark namespaces are left out. A private
+git repository can then hold a whole Loom's memory:
 
 ```bash
-loom export --namespace <ns> --no-evidence --out ~/loom-memory
+loom export --out ~/loom-memory
 git -C ~/loom-memory add -A
-git -C ~/loom-memory commit -m "Export <ns>" && git -C ~/loom-memory push
+git -C ~/loom-memory commit -m "Export memory" && git -C ~/loom-memory push
 ```
 
-On each other machine, pull and import with `--prune`, so a row deleted on the writing
-machine is deleted there too:
+On a new machine, with Loom running and signed in, clone the repository and import it.
+Each namespace folder lands in the namespace it is named for, which its first write
+registers, and each row under the agent, user and session it was exported with:
 
 ```bash
-git -C ~/loom-memory pull
-loom import ~/loom-memory --namespace <ns> --agent from-laptop --prune --no-evidence
+git clone <repository> ~/loom-memory
+loom import ~/loom-memory
 ```
 
-The copy goes one way. Rows written on the other machines stay there: an export from
-one of them would carry the imported rows back. Git keeps every exported version, and
-an erasure in Loom does not reach the repository's history. A row with `sensitivity`
-`high` stays home, as in any export. An export that did not read every row, because the
-namespace changed while it read, leaves the files of rows that left, and an import with
-`--prune` refuses that bundle until the next export. Several machines that write to one
-memory connect to one Loom server.
+The rows are stored with `source_class: imported` and an `okf:` source trace, because the
+new machine's Loom did not see them written. Raw chunks and session digests travel too
+and are embedded again by the importing Loom. An import after a later pull writes the new
+and changed rows, and nothing for a row that has not changed.
+
+Deletes reach the other machine only through `--prune`, which needs `--agent`: a machine
+that follows another imports every run with the same agent, such as
+`loom import ~/loom-memory --agent from-laptop --prune`, and its copies are that agent's
+rows. Each export pushes only the memory one Loom holds, so several machines that write to
+one memory connect to one Loom server. Git keeps every exported version, and an erasure in
+Loom does not reach the repository's history. A row with `sensitivity` `high` stays home,
+as in any export, unless `--include-high`. An export that did not read every row, because
+the namespace changed while it read, leaves the files of rows that left, and an import
+with `--prune` refuses that bundle until the next export. A namespace removed from Loom
+keeps its folder until you delete it.
 
 ## CI gate
 

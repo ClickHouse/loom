@@ -212,3 +212,49 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
     assert restored.status_code == 422, restored.text
     assert restored.json()["detail"]["reason"] == "forgotten"
     assert not get("okf-sync", keys[2])["found"]
+
+
+def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """`loom export` of every namespace into one folder, then `loom import` of it into
+    another org: each namespace lands under its own name, registered by its first write,
+    and each row under its writer's agent, user and session; a second import writes no
+    version."""
+    url = control_plane_url
+    src_org, dst_org = unique_org("okfallsrc"), unique_org("okfalldst")
+    work, home = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("work", "home"))
+    seed = mint_test_token(org=src_org, namespaces=[work, home], subject="seeder")
+    reader = mint_test_token(org=src_org, namespaces=[work, home], roles=["viewer"], subject="rd")
+    writer = mint_test_token(org=dst_org, namespaces=[work, home], subject="restorer")
+    rows = {
+        (work, "claude", "alice", "s1", "deploy-window"): "Deploys run Tuesday and Thursday.",
+        (home, "codex", "-", "-", "lint-rule"): "Run the linter before every push.",
+    }
+    for (ns, agent, user_id, session_id, key), value in rows.items():
+        identity = {"agent": agent, "user_id": user_id, "session_id": session_id}
+        body = {"namespace": ns, **identity, "memory_key": key, "value": value}
+        _op(url, seed, src_org, "memory.set", {**body, "memory_type": "semantic"})
+
+    repo = tmp_path / "repo"
+    _loom(url, reader, "export", "--org", src_org, "--out", str(repo))
+    assert sorted(p.name for p in repo.iterdir()) == sorted([work, home])
+    _loom(url, writer, "import", str(repo), "--org", dst_org)
+
+    def stored(ns: str, agent: str, user_id: str, session_id: str, key: str) -> dict[str, Any]:
+        identity = {"agent": agent, "user_id": user_id, "session_id": session_id}
+        return _op(
+            url, writer, dst_org, "memory.get", {"namespace": ns, **identity, "memory_key": key}
+        )
+
+    def versions(ns: str, agent: str, user_id: str, session_id: str, key: str) -> int:
+        identity = {"agent": agent, "user_id": user_id, "session_id": session_id}
+        body = {"namespace": ns, **identity, "memory_key": key}
+        return len(_op(url, writer, dst_org, "memory.history", body)["rows"])
+
+    for (ns, agent, user_id, session_id, key), value in rows.items():
+        got = stored(ns, agent, user_id, session_id, key)
+        assert (got["value"], got["agent"], got["source_class"]) == (value, agent, "imported")
+    before = {row: versions(*row) for row in rows}
+    assert "0 written" in _loom(url, writer, "import", str(repo), "--org", dst_org)
+    assert {row: versions(*row) for row in rows} == before
