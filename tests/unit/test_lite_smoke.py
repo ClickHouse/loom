@@ -60,11 +60,11 @@ def _temporary_files_under_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 
 def _pair(
-    monkeypatch: pytest.MonkeyPatch, *, leaks: bool, leftover: str = ""
+    monkeypatch: pytest.MonkeyPatch, *, leaks: bool, leftover: str = "", at_home: str = ""
 ) -> list[dict[str, str]]:
     """Run `ephemeral_pair` over two fake Lites, each a store of its own unless one
-    `leaks` into the other, that leave `leftover` under their temporary directory; what
-    each start saw of the environment."""
+    `leaks` into the other, that leave `leftover` under their temporary directory and
+    `at_home` under their home; what each start saw of the environment."""
     stores: dict[str, dict[str, str]] = {}
     seen: list[dict[str, str]] = []
 
@@ -78,6 +78,8 @@ def _pair(
         finally:
             if leftover:
                 Path(os.environ["TMPDIR"], leftover).mkdir(exist_ok=True)
+            if at_home:
+                Path(os.environ["HOME"], at_home).mkdir(exist_ok=True)
 
     @asynccontextmanager
     async def agent(*, base_url: str, **kwargs):
@@ -128,3 +130,25 @@ def test_the_ephemeral_pair_fails_when_a_directory_is_left(
 ) -> None:
     with pytest.raises(AssertionError, match=r"left \['tmp/loom-lite-left'\]"):
         _pair(monkeypatch, leaks=False, leftover="loom-lite-left")
+
+
+_OWN_HOME = pytest.mark.skipif(
+    sys.platform == "win32", reason="the pair has a home of its own on Linux and macOS"
+)
+
+
+@_OWN_HOME
+def test_the_ephemeral_pair_fails_when_a_lite_directory_is_left_under_the_home(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(AssertionError, match=r"left \['home/.loom'\]"):
+        _pair(monkeypatch, leaks=False, at_home=".loom")
+
+
+@_OWN_HOME
+def test_the_ephemeral_pair_passes_over_what_the_embedding_runtime_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server that loads the runtime leaves a cache under the home and files under
+    the temporary directory, whatever Lite removes."""
+    _pair(monkeypatch, leaks=False, leftover=".ses", at_home=".cache")

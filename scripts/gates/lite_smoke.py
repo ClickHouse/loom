@@ -7,7 +7,7 @@ copied, `--restore-cleanup` runs on the copy (a dry run, then `--apply`), and th
 started with its workers off on another port, serves the same memory and the Word
 file's original. Last, two ephemeral Lites (`loom.lite.ephemeral`) run side by side
 under a home directory and a temporary directory of their own: neither holds what the
-other was told, and once stopped they leave no directory there.
+other was told, and once stopped they leave no directory of Lite's there.
 
     uv run --no-project --with ./sdk/python python scripts/gates/lite_smoke.py <data dir>
 
@@ -80,7 +80,10 @@ async def exercise_pair(first: str, second: str) -> None:
 def ephemeral_pair() -> None:
     """Two ephemeral Lites side by side. Their temporary directories go under a directory
     of this run's, and on Linux and macOS their home is another, with the embedding model
-    read from where the first start left it; both must be empty once the two stopped."""
+    read from where the first start left it. Once the two stopped, neither directory
+    holds anything of Lite's: no `loom-lite-*` directory and no `.loom`. The embedding
+    runtime writes a cache of its own under the home and files of its own under the
+    temporary directory when a server loads it; those stay."""
     models = os.environ.get("LOOM_LOCAL_EMBEDDING_MODEL_DIR") or "~/.loom/models"
     with tempfile.TemporaryDirectory() as scratch:
         home, tmp = Path(scratch, "home"), Path(scratch, "tmp")
@@ -93,7 +96,8 @@ def ephemeral_pair() -> None:
         with patch.dict(os.environ, own), lite.ephemeral() as first, lite.ephemeral() as second:
             assert first != second, f"both ephemeral instances serve {first}"
             asyncio.run(exercise_pair(first, second))
-        left = sorted(str(p.relative_to(scratch)) for d in (home, tmp) for p in d.iterdir())
+        lites = (*tmp.glob("loom-lite-*"), *home.glob(".loom"))
+        left = sorted(str(p.relative_to(scratch)) for p in lites)
         assert not left, f"the ephemeral instances left {left}"
 
 
