@@ -373,9 +373,7 @@ class Lease:
 
 
 def _submit[T](fn: Callable[[], T], lease: Lease) -> Future[T]:
-    # With the caller's context, as `asyncio.to_thread` runs one: botocore's `before-send`
-    # runs the egress check on this thread, and its observer reads whether the call is
-    # private work (`public_diagnostics`).
+    # The caller's context, as asyncio.to_thread passes it: botocore runs the egress check here.
     job = _EXECUTOR.submit(contextvars.copy_context().run, fn)
     lease.hold(job)
     return job

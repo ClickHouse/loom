@@ -259,11 +259,14 @@ mirror](document-sources.md#the-mirror)). This is all of it
 source's sync turn and backfill, the retirement pass and `loom rechunk` over a mirror):
 
 - a read whose plan source access marks, because a namespace it reads holds an active
-  mirrored source or its registrations cannot be read, runs whole: `knowledge.search`,
-  `list`, `synthesize`, `knowledge.inspect` and `knowledge.source.inspect`, the
-  `search.query` sections and the response built from them, the whole `memory.ask`
-  answer, `memory.stack`, `context.pack` and the repository docs, with source access's
-  own reads of the mirrors and their publication checks;
+  mirrored source or its registrations cannot be read, runs that way once the plan is
+  made: `knowledge.search` (not the read of its sources' states for the coverage, which
+  runs beside it), `synthesize`, `knowledge.inspect`'s namespace report and
+  `knowledge.source.inspect`, the `search.query` sections and the response built from
+  them, the whole `memory.ask` answer, `memory.stack`, `context.pack` and the repository
+  docs, with source access's own reads of the mirrors and their publication checks, and
+  `knowledge.list` from its row reads on (its copy-freshness stamps and its `stale` and
+  `mine` selection are read first, outside it);
 - a read that reaches a mirror's copy or counts runs that part alone: `knowledge.get`,
   `outline` and `download` look up and admit a mirror's copy when the namespace holds no
   document at the address (a download then serves the copy's bytes there too), and the

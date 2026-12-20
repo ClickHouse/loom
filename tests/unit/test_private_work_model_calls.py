@@ -27,7 +27,7 @@ import server.embedding._cache as ec
 from server.auth import directory as directory_mod
 from server.clients import _http
 from server.core import provider_keys
-from server.core.diagnostics import private_work, public_log
+from server.core.diagnostics import codes_only, private_work, public_log
 from server.core.errors import ModelEndpointInsecure
 from server.embedding import local_rerank
 from server.llm import customer
@@ -423,6 +423,8 @@ async def test_a_search_query_section_held_from_an_insecure_embedder_is_reported
     from tests.unit._search_plan import NO_DEADLINE
     from tests.unit.test_search_sections import _plan
 
+    private: list[bool] = []  # whether the section ran under private work
+
     class _Embeds:
         name = "memory"
 
@@ -430,6 +432,7 @@ async def test_a_search_query_section_held_from_an_insecure_embedder_is_reported
             return None
 
         async def run(self, plan: sections.SearchPlan) -> sections.SectionResult:
+            private.append(codes_only())
             await _WireEmbedder().embed(plan.query)
             # Served as skipped: only whether the call was held is read.
             return sections.SectionResult(
@@ -461,6 +464,7 @@ async def test_a_search_query_section_held_from_an_insecure_embedder_is_reported
     )
     with degradations.scoped() as notes:
         _, coverage = await fanout.search_sections(plan, NO_DEADLINE)
+    assert private == [marked]
     legs = {leg.leg: (leg.state, leg.reason) for leg in coverage.legs}
     assert legs["memory"] == ("unavailable", "MODEL_ENDPOINT_INSECURE")
     assert legs["profile"][0] == "searched"
@@ -481,8 +485,10 @@ async def test_a_context_pack_section_held_from_an_insecure_embedder_is_left_out
     from server.memory.app import context_pack as cp
 
     served: list[str] = []
+    private: list[bool] = []  # whether the section ran under private work
 
     async def knowledge() -> None:
+        private.append(codes_only())
         await _WireEmbedder().embed("deploy day")
 
     async def profile() -> None:
@@ -501,7 +507,7 @@ async def test_a_context_pack_section_held_from_an_insecure_embedder_is_left_out
     )
     with degradations.scoped() as notes:
         checked = await cp.run_checked_pack(pack)
-    assert checked.marked is marked
+    assert checked.marked is marked and private == [marked]
     assert checked._prefix.failed == {"knowledge": "MODEL_ENDPOINT_INSECURE"}
     assert [n.split(" (")[0] for n in notes] == ["context.pack: knowledge_dropped"]
     assert served == ["profile"]
