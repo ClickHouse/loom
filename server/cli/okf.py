@@ -34,7 +34,8 @@ scheduled sync stays a no-op until the source changes. `--prune` deletes the
 rows an earlier import wrote whose key has left the bundle. With
 `--verify`, concepts whose frontmatter carries a `human:` verification are
 re-attested through `memory.verify` AS THE IMPORTING CALLER — the server
-decides the actor from the token; the bundle's actor is recorded in the
+decides the actor from the token (a single-user server's one user without one); the
+bundle's actor is recorded in the
 memory's tags for provenance, never forged.
 """
 
@@ -826,13 +827,14 @@ async def _export_namespace(
             + ", ".join(orphans[:5])
             + (" …" if len(orphans) > 5 else "")
         )
-    if not args.dry_run:
+    if args.namespace and not args.dry_run:  # an export of every namespace prints one
         print("  check with:", printed_command(["loom", "lint", str(out_dir)]))
     return 0
 
 
 async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> list[str]:
-    """The memory namespaces the token reads, in name order: the org's every one for an
+    """The memory namespaces the caller reads (without a token, a single-user server's
+    registered ones), in name order: the org's every one for an
     org admin (namespace.list), else the caller's own (namespace.list_mine)."""
     names: set[str] = set()
     async with _Client(args, token) as client:
@@ -930,7 +932,7 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         return 1
     if not names:
         print(
-            "no memory namespace is listed for this token: nothing exported (a namespace "
+            "no memory namespace is listed for this caller: nothing exported (a namespace "
             "it reads but is not listed, under a `*` claim or written without a token, "
             f"exports with --namespace NS --out {out_dir / 'NS'})"
         )
@@ -954,6 +956,8 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             print(f"  ✗ {namespace}: {e}", file=sys.stderr)
             done = 1
         rc = max(rc, done)
+    if names and not args.dry_run:
+        print("check with:", printed_command(["loom", "lint", str(out_dir)]))
     return rc
 
 
@@ -1861,8 +1865,8 @@ def _common(p: argparse.ArgumentParser) -> None:
         default=None,
         help="Namespace to export, or to import into. Without it, export writes every "
         "memory namespace the token holds a role on (an org admin: the org's; without a "
-        "token, the single-user server's) into a folder "
-        "of its name, and import reads each such folder into the namespace it names",
+        "token, a single-user server's registered ones) into a folder of its name, and "
+        "import reads each such folder into the namespace it names",
     )
 
 
@@ -1989,11 +1993,10 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.add_argument(
         "--prune",
         action="store_true",
-        help="Delete the rows an earlier import wrote (this --agent and token, or no token, "
-        "an okf: "
-        "source_trace) whose key is no longer in the bundle. Refuses an empty bundle (but "
-        "not a namespace's folder imported through the folder that holds it) or one that does not "
-        "match its loom.corpus_digest; a bundle its export did not mark "
+        help="Delete the rows an earlier import wrote (this --agent, this token or no token, "
+        "and an okf: source_trace) whose key is no longer in the bundle. Refuses an empty "
+        "bundle (but not a namespace's folder imported through the folder that holds it) or "
+        "one that does not match its loom.corpus_digest; a bundle its export did not mark "
         "complete is written but not pruned. With --dry-run, lists the rows it would "
         "delete.",
     )

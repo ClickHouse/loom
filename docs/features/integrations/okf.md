@@ -233,8 +233,9 @@ without removing its files no longer matches its digest; a complete export remov
 them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
 import on a schedule.
 
-`--verify` never forges an attestation. The server decides the actor from the token; the
-bundle's original verifier is recorded in the memory's tags for provenance.
+`--verify` never forges an attestation. The server decides the actor from the token (a
+single-user server's one user without one); the bundle's original verifier is recorded in
+the memory's tags for provenance.
 
 ## Test agent memory portability
 

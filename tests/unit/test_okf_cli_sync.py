@@ -763,6 +763,18 @@ def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["gone"]
 
 
+def test_without_a_token_a_concept_from_a_named_org_coming_home_carries_no_origin(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run with no token, whose org the server fills, reads its blank org as
+    an org named '' and tags a concept from its own namespace as a copy from elsewhere."""
+    empty_home(monkeypatch, tmp_path)
+    root = _bundle(tmp_path / "b", [_entry("a", org="acme")])
+    assert _run(root, namespace="src", org=None, token="") == 0
+    tags = loom.rows[("okf-sync", "-", "a")]["tags"]
+    assert not [t for t in tags if t.startswith(okf.ORIGIN_TAG_PREFIX)], tags
+
+
 def test_without_a_token_a_server_that_requires_sign_in_gets_one_line_naming_login(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
