@@ -2258,7 +2258,9 @@ authority's head shows its content, and a point read answers from the authority.
 goes on as on the ClickHouse authority, where a row once inserted stands: what it derived
 retires, its webhook is sent, and a ClickHouse follow-up that fails answers its own error. A
 by-id write is confirmed by its commit, which keeps the newer version: a row older than the
-head it was read from is overtaken. Every other write answers 503 `PUBLICATION_PENDING`.
+head it was read from is overtaken. Every other write answers 503 `PUBLICATION_PENDING`. A
+decision or kind op whose row's `memory.set` answers it still writes the row's record and
+the rest of the call, then answers it.
 
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.

@@ -329,6 +329,56 @@ def test_under_postgres_the_record_write_itself_keeps_no_head_for_a_deleted_row(
     assert world.flags == [(True, False)] and world.closings == []
 
 
+def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under Postgres: memory.set stores the row, then answers its publication pending, as
+    when the lanes have not published it by its lease's end."""
+    import server.memory.app.write as write
+    from server.core import pg, pg_lease
+
+    stored = write.handle_memory_set
+
+    async def pending_set(inp: Any) -> Any:
+        await stored(inp)
+        raise pg_lease.PublicationPending()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(write, "handle_memory_set", pending_set)
+
+
+def test_under_postgres_a_pending_row_still_gets_its_record_edges_and_status(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.set's PublicationPending skips the record, the edges or the status,
+    or the op answers anything else once they are written."""
+    from server.core import pg_lease
+
+    _publication_pending(monkeypatch)
+    with pytest.raises(pg_lease.PublicationPending) as pending:
+        _hypothesis(depends_on=["fact:ledger-sla"], status="open")
+    assert pending.value.code == "PUBLICATION_PENDING"
+    assert world.events == ["set", "record", "edge", "recompute"]
+    assert world.flags == [(True, False)] and world.closings == []
+    world.head = None  # the requirement's key holds no row
+    with pytest.raises(pg_lease.PublicationPending):
+        _requirement(derived_from=["policy:ledger"])
+    assert world.events[4:] == ["set", "record", "edge"]
+
+
+def test_under_postgres_a_pending_experiment_still_writes_its_evidence(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when memory.set's PublicationPending skips the experiment's outcome edges or
+    the status of the hypotheses they reach, which come after its record."""
+    from server.core import pg_lease
+
+    _publication_pending(monkeypatch)
+    with pytest.raises(pg_lease.PublicationPending):
+        _experiment(tests=[{"key": "hyp:a", "outcome": "refutes"}])
+    assert world.events == ["set", "record", "edge", "recompute"]
+    assert _edges(world.edges) == [("hyp:a", "refutes", False)]
+    assert world.recomputed == [["hyp:a"]]
+
+
 def test_a_name_with_no_letter_or_digit_and_no_key_is_refused(world: _World) -> None:
     with pytest.raises(HTTPException) as e:
         _hypothesis(name="?! —")

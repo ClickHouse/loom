@@ -48,7 +48,7 @@ from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import pg
+from server.core import pg, pg_lease
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
@@ -262,7 +262,7 @@ class RecordedKind(NamedTuple):
     """What `record_kind` wrote, as a record op answers it."""
 
     memory_key: str
-    memory_id: str
+    memory_id: str  # '' with `pending`, which the op answers instead
     record_id: str
     superseded_prior: bool
     linked: list[str]
@@ -274,6 +274,9 @@ class RecordedKind(NamedTuple):
     # superseded (None for none).
     record_fields: dict[str, Any]
     prior_fields: dict[str, Any] | None
+    # Under Postgres, memory.set's PublicationPending: the row is committed and its record,
+    # edges and status written, and the op raises it once its own writes are done.
+    pending: pg_lease.PublicationPending | None
 
 
 def kind_key(spec: KindSpec, input: KindRecordInput) -> str:
@@ -307,8 +310,9 @@ async def record_kind(
     `edges` names by relation, then for a hypothesis its status (`status` is the one its
     writer states; None keeps the stated one). `status_tags` are the row's own status tags
     (an experiment's), which replace the head's. Nothing is written for a key the writer
-    holds a row of another type at. The caller has checked the kinds gate
-    (`require_kinds_open`)."""
+    holds a row of another type at. A row whose publication is pending gets its record,
+    edges and status all the same, and the answer carries the pending for the op to raise.
+    The caller has checked the kinds gate (`require_kinds_open`)."""
     from server.memory.app.records import write_record
     from server.memory.app.write import handle_memory_set
 
@@ -357,23 +361,29 @@ async def record_kind(
         owned = (STATUS,) if status_tags else ()
     # This call sets its hypothesis's status below, after its record and edges; what the
     # liveness hook sets meanwhile (an experiment that starts counting) is `heard`.
+    memory_id = ""
+    pending: pg_lease.PublicationPending | None = None
     with state_writer(owned), kind_status.caller_sets_status() as heard:
-        written = await handle_memory_set(
-            MemorySetInput(
-                org=org,
-                namespace=namespace,
-                agent=identity[0],
-                user_id=identity[1],
-                session_id=identity[2],
-                run_id=run_id or SENTINEL,
-                memory_key=key,
-                memory_type=spec.kind,
-                value=text,
-                tags=[*tags, *added, *status_tags],
-                source_trace=f"run:{run_id}" if run_id else spec.kind,
-                sensitivity=sensitivity,
+        try:
+            written = await handle_memory_set(
+                MemorySetInput(
+                    org=org,
+                    namespace=namespace,
+                    agent=identity[0],
+                    user_id=identity[1],
+                    session_id=identity[2],
+                    run_id=run_id or SENTINEL,
+                    memory_key=key,
+                    memory_type=spec.kind,
+                    value=text,
+                    tags=[*tags, *added, *status_tags],
+                    source_trace=f"run:{run_id}" if run_id else spec.kind,
+                    sensitivity=sensitivity,
+                )
             )
-        )
+            memory_id = written.memory_id
+        except pg_lease.PublicationPending as e:
+            pending = e  # committed: the record, edges and status are written all the same
     count_attribute_tags(added)
     with own_write_reads():
         record = await write_record(
@@ -447,7 +457,7 @@ async def record_kind(
         )
     return RecordedKind(
         memory_key=key,
-        memory_id=written.memory_id,
+        memory_id=memory_id,
         record_id=record.record_id,
         superseded_prior=bool(record.superseded_record_id),
         linked=list(dict.fromkeys(k for k, _ in wanted)),
@@ -461,6 +471,7 @@ async def record_kind(
         status_set=kind_status.merged(heard, status_set),
         record_fields=record._fields,
         prior_fields=record._prior_fields,
+        pending=pending,
     )
 
 
@@ -487,7 +498,10 @@ async def _written_state(
 
 
 def _answer(done: RecordedKind) -> dict[str, Any]:
-    """The answer fields every record op shares."""
+    """The answer fields every record op shares, built once its writes are done: a row whose
+    publication is pending raises its PublicationPending instead."""
+    if done.pending is not None:
+        raise done.pending
     return {
         "memory_key": done.memory_key,
         "memory_id": done.memory_id,

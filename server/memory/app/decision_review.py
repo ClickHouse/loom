@@ -985,7 +985,7 @@ async def _correct(
     # The row's tags without the server's labels, which the write works out again.
     tags = [t for t in head.tags if not t.startswith(_SERVER_LABELS)]
     try:
-        await rewrite_decision(head, writer, payload, tags=tags, if_match_sha256=sha)
+        written = await rewrite_decision(head, writer, payload, tags=tags, if_match_sha256=sha)
     except HTTPException as e:
         # memory.set's hash mismatch, or its fence finding the key deleted since the read.
         if not isinstance(e.detail, dict) or e.detail.get("code") != "PRECONDITION_FAILED":
@@ -1007,6 +1007,8 @@ async def _correct(
         note=input.note,
     )
     await store.insert_records([_stored_row(new, record)])
+    if written.pending is not None:
+        raise written.pending  # committed, with both records: the review leg converges it
     return record, new
 
 
