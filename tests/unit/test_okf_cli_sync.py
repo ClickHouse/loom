@@ -772,8 +772,16 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
         "semantic/theirs.md": "---\ntype: Fact\nloom:\n  namespace: other\n  memory_key: t\n---\n",
         # a date YAML cannot build
         "semantic/dated.md": "---\ndate: 2024-02-30\n---\nbody\n",
-        # an older export kept in a subfolder
+        # an older export kept in a subfolder, and a copy in a folder of its own
         "old/semantic/b.md": (repo / "semantic" / "b.md").read_text(),
+        "archive/b.md": (repo / "semantic" / "b.md").read_text(),
+        # a concept written by hand, to import next
+        "semantic/new-rule.md": "---\ntype: Fact\nloom:\n  memory_key: new-rule\n"
+        "  memory_type: semantic\n---\nbody\n",
+        # tags PyYAML refuses with errors other than YAMLError
+        "semantic/maybe.md": "---\nx: !!bool maybe\n---\n",
+        "semantic/soon.md": "---\nx: !!timestamp soon\n---\n",
+        "semantic/blank.md": '---\nx: !!int ""\n---\n',
     }
     for rel, text in mine.items():
         (repo / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -800,13 +808,16 @@ def test_a_complete_export_removes_the_evidence_of_rows_that_left(
     _export(repo, evidence=True)
     chunk, digest = repo / "evidence" / "s1" / "00000.md", repo / "digests" / "s1.md"
     assert chunk.exists() and digest.exists()
+    # export writes no index in an evidence directory, so one there is someone else's
+    notes = chunk.parent / "index.md"
+    notes.write_text("my notes\n")
     del loom.chunks[0], loom.digests[0]
     # Without evidence, or with digests past the server's one call, those files stay.
     _export(repo)
     assert chunk.exists() and digest.exists()
     loom.more_digests = True
     _export(repo, evidence=True)
-    assert not chunk.exists() and not chunk.parent.exists()
+    assert not chunk.exists() and notes.read_text() == "my notes\n"
     assert digest.exists()
     loom.more_digests = False
     _export(repo, evidence=True)
