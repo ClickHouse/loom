@@ -7457,8 +7457,9 @@ class StorageSettings(BaseModel):
     # host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's
     # host and port.
     sql_surface_pg_host: str = ""
-    # Password of the SQL surface's Postgres role when an admin made it, because Loom's own
-    # role cannot create roles; Loom then never alters that role. "" = Loom makes the role.
+    # Password of the SQL surface's Postgres role when an admin set it up, because Loom's
+    # own role cannot create roles, or lacks the ADMIN option on the role that exists; Loom
+    # then never alters that role. "" = Loom makes or alters the role itself.
     sql_surface_pg_password: str = ""
     # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
     # the file LOOM_PG_DSN's sslrootcert names.

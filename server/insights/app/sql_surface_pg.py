@@ -261,13 +261,23 @@ async def _analyst(host: str) -> Any:
 async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     """The password the collection carries. An admin's role keeps the admin's
     (LOOM_SQL_SURFACE_PG_PASSWORD) and is never altered. A role Loom owns gets a new one, as
-    its SCRAM verifier, and its limit, bounds and grants in schema loom set again."""
+    its SCRAM verifier, and its limit, bounds and grants in schema loom set again. A role
+    that has what `loom migrate` cannot reset (`holds_beyond_setup`) is refused before it is
+    altered: Postgres lets only a superuser alter a superuser. The refusal names that and
+    what keeps Loom's role from setting the role up, as the doctor does."""
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
     state = await store.role_state(conn, role)
     why, steps = await _setup_problem(conn, role, state, limit, version)
+    found = ""
+    if surface_pg.holds_beyond_setup(state):
+        problem = surface_pg.role_problem(state, limit, version)
+        found = f"the Postgres role {role}: {problem}: an admin fixes it"
     if why:
-        raise Unprovisioned(f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {steps}")
+        lead = f"{found}; " if found else ""
+        raise Unprovisioned(f"{lead}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {steps}")
+    if found:
+        raise Unprovisioned(f"{found}, then run `loom migrate`")
     password = surface_pg.draw_password()
     verifier = surface_pg.scram_verifier(password)
     first = (
@@ -467,9 +477,10 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
 
 async def _role_finding(conn: Any, deployment: str, limit: int) -> str:
     """What the setup refuses in the surface's role as Postgres holds it now, with the next
-    step, or ''. An admin fixes an admin's role and what `loom migrate` leaves in place in a
-    role Loom owns; `loom migrate` resets the rest, unless Loom's Postgres role may not set
-    the role up: then the next `loom migrate` closes the surface, however sound the role."""
+    step, or ''. An admin fixes an admin's role, and what `loom migrate` cannot reset in a
+    role Loom owns (`holds_beyond_setup`); `loom migrate` resets the rest, unless Loom's
+    Postgres role may not set the role up: then the next `loom migrate` closes the surface,
+    however sound the role."""
     role = surface_pg.role_name(deployment)
     state = await store.role_state(conn, role)
     version = await store.version_num(conn)
