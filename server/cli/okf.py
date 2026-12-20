@@ -110,6 +110,8 @@ _LIVE_FIELDS = [
     "expires_at",
     # prune deletes only the version this listing saw with the import's trace
     "version",
+    # a row no import wrote that changed after the export is not written over
+    "updated_at",
 ]
 # What memory.list does not return, or blanks for a high row (its hash and entities are
 # served by key only); read with memory.bulk_get.
@@ -889,6 +891,13 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         )
         return 2
     out_dir = Path(args.out)
+    if args.namespace and not _bundle_root(out_dir) and _namespace_folders(out_dir):
+        print(
+            f"{out_dir} holds a folder per namespace: export {args.namespace} into "
+            f"{out_dir / args.namespace}",
+            file=sys.stderr,
+        )
+        return 2
     if not args.namespace and _bundle_root(out_dir):
         print(
             f"{out_dir} holds one namespace's export (its index.md): export every namespace "
@@ -916,12 +925,12 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
     for namespace in names:
         print(f"{namespace}:")
         if not fits_rule(namespace):
-            # A folder named so (`a/b`, `..`, `Team` beside `team`) is not one the import
-            # of the folder reads back, or not one every file system keeps apart.
+            # Some such names (`a/b`, `..`, `Team` beside `team`) are no folder the import
+            # of the folder reads back, or one every file system keeps apart.
             print(
-                f"  ✗ {namespace}: not a folder name the import reads back; export it with "
-                "--namespace and --out of a folder of its own, and import that folder "
-                "with --namespace",
+                f"  ✗ {namespace}: not of the naming rule, so not exported with the others; "
+                "export it with --namespace and --out of a folder of its own, and import "
+                "that folder with --namespace",
                 file=sys.stderr,
             )
             rc = 1
@@ -1160,7 +1169,7 @@ async def _live_rows(
             # user is the '-' the plan writes.
             who = (
                 r.get("agent") or agent,
-                r.get("user_id") or (user_id if args.agent else SENTINEL),
+                r.get("user_id") or args.user_id or SENTINEL,
             )
             rows[(*who, str(r.get("session_id") or SENTINEL), str(r["memory_key"]))] = r
         if not page.get("truncated") or not entries:
@@ -1236,6 +1245,16 @@ def _exported_sha256(c: okf.Concept) -> str:
     return recorded
 
 
+def _moved_on(row: dict[str, Any], c: okf.Concept) -> bool:
+    """A row no import wrote (the concept coming home) that Loom changed after the file
+    was exported: writing the file would undo that change."""
+    home = "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
+    exported, live = _when(c.loom.get("updated_at")), _when(row.get("updated_at"))
+    return (
+        home and isinstance(exported, datetime) and isinstance(live, datetime) and live > exported
+    )
+
+
 def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
     """True when the live row already holds everything memory.set would write.
     `content_sha256` covers the value only, so the metadata is compared too. A row no
@@ -1305,6 +1324,10 @@ async def _import_concepts(
             unattested = row.get("verification") in ("none", "stale")
             if args.verify and bundle_actor and not args.dry_run and unattested:
                 n[await _verify(client, org, args, payload, c)] += 1
+            continue
+        if row is not None and _moved_on(row, c):
+            n["moved_on"] += 1
+            print(f"  ✗ {c.path}: changed in Loom since the export, not written", file=sys.stderr)
             continue
         if args.dry_run:
             note = (
@@ -1575,6 +1598,8 @@ def _print_import_summary(
             head += f" ({', '.join(refused)})"
         if n["merged"]:
             head += f", {n['merged']} merged into another key"
+        if n["moved_on"]:
+            head += f", {n['moved_on']} changed in Loom since the export (export again)"
         head += (
             f" ({n['conflict']} flagged conflicted, {n['pending']} awaiting a conflict verdict, "
             f"{n['verified']} re-attested as caller"
@@ -1624,6 +1649,8 @@ def _bundles(root: Path, namespace: str | None) -> list[tuple[str | None, Path]]
 
 
 def _namespace_folders(root: Path) -> list[tuple[str, Path]]:
+    if not root.is_dir():
+        return []
     return [
         (d.name, d)
         for d in sorted(root.iterdir())
@@ -1754,7 +1781,14 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
             prune_skipped=prune_skipped,
             waiting=waiting,
         )
-        failures = ("failed", "links_failed", "prune_failed", "evidence_failed", "verify_failed")
+        failures = (
+            "failed",
+            "moved_on",
+            "links_failed",
+            "prune_failed",
+            "evidence_failed",
+            "verify_failed",
+        )
         return 1 if any(n[k] for k in failures) else 0
 
     return asyncio.run(_go())

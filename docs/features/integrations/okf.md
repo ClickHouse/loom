@@ -160,10 +160,14 @@ such as the source row when a bundle comes back to the namespace it was exported
 compared without the import's own marks: its trace, the `imported` class that trace
 implies and the `okf:` tags, and its value also counts as unchanged when the file's body
 is the one the export wrote, though it could not carry the value exactly (outer
-whitespace, the value's own `# <title>` line). So an unedited round trip writes nothing,
-and an edited concept rewrites its row, as `imported` with the importer as actor, with
-the value as the file reads (without the outer whitespace, the leading `# <title>` line
-or a `# Related` section the value held; the earlier version stays in `memory.history`).
+whitespace, the value's own `# <title>` line). Such a row that Loom changed after the
+export (its `updated_at` later than the file's `loom.updated_at`) is not written, so the
+import does not undo that change: it names the file and exits 1, and an export taken
+after the change picks it up. A row deleted after the export is written again. So an
+unedited round trip writes nothing, and an edited concept rewrites its row, as
+`imported` with the importer as actor, with the value as the file reads (without the
+outer whitespace, the leading `# <title>` line or a `# Related` section the value held;
+the earlier version stays in `memory.history`).
 Edits that travel only as `okf:` tags or a removed class (a changed `status` or
 `stale_after`, dropping a declared `source_class`) are not compared on such a row, and a
 concept with `sources:` rewrites it on every run, as below. It skips edges that are
@@ -309,8 +313,9 @@ reads. A listing that says it left namespaces out (a restricted namespace whose 
 read, a token's inherited namespaces) ends the export with exit 1 before any folder is
 written. Only namespaces of kind `memory` are exported; code-index, collection, tracker
 and benchmark namespaces are left out. The export refuses a folder that holds a single
-namespace's export (a root `index.md`), and the import refuses one that holds both, so
-start from an empty directory. A private git repository can then hold a whole Loom's
+namespace's export (a root `index.md`), the export of one namespace refuses a folder of
+namespace folders, and the import refuses a folder that holds both, so start from an
+empty directory. A private git repository can then hold a whole Loom's
 memory:
 
 ```bash
@@ -329,9 +334,10 @@ loom import ~/loom-memory
 ```
 
 A namespace named outside the naming rule (lowercase letters, digits and hyphens), which
-an older namespace or one written with auth off can hold, is not exported with the
-others: the export names it and exits 1, since such a name (`a/b`, `..`, `Team` beside
-`team`) is not a folder the import of `DIR` reads back. Export it with `--namespace` and
+an older namespace, one written with auth off or a single sign-on account's whose email
+has other letters can hold, is not exported with the others: the export names it and
+exits 1, since some such names (`a/b`, `..`, `Team` beside `team`) are no folder the
+import of `DIR` reads back. Export it with `--namespace` and
 `--out` of a folder of its own, and import that folder with `--namespace`. A Loom that
 stores nothing under such a name refuses it as a new namespace.
 

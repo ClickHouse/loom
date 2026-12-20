@@ -254,7 +254,15 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
 
     for (ns, agent, user_id, session_id, key), value in rows.items():
         got = stored(ns, agent, user_id, session_id, key)
-        assert (got["value"], got["agent"], got["source_class"]) == (value, agent, "imported")
+        identity = (got["agent"], got["user_id"], got["session_id"])
+        assert (got["value"], *identity, got["source_class"]) == (
+            value,
+            agent,
+            user_id,
+            session_id,
+            "imported",
+        )
     before = {row: versions(*row) for row in rows}
+    assert all(before.values())
     assert "0 written" in _loom(url, writer, "import", str(repo), "--org", dst_org)
     assert {row: versions(*row) for row in rows} == before

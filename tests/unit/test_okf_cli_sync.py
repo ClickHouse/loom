@@ -1054,6 +1054,21 @@ def test_every_namespace_does_not_mix_with_one_namespace_export_in_a_folder(
     assert deployment["dst"].writes() == []
 
 
+def test_a_namespace_export_does_not_land_beside_namespace_folders(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    loom.put("okf-sync", "a")
+    repo = tmp_path / "repo"
+    _export(repo / "work")  # the folder of every namespace holds `work`
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--namespace", "dst", "--out", str(repo)]
+    )
+    assert int(args.func(args)) == 2
+    assert not (repo / "index.md").exists()
+
+
 def test_a_namespace_whose_name_is_no_folder_name_is_refused_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1068,7 +1083,7 @@ def test_a_namespace_whose_name_is_no_folder_name_is_refused_alone(
     assert int(args.func(args)) == 1
     assert sorted(p.name for p in out.iterdir()) == ["work"]
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["repo"]
-    assert capsys.readouterr().err.count("not a folder name") == 3
+    assert capsys.readouterr().err.count("not of the naming rule") == 3
 
 
 def test_an_export_of_an_org_with_no_memory_namespace_writes_nothing(
@@ -1139,6 +1154,30 @@ def test_a_bundle_coming_home_writes_only_what_was_edited(
         "alice",
         "imported",
     )
+
+
+def test_a_bundle_coming_home_leaves_a_row_changed_since_the_export(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for key in ("a", "b"):  # rows written in this Loom, not by an import
+        loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
+        loom.rows[("claude", "-", key)].update(
+            source_trace="mcp:loom_memory_set",
+            tags=["lesson"],
+            content_sha256=sha256_value(f"{key} holds"),
+            updated_at="2026-09-01T00:00:00",
+        )
+    repo = tmp_path / "repo"
+    _export(repo)
+    # After the export an agent revises b, and someone edits a's file.
+    loom.rows[("claude", "-", "b")].update(tags=["lesson", "revised"], updated_at="2026-09-02")
+    edited = repo / "semantic" / "a.md"
+    edited.write_text(edited.read_text().replace("a holds", "a holds twice"))
+    loom.calls.clear()
+    assert _run(repo, agent=None) == 1
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["a"]
+    assert loom.rows[("claude", "-", "b")]["tags"] == ["lesson", "revised"]
+    assert "semantic/b.md: changed in Loom since the export" in capsys.readouterr().err
 
 
 def test_identity_flags_without_an_agent_are_refused(tmp_path: Path, loom: _FakeLoom) -> None:
