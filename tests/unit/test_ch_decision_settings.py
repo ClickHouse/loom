@@ -25,7 +25,7 @@ import pytest
 
 from server.auth import aliases, revocation
 from server.auth.reader_identity import ReaderIdentity
-from server.cli import restore_carry
+from server.cli import hygiene, restore_carry
 from server.core import ch, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
@@ -331,6 +331,15 @@ _HEAD = MemoryRow(
     created_at=datetime(2026, 1, 1),
 )
 
+# A session saga's failed ledger row, as `loom erasure-re-verify` lists it.
+_FAILED_SESSION = {
+    "id": "00000000-0000-0000-0000-000000000002",
+    "org": "acme",
+    "scope_type": "session",
+    "scope_value": json.dumps({"namespace": "team", "session_id": "s1"}),
+    "last_checkpoint_at": datetime(2026, 1, 1),
+}
+
 # Each decision funnel, driven against the recording client.
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "erasure residue census": lambda c: census.residue_census(
@@ -447,7 +456,19 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "00000000-0000-0000-0000-000000000001",
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a delete of a session opens a saga beside one that will still run.
+    "open session sagas": lambda c: erasure_ledger.open_session_sagas(
+        "acme",
+        "team",
+        "s1",
+        requester="ada",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # When the resume of a failed session saga may start (`loom erasure-re-verify`).
+    "session resume start": lambda c: hygiene._session_resume_from(c, _FAILED_SESSION),
 }
+# The two decisions of a session saga that read rows another replica may have written.
+_ACROSS_REPLICAS = ("open session sagas", "session resume start")
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
@@ -463,6 +484,21 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     on = [sql for sql, sent in client.sent if sent.get("use_query_condition_cache") != 0]
     assert on == [], on
     assert not ch.decision_reads_var.get()
+
+
+@pytest.mark.parametrize("funnel", _ACROSS_REPLICAS)
+async def test_a_session_saga_s_decisions_read_with_sequential_consistency(
+    funnel: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delete of a session must see a saga another replica just registered, and a
+    resume the failed run's `erasure.failed` row another replica just wrote: a resume
+    that misses it starts before its receipt can close that run."""
+    client = _SettingsRecorder()
+    monkeypatch.setattr("server.core.ch.get_client", lambda: client)
+    await FUNNELS[funnel](client)
+    assert client.sent
+    plain = [sql for sql, sent in client.sent if sent.get("select_sequential_consistency") != 1]
+    assert plain == [], plain
 
 
 async def test_the_mirror_candidate_stream_keeps_the_condition_cache(

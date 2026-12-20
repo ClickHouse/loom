@@ -14,6 +14,7 @@ from server.auth import namespace_rows
 from server.cli._apply import add_apply_flags
 from server.cli._ch import OrgFree, check_mode_steps, dry_run_orgs, reads, run_connected, writes
 from server.core import pg, pg_mirrors, pg_registry
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, end_of_second
 from server.core.error_summary import error_summary
 from server.core.usage_counters import RECALL_COUNT, usage_join
@@ -1134,7 +1135,9 @@ async def _session_resume_from(ch: Any, row: Mapping[str, Any]) -> datetime | No
     (`restore_carry._SESSIONS_OPEN`). The saga writes that row after its failed ledger row,
     in that second or a later one, so the wait runs from the later of the two: the row's
     checkpoint, stored to the second and read as its end, and the audit row's time. This
-    process takes the resume's census, so its clock is read against both."""
+    process takes the resume's census, so its clock is read against both. The audit row's
+    read is a decision statement, with sequential consistency: the saga may have written
+    the row through another replica."""
     from server.erasure.app.ledger_reads import CENSUS_AFTER_START_S
     from server.erasure.app.saga import audit_namespace
 
@@ -1143,7 +1146,8 @@ async def _session_resume_from(ch: Any, row: Mapping[str, Any]) -> datetime | No
     after = end_of_second(as_aware_utc(row["last_checkpoint_at"]))
     namespace = audit_namespace("session", str(row["scope_value"]))
     params = {"org": str(row["org"]), "ns": namespace, "id": str(row["id"])}
-    failed = await ch.query_one(_LAST_FAILED_AUDIT, params=params) or {}
+    with sequential_reads(), decision_reads():
+        failed = await ch.query_one(_LAST_FAILED_AUDIT, params=params) or {}
     if (failed_at := as_aware_utc(failed.get("at"))) is not None:
         after = max(after, failed_at)
     at = after + timedelta(seconds=CENSUS_AFTER_START_S)

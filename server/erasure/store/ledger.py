@@ -459,7 +459,8 @@ async def open_session_sagas(
     session and 3 of the requester's. Each row has `erasure_id`, `requester`, `state`,
     `namespace` and `session_id`. A session row older than 6 days is a straggler the TTL
     left (`LIVE_LEDGER`). Read with sequential consistency: the dedup must see a saga
-    another replica just registered. Left out: an `in_progress` row under
+    another replica just registered. A decision statement: it decides whether a delete of
+    the session opens a saga of its own. Left out: an `in_progress` row under
     `APPLY_ACTOR_PREFIX` that names every session step. `saga.complete_session_carried`
     writes one for a saga the apply completes with no step run, whose run from it deletes
     nothing, and an apply's run of the saga leaves one between its last step and its
@@ -467,7 +468,7 @@ async def open_session_sagas(
     from server.erasure.store.census import step_owners  # census imports this module
 
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         return await ch.query_all(
             "SELECT toString(id) AS erasure_id, requester, toString(status) AS state, "
             "JSONExtractString(scope_value, 'namespace') AS namespace, "
