@@ -88,7 +88,6 @@ from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
 from server.core.hashing import sha256_text
 from server.knowledge.domain import rate_budget
-from server.knowledge.domain.rate_budget import HOLD_MAX_S, RPS_MIN, burst_max, millionths
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -738,9 +737,9 @@ def _finite(text: str, least: float) -> float | None:
 
 def _declared_rps(value: str) -> float:
     """`--declared-rps`: requests a second, at least RPS_MIN."""
-    if (rps := _finite(value, RPS_MIN)) is None:
+    if (rps := _finite(value, rate_budget.RPS_MIN)) is None:
         raise argparse.ArgumentTypeError(
-            f"expected requests a second of at least {RPS_MIN:g}, for example 2"
+            f"expected requests a second of at least {rate_budget.RPS_MIN:g}, for example 2"
         )
     return rps
 
@@ -755,7 +754,7 @@ def _burst(value: str) -> float:
 def _class_rps(value: str) -> tuple[str, float]:
     """`--class-rps`: a method class and its rate, `CLASS=RPS`."""
     name, eq, rate = value.partition("=")
-    rps = _finite(rate, RPS_MIN) if eq and name else None
+    rps = _finite(rate, rate_budget.RPS_MIN) if eq and name else None
     if rps is None:
         raise argparse.ArgumentTypeError(_CLASS_RPS_FORM)
     return name, rps
@@ -812,17 +811,20 @@ def _rate_refused(args: argparse.Namespace, budget: Mapping[str, Any]) -> bool:
     """Print why `budget`, the rate the run sends, is one the server refuses; False when
     it takes it."""
     rated = (args.declared_rps, args.burst, args.class_rps) != (None, None, [])
-    cap = burst_max(budget)
+    cap = rate_budget.burst_max(budget)
     burst = budget.get("burst")
     if getattr(args, "no_rate_budget", None) and rated:
         refusal = "--no-rate-budget goes without --declared-rps, --burst and --class-rps"
     elif burst is not None and not cap:
         refusal = "--burst goes with --declared-rps or --class-rps: alone it limits no request"
     elif burst is not None and burst > cap:
-        kept = "" if args.burst is not None else f", below the stored burst of {millionths(burst)}"
+        most = rate_budget.millionths(cap)
         refusal = (
-            f"--burst is at most {millionths(cap)} at the lowest rate declared{kept}: a burst "
-            f"holds the budget back burst/rate seconds, {HOLD_MAX_S:g} at most"
+            f"--burst is at most {most} at the lowest rate declared: a burst holds the budget "
+            f"back burst/rate seconds, {rate_budget.HOLD_MAX_S:g} at most"
+            if args.burst is not None
+            else f"the stored burst of {rate_budget.millionths(burst)} is past {most}, the most "
+            f"at the lowest rate declared: give --burst {most} or less as well"
         )
     else:
         return False
@@ -830,7 +832,7 @@ def _rate_refused(args: argparse.Namespace, budget: Mapping[str, Any]) -> bool:
     return True
 
 
-def _rate_budget(args: argparse.Namespace) -> dict[str, Any] | None:
+def _flag_rate(args: argparse.Namespace) -> dict[str, Any] | None:
     """The `rate_budget` the run's flags send: None for none, {} for `--no-rate-budget`."""
     if getattr(args, "no_rate_budget", None):
         return {}
@@ -1732,7 +1734,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
         if options is None:
             return 2
         body["kind_options"] = options
-    budget = _rate_budget(args)
+    budget = _flag_rate(args)
     if _rate_refused(args, budget or {}):
         return 2
     if budget is not None:
@@ -2354,8 +2356,8 @@ def _card_update(args: argparse.Namespace) -> int:
 # would drop what the run does not name.
 _RATE_UNREAD = (
     "knowledge.source.inspect answered no declared rate for this source, so none is sent: "
-    "only a namespace admin sets one (on a connected source, its owner), and a crawl "
-    "source takes none."
+    "it shows one only to a namespace admin (on a connected source, its owner), a crawl "
+    "source or a source a worker registered takes none, and an older server keeps none."
 )
 
 
@@ -2374,7 +2376,7 @@ def _stored_rate(args: argparse.Namespace) -> dict[str, Any] | None:
 def _merged_rate(args: argparse.Namespace, stored: Mapping[str, Any]) -> dict[str, Any]:
     """`stored` with the run's rate flags in place of what they name: each `--class-rps`
     replaces its own class and keeps the others."""
-    flags = _rate_budget(args) or {}
+    flags = _flag_rate(args) or {}
     classes = {**stored.get("classes", {}), **flags.get("classes", {})}
     return rate_budget.stored({**stored, **flags, "classes": classes})
 
