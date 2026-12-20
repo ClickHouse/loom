@@ -16,6 +16,9 @@ _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_typescript_delta.sh"
 )
 
+# Discovery, plan and merge read project file lists with the TypeScript compiler.
+pytestmark = pytest.mark.usefixtures("ts_compiler")
+
 _FAKE_SCIP = """#!/usr/bin/env bash
 {
   printf 'run'
@@ -1211,7 +1214,7 @@ def test_a_change_to_a_config_a_project_named_by_another_file_extends_converts_t
     """The indexer reads a project through `packages/app/project.json`: a reference of the
     umbrella root or of the root project, or a project SCIP_TS_PROJECTS names. That file
     extends `base.json`, and a window that moves only an alias there converts every
-    member, or the root project's whole index, instead of reporting no change."""
+    member, the root project's own files among them, instead of reporting no change."""
     repo = _repo(tmp_path) if layout == "umbrella" else _root_repo(tmp_path)
     alias = {"compilerOptions": {"baseUrl": "src", "paths": {"@x": ["one.ts"]}}}
     if layout == "umbrella":
@@ -1240,8 +1243,8 @@ def test_a_change_to_a_config_a_project_named_by_another_file_extends_converts_t
         assert _targets(runs) == ["packages/app/project.json", "packages/lib"]
     elif layout == "named":
         assert _targets(runs) == ["packages/app/project.json"]
-    else:
-        assert len(runs) == 1 and _project_args(runs[0]) == []
+    else:  # the reference, then a member of the root's own files (`discover`)
+        assert len(runs) == 2 and _targets(runs)[0] == "packages/app/project.json"
     assert (tmp_path / "delta.json").is_file()
     assert "--changed-files" not in _convert_args(log)
 
@@ -2731,31 +2734,6 @@ def test_a_member_a_retargeted_hub_link_drops_has_its_files_retired(tmp_path: Pa
     assert delta["deleted_files"] == ["a/a.ts"]
 
 
-def test_a_discovery_that_fails_fails_the_pass(tmp_path: Path) -> None:
-    """Two links back to the hub's own directory make discovery fail past its bound on
-    hub readings (`MAX_HUB_READINGS`): the pass fails before any indexer runs, where a
-    discovery that printed nothing would index the umbrella root as one workspace."""
-    repo, base = _layout(
-        tmp_path,
-        {
-            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "hubs"}]}),
-            "hubs/tsconfig.json": json.dumps(
-                {"files": [], "references": [{"path": "s1"}, {"path": "s2"}, {"path": "../a"}]}
-            ),
-            "a/tsconfig.json": json.dumps({"include": ["."]}),
-            "a/a.ts": "export function a() {}\n",
-        },
-    )
-    for link in ("s1", "s2"):
-        (repo / "hubs" / link).symlink_to(".")
-    head = _commit(repo, "two links back to the hub")
-    proc, log = _run_status(tmp_path, repo, "--full", head)
-    assert proc.returncode == 2, proc.stderr
-    assert "discover: an umbrella config read from more than" in proc.stderr
-    assert _runs(log) == []
-    assert not (tmp_path / "delta.json").exists()
-
-
 @pytest.mark.parametrize("shape", ["file", "link", "large"])
 def test_a_hub_that_turns_into_a_member_rebuilds_the_member_that_owns_its_members_files(
     tmp_path: Path, shape: str
@@ -2840,11 +2818,9 @@ _ONE_PROCESS_LAYOUTS = {
         "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
         "packages/a/a.ts": "export function a() {}\n",
     },
-    # a root project that is no umbrella: its process indexes b, then the root's files
-    "references": {
-        "tsconfig.json": json.dumps({"include": ["src"], "references": [{"path": "packages/b"}]}),
-        "src/a.ts": "export function a() {}\n",
-    },
+    # A root project with references is no single process: discovery names each project it
+    # references, and the root's own files, as members, and one whose config does not load
+    # is a failed member.
 }
 
 
@@ -3237,3 +3213,16 @@ def test_delta_hub_inside_a_member_reindexes_every_member(tmp_path: Path) -> Non
     convert_args = _convert_args(log)
     assert "--full" in convert_args
     assert "--changed-files" not in convert_args
+
+
+def test_a_pass_that_cannot_read_the_compiler_stops_before_indexing(tmp_path: Path) -> None:
+    """scip-typescript ships the compiler the harness reads project file lists
+    with: without it there is no index, so the pass stops with a message."""
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(
+        tmp_path, repo, "--full", head, {"SCIP_TS_NODE": str(tmp_path / "no-node")}
+    )
+    assert proc.returncode != 0
+    assert "cannot read the TypeScript projects" in proc.stderr
+    assert _runs(log) == []

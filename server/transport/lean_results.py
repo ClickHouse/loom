@@ -11,22 +11,34 @@ model too.
 `lean(payload)` strips the diagnostic keys at every depth and drops empty
 values (None, "", [], {}), leaving hits, their content, counts, paging,
 abstain flags and confidence; a memory's `said_by` and `stage` stay only on an
-undecided one. `explain=true` on the call keeps everything.
+undecided one. A document hit leaves out each evidence value that says no more than its
+documented default (`lean_evidence`), and each value of its `discussion` at its default
+and a title the hit carries (`lean_discussion`); a decision hit, each value of its
+confirmation and its `quote` at its default and what its quote says again
+(`lean_decision`). `explain=true` on the call keeps everything.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from functools import lru_cache
+from types import MappingProxyType
 from typing import Any, get_args
+
+from pydantic import BaseModel
 
 from server.core.invisible_chars import json_literal
 from server.core.naming import SENTINEL
 from server.core.read_envelope import Coverage
+from server.knowledge.api.models_discussion import DiscussionHit, Turn
+from server.knowledge.app.hit_evidence import is_default_next
 from server.knowledge.domain import mark_notes
+from server.memory.api.models_loom_search import DecisionQuoteHit
+from server.memory.domain.lineage import citation_prefix
+from server.memory.domain.review_state import Confirmation
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
@@ -357,14 +369,21 @@ def mcp_op_result(
     *,
     toolset: str | None = None,
     trim: bool = True,
+    reads_by_address: bool = True,
 ) -> Any:
     """The structured result an MCP `tools/call` returns for a registry op:
-    the lean shape, a context.pack cut to its bundle, a memory.for_file without
+    the lean shape, a knowledge.search hit trimmed by `lean_document_hit`
+    (`reads_by_address` false keeps its default `next`), a
+    context.pack cut to its bundle, a memory.for_file without
     the rows its `rendered` already prints, and the mentor hint as a key —
     unless the payload already carries it (a pack renders the same line in its
     `<mentor>` section). `trim` false keeps the empty values `lean` drops: an answer
     cut for its depth holds a null where each array or object was."""
     out = lean_result(result, arguments) if trim else result
+    if op_name == "knowledge.search" and trim and not _explained(arguments):
+        for hit in out.get("results") or []:  # the lean copy's, not the answer's
+            if isinstance(hit, dict):
+                lean_document_hit(hit, reads_by_address=reads_by_address)
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "memory.for_file" and isinstance(out, dict):
@@ -511,19 +530,149 @@ def _explained_search(payload: dict[str, Any], why: Callable[[dict[str, Any]], s
 # knowledge.get it forced would cost.
 KNOWLEDGE_HIT_DROP: tuple[str, ...] = ("score", "source")
 
+# The evidence values of a document hit that say no more than their documented default
+# (docs/reference/read-envelope.md#evidence-fields): a passage a search found, from a
+# source no admin graded, in the fused order.
+EVIDENCE_DEFAULTS: Mapping[str, Any] = MappingProxyType(
+    {"evidence": "discovery", "authority": "unrated", "ranked_by": "fusion"}
+)
 
-def lean_knowledge_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
-    """Trim loom_search's knowledge hits in place."""
+
+def lean_evidence(hit: dict[str, Any], *, reads_by_address: bool = True) -> None:
+    """Trim a document hit's evidence in place: the EVIDENCE_DEFAULTS values, a
+    `current` lifecycle status, and a `next` that is the default read of the hit's whole
+    document (`hit_evidence.is_default_next`) where the reader was told to make that read
+    from the hit's address (`reads_by_address`: the `loom_search` description says so,
+    and a compact-shaped profile sends none of it but its first paragraph). A `next`
+    naming any other call or other arguments stays. The passages' authors are named once
+    each, by name; `authors_total` still counts the passages. `ref`, `matched_by` and
+    `text_range` stay: a reader passes them back."""
+    for key, value in EVIDENCE_DEFAULTS.items():
+        if hit.get(key) == value:
+            del hit[key]
+    guidance = hit.get("use_guidance")
+    lifecycle = guidance.get("lifecycle") if isinstance(guidance, dict) else None
+    if isinstance(lifecycle, dict) and lifecycle.get("status") == "current":
+        del lifecycle["status"]
+    if reads_by_address and is_default_next(hit.get("next"), hit):
+        del hit["next"]
+    locator = hit.get("locator")
+    if isinstance(locator, dict) and isinstance(authors := locator.get("authors"), list):
+        names = (a.get("name") for a in authors if isinstance(a, dict))
+        locator["authors"] = list(dict.fromkeys(name for name in names if name))
+
+
+def _defaults(model: type[BaseModel]) -> Mapping[str, Any]:
+    """The default of each optional field of `model`."""
+    return MappingProxyType(
+        {
+            name: field.get_default(call_default_factory=True)
+            for name, field in model.model_fields.items()
+            if not field.is_required()
+        }
+    )
+
+
+_DISCUSSION_DEFAULTS = _defaults(DiscussionHit)
+_TURN_DEFAULTS = _defaults(Turn)
+_QUOTE_DEFAULTS = _defaults(DecisionQuoteHit)
+# The defaults of a decision's confirmation but its state, which every decision hit names.
+_CONFIRMATION_DEFAULTS = MappingProxyType(
+    {k: v for k, v in _defaults(Confirmation).items() if k != "state"}
+)
+
+
+def lean_discussion(hit: dict[str, Any]) -> None:
+    """Trim a meeting's or chat's `discussion` on a document hit in place: each field at
+    its model default, in the block and in each cited turn, so a client that fills a
+    missing field from its declared default reads the value the server holds, and a
+    `title` equal to the hit's, whose `""` default no listed schema declares
+    (`mcp_schemas.collapse_nullable`)."""
+    block = hit.get("discussion")
+    if not isinstance(block, dict):
+        return
+    _drop_matching(block, _DISCUSSION_DEFAULTS)
+    if "title" in block and block["title"] == hit.get("title"):
+        del block["title"]
+    for turn in block.get("turns") or []:
+        if isinstance(turn, dict):
+            _drop_matching(turn, _TURN_DEFAULTS)
+
+
+def lean_decision(hit: dict[str, Any]) -> None:
+    """Trim a decision hit of `loom_search` in place: each value of its `confirmation` but
+    the state at its default (no service check, no stale review, no evidence asked for),
+    and its `quote` (`lean_quote`)."""
+    confirmation = hit.get("confirmation")
+    if isinstance(confirmation, dict):
+        _drop_matching(confirmation, _CONFIRMATION_DEFAULTS)
+    lean_quote(hit)
+
+
+def lean_quote(hit: dict[str, Any]) -> None:
+    """Trim a decision hit's `quote` in place: each field at its model default (no
+    recording file, no offset, no link), so a client that fills a missing field from its
+    declared default reads the value the server holds, and the offset its `offset_text`
+    says ("12:34 into recording 2 of 2"), whose null default no listed schema declares
+    (`mcp_schemas.collapse_nullable`). The hit leaves out its `source_resource_id` where
+    it cites the document the quote's `next` reads and its section heading adds nothing:
+    the heading is empty, or `offset_text` places the decision closer. A document's
+    heading, or the time window of a meeting quote with no turn, stays: it is the only
+    place the hit names inside the document."""
+    quote = hit.get("quote")
+    if not isinstance(quote, dict):
+        return
+    _drop_matching(quote, _QUOTE_DEFAULTS)
+    if quote.get("offset_text"):
+        quote.pop("offset_start_ms", None)
+    args = (quote.get("next") or {}).get("arguments")
+    if not args:
+        return
+    cited = citation_prefix(str(args.get("namespace", "")), str(args.get("source_uri", "")))
+    rid = str(hit.get("source_resource_id", ""))
+    if rid == cited or (rid.startswith(cited) and quote.get("offset_text")):
+        del hit["source_resource_id"]
+
+
+def _drop_matching(item: dict[str, Any], values: Mapping[str, Any]) -> None:
+    """Delete each key of `item` whose value equals the one `values` gives for it."""
+    for key in [k for k, v in item.items() if k in values and values[k] == v]:
+        del item[key]
+
+
+def lean_document_hit(hit: dict[str, Any], *, reads_by_address: bool = True) -> None:
+    """Trim a document hit of `loom_search` or `knowledge.search` in place for MCP: its
+    evidence values at their default (`lean_evidence`; `reads_by_address` false keeps the
+    default `next`, since a compact-shaped profile never reads that a hit without `next`
+    is read by its address), its `discussion`'s defaults and repeated title
+    (`lean_discussion`) and a false `noise`, since only a noise label reaches the model."""
+    lean_evidence(hit, reads_by_address=reads_by_address)
+    lean_discussion(hit)
+    if not hit.get("noise"):
+        hit.pop("noise", None)
+
+
+def lean_knowledge_hits(
+    section: Any,
+    bodies: Any,
+    home_ns: str = "",
+    *,
+    explained: bool = False,
+    reads_by_address: bool = True,
+) -> None:
+    """Trim loom_search's knowledge hits in place. A hit is trimmed by `lean_document_hit`
+    unless the call is `explained` (`reads_by_address` false keeps its default `next`),
+    and keeps its namespace unless that is `home_ns` and the hit keeps a `next`."""
     if not isinstance(section, dict):
         return
     mode = str(bodies or "excerpt")
     for h in section.get("results") or []:
         if not isinstance(h, dict):
             continue
+        if not explained:
+            lean_document_hit(h, reads_by_address=reads_by_address)
         for k in KNOWLEDGE_HIT_DROP:
             h.pop(k, None)
-        if not h.get("noise"):
-            h.pop("noise", None)  # only a noise label reaches the model
         if not h.get("hidden"):
             h.pop("hidden", None)  # only a hidden-text label reaches the model
         if h.get("discussion") is None:
@@ -532,7 +681,10 @@ def lean_knowledge_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
             h.pop("tags", None)
         if mode == "none":
             h.pop("content", None)
-        if home_ns and str(h.get("namespace") or "") == home_ns:
+        # A hit without `next` is read whole by its address, so it keeps its namespace: a
+        # read that names none lands in the caller's default, which need not be the
+        # namespace the search addressed.
+        if home_ns and "next" in h and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
         anchors = h.get("stale_anchors")
         if isinstance(anchors, list) and len(anchors) > mark_notes.NAMED:
@@ -570,6 +722,8 @@ def lean_search_result(
     arguments: dict[str, Any] | None,
     home_ns: str = "",
     why: Callable[[dict[str, Any]], str] | None = None,
+    *,
+    reads_by_address: bool = True,
 ) -> Any:
     """`lean_result` for `loom_search`: the structured memory hits drop
     `similarity` (rank_score carries the order), `status` (always active on a
@@ -578,9 +732,13 @@ def lean_search_result(
     `code_state` (the day a memory that names code was written), `user_id` when
     it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
-    drops its zero counters. `explain=true` adds a `why` per hit to that shape
-    when `why` is given. The coverage block stays whole, and an answer for another time
-    (a block with `clock`) keeps `PAST_TIME_HIT_KEEP` on each memory hit."""
+    drops its zero counters, and a decision hit its confirmation's and its quote's
+    default values and what its quote says again (`lean_decision`). `explain=true` adds a
+    `why` per hit to that shape when `why` is given, and keeps every decision field. The
+    coverage block stays whole, and an answer for another time (a block with `clock`)
+    keeps `PAST_TIME_HIT_KEEP` on each memory hit. A knowledge hit is trimmed by
+    `lean_knowledge_hits`, for a reader told to read a hit by its address with
+    `reads_by_address`."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -589,7 +747,13 @@ def lean_search_result(
     if out is payload or not isinstance(out, dict):
         return out
     bodies = (arguments or {}).get("bodies")
-    lean_knowledge_hits(out.get("knowledge"), bodies, home_ns)
+    lean_knowledge_hits(
+        out.get("knowledge"),
+        bodies,
+        home_ns,
+        explained=explain,
+        reads_by_address=reads_by_address,
+    )
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
     # The answer carries its coverage block whole.
     coverage = payload.get("coverage") if isinstance(payload, dict) else None
@@ -605,6 +769,8 @@ def lean_search_result(
             continue
         for k in SEARCH_HIT_DROP:
             h.pop(k, None)
+        if not explain:
+            lean_decision(h)
         if i < len(full_hits):
             for k in PAST_TIME_HIT_KEEP:
                 h[k] = full_hits[i].get(k)

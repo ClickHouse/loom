@@ -1,10 +1,11 @@
-"""`loom import-okf` on a schedule: an unchanged concept or edge is skipped (re-sending
+"""`loom import` on a schedule: an unchanged concept or edge is skipped (re-sending
 it would count as a reinforcement), a changed or new one is written, and `--prune`
 deletes only the rows an earlier import wrote, from a bundle that is a complete export."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import json
 from datetime import UTC, datetime
@@ -24,16 +25,16 @@ from tests.unit.cli_notes import NOTED, okf_client_over, run_notes_of
 
 _NOW = datetime(2026, 9, 1, tzinfo=UTC)
 _CLOCK = datetime(2026, 9, 1, 12)  # what the expiry tests pin `_now` to
-# An unsigned token the CLI reads claims from; _ACTOR is the actor these claims give.
-_TOKEN = (
-    "e30."
-    + base64.urlsafe_b64encode(
-        json.dumps({"sub": "okf-sync", "sa": True, "org": "token-org"}).encode()
-    )
-    .decode()
-    .rstrip("=")
-    + ".x"
-)
+
+
+def _token(**claims: Any) -> str:
+    """An unsigned token the CLI reads claims from."""
+    body = {"sub": "okf-sync", "sa": True, "org": "token-org", **claims}
+    return "e30." + base64.urlsafe_b64encode(json.dumps(body).encode()).decode().rstrip("=") + ".x"
+
+
+# _ACTOR is the actor these claims give.
+_TOKEN = _token()
 _ACTOR = "process:okf-sync"
 
 
@@ -82,6 +83,11 @@ class _FakeLoom:
         # Keys bulk_get answers with another row (`resolved_from`), as for a chunk id whose
         # row is gone.
         self.answered_by_another: set[str] = set()
+        # Raw chunks and session digests memory.export_evidence serves, and whether the
+        # digests go past the one call the server answers.
+        self.chunks: list[dict[str, Any]] = []
+        self.digests: list[dict[str, Any]] = []
+        self.more_digests = False
 
     def put(self, agent: str, key: str, session_id: str = "-", **row: Any) -> None:
         self.version += 1
@@ -140,6 +146,10 @@ class _FakeLoom:
             return {"results": got}
         if op == "memory.verify":
             return {"found": True}
+        if op == "memory.export_evidence" and body["kind"] == "chunks":
+            return {"chunks": self.chunks, "has_more": False}
+        if op == "memory.export_evidence" and body["kind"] == "digests":
+            return {"digests": self.digests, "has_more": self.more_digests}
         if op == "memory.export_evidence":
             return {"edges": self.edges, "has_more": False}
         if op == "memory.set":
@@ -153,6 +163,7 @@ class _FakeLoom:
                 body["agent"],
                 body["memory_key"],
                 body["session_id"],
+                user_id=body["user_id"],
                 memory_type=body["memory_type"],
                 confidence=body["confidence"],
                 source_trace=body["source_trace"],
@@ -205,6 +216,63 @@ class _FakeLoom:
         ]
 
 
+class _Deployment:
+    """A fake Loom per namespace, and the namespace listings a caller of every namespace
+    reads: the org's for an org admin, else its own, where list_mine also lists a
+    namespace the token holds no role on (`unheld`): a member's claimed one (`jwt`), or
+    for a token scoped per namespace or delegated, one its subject holds. `note` is a
+    degraded note on the listing the caller reaches."""
+
+    def __init__(
+        self, *, caller: str = "admin", listing_refused: bool = False, note: str = ""
+    ) -> None:
+        self.by_namespace: dict[str, _FakeLoom] = {}
+        self.caller = caller
+        self.listing_refused = listing_refused
+        self.notes = [note] if note else []
+
+    def __getitem__(self, namespace: str) -> _FakeLoom:
+        return self.by_namespace.setdefault(namespace, _FakeLoom())
+
+    async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        rows = [{"namespace": ns, "kind": "memory"} for ns in sorted(self.by_namespace)]
+        if op == "namespace.list":
+            if self.listing_refused:
+                raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
+            code = {
+                "member": "AUTH_INSUFFICIENT",
+                "delegated": "AUTH_INSUFFICIENT",  # _check_creator refuses first
+                "scoped": "IDENTITY_INCOMPLETE",
+            }.get(self.caller)
+            if code:
+                refusal = json.dumps({"detail": {"code": code}}).encode()
+                raise cli_okf._OpRefused(f"namespace.list → {code}", refusal)
+            if any("restricted_unread" in n for n in self.notes):
+                return {"rows": [], "degraded": self.notes}  # with the restricted set unread
+            listed = [*rows, {"namespace": "code-x", "kind": "code"}]
+            return {"rows": listed, "next_cursor": None, "degraded": self.notes}
+        if op == "namespace.list_mine":
+            # The token's role is answered on every row of these, else on a `jwt` row only.
+            every_row = self.caller in ("scoped", "delegated")
+            role = "writer" if every_row else None
+            mine = [{**r, "role": "writer", "token_role": role} for r in rows]
+            unheld = {"namespace": "unheld", "kind": "memory", "token_role": None}
+            unheld["role"] = "writer" if every_row else "jwt"
+            pending = {"namespace": "asked", "kind": "memory", "status": "pending"}
+            return {
+                "rows": [*mine, unheld, pending],
+                "token_roles_read": True,
+                "degraded": self.notes,
+            }
+        return await self[body["namespace"]].post(op, body)
+
+    async def __aenter__(self) -> _Deployment:
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        pass
+
+
 def _prune_read(op: str, body: dict[str, Any]) -> bool:
     """Whether a call is prune's read of a candidate (the import's listing uses bulk_get too)."""
     return op == "memory.bulk_get" and body.get("fields") == cli_okf._PRUNE_FIELDS
@@ -238,13 +306,22 @@ def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
     return fake
 
 
-def _export(out: Path, *flags: str) -> dict[str, Any]:
-    """Export namespace `dst` from the fake and return the root index's pointer."""
+def _export(
+    out: Path,
+    *flags: str,
+    evidence: bool = False,
+    namespace: str | None = "dst",
+    token: str = _TOKEN,
+) -> dict[str, Any]:
+    """Export namespace `dst` (every namespace with `namespace=None`) from the fake and
+    return the root index's pointer."""
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["export-okf", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
-        + ["--out", str(out), "--no-evidence", "--no-links", *flags]
+        ["export", "--token", token, "--org", "acme"]
+        + (["--namespace", namespace] if namespace else [])
+        + ["--out", str(out), "--no-links", *flags]
+        + ([] if evidence else ["--no-evidence"])
     )
     assert int(args.func(args)) == 0
     return okf_lint.generation_pointer(okf_lint.read_bundle(out))
@@ -254,13 +331,14 @@ def _run(
     root: Path,
     *flags: str,
     agent: str | None = "okf-sync",
-    namespace: str = "dst",
+    namespace: str | None = "dst",
     org: str | None = "acme",
 ) -> int:
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["import-okf", str(root), "--token", _TOKEN, "--namespace", namespace]
+        ["import", str(root), "--token", _TOKEN]
+        + (["--namespace", namespace] if namespace is not None else [])
         + (["--org", org] if org is not None else [])
         + (["--agent", agent] if agent is not None else [])
         + list(flags)
@@ -414,6 +492,19 @@ def test_live_rows_are_read_past_one_page(
     offsets = [b["offset"] for op, b in loom.calls if op == "memory.list"]
     assert offsets == [0, 2, 4]
     assert [len(b["memory_keys"]) for op, b in loom.calls if op == "memory.bulk_get"] == [2, 2, 1]
+
+
+def test_an_import_without_an_agent_reads_in_full_only_the_rows_it_may_write(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    assert _run(root, agent=None) == 0
+    for i in range(3):  # other writers' rows the listing returns
+        loom.put("other", "x", session_id=f"s{i}")
+    loom.calls.clear()
+    assert _run(root, agent=None) == 0
+    full = [b for op, b in loom.calls if op == "memory.bulk_get"]
+    assert [b["memory_keys"] for b in full if b["fields"] == cli_okf._BULK_FIELDS] == [["a"]]
 
 
 def test_prune_deletes_only_rows_the_import_wrote(tmp_path: Path, loom: _FakeLoom) -> None:
@@ -697,8 +788,406 @@ def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
 
 def test_prune_refuses_an_export_into_a_reused_directory(tmp_path: Path, loom: _FakeLoom):
     root = _bundle(tmp_path / "b", [_entry("a"), _entry("gone")])
-    _bundle(root, [_entry("a")])  # the file of `gone` stays behind
+    _bundle(root, [_entry("a")])  # written over the older bundle: the file of `gone` stays
     assert _run(root, "--prune", "--no-lint") == 2
+    assert loom.calls == []
+
+
+def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # One machine exports into a git checkout, another imports it with --prune.
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    src, dst = _FakeLoom(), _FakeLoom()
+
+    def use(fake: _FakeLoom) -> None:
+        monkeypatch.setattr(cli_okf, "_Client", lambda *_a: fake)
+
+    use(src)
+    seed = [_entry("a"), _entry("gone"), _entry("moved", memory_type="procedural")]
+    assert _run(_bundle(tmp_path / "seed", seed), agent="writer-a") == 0
+    repo = tmp_path / "repo"
+    _export(repo)
+    use(dst)
+    assert _run(repo, "--prune") == 0
+    assert sorted(k for _a, _s, k in dst.rows) == ["a", "gone", "moved"]
+
+    use(src)
+    del src.rows[("writer-a", "-", "gone")]
+    src.rows[("writer-a", "-", "moved")]["memory_type"] = "preference"
+    # a dotfile does not keep the stale index, and stays
+    (repo / "procedural" / ".DS_Store").write_text("")
+    capsys.readouterr()
+    _export(repo, "--dry-run")
+    removals = ["procedural/index.md", "procedural/moved.md", "semantic/gone.md"]
+    assert "".join(f"  remove {rel}\n" for rel in removals) in capsys.readouterr().out
+    assert (repo / "semantic" / "gone.md").exists()
+    pointer = _export(repo)
+    assert "3 removed" in capsys.readouterr().out
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
+    assert not (repo / "semantic" / "gone.md").exists()
+    assert [f.name for f in (repo / "procedural").iterdir()] == [".DS_Store"]
+    assert (repo / "preference" / "moved.md").exists()
+
+    use(dst)
+    assert _run(repo, "--prune") == 0
+    assert {k: r["memory_type"] for (_a, _s, k), r in dst.rows.items()} == {
+        "a": "semantic",
+        "moved": "preference",
+    }
+
+
+def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    assert _run(_bundle(tmp_path / "seed", [_entry("a"), _entry("b"), _entry("c")])) == 0
+    # Stored values a file cannot carry as they are: one ending in a newline, one with a
+    # line break a reader gets back as \n, and one with no value (so no hash).
+    shapes = {"b": "b\n", "crlf": "one\r\ntwo", "unset": None}
+    for key, value in shapes.items():
+        hashed = "" if value is None else sha256_value(value)
+        a = loom.rows[("okf-sync", "-", "a")]
+        loom.rows[("okf-sync", "-", key)] = {
+            **a,
+            "memory_key": key,
+            "value": value,
+            "content_sha256": hashed,
+        }
+    repo = tmp_path / "repo"
+    _export(repo)
+    assert all((repo / "semantic" / f"{key}.md").exists() for key in shapes)
+    for key in shapes:
+        del loom.rows[("okf-sync", "-", key)]
+    mine = {
+        "notes.md": "plain notes\n",
+        "semantic/broken.md": "---\nloom: [unclosed\n---\nbody\n",
+        "semantic/other.md": "---\ntype: Fact\ntitle: Other\n---\nbody\n",
+        # valid YAML the concept parser cannot read
+        "semantic/odd.md": "---\nverified: true\nsources: 3\n---\nbody\n",
+        # a concept another namespace's export wrote
+        "semantic/theirs.md": "---\ntype: Fact\nloom:\n  namespace: other\n  memory_key: t\n"
+        "  memory_type: semantic\n---\n",
+        # a date YAML cannot build
+        "semantic/dated.md": "---\ndate: 2024-02-30\n---\nbody\n",
+        # an older export kept in a subfolder, and a copy in a folder of its own
+        "old/semantic/b.md": (repo / "semantic" / "b.md").read_text(),
+        "archive/b.md": (repo / "semantic" / "b.md").read_text(),
+        # concepts written by hand, to import next, one naming the namespace
+        "semantic/named.md": "---\ntype: Fact\nloom:\n  namespace: dst\n  memory_key: named\n"
+        "  memory_type: semantic\n---\nnew rule\n",
+        "semantic/new-rule.md": "---\ntype: Fact\nloom:\n  memory_key: new-rule\n"
+        "  memory_type: semantic\n---\nbody\n",
+        # tags PyYAML refuses with errors other than YAMLError
+        "semantic/maybe.md": "---\nx: !!bool maybe\n---\n",
+        "semantic/soon.md": "---\nx: !!timestamp soon\n---\n",
+        "semantic/blank.md": '---\nx: !!int ""\n---\n',
+        # a new concept made from a copy of an exported one
+        "semantic/copied.md": (repo / "semantic" / "c.md")
+        .read_text()
+        .replace("memory_key: c", "memory_key: copied")
+        .replace("c fails when", "copied fails when"),
+    }
+    for rel, text in mine.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text)
+    # Short of every row, a missing file says nothing about its row.
+    assert "complete" not in _export(repo, "--limit", "1")
+    assert (repo / "semantic" / "b.md").exists()
+    pointer = _export(repo)
+    assert not any((repo / "semantic" / f"{key}.md").exists() for key in shapes)
+    assert all((repo / rel).read_text() == text for rel, text in mine.items())
+    assert pointer["corpus_digest"] != okf_lint.bundle_digest(okf_lint.read_bundle(repo))  # mine
+    for rel in mine:
+        (repo / rel).unlink()
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
+
+
+def test_a_complete_export_removes_the_evidence_of_rows_that_left(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    assert _run(_bundle(tmp_path / "seed", [_entry("a")])) == 0
+    for sid in ("s1", "s2"):
+        loom.chunks.append(
+            {"session_id": sid, "chunk_index": 0, "content": f"{sid} said a", "memory_keys": ["a"]}
+        )
+        loom.digests.append({"session_id": sid, "summary_text": f"{sid} digest"})
+    repo = tmp_path / "repo"
+    _export(repo, evidence=True)
+    chunk, digest = repo / "evidence" / "s1" / "00000.md", repo / "digests" / "s1.md"
+    assert chunk.exists() and digest.exists()
+    # export writes no index in an evidence directory, so one there is someone else's
+    notes = chunk.parent / "index.md"
+    notes.write_text("my notes\n")
+    del loom.chunks[0], loom.digests[0]
+    # Without evidence, or with digests past the server's one call, those files stay.
+    _export(repo)
+    assert chunk.exists() and digest.exists()
+    loom.more_digests = True
+    _export(repo, evidence=True)
+    assert not chunk.exists() and notes.read_text() == "my notes\n"
+    assert digest.exists()
+    loom.more_digests = False
+    _export(repo, evidence=True)
+    assert not digest.exists()
+    assert (repo / "evidence" / "s2" / "00000.md").exists() and (
+        repo / "digests" / "s2.md"
+    ).exists()
+
+
+_CALLER_TOKENS = {
+    "admin": _TOKEN,
+    "member": _TOKEN,
+    "scoped": _token(ns_roles={"home": "writer", "quiet": "writer", "work": "writer"}),
+    "delegated": _token(creator="user:alice"),
+}
+
+
+@pytest.mark.parametrize("caller", sorted(_CALLER_TOKENS))
+def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caller: str
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    src, dst = _Deployment(caller=caller), _Deployment()
+
+    def use(deployment: _Deployment) -> None:
+        monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+
+    use(src)
+    assert _run(_bundle(tmp_path / "w", [_entry("deploy")]), agent="claude", namespace="work") == 0
+    home = _bundle(tmp_path / "h", [_entry("lesson")])
+    assert (
+        _run(home, "--user-id", "alice", "--session-id", "s1", agent="codex", namespace="home") == 0
+    )
+    src["quiet"]  # a memory namespace with no rows
+    repo = tmp_path / "repo"
+    _export(repo, namespace=None, token=_CALLER_TOKENS[caller])
+    # no code namespace, and none the token holds no role on
+    assert sorted(p.name for p in repo.iterdir()) == ["home", "quiet", "work"]
+    assert okf_lint.lint_bundle(repo / "home").exit_code == 0
+
+    use(dst)
+    assert _run(repo, agent=None, namespace=None) == 0
+    restored = {ns: {k: r["user_id"] for k, r in dst[ns].rows.items()} for ns in ("home", "work")}
+    assert restored == {
+        "home": {("codex", "s1", "lesson"): "alice"},
+        "work": {("claude", "-", "deploy"): "-"},
+    }
+    for ns in ("home", "work"):
+        dst[ns].calls.clear()
+    assert _run(repo, agent=None, namespace=None) == 0
+    assert dst["home"].writes() == dst["work"].writes() == []
+
+    # A machine that follows prunes every namespace, the empty one included.
+    follow = _Deployment()
+    use(follow)
+    assert _run(repo, "--prune", agent="from-laptop", namespace=None) == 0
+    assert sorted(k for _a, _s, k in follow["work"].rows) == ["deploy"]
+
+    # One namespace of the folder, and the lint of every one.
+    only = _Deployment()
+    use(only)
+    assert _run(repo, agent=None, namespace="work") == 0
+    assert list(only.by_namespace) == ["work"]
+    capsys.readouterr()
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    lint = parser.parse_args(["lint", str(repo)])
+    assert int(lint.func(lint)) == 0
+    assert capsys.readouterr().out.count("root=") == 3
+    lint = parser.parse_args(["lint", str(repo), "--json"])
+    assert int(lint.func(lint)) == 0
+    assert sorted(json.loads(capsys.readouterr().out)) == ["home", "quiet", "work"]
+
+    # Once the source deletes a namespace's last row, the follower's copy goes too.
+    use(src)
+    src["work"].rows.clear()
+    _export(repo, namespace=None, token=_CALLER_TOKENS[caller])
+    use(follow)
+    assert _run(repo, "--prune", agent="from-laptop", namespace=None) == 0
+    assert follow["work"].rows == {}
+
+
+@pytest.mark.parametrize(
+    ("caller", "note", "rc"),
+    [
+        ("admin", "", 1),  # namespace.list answers 503
+        ("admin", "identity: restricted_unread", 1),
+        ("admin", "identity: restricted_unverified", 1),
+        ("member", "namespace.list_mine: inherited_rows_unread (RuntimeError)", 1),
+        ("member", "namespace.list_mine: owners_unread (RuntimeError)", 0),
+    ],
+)
+def test_an_export_of_every_namespace_stops_on_a_listing_that_may_leave_some_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, note: str, rc: int
+) -> None:
+    deployment = _Deployment(caller=caller, listing_refused=not note, note=note)
+    deployment["work"].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--out", str(tmp_path / "repo")]
+    )
+    assert int(args.func(args)) == rc
+    assert (tmp_path / "repo" / "work").exists() == (rc == 0)
+
+
+def test_every_namespace_does_not_mix_with_one_namespace_export_in_a_folder(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loom.put("okf-sync", "a")
+    repo = tmp_path / "repo"
+    _export(repo)  # one namespace's export at the root
+    deployment = _Deployment()
+    deployment["work"].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(["export", "--token", _TOKEN, "--org", "acme", "--out", str(repo)])
+    assert int(args.func(args)) == 2
+    assert not (repo / "work").exists()
+    # A folder that has come to hold both is not read whole into one namespace.
+    _export(repo / "work", namespace="work")
+    assert _run(repo, namespace="dst") == 2
+    assert deployment["dst"].writes() == []
+
+
+def test_a_namespace_export_does_not_land_beside_namespace_folders(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    loom.put("okf-sync", "a")
+    repo = tmp_path / "repo"
+    _export(repo / "work")  # the folder of every namespace holds `work`
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--namespace", "dst", "--out", str(repo)]
+    )
+    assert int(args.func(args)) == 2
+    assert not (repo / "index.md").exists()
+
+
+def test_a_namespace_whose_name_is_no_folder_name_is_refused_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    deployment = _Deployment()
+    for ns in ("team/alpha", "..", "Work", "work"):
+        deployment[ns].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    out = tmp_path / "out" / "repo"
+    args = parser.parse_args(["export", "--token", _TOKEN, "--org", "acme", "--out", str(out)])
+    assert int(args.func(args)) == 1
+    assert sorted(p.name for p in out.iterdir()) == ["work"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["repo"]
+    assert capsys.readouterr().err.count("not of the naming rule") == 3
+
+
+def test_an_export_of_an_org_with_no_memory_namespace_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: _Deployment())
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--out", str(tmp_path / "repo")]
+    )
+    assert int(args.func(args)) == 0
+    assert "nothing exported" in capsys.readouterr().out
+
+
+def test_a_bundle_without_its_root_index_is_one_bundle_not_one_per_type_folder(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    loom.put("okf-sync", "a")
+    repo = tmp_path / "repo"
+    _export(repo)
+    (repo / "index.md").unlink()
+    assert (repo / "semantic" / "index.md").is_file()
+    assert cli_okf._bundles(repo, "dst") == [("dst", repo)]
+
+    # A hand-written root index above the namespace folders does not make one bundle.
+    folder = tmp_path / "every"
+    _bundle(folder / "work", [_entry("a")])
+    (folder / "index.md").write_text("# Our memory\n")
+    assert cli_okf._bundles(folder, None) == [("work", folder / "work")]
+
+
+def test_a_bundle_coming_home_writes_only_what_was_edited(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    for key in ("a", "b"):
+        # rows written in this Loom, not by an import
+        body = {
+            "agent": "claude",
+            "user_id": "alice",
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "confidence": 1.0,
+            "source_trace": "mcp:loom_memory_set",
+            "value": f"{key} holds",
+            "tags": ["lesson"],
+        }
+        asyncio.run(loom.post("memory.set", body))
+    # b's stored value ends in a newline, which its file cannot carry
+    loom.rows[("claude", "-", "b")].update(
+        value="b holds\n", content_sha256=sha256_value("b holds\n")
+    )
+    repo = tmp_path / "repo"
+    _export(repo)
+    loom.calls.clear()
+    assert _run(repo, agent=None) == 0
+    assert loom.writes() == []
+    assert loom.rows[("claude", "-", "a")]["source_class"] == "asserted"
+    edited = repo / "semantic" / "a.md"
+    edited.write_text(edited.read_text().replace("a holds", "a holds twice"))
+    assert _run(repo, agent=None) == 0
+    assert loom.writes() == ["memory.set"]
+    row = loom.rows[("claude", "-", "a")]
+    assert (row["value"], row["user_id"], row["source_class"]) == (
+        "a holds twice",
+        "alice",
+        "imported",
+    )
+
+
+def test_a_bundle_coming_home_leaves_a_row_changed_since_the_export(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for key in ("a", "b"):  # rows written in this Loom, not by an import
+        loom.put("claude", key, value=f"{key} holds", memory_type="semantic", confidence=1.0)
+        loom.rows[("claude", "-", key)].update(
+            source_trace="mcp:loom_memory_set",
+            tags=["lesson"],
+            content_sha256=sha256_value(f"{key} holds"),
+            updated_at="2026-09-01T00:00:00",
+        )
+    repo = tmp_path / "repo"
+    _export(repo)
+    # After the export an agent revises b, and someone edits a's file.
+    loom.rows[("claude", "-", "b")].update(tags=["lesson", "revised"], updated_at="2026-09-02")
+    edited = repo / "semantic" / "a.md"
+    edited.write_text(edited.read_text().replace("a holds", "a holds twice"))
+    loom.calls.clear()
+    assert _run(repo, "--dry-run", agent=None) == 1
+    assert "(0 unchanged, 1 changed in Loom since the export)" in capsys.readouterr().out
+    assert loom.writes() == []
+    assert _run(repo, agent=None) == 1
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["a"]
+    assert loom.rows[("claude", "-", "b")]["tags"] == ["lesson", "revised"]
+    assert "semantic/b.md: changed in Loom since the export" in capsys.readouterr().err
+
+
+def test_identity_flags_without_an_agent_are_refused(tmp_path: Path, loom: _FakeLoom) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    for flags in (("--user-id", "u"), ("--session-id", "s"), ("--keep-sessions",)):
+        assert _run(root, *flags, agent=None) == 2
+    assert _run(root, agent=None, namespace=None) == 2  # a bundle names no namespace to land in
     assert loom.calls == []
 
 

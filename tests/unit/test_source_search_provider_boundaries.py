@@ -86,7 +86,7 @@ async def test_lost_provider_proof_rebuilds_the_whole_ordinary_search_reply(
     async def recheck(_plan, pools):
         return pools if state["allowed"] else {}
 
-    def factory(_input, embedder, vector, _pool, _dropped, *, checked, after):
+    def factory(_input, embedder, vector, _pool, _dropped, *, checked, **_kw):
         async def search(namespaces):
             await checked.collect(
                 HybridSearchQuery("acme", tuple(namespaces), embedder.model_name, vector, 3),

@@ -127,10 +127,17 @@ from server.transport.mcp_outcome import (
 )
 from server.transport.mcp_primer import _render_primer_and_emit
 from server.transport.mcp_refusals import refusal_result, refusal_text, server_failure
+from server.transport.mcp_schemas import compact_shapes, resolve_schema_profile
 from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     hint_naming,
+)
+from server.transport.next_render import (
+    Listing,
+    continuation_places,
+    mcp_listing,
+    render_nexts,
 )
 
 if TYPE_CHECKING:
@@ -505,6 +512,8 @@ async def _call_tool(
         rl_org,
         target,
         stamped_run,
+        toolset,
+        schema_profile,
     )
     with ExitStack() as slots:
         slots.callback(request_work.drop_policy_call)  # the call ends with this block
@@ -587,7 +596,7 @@ async def _call_tool(
             _record_success_telemetry(call, result)
 
             return await _success_response(
-                call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint, toolset=toolset
+                call, result, elapsed_ms, (idem_scope, idem_body_hash), mentor_hint
             )
 
 
@@ -1144,13 +1153,10 @@ async def _idempotency_gate(
     if replay.hit is not None:
         stored = replay.hit.body
         # A cut answer is replayed as it was served, not trimmed (`_success_response`).
+        leaned = stored if served_cut(stored) else lean_result(stored, arguments)
+        leaned = keep_coverage(op.output_model, stored, leaned)
         cached = fit_for_assistant(
-            op.name,
-            keep_coverage(
-                op.output_model,
-                stored,
-                stored if served_cut(stored) else lean_result(stored, arguments),
-            ),
+            op.name, render_nexts(leaned, continuation_places(op.name), call.listing)
         )
         # Timed from the request's start, as a handler's run is.
         elapsed_ms = request_work.ms_since(request_work.request_began())
@@ -1400,6 +1406,24 @@ class _AdmittedCall:
     # The server stamped `run_id` (the session's run, or the run a decision claims), not
     # the caller.
     stamped_run: bool = False
+    # The connection's URL selectors, `?toolset=` and `?schema_profile=`.
+    toolset: str | None = None
+    schema_profile: str | None = None
+
+    def listing(self) -> Listing:
+        """What the call's connection can call: the continuations of its result name
+        these tools (`next_render.render_nexts`)."""
+        return mcp_listing(self.toolset, self.schema_profile)
+
+    def reads_by_address(self) -> bool:
+        """Whether the connection's listing tells the reader that a document hit without
+        `next` is read whole by its address, as the `loom_search` description does past
+        its first paragraph: a compact-shaped profile sends that paragraph alone
+        (`mcp_schemas.compact_description`), so its hits keep their `next`."""
+        from server.settings import settings
+
+        profile = resolve_schema_profile(self.schema_profile, settings.mcp_schema_profile)
+        return not compact_shapes(profile)
 
 
 async def _admission_refusal(call: _AdmittedCall) -> dict[str, Any] | None:
@@ -1477,7 +1501,12 @@ async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> di
             {
                 "content": [{"type": "text", "text": msg}],
                 "isError": True,
-                "structuredContent": {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait},
+                "structuredContent": {
+                    "error": msg,
+                    "code": "RATE_LIMITED",
+                    "retry_after_s": wait,
+                    "tier": rl.tier,
+                },
             },
         )
     return None

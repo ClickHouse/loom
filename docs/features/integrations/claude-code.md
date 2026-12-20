@@ -53,16 +53,20 @@ separate from measurements with no project guidance.
 ## Data handling
 
 This section covers the Claude Code plugin and the Codex plugin, which run the same
-scripts; Codex wires most of them, and a send marked Claude Code only is one Codex does
-not make. The hooks and the plugin's scripts send
+scripts; Codex wires most of them, and a send marked "Claude Code only" is one Codex
+does not make. The hooks and the plugin's scripts send
 data only to the Loom server the plugin is configured with; the two skills named at the
 end of this section are the exceptions. The plugin sends:
 
 - whatever the agent passes to a Loom MCP tool: memories it saves, search and code
   queries;
-- the repository's identity. The owner and name of each git remote go to `code.repos`
-  to find its code index, with the host of a remote on github.com;
-  [the MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
+- the repository's identity. The last two parts of each git remote's reduction to host
+  and path go to `code.repos` to find its code index: the owner and the name, after the
+  host for a remote on github.com, or the host and the name where the path has one
+  part. A remote that is a path on the machine, written with `/` or with `\`, sends
+  nothing: `LOOM_REPO_REMOTE` names the repository of such a checkout and the configured
+  repository (`LOOM_CODE_REPO`, `code_repo`) its code index.
+  [The MCP entry](#the-mcp-entry-and-its-header-helper) says which of them the server
   names to GitHub. The owner and name of the matched remote go with every
   observation, run record and session brief; the branch and `HEAD` commit go with each
   brief, and the absolute working directory with the run record. Observations and session
@@ -70,7 +74,12 @@ end of this section are the exceptions. The plugin sends:
   observations also carry the working subdirectory. A remote's URL is read as
   [Loom reads a repository reference](../code-index/repositories.md#how-loom-reads-a-repository-reference),
   so none of the user info it holds is sent, stored or shown. One longer than 1,024
-  characters once read (its user info is not counted) names no repository, and at most
+  characters once read (its user info is not counted) names no repository, and neither
+  does one with no repository identity by that rule (a path on the machine, or an `@`, a
+  `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to host
+  and path): no part of such a
+  remote is sent, stored or shown, and
+  the checkout carries no `repo:` tag. At most
   eight repositories of a checkout go to `code.repos`: `origin`, `upstream` and the
   configured one, then the other remotes in `git remote` order;
 - prompts: the first 2,000 characters (20,000 to the code index), to fetch recalled memories for them
@@ -154,7 +163,7 @@ end of this section are the exceptions. The plugin sends:
   the namespace's logging is off none is sent until a session start told you so once
   ([needs attention at session start](#needs-attention-at-session-start));
   `capture_asked_decisions=false` (or `LOOM_CAPTURE_ASKED_DECISIONS=off`), code mode and
-  `LOOM_RUN_LEDGER=off` each stop it;
+  `LOOM_RUN_LEDGER=off` each stop it; Claude Code only;
 - the checks the session's shell calls ran, to `run.progress` as each call ends and again
   to `run.complete` at the session's end: each check's name, such as `pytest` or
   `go test` and never a command's arguments, its result, the runner's summary line
@@ -1360,7 +1369,18 @@ matched, else `upstream`, else `origin`, else the first remote (`LOOM_REPO_REMOT
 overrides the remote), and the file-context hook asks by the checkout's `repo:` tags (the
 override's alone when it is set) and not by the project tag, so two clones of different
 repositories with the same directory name, or with one `LOOM_PROJECT_NAME`, do not share
-file memory.
+file memory. The id is the one the server derives from the same remote. A remote with no
+repository identity by that rule, a path on the machine (`/srv/git/acme/api.git`) or an
+`@`, a `?` or a `#`, written or percent-encoded, or a `\` in a part of its reduction to
+host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=main`,
+`host/owner/name%40v2`), names
+no repository: the rows of its checkout carry no `repo:` tag, its requests carry
+no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
+neither that remote nor a configured repository
+(`code_repo`) with no identity is asked about in the code index. Nor is a configured
+repository written as two parts with an `@` in the first and no `:` (`acme@corp/api`):
+the two parts after the `@` are the key of another repository. `LOOM_REPO_REMOTE` set to
+an address of the repository that has an identity tags the checkout by it.
 
 ## Modes
 
@@ -1489,7 +1509,8 @@ handling](#data-handling)).
 
 The checkout's repository is found from its remotes (`origin`, then `upstream`, then the
 rest, eight repositories at most with the configured one) through `code.repos`. The plugin names a remote on github.com as
-`github.com/<owner>/<name>` and any other by owner and name alone. The server looks the
+`github.com/<owner>/<name>` and any other it asks about by its owner and name alone, or
+by its host and name where its path has one part. The server looks the
 names up among the repositories it indexes. When none has an index you can read, it asks
 GitHub whether a remote named on github.com is a fork, so a GitHub fork with no index of
 its own resolves to its parent's index when you can read that one;
@@ -3575,8 +3596,8 @@ searchable until you import it
    `conversations` section of that result is `conversation.search`: the turns ranked by
    their words (BM25) and by meaning, fused. A hit is an excerpt, 200 characters centred
    on the match unless `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS` is changed. For an exact
-   error or phrase the agent passes `phrase` to `loom_search`, which then lists the turns
-   that hold it, newest first. For a time window it calls `conversation.search` through
+   error or phrase the agent passes `contains` to `loom_search`, which then lists the turns
+   that hold it, newest first, beside the documents that hold it. For a time window it calls `conversation.search` through
    `loom_op` with `since` or `until`, the call the section's last line names. Read the
    whole turn with `conversation.get` through `loom_op`
    (`{"op": "conversation.get", "arguments": {"thread_id": "<id>", "include_messages": true, ...}}`).

@@ -415,22 +415,29 @@ def test_reembed_writes_the_groups_it_could_name(by_org) -> None:
     assert left == {"acme": 1} and [r["org"] for r in ch.rows] == ["beta"]
 
 
-def test_a_rebuild_stages_the_group_it_cannot_name_without_a_vector(by_org, monkeypatch) -> None:
+@pytest.fixture
+def rebuild_seams(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`provider_rebuild_batch`, embedding each row's `content` into `embedding`, a row's
+    target row being the row with no vector."""
     from server.insights.app import provider_rebuild_batch as batch
 
     monkeypatch.setattr(
         batch,
         "_inputs",
         lambda table, rows, source, _held: (
-            [r["text"] for r in rows],
+            [r["content"] for r in rows],
             [(i, "embedding") for i in range(len(rows))],
         ),
     )
     monkeypatch.setattr(
         batch, "_empty_target_row", lambda t, row, m: {**row, "embedding": [], "embedding_dim": 0}
     )
-    rows = [{"org": "acme", "text": "a"}, {"org": "beta", "text": "b"}]
-    out = asyncio.run(batch.rebuild_batch("memory_embeddings", rows, _ByOrg()))
+    return batch
+
+
+def test_a_rebuild_stages_the_group_it_cannot_name_without_a_vector(by_org, rebuild_seams) -> None:
+    rows = [{"org": "acme", "content": "a"}, {"org": "beta", "content": "b"}]
+    out = asyncio.run(rebuild_seams.rebuild_batch("memory_embeddings", rows, _ByOrg()))
     assert out.rows_waiting == 1
     assert out.retry_after_s == 30.0
     assert (out.rows[1]["embedding"], out.rows[1]["embedding_dim"]) == ([0.5, 0.5], 2)
@@ -504,32 +511,45 @@ async def test_a_restricted_namespace_is_held_from_a_plain_http_embedder_with_no
 
 
 async def test_a_rebuild_holds_a_mirrors_chunks_and_embeds_the_orgs_others(
-    plain_http_embedder, monkeypatch
+    plain_http_embedder, rebuild_seams
 ) -> None:
     """An org whose only restricted content is a mirror: re-embedding its chunks at a
     plain-HTTP endpoint sends none of the mirror's text and stages its rows to retry."""
     from server.core import naming
-    from server.insights.app import provider_rebuild_batch as batch
     from server.llm import endpoint_posture
 
     embedder, sent = plain_http_embedder
-    monkeypatch.setattr(
-        batch,
-        "_inputs",
-        lambda table, rows, source, _held: (
-            [r["content"] for r in rows],
-            [(i, "embedding") for i in range(len(rows))],
-        ),
-    )
-    monkeypatch.setattr(
-        batch, "_empty_target_row", lambda t, row, m: {**row, "embedding": [], "embedding_dim": 0}
-    )
     mirror = naming.new_mirror_name()
     rows = [
         {"org": "acme", "namespace": ns, "content": f"text of {ns}"}
         for ns in ("docs", mirror, "notes")
     ]
-    out = await batch.rebuild_batch("chunks", rows, embedder)
+    out = await rebuild_seams.rebuild_batch("chunks", rows, embedder)
+    assert (out.rows_waiting, out.retry_after_s) == (1, endpoint_posture.HOLD_S)
+    assert out.rows[1]["embedding"] == []
+    assert [r["embedding"] for r in (out.rows[0], out.rows[2])] == [[0.5, 0.5]] * 2
+    assert [json.loads(r.content)["input"] for r in sent] == [["text of docs"], ["text of notes"]]
+
+
+async def test_a_rebuild_to_a_plain_http_target_the_settings_do_not_name_keeps_namespaces_apart(
+    plain_http_embedder, rebuild_seams, monkeypatch
+) -> None:
+    """A dashboard switch rebuilds before it serves: the deployment's settings still name
+    the endpoint it serves from, and no call has gone to the target's host yet. Each
+    namespace is still its own call, so only the restricted one is held."""
+    from server.insights.app.provider_rebuild_target import rebuild_target
+    from server.llm import endpoint_posture
+
+    _, sent = plain_http_embedder
+    target_url = settings.embedding_base_url
+    monkeypatch.setattr(settings, "embedding_base_url", "https://emb.example/v1")
+    assert not endpoint_posture.keeps_namespaces_apart()
+    target = rebuild_target(("compatible", "m", 2, target_url, False), None)
+    rows = [
+        {"org": "acme", "namespace": ns, "content": f"text of {ns}"}
+        for ns in ("docs", "secret", "notes")
+    ]
+    out = await rebuild_seams.rebuild_batch("chunks", rows, target)
     assert (out.rows_waiting, out.retry_after_s) == (1, endpoint_posture.HOLD_S)
     assert out.rows[1]["embedding"] == []
     assert [r["embedding"] for r in (out.rows[0], out.rows[2])] == [[0.5, 0.5]] * 2

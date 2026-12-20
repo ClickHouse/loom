@@ -91,6 +91,7 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
     "memory.get": ("version",),
     "memory.history": ("since", "until", "cursor"),
     "memory.list": ("known_as_of", "cursor"),
+    "search.query": ("min_similarity",),
 }
 
 
@@ -2681,6 +2682,14 @@ TOOL_DESCRIPTIONS["assistant.ask"] = (
     "what it holds, how it is used, counts over its rows, and how to write it better. "
     "It reads only what you may read, writes nothing, and spends from the namespace's "
     "daily model cost cap, so ask what one search or read would not answer."
+)
+
+# ---- search.query: listed as `loom_search`, whose descriptor is its own ----
+# The `loom_op` help row's purpose, the first sentence of a description: it names the
+# floor count, since `min_similarity` is hidden from the listing (`HELP_ONLY_ARGS`).
+TOOL_DESCRIPTIONS["search.query"] = (
+    "Search every plane of the caller's Loom content in one call; `min_similarity: 0` "
+    "serves the hits `coverage.trimmed.below_floor` counts."
 )
 
 # ---- tracker.*: addressed at a tracker namespace ----

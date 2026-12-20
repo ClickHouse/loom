@@ -68,9 +68,10 @@ if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
   SCIP_TS_PATHS=0 # the dist-export rewrite is for an unbuilt workspace, not named projects
 else
-  # A discovery that fails (one past the hub readings it bounds) fails the pass: read as
-  # no member list, it would index the umbrella root whole.
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover "$CHECKOUT" >"$WORK/discovered"
+  # The compiler reads the projects (scip-typescript ships it): a pass that cannot
+  # read it stops here with that message, `set -e` and no member list to fall back on.
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover --tree "$WORK/tree.json" "$CHECKOUT" \
+    >"$WORK/discovered"
   if [[ -s "$WORK/discovered" ]]; then
     # umbrella root tsconfig: index member projects instead of loading the root.
     # One NUL-terminated path per record (a member directory may contain a space, a tab
@@ -324,7 +325,8 @@ JSONEOF
           candidates="$WORK/candidates.txt"
         fi
         "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
-          --paths "$candidates" --rebuilt-paths "$WORK/rebuilt.txt" "${known_args[@]}" "$WORK/index.scip"
+          --checkout "$CHECKOUT" --tree "$WORK/tree.json" --paths "$candidates" \
+          --rebuilt-paths "$WORK/rebuilt.txt" "${known_args[@]}" "$WORK/index.scip"
         CONVERT_ARGS+=(--rebuilt-files "$WORK/rebuilt.txt")
       fi
     fi
@@ -348,14 +350,14 @@ JSONEOF
   # member's merge reads — is not one member's to lose, so its failure fails the
   # pass. With SCIP_STOP_ON_FAILED_DOCUMENT=1, a member killed by a signal, or a
   # pass whose every member failed, the pass fails too.
-  local kind run own excl arg i runs=() owns=() exclusive=() parts=() merge_args=() rc
+  local kind run own excl arg i runs=() owns=() exclusive=() emitters=() parts=() merge_args=() rc
   local -a pair_run=() pair_member=() failed_runs=() run_ok=()
   # The plan is a file of NUL-terminated fields, read here field by field: a member
   # directory is a path, and a tab in it is a byte of the name. A tab-separated plan cut
   # `packages/li<TAB>b` at the tab, the indexer ran `packages/li`, and the delta left
   # without a skip record for the member whose rows the worker then retired.
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" "${known_args[@]}" \
-    -- "${targets[@]}" >"$WORK/plan" || exit $?
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" plan "$CHECKOUT" --tree "$WORK/tree.json" \
+    "${known_args[@]}" -- "${targets[@]}" >"$WORK/plan" || exit $?
   while IFS= read -r -d '' kind; do
     case "$kind" in
       config)
@@ -370,6 +372,13 @@ JSONEOF
         runs[run]=$arg
         owns[run]=$own
         exclusive[run]=$excl
+        ;;
+      emitter)
+        # The project that actually emitted a run's documents, when a merge
+        # pair follows another member's reference walk into it.
+        plan_field run "an emitter record"
+        plan_field arg "an emitter record"
+        emitters[run]=$arg
         ;;
       merge)
         # One merge input per (run, member) pair: the merge keeps the documents
@@ -440,6 +449,7 @@ JSONEOF
       *" ${pair_run[i]} "*) continue ;;
     esac
     merge_args+=(--project "${pair_member[i]}")
+    merge_args+=(--emitter "${emitters[${pair_run[i]}]:-${pair_member[i]}}")
     parts+=("$WORK/index.part.${pair_run[i]}.scip")
   done
   # The tracked files the merge sorts by owner, for a failed run or a config rebuild; in
@@ -491,6 +501,7 @@ JSONEOF
   # Always merge so a member's run that followed project references also
   # drops documents it does not own.
   "$PYTHON" "$HARNESS_DIR/scip_merge_indexes.py" --output "$WORK/index.scip" \
+    --checkout "$CHECKOUT" --tree "$WORK/tree.json" \
     "${merge_args[@]}" "${known_args[@]}" "${parts[@]}"
 }
 
@@ -552,8 +563,8 @@ if [[ "$BASE" != "--full" ]]; then
     # by a manifest, by a file it adds or deletes or by a link it changes
     rewrite=()
     [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
-    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${UMBRELLA[@]}" \
-      "${rewrite[@]}" --base "$BASE" "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
+    "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" --tree "$WORK/tree.json" \
+      "${UMBRELLA[@]}" "${rewrite[@]}" --base "$BASE" "${filter_args[@]}" -- "${PROJECTS[@]}" >"$WORK/filtered"
     if [[ -s "$WORK/filtered" ]]; then
       mapfile -t -d '' PROJECTS <"$WORK/filtered"
     else

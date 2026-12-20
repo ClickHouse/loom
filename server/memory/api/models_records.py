@@ -217,6 +217,9 @@ class MemoryRecordWriteOutput(BaseModel):
     # none): not on the wire.
     _fields: dict[str, Any] = PrivateAttr(default_factory=dict)
     _prior_fields: dict[str, Any] | None = PrivateAttr(default=None)
+    # Under Postgres with `retire_unless_live`, the record was written retired: its writer
+    # had no live row at the key. Not on the wire.
+    _retired: bool = PrivateAttr(default=False)
 
 
 class RecordPredicate(BaseModel):

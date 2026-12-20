@@ -666,7 +666,7 @@ entries out, writes the rest and reports each entry it left out:
 | `memory.set_from_messages`              | A `refused[]` entry with `verdict: checks_required` and no hash: the text is the model's and is not kept. Deferred extraction reports it the same way.         |
 | `memory.import_curated`                 | The section's row has `verdict: rejected_checks_required` and the refusal's message as `rejection_reason`, counted in `rejected`. The other sections are kept. |
 | `memory.consolidate`                    | `clusters_checks_required` counts the clusters left alone.                                                                                                     |
-| `loom import-okf`                       | A refused concept prints its path, the suite and the hash, and is counted in `failed` and in the summary's "refused by a required suite". Exit code 1.         |
+| `loom import`                           | A refused concept prints its path, the suite and the hash, and is counted in `failed` and in the summary's "refused by a required suite". Exit code 1.         |
 | `loom import-recall`                    | Prints the refusal's message for each refused write. Exit code 1.                                                                                              |
 | `loom import-clickgap`                  | Asks once for every lesson before its first write. With a held lesson it prints the count, writes nothing and exits 1.                                         |
 | `loom instance import` into a namespace | The receipt counts the entries as `memories_checks_required`, apart from `memories_not_admitted`.                                                              |

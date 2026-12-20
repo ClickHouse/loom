@@ -426,6 +426,8 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The archive dates and grades of the source cards of a search's hits, read per request.
+    *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
     # The operator edges of the rows a read serves, read for their upstream notes, and the
     # watched edges out of a decision's key (`upstream_settle.check_depends_on`).
     *_kept((*_GET, "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
@@ -611,6 +613,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_living_documents.resting_pages_by_user", "document_links"),
+            # the versions, of any writer, that name the user: Postgres holds the heads alone
+            *_seq("erasure.store.steps_living_documents.documents_naming", "documents"),
             *_seq("erasure.store.steps_memory._delete_spend", "agent_spend_hourly"),
             *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq("erasure.store.steps_memory._scrub_link_cursors", "code_index_state"),

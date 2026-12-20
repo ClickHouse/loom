@@ -799,7 +799,9 @@ and `knowledge.source.worker.renew`), `source.worker.write`
   `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS` (default 10), so it survives a restart;
   `clear: true` removes it. Bucket fill stays per host.
 - An empty bucket answers `429 RATE_LIMITED` with `Retry-After`, the
-  `X-RateLimit-*` headers and `detail.retry_after_s`. Both SDKs pace on these
+  `X-RateLimit-*` headers, `detail.retry_after_s` and `detail.tier`, the bucket that
+  refused the call: `namespace`, `slot`, `org`, `actor`, `subject` or `trust_domain`.
+  An MCP refusal carries the same `tier`. Both SDKs pace on these
   headers and wait out a 429 for up to 15 s per call by default.
 - A draw that names no namespace draws a slot where a namespace's bucket would be: a
   bucket of the caller's own in the org the call acts in, keyed on the kind of call and

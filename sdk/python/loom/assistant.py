@@ -41,7 +41,8 @@ class AssistantCitation:
     (`synced_at`), its lifecycle `status`, its source's `authority`, whether the read
     covered it whole (`complete`), where the passage sits (`origin`), its `namespace`,
     the `source` that wrote it and that source's kind (`source_kind`), its `tags` and the
-    start of its text (`snippet`); a `sql` citation adds the statement's `sql_digest`.
+    passage of it a provider citation points at, else the start of its text (`snippet`); a
+    `sql` citation adds the statement's `sql_digest`.
     Each is empty where the read carried none, and from an older server. A citation stays
     hashable: the hash leaves out `origin`, which holds a dict."""
 

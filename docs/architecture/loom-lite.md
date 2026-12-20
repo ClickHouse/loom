@@ -9,7 +9,8 @@ Loom Lite is the Loom server with its ClickHouse engine running inside the serve
 process, through chDB, instead of on a ClickHouse server. It is for one user on one
 machine: memory shared by every coding-agent session, a code index of their own
 repositories, and the dashboard, with no Docker and no database to run. A team runs the
-full server.
+full server. A git repository can hold its memory and restore it on another machine
+([keep memory in a git repository](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
 everything it runs. That package is published once the chdb-core release it pins
@@ -181,9 +182,32 @@ can stop both when it receives Ctrl-C.
   including while the supervisor waits for the server to become ready.
   The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
-  up to 30 seconds for both children to exit, then kills any that remain. A second Ctrl-C while it stops leaves no child running, and `lite.json` is
-  removed even when the stop is cut short. A Ctrl-C while it waits for another start on
-  the directory exits with 130.
+  up to 30 seconds for both children to exit, then kills any that remain.
+  - Once the supervisor starts its children, a Ctrl-C or a termination signal is
+    recorded and interrupts nothing. The supervisor stops at its next look, within a
+    quarter second while it serves.
+  - So a child that was starting as the signal came is stopped with the other, and
+    two signals at once make one stop.
+  - Before it serves, between two looks the supervisor waits on its requests: up to
+    three health requests as the server starts, and behind the banner two settings
+    requests and one to a local model server. An ephemeral start with `--port` makes
+    one health request to that port before its first look. A health request and the
+    one to the model server wait 2 seconds for the connection and for each read of
+    the answer, a settings request 5, so a peer that keeps sending holds the
+    supervisor for as long as it does. A model server named by a host name is looked
+    up first, for as long as the system's resolver takes, and each of its addresses
+    gets the 2 seconds.
+  - A write of the supervisor's own output is one more wait. While its standard
+    output is a pipe that is full and that nobody reads, the write does not return,
+    and the stop begins when the pipe is read.
+  - A signal that comes while the children stop leaves no child running: on Unix it
+    kills them at once.
+  - A Ctrl-C or a hangup the process started out ignoring (a script's background job,
+    `nohup clickhouse-loom-lite`) stays ignored. A start through `npx` ignores
+    neither: Node resets signal handling as it starts, so a hangup stops a Lite
+    started as `nohup npx @clickhouse/loom-lite`.
+  - `lite.json` is removed even when the stop is cut short. A Ctrl-C while it waits
+    for another start on the directory exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
 - The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An
   application that embeds Loom does the same: `loom.lite.start(path)` returns the URL of
@@ -207,14 +231,14 @@ side by side and none meets the Lite on `~/.loom/lite`.
 
 - The supervisor removes the directory when it stops: on Ctrl-C, on a termination
   signal (during the model download and the server's start too), when the server exits
-  and when the start fails. A stop signal during the removal is ignored, so a repeated
-  stop request leaves no half of the directory. Read-only entries go with it: a
-  clone's pack files, a Go module cache. Two instants stay open: a stop signal just as
-  the directory is made leaves it, and one just before the removal begins leaves the
-  removal to the exit of the process.
-- A termination signal during the model download ends the download, which can leave
-  its unfinished `.partial` file in the model directory. A supervisor that is killed
-  removes nothing and stops no child.
+  and when the start fails.
+  - An ephemeral start records a Ctrl-C or a termination signal from its first step,
+    so one interrupts neither the making of the directory nor its removal, and a
+    repeated stop request leaves no half of it.
+  - Read-only entries go with it: a clone's pack files, a Go module cache.
+- A Ctrl-C or a termination signal during the model download ends the download, which
+  can leave its unfinished `.partial` file in the model directory. A supervisor that
+  is killed removes nothing and stops no child.
 - It sends no [adoption report](../features/observability/telemetry.md) unless the
   start is given the setting: `LOOM_ADOPTION_TELEMETRY_ENABLED` in the environment or
   in the file `LOOM_ENV_FILE` names, or `adoption_telemetry_enabled` in the settings
@@ -315,6 +339,9 @@ to match `lite.json`, the server PID to match `/v1/health` and `/v1/health/ready
 to return 200. `service status` shows the manager state and server health.
 `service logs` prints recent output and `--follow` keeps it open.
 All three managers allow 35 seconds for the supervisor's 30-second shutdown.
+A stop that begins more than 5 seconds late, behind requests the supervisor was
+waiting on, and then waits a child's whole 30 seconds outlasts the 35, and the
+manager ends it as it ends a supervisor that hangs.
 On Windows, if the supervisor hangs, the command checks its process creation time
 before ending it. The server and extractor drain when their pipes close.
 The server holds its own lock in the service directory until it exits. The

@@ -807,6 +807,8 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
         lines.append(f"Recording links: {'on' if answer.get('recording_links') else 'off'}.")
     if holds := [str(h) for h in answer.get("hold_ids") or []]:
         lines.append(f"On legal holds: {', '.join(_line(h) for h in holds)}.")
+    if "secret_policy" in answer:
+        lines.append(_secrets_line(answer))
     deferred = answer.get("deferred_deletions")
     if isinstance(deferred, Mapping):
         counts = {str(c): n for c, n in deferred.items() if isinstance(n, int) and n > 0}
@@ -814,6 +816,24 @@ def show_lines(answer: Mapping[str, Any], namespace: str, args: argparse.Namespa
             words = ", ".join(f"{cause_words(c, kind)} {n}" for c, n in sorted(counts.items()))
             lines.append(f"Deferred by legal holds: {sum(counts.values())} ({words}).")
     return lines + cli_source_rules.excluded_lines(answer, namespace, args)
+
+
+# What a source's documents do with a credential-shaped value, by its secret policy.
+_SECRET_WORDS = {
+    "redact": "masked",
+    "hold": "held apart behind a placeholder",
+    "refuse": "the document is not stored",
+}
+
+
+def _secrets_line(answer: Mapping[str, Any]) -> str:
+    """The source's secret policy ('' follows the deployment's default) and how many
+    allow patterns it keeps."""
+    policy = str(answer.get("secret_policy") or "")
+    words = _SECRET_WORDS.get(policy, "as the deployment's default policy says")
+    allowed = answer.get("secret_allow_pattern_count")
+    tail = f"; {_plural(allowed, 'allow pattern')}" if isinstance(allowed, int) and allowed else ""
+    return f"Secrets: {words}{tail}."
 
 
 def _follow_lines(

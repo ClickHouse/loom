@@ -122,6 +122,13 @@ export interface KnowledgeSourceSync {
   checks_held?: HeldDocument[];
   /** How many files a suite holds, the ones `checks_held` does not list included. */
   checks_held_total?: number;
+  /** Credential-shaped values the last turn masked. Absent from an older server. */
+  secrets_masked?: number;
+  /** Credential-shaped values the last turn held apart behind a placeholder. */
+  secrets_held?: number;
+  /** Documents the last turn did not write because the source's secret policy refuses
+   *  a document that holds a credential-shaped value. */
+  documents_refused?: number;
 }
 
 /** Who reads the copies a source stores, as the server states it in codes. A later server
@@ -137,6 +144,11 @@ export interface AccessRule {
   later_matches?: boolean | null;
   /** The provider's shares the permission check does not follow. */
   limits?: string[];
+  /** A mirrored source assigned to a worker: the seconds each copy's access list is
+   *  trusted, as reads apply it now; null or absent for any other source. */
+  permission_lag_bound_s?: number | null;
+  /** The source's own bound is above the deployment's cap, which reads apply instead. */
+  capped?: boolean;
 }
 
 /** One channel of a slack source, as list, inspect, a check and a probe answer it. */
@@ -421,6 +433,11 @@ export interface KnowledgeSource {
   /** A slack source's opt-out reaction, the emoji name without colons; "" when none and on
    *  any other kind, absent from an older server. */
   optout_reaction?: string;
+  /** What the source's document writes do with a credential-shaped value; "" follows the
+   *  deployment default. Absent from an older server. */
+  secret_policy?: string;
+  /** How many allow patterns the source keeps; the patterns are not answered. */
+  secret_allow_pattern_count?: number;
   created_by: string;
   created_at: string;
   sync: KnowledgeSourceSync;
@@ -903,6 +920,9 @@ export interface AccessRuleWords {
   limits: string[];
   /** How a token that is no person reads; "" unless the provider's permissions decide. */
   token: string;
+  /** How long each copy's access list is trusted, and whether the deployment's cap cuts
+   *  the source's own bound; "" unless the server answers a bound. */
+  bound: string;
   /** Whether Loom keeps a copy; "" when the server does not say. */
   copy: string;
   /** Whether later matches are imported; "" when the server does not say. */
@@ -976,6 +996,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       policy: "This server does not say who can read the copies.",
       limits: [],
       token: "",
+      bound: "",
       copy: "",
       later: "",
     };
@@ -1008,6 +1029,7 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
       !worker && PERMISSION_POLICIES.includes(code)
         ? "An agent's or a service account's token reads as no person: it gets only what the provider shares with anyone."
         : "",
+    bound: boundWords(rule),
     copy:
       rule.stores_copy === true
         ? "Loom keeps a copy of each document."
@@ -1023,6 +1045,16 @@ export function accessRuleWords(rule: AccessRule | null | undefined, noun: Place
             : "Only the files selected are imported."
           : "",
   };
+}
+
+/** How long a mirrored source's copies trust their access lists; "" without a bound. */
+function boundWords(rule: AccessRule): string {
+  const bound = rule.permission_lag_bound_s;
+  if (!bound) return "";
+  const trusted = `Each copy's access list is trusted for ${durationWords(bound)} after the worker read it`;
+  return rule.capped
+    ? `${trusted}: this deployment's cap. The source's own bound is longer and applies again once a platform admin raises the cap.`
+    : `${trusted}.`;
 }
 
 /** Seconds as their largest whole unit: "5 minutes", "6 hours", "1 day". */
@@ -2028,6 +2060,10 @@ export function syncCounts(sync: KnowledgeSourceSync): string {
   if (sync.unconverted) parts.push(`${sync.unconverted} not converted`);
   if (sync.skipped) parts.push(`${sync.skipped} skipped`);
   if (sync.checks_held_total) parts.push(`${sync.checks_held_total} held by a suite`);
+  if (sync.secrets_masked)
+    parts.push(`${sync.secrets_masked} ${sync.secrets_masked === 1 ? "secret" : "secrets"} masked`);
+  if (sync.secrets_held) parts.push(`${sync.secrets_held} ${sync.secrets_held === 1 ? "secret" : "secrets"} held`);
+  if (sync.documents_refused) parts.push(`${sync.documents_refused} refused for a secret`);
   return parts.join(" · ");
 }
 
@@ -3021,7 +3057,29 @@ export const SOURCE_FIELD_LABELS: Readonly<Record<string, string>> = {
   kind_options: "the source's options",
   archived_on: "the archive date",
   preferred_sources: "the preferred sources",
+  secret_policy: "the secret policy",
+  secret_allow_patterns: "the allow patterns",
 };
+
+/** The secret policies a namespace admin picks from, in the order the dialog lists them. */
+export const SECRET_POLICY_OPTIONS = [
+  { value: "", label: "Deployment default", hint: "The policy the deployment sets for every source." },
+  { value: "redact", label: "Mask", hint: "The value is replaced with [secret removed: kind]." },
+  {
+    value: "hold",
+    label: "Hold apart",
+    hint: "The value is kept sealed apart behind a placeholder, out of search and fetch.",
+  },
+  { value: "refuse", label: "Refuse the document", hint: "A document that holds one is not stored." },
+] as const;
+
+/** The allow patterns a textarea holds: one per line, blank lines dropped. */
+export function allowPatterns(text: string): string[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
 
 /** An add's words: it sends the mining switch only to turn mining off. */
 export const SOURCE_ADD_LABELS: Readonly<Record<string, string>> = {
@@ -3834,10 +3892,21 @@ export interface AssignmentDraft {
   changedSince: boolean;
   maxDocuments: string;
   paused: boolean;
+  /** Who reads the copies: every reader of the namespace, or each copy's own list. */
+  access: "namespace" | "mirrored";
+  /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
+  trust: string;
+  trustUnit: "hours" | "minutes";
+}
+
+/** Seconds in words, as a whole number of hours, else of minutes. */
+export function durationWords(seconds: number): string {
+  const unit = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+  return seconds % 3600 === 0 ? unit(seconds / 3600, "hour") : unit(Math.round(seconds / 60), "minute");
 }
 
 /** An untyped assignment: documents named one by one, the server's default document
- *  limit, not paused. */
+ *  limit, not paused, read by every reader of the namespace. */
 export function emptyAssignmentDraft(): AssignmentDraft {
   return {
     workerSubject: "",
@@ -3851,6 +3920,9 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     changedSince: false,
     maxDocuments: "2000",
     paused: false,
+    access: "namespace",
+    trust: "",
+    trustUnit: "hours",
   };
 }
 
@@ -3888,6 +3960,18 @@ export const ASSIGN_WORDS = {
   changedSinceNote: "Each pass asks the container only for what changed since the last pass.",
   paused: "Start paused",
   pausedNote: "Nothing is imported until the source is resumed from its row.",
+  whoReads: "Who reads",
+  everyone: "Everyone in this namespace",
+  listedPeople: "Only the people each document's list names",
+  needsFleet: "Needs every replica on this release",
+  trust: "Trust each list for",
+  trustUnit: "Unit",
+  hours: "Hours",
+  minutes: "Minutes",
+  trustWrong: "Enter a whole number from 1, or leave it empty.",
+  limitsLater: "Limits show when you review",
+  limits: (floor: number, ceiling: number, fallback: number) =>
+    `Between ${durationWords(floor)} and ${durationWords(ceiling)}, the cap a platform admin sets for this deployment; ${durationWords(fallback)} when left empty`,
   ofThePeople: (title: string) => `Of the people who can see ${title}:`,
   named: (count: number, listed: boolean) =>
     listed

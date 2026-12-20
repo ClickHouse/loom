@@ -19,10 +19,12 @@ _MOD = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MOD)
 discover_umbrella_projects = _MOD.discover_umbrella_projects
 is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
-load_tsconfig = _MOD.load_tsconfig
 plan_project_runs = _MOD.plan_project_runs
 write_plan = _MOD.write_plan
 select_projects_for_delta = _MOD.select_projects_for_delta
+
+# Discovery, plan and merge read project file lists with the TypeScript compiler.
+pytestmark = pytest.mark.usefixtures("ts_compiler")
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -45,23 +47,6 @@ def test_solution_style_root_is_an_umbrella() -> None:
     )
     assert not is_umbrella_tsconfig({"compilerOptions": {}, "include": ["src"]})
     assert not is_umbrella_tsconfig({"references": [{"path": "packages/app"}]})
-
-
-def test_load_tsconfig_tolerates_comments_and_trailing_commas(tmp_path: Path) -> None:
-    path = tmp_path / "tsconfig.json"
-    path.write_text(
-        """{
-  // solution-style root
-  "files": [],
-  "references": [
-    { "path": "packages/app" },
-  ],
-}
-"""
-    )
-    data = load_tsconfig(path)
-    assert data["files"] == []
-    assert data["references"][0]["path"] == "packages/app"
 
 
 def test_discover_expands_umbrella_and_nested_umbrellas(tmp_path: Path) -> None:
@@ -349,12 +334,13 @@ def test_a_member_two_hubs_name_is_listed_once(tmp_path: Path) -> None:
     assert discover_umbrella_projects(tmp_path) == ["a", "b", "c"]
 
 
-def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path: Path) -> None:
+def test_a_directory_link_loop_in_a_hub_names_each_member_once(tmp_path: Path) -> None:
     """`hubs/sub` links to `.`, and the hub names `sub` and `../a`: tsc 5.9.3 reads the hub
     at `hubs`, `hubs/sub`, `hubs/sub/sub` and on until the kernel's link limit refuses the
     path (TS5083; 40 links on Linux, 32 on macOS), and builds `a` and `hubs/a`, the real
-    directory each deeper `../a` names. Discovery reads it as far, and names each member
-    once: the deepest config it read opens, and the one a link further does not."""
+    directory each deeper `../a` names. Discovery reads the hub through the link a bounded
+    number of times and names each member once, by the directory git tracks its files
+    under; the link is one of the hub's names."""
     _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
     _write(
         tmp_path,
@@ -364,20 +350,13 @@ def test_a_directory_link_loop_is_read_as_far_as_the_kernel_follows_it(tmp_path:
     for project in ("a", "hubs/a"):
         _write(tmp_path, f"{project}/tsconfig.json", json.dumps({"include": ["."]}))
     (tmp_path / "hubs/sub").symlink_to(".")
-    hubs: set[Path] = set()
-    assert sorted(discover_umbrella_projects(tmp_path, hubs=hubs)) == ["a", "hubs/a"]
-    deepest = max(hubs, key=lambda hub: len(hub.parts))
-    assert deepest.parent.name == "sub" and os.path.isfile(deepest)
-    assert not os.path.isfile(deepest.parent / "sub" / deepest.name)
+    assert sorted(discover_umbrella_projects(tmp_path)) == ["a", "hubs/a"]
     assert {"hubs/sub", "hubs/tsconfig.json"} <= _MOD.umbrella_configs(tmp_path)
 
 
-def test_the_bound_on_hub_readings_counts_the_paths_to_one_hub(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A solution layout with more hubs than the bound, and no link, reads each hub once:
-    discovery lists every member."""
-    monkeypatch.setattr(_MOD, "MAX_HUB_READINGS", 3)
+def test_a_hub_per_project_names_each_projects_config(tmp_path: Path) -> None:
+    """A solution layout of five hubs, each naming its project's `tsconfig.lib.json`, and
+    no link: discovery lists every member."""
     projects = [f"p{i}" for i in range(5)]
     references = [{"path": p} for p in projects]
     _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
@@ -388,25 +367,18 @@ def test_the_bound_on_hub_readings_counts_the_paths_to_one_hub(
     assert discover_umbrella_projects(tmp_path) == [f"{p}/tsconfig.lib.json" for p in projects]
 
 
-def test_a_discovery_past_its_bound_on_hub_readings_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_two_links_back_to_a_hub_end_its_reading(tmp_path: Path) -> None:
     """Two links back to the hub's own directory give 2^40 paths to it within the kernel's
-    link limit, which tsc 5.9.3 does not finish walking: discovery fails past
-    `MAX_HUB_READINGS` readings, and `discover` and `filter --umbrella` exit 2, where an
-    empty list would read as no umbrella."""
+    link limit, which tsc 5.9.3 does not finish walking: discovery reads a bounded number
+    of them and ends, naming `a` and the `hubs/a` that `../a` names from a deeper reading,
+    which the harness skips as a member the tree does not hold."""
     _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
     references = [{"path": "s1"}, {"path": "s2"}, {"path": "../a"}]
     _write(tmp_path, "hubs/tsconfig.json", json.dumps({"files": [], "references": references}))
     _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
     for link in ("s1", "s2"):
         (tmp_path / "hubs" / link).symlink_to(".")
-    monkeypatch.setattr(_MOD, "MAX_HUB_READINGS", 64)
-    with pytest.raises(_MOD.DiscoveryUnbounded, match="more than 64 directory paths"):
-        discover_umbrella_projects(tmp_path)
-    assert _MOD.main(["discover", str(tmp_path)]) == 2
-    _git(tmp_path, "init", "-q")
-    assert _MOD.main(["filter", "--checkout", str(tmp_path), "--umbrella", "--", "a"]) == 2
+    assert sorted(discover_umbrella_projects(tmp_path)) == ["a", "hubs/a"]
 
 
 def test_a_member_config_that_is_a_link_is_the_member_by_its_own_name(tmp_path: Path) -> None:
@@ -484,26 +456,6 @@ def test_shared_config_or_lockfile_keeps_the_full_set() -> None:
 def test_non_typescript_changes_do_not_force_a_full_set() -> None:
     projects = ["packages/app", "packages/lib"]
     assert select_projects_for_delta(projects, ["README.md"]) == []
-
-
-def test_load_tsconfig_accepts_inline_comments_and_paths_globs(tmp_path: Path) -> None:
-    path = tmp_path / "tsconfig.json"
-    path.write_text(
-        """{
-  "files": [], // umbrella root
-  "compilerOptions": {
-    "paths": { "@/*": ["./src/*"] }
-  },
-  "references": [
-    { "path": "packages/app" }, /* app */
-  ],
-}
-"""
-    )
-    data = load_tsconfig(path)
-    assert data["files"] == []
-    assert data["compilerOptions"]["paths"]["@/*"] == ["./src/*"]
-    assert data["references"][0]["path"] == "packages/app"
 
 
 def test_discover_preserves_explicit_tsconfig_file_references(tmp_path: Path) -> None:
@@ -2302,8 +2254,6 @@ def test_a_config_its_own_package_maps_an_entry_to_extends_from_where_it_is_foun
     projects = ["apps/web", "apps/admin"]
     for name, rebuilt in ((read, projects), (unread, [])):
         assert select_projects_for_delta(projects, [name], extended) == rebuilt, name
-    config = tmp_path / package / "app.json"
-    assert _MOD._files_stay_in(config, config.parent)
 
 
 def _run(
@@ -2521,8 +2471,6 @@ def test_a_bare_imports_target_makes_any_change_but_a_source_a_config_change(
         out = _run("filter", tmp_path, changed, "--", *projects)
         selected = projects if config_change else [p for p in projects if changed.startswith(p)]
         assert out.stdout == b"".join(os.fsencode(p) + b"\0" for p in selected), changed
-    if not followed:  # the config it reads is unknown, and its files with it
-        assert not _MOD._files_stay_in(tmp_path / "tsconfig.json", tmp_path)
 
 
 @pytest.mark.parametrize(

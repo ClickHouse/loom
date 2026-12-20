@@ -11,6 +11,13 @@ answers the artifact. It declares a format or a capability only when its profile
 qualification record passes the floors (`qualify`), and at startup checks each
 declared capability on a bundled two-speaker clip (`startup`).
 
-Nothing is imported here, so the document mode never loads numpy, the decoder or
-the model runtimes.
+Nothing but `os` is imported here, so the document mode never loads numpy, the
+decoder or the model runtimes.
 """
+
+import os
+
+# ONNX Runtime reports usage to its vendor unless this is set before it loads. Every
+# module that loads it is in this package, and a model process starts with an
+# environment built from nothing, so the package sets it for itself.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"

@@ -13,6 +13,17 @@ is in no count and no observation. The list is that claim's: the next turn reads
 A listed document that moved to an excluded id is not uploaded either, and its listed
 copy is retired as for any move.
 
+A document a reader fetched with its upstream's access list reaches only a server that
+stores lists, one whose claim answer lists `access_lists` among its `server_features`.
+Any other server would keep the copy for every reader of the namespace, so the document
+is not uploaded and counts `withheld_n1`. On a mirrored source (the turn's `access`)
+each put carries the document's list, and one without a list is answered
+`access_missing`; a namespace source's puts carry none, as its namespace admin chose
+every reader of the namespace. A mirrored turn sends a document again when the list its
+copy holds was read more than half the turn's `permission_lag_bound_s` ago, so the list
+is read again before readers stop trusting it, and a put answered `unchanged` spends
+none of the turn's uploads.
+
 Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
 step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
 share counts a step once: a step that sends the upstream more than one request sends the
@@ -33,8 +44,10 @@ import hashlib
 import json
 import logging
 import random
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, NamedTuple
 
 from .budget import Pacer, Step
@@ -68,6 +81,9 @@ GZIP_ABOVE_BYTES = 64 * 1024
 _TITLE_CHARS, _LINK_CHARS, _MODIFIED_CHARS = 4096, 2048, 40
 # How often a line about a claim that got no turn is logged again.
 _CLAIM_LOG_EVERY_S = 86_400
+# The word of a claim answer's `server_features` that says a put takes `access` and
+# stores it.
+ACCESS_LISTS = "access_lists"
 
 _COUNTS = (
     "listed",
@@ -80,9 +96,13 @@ _COUNTS = (
     # The copies a full listing that completed no longer names, all of them: the server
     # measures that total against the share of a source one turn may retire.
     "absent",
+    # Uploads of a mirrored source the server did not store: they had no usable list.
+    "access_missing",
+    # Documents with an access list that were not sent to a server that stores none.
+    "withheld_n1",
 )
 # What a put may answer besides `stored`; each is a count of the same name.
-_PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget"})
+_PUT_COUNTED = frozenset({"unchanged", "too_large", "over_cap", "over_budget", "access_missing"})
 # What a put answers when the source holds the document at its revision afterwards.
 _PUT_HELD = frozenset({"stored", "unchanged"})
 # A reader's codes that concern one document: it is counted and the turn goes on.
@@ -103,9 +123,10 @@ _TURN_ERRORS = frozenset(
     }
 )
 # A put the server refused for the one document it carries: the address is taken, the
-# document is invalid, or a required regression suite holds its text until results for
-# it are recorded. The document is counted failed, the turn goes on, and it is sent
-# again when a listing names it: the next full listing at the latest.
+# document is invalid or its source's secret policy refuses a value in it, or a required
+# regression suite holds its text until results for it are recorded. The document is
+# counted failed, the turn goes on, and it is sent again when a listing names it: the next
+# full listing at the latest.
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
 # A put longer than the server, or a limiter in front of it, takes in one request.
 _PUT_TOO_LARGE = "PAYLOAD_TOO_LARGE"
@@ -154,11 +175,12 @@ class _Spent(Exception):
 
 
 class _Copy(NamedTuple):
-    """One copy the source holds: the revision it was uploaded at, and whether it can
-    be searched."""
+    """One copy the source holds: the revision it was uploaded at, whether it can be
+    searched, and when its access list was read upstream ('' for none)."""
 
     revision: str
     searchable: bool
+    access_checked_at: str
 
 
 def _read(answer: dict[str, Any], key: str, kind: type) -> Any:
@@ -172,6 +194,16 @@ def _read(answer: dict[str, Any], key: str, kind: type) -> Any:
     return value
 
 
+def _epoch(text: str) -> float | None:
+    """`text`, an ISO 8601 time with an offset, in seconds since the epoch; None for
+    any other text."""
+    try:
+        at = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return at.timestamp() if at.tzinfo is not None else None
+
+
 async def run_turn(
     loom: LoomOps,
     backend: SyncBackend,
@@ -182,10 +214,12 @@ async def run_turn(
     now: Callable[[], float],
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     rand: random.Random | None = None,
+    wall: Callable[[], float] = time.time,
 ) -> TurnReport:
     """Claim one source and run its turn. `readers` and `digests` are what this worker
     runs and holds; `now` reads the clock a reader's deadline is measured on, and
-    `sleep` waits on it for the turn's upstream share, renewed at points `rand` draws."""
+    `sleep` waits on it for the turn's upstream share, renewed at points `rand` draws.
+    `wall` reads seconds since the epoch, which a stored list's age is measured on."""
     global _unavailable_logged_at
     try:
         claimed = await loom.claim(readers, digests)
@@ -215,7 +249,8 @@ async def run_turn(
             ],
         )
     try:
-        turn = _Turn(loom, backend, claimed, limits, now, Pacer(now=now, sleep=sleep, rand=rand))
+        pacer = Pacer(now=now, sleep=sleep, rand=rand)
+        turn = _Turn(loom, backend, claimed, limits, now, pacer, wall=wall)
     except LoomError:
         return TurnReport("stopped")
     report = await turn.run()
@@ -249,10 +284,13 @@ class _Turn:
         limits: SyncLimits,
         now: Callable[[], float],
         pacer: Pacer,
+        *,
+        wall: Callable[[], float],
     ) -> None:
         source = _read(claimed, "source", dict)
         items = _read(source, "items", list)
         self._loom, self._backend, self._limits, self._now = loom, backend, limits, now
+        self._wall = wall
         self._claim: str = _read(claimed, "claim", str)
         self._binding = SyncBinding(
             org=loom.org,
@@ -301,17 +339,23 @@ class _Turn:
         # The listed documents of a mover that hold no copy and got no put, in listing
         # order: where each lives is asked only when a full listing needs it.
         self._unlocated: list[str] = []
-        # The turn's share of the upstream budget, from a server that answers one.
-        features = claimed.get("server_features")
-        self.pacer = pacer
-        pacer.take(
-            claimed,
-            features=frozenset(
-                one
-                for one in (features if isinstance(features, list) else [])
-                if isinstance(one, str)
-            ),
+        # What the server serves of the turn protocol: the claim answer's one list,
+        # which an older server leaves out.
+        answered = claimed.get("server_features")
+        features = frozenset(
+            one for one in (answered if isinstance(answered, list) else []) if isinstance(one, str)
         )
+        # Whether the server stores a put's access list, and whether this source's copies
+        # are read by their lists (an older server names no `access`).
+        self._lists = ACCESS_LISTS in features
+        self._mirrored = _read(source, "access", str) == "mirrored"
+        # A mirrored copy's list is read again once it is older than half the bound the
+        # server trusts it for; an older server names no bound.
+        bound = source.get("permission_lag_bound_s")
+        self._refresh_after_s = bound // 2 if type(bound) is int and bound > 0 else 0
+        # The turn's share of the upstream budget, from a server that answers one.
+        self.pacer = pacer
+        pacer.take(claimed, features=features)
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -501,7 +545,9 @@ class _Turn:
                 if not isinstance(item, dict):
                     raise LoomError("UNREADABLE")
                 copies[_read(item, "document_id", str)] = _Copy(
-                    _read(item, "revision", str), _read(item, "searchable", bool)
+                    _read(item, "revision", str),
+                    _read(item, "searchable", bool),
+                    _read(item, "access_checked_at", str),
                 )
             if ids is not None and not copies.keys() <= asked:
                 return await self._stored()
@@ -668,6 +714,26 @@ class _Turn:
                 raise _Spent from e
             raise
 
+    def _current(self, held: _Copy | None, revision: str) -> bool:
+        """Whether the copy `held` is the document at `revision` and can be searched,
+        with an access list read recently enough on a mirrored turn: the document is not
+        sent again."""
+        return bool(
+            held
+            and held.searchable
+            and revision
+            and held.revision == revision
+            and not self._list_due(held)
+        )
+
+    def _list_due(self, held: _Copy) -> bool:
+        """Whether a mirrored turn reads the list of the copy `held` again: it is older
+        than half the turn's bound, by the wall clock, or has no time it was read."""
+        if not self._mirrored or not self._refresh_after_s:
+            return False
+        at = _epoch(held.access_checked_at)
+        return at is None or self._wall() - at >= self._refresh_after_s
+
     def _count_unsent(self, held: _Copy | None) -> bool:
         """Count a document whose stored copy is `held` when the turn sends it no put:
         none after `over_budget`, and none to a new address after `over_cap`. It is
@@ -687,7 +753,7 @@ class _Turn:
         observation the copy earned (`gone`, `denied` or '' for none) and the id the
         reader found the document moved to, else ''."""
         counts = self._counts
-        if held and held.searchable and item.revision and held.revision == item.revision:
+        if self._current(held, item.revision):
             counts["unchanged"] += 1
             return "", ""
         if held is None and self._count_unsent(None):
@@ -741,13 +807,19 @@ class _Turn:
         or the turn sends no such put. The answer says whether the source holds the
         document at its revision now."""
         counts = self._counts
-        if held and held.searchable and document.revision and held.revision == document.revision:
+        if self._current(held, document.revision):
             counts["unchanged"] += 1
             return True
+        if document.access is not None and not self._lists:
+            counts["withheld_n1"] += 1
+            return False
         if self._count_unsent(held):
             return False
         try:
-            arguments = {**self._scope(), **_upload(document)}
+            arguments = {
+                **self._scope(),
+                **_upload(document, with_access=self._mirrored and self._lists),
+            }
         except UnicodeError:  # text that is not UTF-8 is no document
             counts["failed"] += 1
             return False
@@ -779,17 +851,22 @@ class _Turn:
             self._over_budget = self._over_budget or status == "over_budget"
         else:
             raise LoomError("UNREADABLE")
+        if status == "unchanged" and self._mirrored:
+            # A mirrored turn sends each document whose list is due: the turn's deadline
+            # bounds those, and its uploads count only what changed.
+            self._puts -= 1
         return status in _PUT_HELD
 
 
-def _upload(document: SyncDocument) -> dict[str, Any]:
-    """The put op's arguments for `document`, less the turn's own."""
+def _upload(document: SyncDocument, *, with_access: bool) -> dict[str, Any]:
+    """The put op's arguments for `document`, less the turn's own; with `with_access`,
+    its access list when it has one."""
     text = document.text.encode()
     payload, encoding = document.text, "identity"
     if len(text) > GZIP_ABOVE_BYTES:
         payload = base64.b64encode(gzip.compress(text, mtime=0)).decode("ascii")
         encoding = "gzip"
-    return {
+    arguments: dict[str, Any] = {
         "document_id": document.id,
         "revision": document.revision,
         "text_sha256": hashlib.sha256(text).hexdigest(),
@@ -802,3 +879,13 @@ def _upload(document: SyncDocument) -> dict[str, Any]:
         "payload": payload,
         "payload_encoding": encoding,
     }
+    access = document.access
+    if with_access and access is not None:
+        arguments["access"] = {
+            "emails": list(access.emails),
+            "groups": list(access.groups),
+            "domains": list(access.domains),
+            "anyone": access.anyone,
+            "checked_at": access.checked_at,
+        }
+    return arguments

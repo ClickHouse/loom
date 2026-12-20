@@ -3423,6 +3423,9 @@ export function Documents() {
               onChoose={(visible) => void chooseHidden(visible)}
             />
           )}
+          {previewDoc?.found && !pastPanel && !!previewDoc.bidi_controls && (
+            <p className="mt-2 text-xs text-text-muted">{bidiLine(previewDoc.bidi_controls)}</p>
+          )}
           {previewDoc?.drafts && <DraftList drafts={previewDoc.drafts} onOpen={setDraft} />}
           <button
             type="button"
@@ -3613,6 +3616,11 @@ export function Documents() {
       )}
     </PageContainer>,
   );
+}
+
+/** The note under a document whose text holds bidirectional controls. */
+export function bidiLine(n: number): string {
+  return `The text holds ${n === 1 ? "1 bidirectional control" : `${n} bidirectional controls`}, which can make it read in another order than it displays.`;
 }
 
 /** The More menu's download item, naming what it saves: "Download PDF, 1.8 MB" for an

@@ -39,6 +39,7 @@ from loom.errors import (
     PastTimeNotAnswered,
     PreconditionFailed,
     RateLimited,
+    SecretRefused,
     ValidationError,
     WrongCell,
 )
@@ -88,6 +89,7 @@ __all__ = [
     "RateLimited",
     "Resumed",
     "RetryPolicy",
+    "SecretRefused",
     "Session",
     "SyncAgent",
     "TokenClaims",

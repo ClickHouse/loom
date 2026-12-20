@@ -39,6 +39,7 @@ COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
     ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
+    ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
@@ -78,6 +79,9 @@ COMPUTED_TARGETS = {
     ("server/knowledge/store/pg_blobs.py", "put"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_catalog"): "the Postgres document catalog",
     ("server/knowledge/store/pg_blobs.py", "copy_uploaders"): "the Postgres upload records",
+    ("server/knowledge/store/pg_heads.py", "__init__"): (
+        "the Postgres record heads: the knowledge reports and the corrections"
+    ),
     ("server/knowledge/store/pg_knowledge_mirrors.py", "write"): "the Postgres mirror registry",
     ("server/knowledge/store/pg_knowledge_mirrors.py", "copy"): "the Postgres mirror registry",
     ("server/knowledge/store/pg_schema_checks.py", "<module>"): (

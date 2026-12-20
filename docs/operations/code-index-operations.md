@@ -195,7 +195,26 @@ card for such a file. The globs apply to chunks written after they change:
 
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
-host other than GitHub as `host/owner/name` in `repo`.
+host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
+that name where the remote is a path on the machine: one that starts, after any
+remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
+`:` and a `/` or a `\`
+([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
+A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
+of these: its text is read as `host/owner/name`, so the entry has the id of
+`srv/git/acme` whatever its `repo` is. Write the remote of a mirror with `./` or as an
+absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
+for `owner/name` (letters, digits, `_` and `-`, and `.` in the name) the id of that
+repository on github.com. A `repo` that is neither has no id: one part, a host and one
+part such as `git.example/api`, or a `repo` that is itself written as a path on the
+machine. A first part that holds a `.` is read as a host, so `acme.team/api` is a host
+and one part and has no id. An
+entry with no id keeps no Markdown files as documents, the documents of a synced source
+on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
+is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
+repository Loom does not index: name it `owner/name` or `host/owner/name`
+([rolling upgrades](../architecture/rolling-upgrades.md) says what an upgrade does with
+such an entry).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.
@@ -631,6 +650,22 @@ a pod's used bytes plus the most one other pod would hand it pass 80% of its dis
 tier stays above 3.5 hours for 8 hours. Start at `max(2, ceil(entries / 250))` workers pods.
 
 ClickHouse-only, and with the workers on a web pod, the leader runs every entry.
+
+### Shard groups
+
+By default the member pods form one pool, and every entry may land on any pod. To run
+entries on pods of their own, list them per group:
+
+- `LOOM_CODE_SHARD_GROUP_NAMESPACES` is a JSON object of group name to the code namespaces
+  it runs, for example `{"heavy": ["code-loom"]}`. It is the same on every process and
+  restart-only. A namespace no group lists is in the default group. A namespace in two groups
+  or a bad group name is refused at startup.
+- A pod serves one group, `LOOM_CODE_SHARD_GROUP` (empty is the default group). It runs the
+  entries its group lists that it wins by the rendezvous hash among the pods of that group,
+  so a group of one pod is a pin. Its presence rows are `code_shard_group/<group>/<host>`;
+  the default group keeps `code_shard/<host>`.
+
+Changing the list and restarting moves an entry to the pods of its new group.
 
 ## Compiler tier
 
@@ -2784,7 +2819,7 @@ batch that publishes meanwhile holds a later version and keeps its commit
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take a native pass's version
 when ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 561). The pass that moves
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 575). The pass that moves
 the stamp forward leaves it as it is until no write that read the row can still take its
 version, and a later pass moves it. The Python and C++ workers, and `code_scip_apply` for
 an uploaded batch, stamp the watermark two seconds before their last read of the files to
@@ -3033,7 +3068,7 @@ read, or a retry whose earlier attempt left its rows). `loom code scip-full
 --apply-delta` that finds such a batch applies nothing and exits 75, as it does once
 after it clears the watermark. During a rolling upgrade the previous build takes no
 such lease, so its passes and batches can still overlap with this
-build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 561). A batch
+build's ([rolling upgrades](../architecture/rolling-upgrades.md), rule 575). A batch
 applies while the pass builds, before its first apply; a Go pass of more
 than one run (a retry from an older base and the window) holds them through its later
 runs' builds. A batch that publishes while a native pass builds keeps the watermark, so

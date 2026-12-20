@@ -108,6 +108,7 @@ CALLS: dict[str, Call] = {
     "assigned_sources_page": lambda ch: sources.assigned_sources_page(("", "", ""), ch=ch),
     "insert_source": lambda ch: sources.insert_source(SOURCE, ch=ch),
     "sources_with_gap_above": lambda ch: sources.sources_with_gap_above(5, limit=3, ch=ch),
+    "count_bound_above": lambda ch: sources.count_bound_above(21_600, ch=ch),
     "failing_sources": lambda ch: sources.failing_sources(
         ORG, sample=3, scope="", scope_params={}, ch=ch
     ),

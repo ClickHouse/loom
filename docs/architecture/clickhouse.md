@@ -281,19 +281,20 @@ These tables stay committed:
 
 ## Engines and why
 
-| Engine                                             | Used for                                                                                                                                                                                                                                                                          | Why                                                                                   |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                                                                        | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
-| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                                                                | The same collapse, versioned by the row's own timestamp.                              |
-| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                                                                         | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
-| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                   | Rows are facts about a moment.                                                        |
-| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                       | A counter is an INSERT of a delta, never a read-modify-write.                         |
-| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute` | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
-| `KeeperMap`                                        | the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` and `scip_rows:*` keys)           | Linearizable compare-and-swap across processes.                                       |
+| Engine                                             | Used for                                                                                                                                                                                                                                                                                 | Why                                                                                   |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `ReplacingMergeTree(version)`                      | Mutable rows: `memory`, `memory_embeddings`, `shared`, `working_memory`, the `code_*` index, tasks, config                                                                                                                                                                               | An update is an INSERT of a whole row; `FINAL` keeps the newest per key. No locks.    |
+| `ReplacingMergeTree(created_at)` or `(updated_at)` | Rows written once per key: `memory_evidence`, `memory_chunks`, caches, `idempotency`, `namespaces`                                                                                                                                                                                       | The same collapse, versioned by the row's own timestamp.                              |
+| `ReplacingMergeTree` with no version               | `memory_versions`, `code_symbol_ids`, `code_symbol_names`                                                                                                                                                                                                                                | `version` or the full identity is in the sort key, so only exact re-inserts collapse. |
+| `MergeTree`                                        | Append-only logs: `events`, `agent_events`, `audit_log`, `conversations`, `task_events`, `entity_edges`, traces                                                                                                                                                                          | Rows are facts about a moment.                                                        |
+| `SummingMergeTree`                                 | Counters: `entity_degree`, `memory_usage_totals`, `memory_served_daily`, `code_unit_signal`                                                                                                                                                                                              | A counter is an INSERT of a delta, never a read-modify-write.                         |
+| `AggregatingMergeTree`                             | Non-additive rollups: `memory_term_freq`, `memory_spelling_freq`, `chunk_term_freq`, `code_term_freq`, `session_term_freq`, `agent_cost_rollup_daily`, `memory_exposure_breadth_hourly`, `query_nodes`, `namespace_write_marks`, `subject_last_seen`, `loom_telemetry.sli_minute`        | Partial aggregate states (a distinct count cannot be summed), finished with `-Merge`. |
+| `KeeperMap`                                        | `control_state`, the migration lock `loom._migration_lock` (and, outside the Postgres authority, `task_leases`, `agent_run_claims`, `oauth_signin_state`, `upstream_budgets_km`, the `workers_supervisor` lease, the claims and the compiler-tier `scip_entry:*` and `scip_rows:*` keys) | Linearizable compare-and-swap across processes.                                       |
 
 **One `keeper_map_path_prefix` per deployment.** The KeeperMap paths are fixed in the
-migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/task_leases`,
-`/loom/agent_run_claims`, `/loom/graph_projections`, `/loom/namespace_write_keys`), and
+migrations (`/loom/migration_lock`, `/loom/instances`, `/loom/control_state`,
+`/loom/task_leases`, `/loom/agent_run_claims`, `/loom/graph_projections`,
+`/loom/namespace_write_keys`), and
 ClickHouse puts them under the server's `keeper_map_path_prefix`. Two deployments whose
 ClickHouse servers share a Keeper and a prefix share these keys: one migration lock and,
 under ClickHouse-only, one workers lease and every claim between them. Give each deployment
@@ -2793,6 +2794,14 @@ versions.
   over them hides them from `FINAL` reads without removing them. The count before it
   reads without `FINAL`, so it sees those versions, and a second run, a retried
   redaction's, counts none and sends nothing. The redaction raises when it fails.
+- **A copied removal request's note**: under the Postgres authority a knowledge report is a
+  Postgres head, and the ClickHouse versions the first boot copied stay, frozen. When a
+  speaker erasure's finish replaces the note of such a request (`copied_at` set), one
+  `ALTER TABLE loom.knowledge_reports UPDATE problem = …` with `mutations_sync = 2`
+  rewrites the note in every frozen version of that report before the head changes, so a
+  failed rewrite leaves the head to retry from. No build writes a later ClickHouse version
+  that a merge would keep in their place ([knowledge
+  reports](knowledge-reports.md#storage)).
 - **Orphaned vector retirement** deletes cache versions below the caller's cutoff by
   the complete vector sort key, across all creation partitions. A missing authoritative
   source or matching erasure policy cannot be represented by a newly inserted marker:
@@ -2855,6 +2864,11 @@ versions.
   are Keeper key operations, not MergeTree mutations. Under the Postgres authority the keys
   are Postgres rows: the upgrade's boot copies them and drops each copied page's keys from
   Keeper, 500 to an `ALTER … DELETE`, and no sweep runs on the KeeperMap.
+- **Control state** (`loom.control_state`, KeeperMap) holds one versioned JSON document
+  per key: names and ids of what the feature controls, no memory or source content. A
+  write is a strict-mode compare-and-set keyed on the `rev` and `gen` read: an `INSERT`
+  for a new key, otherwise an `ALTER … UPDATE` or `ALTER … DELETE`. All are Keeper key
+  operations, not MergeTree mutations.
 - **Upstream budgets** (`loom.upstream_budgets_km`, KeeperMap) hold one key per budget
   under the ClickHouse authority. A write is an `ALTER … UPDATE` of the key under strict
   mode whose `throwIf` raises unless the key still holds the fencing token the writer
@@ -3301,8 +3315,10 @@ funnels that do are the erasure residue census, the speaker erasure's census, th
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
-restricted or closed directory rows of one org and of several, a mirror's per-row
-permission check and its admission of the access lists a catalogue count is kept by
+restricted or closed directory rows of one org and of several, the provisioning decision
+of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
+tables that moved are Postgres statements), a mirror's per-row permission check and its
+admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read, the keyed revision lookup of a memory
 update resend and the read of the instance transfers' org index a reconcile after a

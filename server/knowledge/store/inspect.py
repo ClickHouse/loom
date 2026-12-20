@@ -26,6 +26,7 @@ from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.ingest_states import OPEN_STATES, TURN_MAP_RETRYING
 from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.screen import HELD_UNEMBEDDED
 from server.knowledge.store.ingestions import CANCELS, INGESTIONS, UNEXPIRED
 
 # The most format and scheme pairs the grouping returns.
@@ -63,6 +64,9 @@ def format_sql(synced_sql: str) -> str:
 FORMAT_SQL = format_sql(_SYNCED)
 
 _DOCS = "FROM loom.documents FINAL WHERE org = {org:String} AND namespace = {ns:String}"
+# A chunk with no vector on purpose: it holds a held value's placeholder
+# (`screen.held_unembedded`), so it is neither embedded nor a chunk a reindex would embed.
+_HELD = "startsWith(embed_last_error, {held:String})"
 _LIVE_CHUNKS = (
     f"FROM loom.chunks WHERE org = {{org:String}} AND namespace = {{ns:String}} "
     f"AND {live_chunk_sql(namespace='ns')}"
@@ -110,17 +114,19 @@ async def retired_versions(org: str, namespace: str, *, ch: _CHClient | None = N
 async def chunk_models(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """(model, live, embedded) over the namespace's live chunks, most first: one row per
-    embedding model the namespace was written under."""
+    """(model, live, embedded, held) over the namespace's live chunks, most first: one row
+    per embedding model the namespace was written under; `held` the chunks with no vector
+    on purpose (`_HELD`)."""
     return await (ch or _default_client()).query_all(
         f"""
         SELECT toString(embedding_model) AS model, count() AS live,
-               countIf(embedding_dim > 0) AS embedded
+               countIf(embedding_dim > 0) AS embedded,
+               countIf(embedding_dim = 0 AND {_HELD}) AS held
         {_LIVE_CHUNKS}
         GROUP BY model
         ORDER BY live DESC, model
         """,
-        params={"org": org, "ns": namespace},
+        params={"org": org, "ns": namespace, "held": HELD_UNEMBEDDED},
     )
 
 
@@ -159,13 +165,13 @@ async def chunk_health(
         LEFT JOIN (
             SELECT source_uri, count() AS live,
                    countIf(embedding_model = {{model:String}}) AS current,
-                   countIf(embedding_dim = 0) AS unembedded,
+                   countIf(embedding_dim = 0 AND NOT {_HELD}) AS unembedded,
                    uniqExactIf(doc_version, embedding_model = {{model:String}}) AS versions
             {_LIVE_CHUNKS}
             GROUP BY source_uri
         ) AS c ON d.source_uri = c.source_uri
         """,
-        params={"org": org, "ns": namespace, "model": model},
+        params={"org": org, "ns": namespace, "model": model, "held": HELD_UNEMBEDDED},
     )
 
 
@@ -351,7 +357,7 @@ async def document_chunks(
         f"""
         SELECT source_uri, count() AS live,
                countIf(embedding_model = {{model:String}} AND embedding_dim > 0) AS searchable,
-               countIf(embedding_dim = 0) AS unembedded,
+               countIf(embedding_dim = 0 AND NOT {_HELD}) AS unembedded,
                countIf(embedding_model != {{model:String}}) AS other_model,
                uniqExactIf(doc_version, embedding_model = {{model:String}}) AS versions,
                min(lengthUTF8(content)) AS min_chars,
@@ -361,7 +367,13 @@ async def document_chunks(
         {_LIVE_CHUNKS} AND source_uri IN {{uris:Array(String)}}
         GROUP BY source_uri
         """,
-        params={"org": org, "ns": namespace, "uris": source_uris, "model": model},
+        params={
+            "org": org,
+            "ns": namespace,
+            "uris": source_uris,
+            "model": model,
+            "held": HELD_UNEMBEDDED,
+        },
     )
 
 

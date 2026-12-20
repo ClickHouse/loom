@@ -307,7 +307,7 @@ def _selected(sql: str) -> set[str]:
 @pytest.mark.asyncio
 async def test_bulk_get_answers_what_memory_get_answers_for_the_same_row() -> None:
     # A column the plain fetch leaves out reads as its default: an empty `sensitivity`
-    # let export-okf publish high rows. Every column the answer reads is off its default.
+    # let `loom export` publish high rows. Every column the answer reads is off its default.
     from server.memory.app.get_output import row_output
 
     row = {

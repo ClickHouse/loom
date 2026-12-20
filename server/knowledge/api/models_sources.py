@@ -44,6 +44,7 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.rate_budget import CLASSES_MAX, METHOD_CLASS_RE, RPS_MAX, RPS_MIN
 from server.knowledge.domain.removal_request import MAX_REQUESTER
 from server.knowledge.domain.removals import Reason
+from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX
 from server.knowledge.domain.source_controls import MAX_RETENTION_DAYS
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
@@ -291,6 +292,14 @@ _FOLLOW_STORE = (
 _STORE_CHECK = (
     "Recording sources, namespace admins only: the Zoom check follow_store is turned on "
     "against; absent for everyone else and for another kind."
+)
+_SECRET_POLICY = (
+    "What the source's document writes do with a credential-shaped value: redact, hold or "
+    "refuse; '' for the deployment default (`knowledge_secret_policy_default`)."
+)
+_SECRET_ALLOW_PATTERNS = (
+    "How many allow patterns the source keeps: identifiers that look like credentials and "
+    "are kept as written. The patterns themselves are not answered."
 )
 # The fields a source read answers only to a namespace admin, dropped when None.
 _ADMIN_FIELDS = (*HOLD_FIELDS, "store_check", "retirements", "rate", "rate_budget")
@@ -882,6 +891,23 @@ class KnowledgeSourceSync(BaseModel):
         "sync pass wrote without their comments, because the store refused or failed to "
         "list them; each gets them at its next change. 0 otherwise.",
     )
+    secrets_masked: int = Field(
+        default=0,
+        description="The credential-shaped values the last sync pass masked in the "
+        "documents it wrote (`[secret removed: <kind>]`), a link that lost a credential's "
+        "signature counted as one.",
+    )
+    secrets_held: int = Field(
+        default=0,
+        description="The credential-shaped values the last sync pass held: each document "
+        "stores a placeholder, and the value is kept sealed apart, out of search and fetch.",
+    )
+    documents_refused: int = Field(
+        default=0,
+        description="The documents the last sync pass did not write because they hold a "
+        "credential-shaped value and the source's secret policy is `refuse`; each is given "
+        "up on its revision and tried again when it changes.",
+    )
     # Files not written because a live document at their address is another writer's
     # or another source's.
     skipped: int = 0
@@ -974,6 +1000,14 @@ class KnowledgeSourceAccessRule(BaseModel):
     # admits its members only when the crawl selects the group), `link_shares_not_read`
     # (a share to anyone with the link admits nobody); [] when none.
     limits: list[str] = Field(default_factory=list)
+    # For a source assigned to a worker with mirrored access, the seconds a copy's access
+    # list is trusted after the worker read it, as every read applies it now: the source's
+    # own bound or the deployment's default, never above the cap
+    # LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. None for any other source.
+    permission_lag_bound_s: int | None = None
+    # Whether the source's own bound is above that cap, so reads apply the cap; once a
+    # platform admin raises the cap above it, the source's own bound applies again.
+    capped: bool = False
 
 
 class KnowledgeSourceWorker(BaseModel):
@@ -1281,6 +1315,8 @@ class KnowledgeSourceEntry(BaseModel):
     store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
+    secret_policy: str = Field(default="", description=_SECRET_POLICY)
+    secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     rule_counts: dict[str, int] = Field(
@@ -1792,6 +1828,24 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "declared upstream rate; {} clears it, null leaves it as stored. Refused for a "
         "crawl source.",
     )
+    secret_policy: Literal["", "redact", "hold", "refuse"] | None = Field(
+        None,
+        description="Namespace admins only, sent with no other change but "
+        "`secret_allow_patterns`: what the source's document writes do with a "
+        "credential-shaped value. redact masks it, hold keeps it out of search and fetch "
+        "behind a placeholder, refuse stores no such document; '' uses the deployment "
+        "default (`knowledge_secret_policy_default`); null leaves it as stored.",
+    )
+    secret_allow_patterns: (
+        list[Annotated[str, Field(min_length=1, max_length=ALLOW_PATTERN_CHARS_MAX)]] | None
+    ) = Field(
+        None,
+        max_length=ALLOW_PATTERNS_MAX,
+        description="Namespace admins only, sent with no other change but `secret_policy`: "
+        "RE2 patterns of identifiers that look like credentials and are not; a detected "
+        "value a pattern matches whole is kept as written. [] clears them; null leaves them "
+        "as stored.",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -2141,6 +2195,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     store_check: StoreCheck | None = Field(None, description=_STORE_CHECK)
     recording_links: bool = Field(default=False, description=_RECORDING_LINKS)
     optout_reaction: str = Field(default="", description=_OPTOUT_REACTION)
+    secret_policy: str = Field(default="", description=_SECRET_POLICY)
+    secret_allow_pattern_count: int = Field(default=0, description=_SECRET_ALLOW_PATTERNS)
     participants: _PARTICIPANTS = Field(default="", description=_SOURCE_PARTICIPANTS)
     missing_scope: str = Field(default="", description=_MISSING_SCOPE)
     time_precision_counts: dict[str, int] = Field(
@@ -2442,7 +2498,11 @@ class KnowledgeSourceAssignedItem(BaseModel):
 class KnowledgeSourceWorkerAssignInput(BaseModel):
     """Assign a document source to a worker subject, or change that assignment: the
     subject's own token then syncs the source into this namespace, where every reader of
-    the namespace reads its copies. A namespace administrator other than the worker
+    the namespace reads its copies, or with `access: mirrored` into the namespace's
+    mirror, where each copy is read by the readers its upload's access list admits; a
+    mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
+    process stores access lists, and a source's `access` is not changed in place. A
+    namespace administrator other than the worker
     subject assigns, and the subject's kind decides the namespace
     (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
     any other subject, a service account that runs a worker for a team, syncs only a
@@ -2508,6 +2568,24 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
         f"LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above {MAX_ASSIGNED_DOCUMENTS:,}.",
     )
     paused: bool = Field(False, description="Keep the assignment and stop its sync.")
+    access: Literal["namespace", "mirrored"] | None = Field(
+        None,
+        description="`namespace`: every reader of the namespace reads the copies. "
+        "`mirrored`: each copy is read only by the readers its upload's access list admits, "
+        "through the namespace's mirror. Left out: `namespace` for a new source, and a held "
+        "source keeps its own access and its permission_lag_bound_s.",
+    )
+    permission_lag_bound_s: int | None = Field(
+        None,
+        ge=60,
+        le=604_800,
+        description="Seconds a copy's access list is trusted after the worker read it: at "
+        "least twice the sync interval and at most "
+        "LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. Sent only with access=mirrored; "
+        "access=mirrored without it resets the bound to the deployment's default, "
+        "LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS raised to twice the sync interval, and a "
+        "call that leaves access out keeps the held source's bound.",
+    )
 
 
 class KnowledgeSourceWorkerAssignOutput(BaseModel):
@@ -2551,3 +2629,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     includes_later_matches: bool
     # How many items the assignment names.
     item_count: int
+    # For a mirrored assignment, the deployment's limits of `permission_lag_bound_s` in
+    # seconds: its least (twice the sync interval), its most and the bound a copy's list
+    # gets when none is sent; 0 each for a namespace assignment.
+    permission_lag_bound_min_s: int = 0
+    permission_lag_bound_max_s: int = 0
+    permission_lag_bound_default_s: int = 0

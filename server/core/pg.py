@@ -2033,6 +2033,16 @@ LOCK_RECORD_KEYS = (
     f"SELECT DISTINCT {RECORD_LOCK_KEY} AS k "
     "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k) ORDER BY 1) AS keys"
 )
+# The advisory lock of an org's knowledge reports (`$1` the org): each transaction of their
+# erasure step holds it alone, and a caller of a `loom.knowledge_reports` write
+# (`server/knowledge/store/pg_reports.py`) must hold it shared, so it waits only for one
+# erasure page.
+REPORTS_LOCK_KEY = "hashtextextended('loom.knowledge_reports/' || $1::text, 0)"
+
+# The advisory lock of an org's corrections (`$1` the org), as REPORTS_LOCK_KEY is the
+# reports': each transaction of their erasure step holds it alone, and a caller of a
+# `loom.corrections` write (`server/knowledge/store/pg_corrections.py`) must hold it shared.
+CORRECTIONS_LOCK_KEY = "hashtextextended('loom.corrections/' || $1::text, 0)"
 
 
 async def _lock_namespaces(

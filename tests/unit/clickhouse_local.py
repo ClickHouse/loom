@@ -6,6 +6,7 @@ the host's zone."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import shutil
@@ -14,11 +15,15 @@ from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 from clickhouse_connect.driver.binding import bind_query, format_bind_value
 
 from server.core.ch_params import FIELD_BYTES
+
+if TYPE_CHECKING:
+    from clickhouse_connect.driver.client import Client
 
 ROOT = Path(__file__).resolve().parents[2]
 CLICKHOUSE = shutil.which("clickhouse")
@@ -156,6 +161,22 @@ class LocalCH:
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
         rows = run(self.setup, sql, params)
         return rows[0] if rows else None
+
+
+class _MigrationClient:
+    """The synchronous migration client's `query`, run on a `LocalCH`."""
+
+    def __init__(self, local: LocalCH) -> None:
+        self.local = local
+
+    def query(self, sql: str, parameters: Any = None) -> Any:
+        rows = asyncio.run(self.local.query_all(sql, parameters or {}))
+        return SimpleNamespace(result_rows=[tuple(r.values()) for r in rows])
+
+
+def migration_client(local: LocalCH) -> Client:
+    """`local` as the migration client a schema precheck takes: `query(...).result_rows`."""
+    return cast("Client", _MigrationClient(local))
 
 
 _CREATED = re.compile(r"\bCREATE TABLE (?:IF NOT EXISTS )?([\w.]+)")

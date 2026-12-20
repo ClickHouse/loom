@@ -62,6 +62,7 @@ CAUSE_WORDS: Final[Mapping[str, str]] = MappingProxyType(
         "channel_change": "channel changed",
         "optout": "opted out",
         "erasure": "erased",
+        "attribution_opt_out": "attribution opt-out",
         "credential_revoked": "credential revoked",
         "source_removed": "source removed",
         "source_retired": "source retired",
@@ -80,7 +81,8 @@ STORE_NAMES: Final[Mapping[str, str]] = MappingProxyType(
 )
 # The causes whose released documents stay restorable for 89 days.
 RESTORE_WINDOW_CAUSES: Final = ("source_retired", "store_retired")
-# What follows "deleted for good", for the privacy causes.
+# What follows "deleted for good", for the privacy causes and the attribution opt-out,
+# whose purge of a meeting's older versions an audit row names.
 CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
     {
         "retention": "by the source's retention",
@@ -89,6 +91,7 @@ CAUSE_BY: Final[Mapping[str, str]] = MappingProxyType(
         "channel_change": "after a Slack channel change",
         "optout": "by the opt-out reaction",
         "erasure": "by an erasure",
+        "attribution_opt_out": "for the attribution opt-out",
         "credential_revoked": "after its credential was revoked",
         "source_removed": "with its source",
     }
@@ -656,10 +659,10 @@ def _repository(value: str) -> str | None:
     repository id from the value it is sent alone, so that reduction goes only where
     the server reads in it the host/owner/name it reads in the value
     (`_checkout.canonical_remote`). Where it reads another repository in the reduction
-    (a host in brackets, a `:` left in a part) or none (a name of `.git` alone, which
-    it cuts), the value goes as read. None for a value that names no repository
-    (`_checkout.unnamed`), and for one that would go as read and holds an `@`, since
-    what stands before it can be a login."""
+    (a `:` left in a part) or none (a name of `.git` alone, which it cuts), the value
+    goes as read. None for a value that names no repository (`_checkout.unnamed`), and
+    for one that would go as read and holds an `@`, since what stands before it can be
+    a login."""
     if _checkout.unnamed(value):
         return None
     named = _checkout.repo_reference(value)

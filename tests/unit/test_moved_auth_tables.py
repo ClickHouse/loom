@@ -352,6 +352,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
+        "server/auth/scim_people.py:_Decision.linked_since": (
+            "pg:server.auth.pg_sso_links.linked_since"
+        ),
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_sso_links.export_rows"
         ),
@@ -373,7 +376,7 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         "server/boot.py:_copy_types": "copy",
         # The types commit in the head's transaction (`_write_registered`).
-        "server/identity/app/namespace.py:handle_namespace_register": (
+        "server/identity/app/namespace.py:_after_registered": (
             "pg:server.core.pg_namespace_types.put"
         ),
         "server/identity/app/namespace_snapshot.py:_restore_types": (

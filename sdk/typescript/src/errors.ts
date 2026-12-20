@@ -135,6 +135,12 @@ function fallbackClass(e: LoomError): readonly [ErrorCategory, boolean] {
 
 /** 400 / 422: the request body did not validate. */
 export class ValidationError extends LoomError {}
+/**
+ * 422 with code SECRET_REFUSED: a document write's text holds a credential-shaped value and
+ * the secret policy that applies to it is `refuse`; nothing was stored. `detail.kinds` names
+ * the detector kinds, never the values, and `detail.entry` the refused entry of a bulk write.
+ */
+export class SecretRefused extends ValidationError {}
 /** 401 / 403: no or insufficient authorization for the op / namespace. */
 export class AuthError extends LoomError {}
 /** 404: the memory, document or namespace is not there. */
@@ -287,6 +293,7 @@ export function errorFromResponse(
   const message = String(detail.message ?? "") || `${op}: HTTP ${status}`;
   const opts: LoomErrorOptions = { status, code, requestId, detail, op };
   if (status === 429) return new RateLimited(message, retryAfterS, opts);
+  if (status === 422 && code === "SECRET_REFUSED") return new SecretRefused(message, opts);
   if (status === 400 || status === 422) return new ValidationError(message, opts);
   if (status === 401 || status === 403) return new AuthError(message, opts);
   if (status === 404) return new NotFound(message, opts);

@@ -48,7 +48,8 @@ import asyncio
 import contextvars
 import json
 import logging
-from collections.abc import Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -68,6 +69,7 @@ from server.core.errors import (
     LegalHoldError,
     ProviderUnavailableError,
     QuotaExceededError,
+    SecretRefusedError,
     caller_text,
 )
 from server.core.hashing import sha256_document_text
@@ -85,6 +87,7 @@ from server.knowledge.app import (
     hidden_reads,
     ingest_jobs,
     legal_holds,
+    screening,
     source_claims,
     suppression,
     vector_reuse,
@@ -114,7 +117,7 @@ from server.knowledge.domain.discussion import (
 )
 from server.knowledge.domain.document_gate import DocumentAdmission
 from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
-from server.knowledge.domain.extract.artifact import Artifact
+from server.knowledge.domain.extract.artifact import Artifact, Block
 from server.knowledge.domain.extract.structural import StructuralChunk, chunk_artifact
 from server.knowledge.domain.ingest_states import (
     OPEN_STATES,
@@ -124,7 +127,7 @@ from server.knowledge.domain.ingest_states import (
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import datasets as datasets_repo
-from server.knowledge.store import discussion_turns, ingestions, pg_datasets, pg_jobs
+from server.knowledge.store import discussion_turns, held_items, ingestions, pg_datasets, pg_jobs
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.pg_documents import HeadMoved
@@ -224,8 +227,10 @@ class Parsed:
     admission: DocumentAdmission
     # The document's title and metadata (JSON): the job's; for a converted transcript the
     # file's own title, else its name, when the ingest named none, with `ingested_format`
-    # and the meeting's start as the source date the caller gave none.
+    # and the meeting's start as the source date the caller gave none. The title and the
+    # description (the job's) are screened (`_parse`).
     title: str
+    description: str
     metadata: str
     # The embedder the chunks were counted by, which embeds them (`_vectors`).
     embedder: Embedder
@@ -236,6 +241,25 @@ class Parsed:
     suppressed: Suppressed | None = None
     # The stored artifact's hash, set once it is stored (`_with_artifact`).
     artifact_sha256: str = ""
+    # What the secret screen made of the text (`_screened_artifact`, `_screened_transcript`).
+    screened: screening.Screened | None = None
+
+    def held(self) -> frozenset[int]:
+        """The indexes of the chunks that hold a held value's placeholder: none is
+        embedded."""
+        if self.screened is None or not self.screened.held:
+            return frozenset()
+        marks = self.rendered.marks
+        return frozenset(
+            i
+            for i, c in enumerate(self.chunks)
+            if (
+                marks.get(c.block_ids[0], ("", ""))[0]
+                if isinstance(c, StructuralChunk)
+                else _text_mark(c, self.rendered.spans).reason
+            )
+            == hidden_text.HELD
+        )
 
 
 @dataclass(frozen=True)
@@ -410,11 +434,12 @@ def _spent(job: dict[str, Any], counted: bool) -> int:
 
 async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -> str | None:
     """Write the turn map of a published transcript revision that has none: converted
-    again from the original at the threshold set now, over the stored text when the
-    conversion reproduces it, else at `section` precision. None once the map is in, the
-    head has moved on (a later write owns the source), or the map is given up (logged; the
-    revision reads `section`); `pending` while a transient failure leaves attempts
-    (`_map_later`). Raises nothing but JobGone, LeaseLost and what is no Exception."""
+    again from the original at the threshold set now and screened again, over the stored
+    text when the conversion reproduces it, else at `section` precision. None once the map
+    is in, the head has moved on (a later write owns the source), or the map is given up
+    (logged; the revision reads `section`); `pending` while a transient failure leaves
+    attempts (`_map_later`). Raises nothing but JobGone, LeaseLost and what is no
+    Exception."""
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     try:
         # One block: a lagging replica that answered no map would have it written again at
@@ -428,7 +453,7 @@ async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -
             return None
         c, title = await _convert_original(job)
         kept, _ = await _suppressed(job, c, title)
-        turn_map = _stored_map(head.content, c, kept.result.item)
+        turn_map = await _stored_map(job, head.content, c, kept.result.item)
         await discussion_writes.record_turn_map(head, turn_map, strict=True)
         return None
     except (JobGone, LeaseLost):
@@ -445,15 +470,21 @@ async def _map_published(job: dict[str, Any], revision: int, *, counted: bool) -
     return None
 
 
-def _stored_map(stored: str, c: transcript_upload.Converted, item: DiscussionItem) -> TurnMap:
-    """The map of whichever conversion reproduces the stored text: the suppressed one
-    (`item`), or the whole one when a hold kept the turns at its publish and has been
-    released since; else `section` precision, never ranges that miss the stored text. The
-    wait rows of held turns were written ahead of the row (`_suppression_unchanged`)."""
-    if item.text == stored:
-        return item.turn_map
-    if c.text == stored:
-        return c.turn_map
+async def _stored_map(
+    job: dict[str, Any], stored: str, c: transcript_upload.Converted, item: DiscussionItem
+) -> TurnMap:
+    """The map of whichever conversion reproduces the stored text once screened as its
+    publish screened it (`_screened_transcript`), carried onto the screened text: the
+    suppressed one (`item`), or the whole one when a hold kept the turns at its publish
+    and has been released since; else `section` precision, never ranges that miss the
+    stored text. The wait rows of held turns were written ahead of the row
+    (`_suppression_unchanged`)."""
+    maps = {item.text: item.turn_map}
+    maps.setdefault(c.text, c.turn_map)  # screened once when the two texts are the same
+    for text, turn_map in maps.items():
+        screened = await _screened_transcript(job, text, "")
+        if screened.content == stored:
+            return screened.edits.turn_map(turn_map)
     return section_map(
         kind="meeting", item_type="meeting_transcript", item_time=c.turn_map.item_time
     )
@@ -484,10 +515,58 @@ def render_text(artifact: Artifact) -> hidden_text.Rendered:
     of the blocks the original hid (`hidden_text.join_parts`)."""
     parts = []
     for b in artifact.blocks:
-        text = f"{'#' * max(1, min(b.depth, 6))} {b.text}" if b.type == "heading" else b.text
         mark = hidden_text.block_mark(artifact.format, b.attrs, b.locator)
-        parts.append(hidden_text.Part(text, *(mark or ("", "")), key=b.id))
+        parts.append(hidden_text.Part(_block_text(b), *(mark or ("", "")), key=b.id))
     return hidden_text.join_parts(parts)
+
+
+def _block_text(b: Block) -> str:
+    return f"{'#' * max(1, min(b.depth, 6))} {b.text}" if b.type == "heading" else b.text
+
+
+async def _screened_artifact(
+    job: dict[str, Any], artifact: Artifact
+) -> tuple[Artifact, screening.ArtifactScreen]:
+    """`screening.screen_artifact` of the job's extraction; JobFailed `secret_refused` when
+    the policy refuses it. A detector failure before every replica can hold the text is
+    OverloadedError, which the job retries as any transient failure."""
+    try:
+        return await screening.screen_artifact(
+            job["org"], job["namespace"], job["source_uri"], artifact
+        )
+    except SecretRefusedError as e:
+        raise _secret_refused() from e
+
+
+async def _screened_transcript(job: dict[str, Any], text: str, title: str) -> screening.Screened:
+    """A converted transcript's text and title screened as a write's are; JobFailed
+    `secret_refused` when the policy refuses it."""
+    try:
+        return await screening.screen_text(
+            org=job["org"],
+            namespace=job["namespace"],
+            source_uri=job["source_uri"],
+            content=text,
+            title=title,
+            description="",
+        )
+    except SecretRefusedError as e:
+        raise _secret_refused() from e
+
+
+def _secret_refused() -> JobFailed:
+    return JobFailed(
+        "secret_refused",
+        "the file holds a credential-shaped value and the secret policy refuses it",
+    )
+
+
+def _text_mark(
+    c: Chunk, spans: Sequence[hidden_text.HiddenSpan], visible: Sequence[str] = ()
+) -> hidden_text.ChunkMark:
+    """The mark of a converted transcript's chunk: by the screen's spans its text overlaps."""
+    (mark,) = hidden_text.chunk_marks([(c.char_start, c.char_start + len(c.text))], spans, visible)
+    return mark
 
 
 async def _original(job: dict[str, Any]) -> bytes:
@@ -610,8 +689,11 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
         raise JobFailed("no_text", "the transcript holds no turn with text")
     await _refuse_kept_out(job, title, c.text, suppress)
     del suppress  # the whole list is not held while the text is chunked and embedded
+    screened = await _screened_transcript(job, c.text, title)
+    c = replace(c, text=screened.content, turn_map=screened.edits.turn_map(c.turn_map))
+    title = screened.title
     artifact = transcript_upload.artifact(c)
-    rendered = render_text(artifact)
+    rendered = replace(render_text(artifact), spans=screened.spans)
     assert rendered.content == c.text, "a converted transcript's artifact renders its text"
     admission = await _admitted({**job, "title": title}, c.text)
     metadata = _transcript_metadata(job, c.turn_map)
@@ -621,6 +703,7 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
         chunk_document,
         c.text,
         spec=spec,
+        apart=[(sp.start, sp.end) for sp in screened.spans],
         turns=turn_spans(c.turn_map),
         max_chunks=settings.knowledge_ingest_max_chunks,
     )
@@ -631,10 +714,12 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
         original_size=len(data),
         admission=admission,
         title=title,
+        description=job["description"],
         metadata=metadata,
         embedder=embedder,
         turn_map=c.turn_map,
         suppressed=kept,
+        screened=screened,
     )
     return await _with_artifact(job, parsed)
 
@@ -761,6 +846,10 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     routed to."""
     from server.embedding import get_embedder
 
+    # Neither is chunked, so a value in one is masked, never held, as a write's are; what
+    # follows (the gate's digest, the windows, the row) reads them screened.
+    title, description = await screening.masked_all([job["title"], job["description"]])
+    job = {**job, "title": title, "description": description}
     if _server_converts(job):
         return await _parse_transcript(job)
     artifact, size_bytes = await _extract(job)
@@ -770,6 +859,7 @@ async def _parse(job: dict[str, Any]) -> Parsed:
             f"{artifact.coverage.extracted} of {artifact.coverage.total} {artifact.coverage.unit}"
             " extracted; ingest with allow_partial to publish it anyway",
         )
+    artifact, screened = await _screened_artifact(job, artifact)
     rendered = render_text(artifact)
     await _refuse_kept_out(job, job["title"], rendered.content)
     admission = await _admitted(job, rendered.content)
@@ -785,8 +875,10 @@ async def _parse(job: dict[str, Any]) -> Parsed:
         original_size=size_bytes,
         admission=admission,
         title=job["title"],
+        description=job["description"],
         metadata=job["metadata"],
         embedder=embedder,
+        screened=screened.joined(rendered.content, rendered.starts),
     )
     return await _with_artifact(job, parsed)
 
@@ -852,18 +944,20 @@ async def _still_to_publish(
     datasets_read: datasets.Published,
     lease: Any,
     suppressed: Suppressed | None,
-) -> None:
+) -> DocumentRow | None:
     """What a publish checks again under the source's claim: the job is not cancelled,
     the source is as it was read (`_check_under_claim`), a converted transcript's speaker
     suppression is the namespace's (`_suppression_unchanged`) and this run still holds the
-    job."""
+    job. Returns the source's head as the claim holds it, which the published row is
+    built over."""
     if await _cancelled(job):
         raise JobFailed("cancelled", "cancelled before it was published")
-    await _check_under_claim(job, prior, datasets_read)
+    head = await _check_under_claim(job, prior, datasets_read)
     if suppressed is not None:
         await _suppression_unchanged(job, suppressed)
     if not lease.held:
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
+    return head
 
 
 async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
@@ -894,11 +988,13 @@ async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
 
 async def _check_under_claim(
     job: dict[str, Any], prior: DocumentRow | None, datasets_read: datasets.Published
-) -> None:
+) -> DocumentRow | None:
     """Under the source's claim: JobFailed("revision_conflict") when the source is no
     longer as it was when this publish decided its revision; the review's refusal over
     that unchanged head (`_judge`, the verdict that decides); a retry when one of its
-    datasets was approved since the publish read them (`datasets.check_unchanged`)."""
+    datasets was approved since the publish read them (`datasets.check_unchanged`).
+    Returns the head read under the claim: `prior` at the same version, with the names
+    it holds now, since a user erasure writes ERASED over a name in place."""
     uri = job["source_uri"]
     # Read with sequential consistency: a write that released the claim just before this
     # publish took it may have landed on another replica.
@@ -910,8 +1006,10 @@ async def _check_under_claim(
     # every earlier one in FINAL.
     if uri in heads.moved:
         raise JobFailed("revision_conflict", "the source changed while it was published")
-    await _judge(job, prior)
+    head = heads.rows[uri]
+    await _judge(job, head)
     await datasets.check_unchanged(job, datasets_read)
+    return head
 
 
 async def _publish_datasets(
@@ -957,19 +1055,21 @@ def _chunk_rows(
     from server.knowledge.store import chunks as chunks_repo
 
     embedder = parsed.embedder
-    marks = parsed.rendered.marks
+    marks, spans = parsed.rendered.marks, parsed.rendered.spans
+    excluded = sum(hidden_text.excluded(sp, visible) for sp in spans)
     return chunks_repo.build_chunk_rows(
         org=job["org"],
         namespace=job["namespace"],
         source_uri=job["source_uri"],
-        title=job["title"],
+        title=parsed.title,
         chunks=parsed.chunks,
         hidden=[
             hidden_text.mark_for(*marks.get(c.block_ids[0], ("", "")), visible)
             if isinstance(c, StructuralChunk)
-            else hidden_text.VISIBLE  # a converted transcript hides nothing
+            else _text_mark(c, spans, visible)  # a transcript hides only what the screen does
             for c in parsed.chunks
         ],
+        hidden_spans=excluded + (parsed.screened.tag_runs if parsed.screened else 0),
         contexts=[c.context for c in parsed.chunks],
         embeddings=vectors,
         tags=list(job["tags"]),
@@ -1023,7 +1123,7 @@ async def _publish(
                 raise BackendUnavailableError(
                     "another write of this source holds it", operation="knowledge.ingest"
                 )
-            await _still_to_publish(job, prior, datasets_read, lease, parsed.suppressed)
+            prior = await _still_to_publish(job, prior, datasets_read, lease, parsed.suppressed)
             row = _document_row(
                 job, parsed, prior=prior, version=version, revision=revision, now=now
             )
@@ -1031,19 +1131,17 @@ async def _publish(
                 row, route="knowledge.ingest", actor=row["actor"], prior=prior
             )
             await _current(job)  # an erased job writes no document row
+            values = await _insert_held(job, parsed, revision, now)
             in_flight = True
             try:
-                landed = await _insert_document(row, prior, parsed.admission)
+                landed = await _insert_landing(row, prior, parsed.admission, values)
             except OlderNotRetired:  # the row is in: the publish stands, and its effects
                 in_flight, published = False, True
-                metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
-                await discussion_writes.record_turn_map(row, parsed.turn_map)  # never raises
-                await _audit_suppressed(row, parsed)  # never raises
-                await document_effects.after_publish(effects)
+                await _effects_over_older(row, parsed, effects, prior=prior)
                 raise  # `_AfterRow`: `_finish_published` writes a map that did not land
             in_flight, published = False, True
             metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
-            await _row_effects(row, parsed, effects, landed=landed, visible=visible)
+            await _row_effects(row, parsed, effects, landed=landed, visible=visible, prior=prior)
     except asyncio.CancelledError:
         if in_flight:  # stopped (a pass deadline, a shutdown) with the insert in flight
             lease.let_expire()
@@ -1058,6 +1156,93 @@ async def _publish(
     return job, revision
 
 
+async def _insert_held(
+    job: dict[str, Any], parsed: Parsed, revision: int, at: datetime
+) -> screening.HeldWrite:
+    """The held rows of the values the version's text holds (`screening.held_rows`), put
+    in before the document row, since a person's list of held values joins on its
+    revision; taken back when their own insert fails."""
+    values = await screening.held_write(
+        await screening.held_rows(
+            parsed.screened,
+            org=job["org"],
+            namespace=job["namespace"],
+            source_uri=job["source_uri"],
+            revision=revision,
+            chunk_of=_chunk_of(parsed),
+            author=_author(job),
+            actor=str(job["actor"]),
+            at=at,
+        )
+    )
+    try:
+        await values.insert()
+    except BaseException:  # re-raised: a cancel or a lost lease takes the rows back too
+        await asyncio.shield(values.undo())
+        raise
+    return values
+
+
+async def _insert_landing(
+    row: DocumentInsertRow,
+    prior: DocumentRow | None,
+    admission: DocumentAdmission,
+    values: screening.HeldWrite,
+) -> bool:
+    """`_insert_document`, run under the source's claim, with the held rows `values` put
+    in taken back when the row did not land: not when only the retirement failed
+    (OlderNotRetired), nor after a transient failure that may still write it."""
+    try:
+        return await _insert_document(row, prior, admission)
+    except OlderNotRetired:
+        raise
+    except Exception as e:
+        if not (isinstance(e, _TRANSIENT) and _may_have_landed(e)):
+            await asyncio.shield(values.undo())
+        raise
+
+
+async def _effects_over_older(
+    row: DocumentInsertRow, parsed: Parsed, effects: WriteContext, *, prior: DocumentRow | None
+) -> None:
+    """What follows a row that is in while its older versions' retirement failed
+    (OlderNotRetired): the windows counted, its turn map, the suppression's audit rows,
+    what follows its screen over `prior` (`screening.after_stored`) and its effects. A
+    map that does not land is left to `_AfterRow`."""
+    metrics.record_knowledge_windows(parsed.chunks[0].content_class, len(parsed.chunks))
+    await discussion_writes.record_turn_map(row, parsed.turn_map)  # never raises
+    await _audit_suppressed(row, parsed)  # never raises
+    await screening.after_stored(  # never raises
+        row["org"], row["namespace"], {row["source_uri"]: (parsed.screened, prior)}
+    )
+    await document_effects.after_publish(effects)
+
+
+def _chunk_of(parsed: Parsed) -> Callable[[tuple[int, int]], int]:
+    """`chunk_of` for the version's held places: the index of the chunk that holds a place
+    of the rendered text, the first structural one cut from the block it stands in, else
+    the first text chunk that overlaps it (`held_items.chunk_in`); 0 when none. Built once
+    per version, so a place costs a bisect over the passages and one over the windows."""
+    spans = parsed.rendered.spans  # sorted and apart
+    starts = [sp.start for sp in spans]
+    cut_from: dict[str, int] = {}  # a block's passage hash -> its first structural chunk
+    windows: list[Chunk] = []
+    for c in parsed.chunks:
+        if not isinstance(c, StructuralChunk):
+            windows.append(c)
+        elif (mark := parsed.rendered.marks.get(c.block_ids[0])) is not None:
+            cut_from.setdefault(mark[1], c.idx)
+    overlapping = held_items.chunk_in(windows)
+
+    def of(place: tuple[int, int]) -> int:
+        i = bisect_right(starts, place[0]) - 1
+        if i >= 0 and place[0] < spans[i].end and spans[i].passage_sha256 in cut_from:
+            return cut_from[spans[i].passage_sha256]
+        return overlapping(place)
+
+    return of
+
+
 async def _row_effects(
     row: DocumentInsertRow,
     parsed: Parsed,
@@ -1065,10 +1250,13 @@ async def _row_effects(
     *,
     landed: bool,
     visible: Sequence[str],
+    prior: DocumentRow | None,
 ) -> None:
     """What follows a published row (landed, or committed and owed to ClickHouse): its
-    turn map first, then the counts, the earlier versions' datasets and, once the row is
-    in ClickHouse (`landed`), its effects. A map that fails never skips them:
+    turn map first, then the counts, the earlier versions' datasets, what follows its
+    screen over `prior` (`screening.after_stored`: its values counted, and the held rows
+    of values the text no longer holds retired) and, once the row is in ClickHouse
+    (`landed`), its effects. A map that fails never skips them:
     TurnMapDeferred after them sends the job to `_AfterRow`, whose `_finish_published`
     writes it."""
     org, ns, uri = row["org"], row["namespace"], row["source_uri"]
@@ -1076,6 +1264,7 @@ async def _row_effects(
     await _audit_suppressed(row, parsed)
     hidden_reads.count_marked(parsed.rendered.spans, visible)
     await datasets_repo.forget(org, ns, [uri], before=row["version"])
+    await screening.after_stored(org, ns, {uri: (parsed.screened, prior)})
     if landed:
         await document_effects.after_publish(effects)
     if parsed.turn_map is not None and not mapped:
@@ -1110,8 +1299,8 @@ def _document_row(
         org=job["org"],
         namespace=job["namespace"],
         source_uri=job["source_uri"],
-        title=job["title"],
-        description=job["description"],
+        title=parsed.title,
+        description=parsed.description,
         content=parsed.rendered.content,
         hidden_checked=int(checked),
         hidden_json=hidden_text.spans_json(parsed.rendered.spans, checked=checked),
@@ -1119,10 +1308,17 @@ def _document_row(
         metadata=job["metadata"],
         version=version,
         ingested_at=now,
-        blob_path=job["sha256"],
-        blob_size=parsed.original_size,
-        blob_content_type=job["content_type"],
-        original_filename=job["filename"],
+        # A text the screen changed serves no original: the file still holds the value.
+        **(
+            {"blob_path": "", "blob_size": 0, "blob_content_type": "", "original_filename": ""}
+            if parsed.screened is not None and parsed.screened.drop_original
+            else {
+                "blob_path": job["sha256"],
+                "blob_size": parsed.original_size,
+                "blob_content_type": job["content_type"],
+                "original_filename": job["filename"],
+            }
+        ),
         revision=revision,
         format=parsed.artifact.format,
         artifact_sha256=parsed.artifact_sha256,
@@ -1285,9 +1481,15 @@ async def run(job: dict[str, Any], lease: Any) -> str:
             coverage=json.dumps(parsed.artifact.coverage.to_dict(), sort_keys=True),
             warnings=list(parsed.artifact.warnings),
         )
-        inputs = [embedding_text(c.context, c.text) for c in parsed.chunks]
+        from server.knowledge.app.writes import with_held
+
+        held = parsed.held()
+        inputs = [
+            embedding_text(c.context, c.text) for i, c in enumerate(parsed.chunks) if i not in held
+        ]
         live = prior is not None and prior.superseded_at is None
         vectors, reused = await _vectors(job, inputs, parsed.embedder, live=live)
+        vectors = with_held(vectors, len(parsed.chunks), held)
         job, revision = await _publish(job, parsed, vectors, lease)
     except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
         return await _after_failure(job, e)
@@ -1351,9 +1553,12 @@ class _Recheck:
 
 
 async def _rechecked(job: dict[str, Any]) -> _Recheck:
-    """The live document's original extracted again and rendered as its text was;
-    JobFailed `revision_conflict` when the revision is no longer the one asked for, and
-    `text_changed` when the text differs from it (nothing is published either way)."""
+    """The live document's original extracted again and rendered as its text was: as
+    extracted when that is the stored text (one the screen left as it was, or one stored
+    before the screen), else screened as the write that stored it screened it
+    (`_screened_again`); JobFailed `revision_conflict` when the revision is no longer the
+    one asked for, and `text_changed` when the text differs from it (nothing is published
+    either way)."""
     from server.knowledge.domain import convert
     from server.knowledge.store import blobs
 
@@ -1364,6 +1569,8 @@ async def _rechecked(job: dict[str, Any]) -> _Recheck:
     live = await documents_repo.get_one(job["org"], job["namespace"], job["source_uri"])
     if live is None or live.revision != int(job["expected_revision"]):
         raise JobFailed("revision_conflict", "the document changed before it was re-checked")
+    if rendered.content != live.content:
+        artifact, rendered = await _screened_again(live, artifact, rendered, blocks=blocks)
     # Exactly, not by `content_sha256`, which folds whitespace and NFKC forms: the spans are
     # offsets into this text, and on a text that differs they would mark the wrong words.
     if rendered.content != live.content:
@@ -1371,6 +1578,15 @@ async def _rechecked(job: dict[str, Any]) -> _Recheck:
             "text_changed",
             f"the extracted text differs from revision {live.revision}; nothing was published",
         )
+    # The screen's passages stay hidden as the write stored them: its spans on the live
+    # row, cut per block with each block's format, which the extraction does not mark.
+    kept = [sp for sp in hidden_text.row_spans(live) if sp.reason in hidden_text.SCREEN_REASONS]
+    if kept:
+        checked = artifact.attrs.get("hidden_checked") is True
+        marks = screening.combined(
+            hidden_text.HiddenMarks(rendered.spans, checked), kept, live.content
+        )
+        rendered = replace(rendered, spans=marks.spans if marks else ())
     sha = ""
     if blocks:  # an ingested document serves its artifact
         await _current(job)  # an erased job stores no extracted text
@@ -1378,6 +1594,34 @@ async def _rechecked(job: dict[str, Any]) -> _Recheck:
             job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
         )
     return _Recheck(live, rendered, artifact.attrs.get("hidden_checked") is True, artifact, sha)
+
+
+async def _screened_again(
+    live: DocumentRow, artifact: Artifact, rendered: hidden_text.Rendered, *, blocks: bool
+) -> tuple[Artifact, hidden_text.Rendered]:
+    """`artifact`, an extraction of `live`'s original rendered as `rendered`, screened as
+    the write that stored its text screened it: an ingested file's blocks one by one
+    before the render (`screening.screen_artifact`), a synced file's Markdown as one text
+    with its hidden passages carried onto the screened text. Under the policy of the
+    source its tags name, its allow patterns and the decisions on its values
+    (`screening.owner_policy`, an internal rewrite of stored text), so a text the screen
+    changed (a tag character removed, a released value kept) reads as stored."""
+    org, ns, uri = live.org, live.namespace, live.source_uri
+    policy = await screening.owner_policy(org, ns, live.tags)
+    if blocks:
+        artifact, _ = await screening.screen_artifact(org, ns, uri, artifact, policy)
+        return artifact, render_text(artifact)
+    s = await screening.screen_text(
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        content=rendered.content,
+        title="",
+        description="",
+        policy=policy,
+    )
+    carried = s.remapped(hidden_text.HiddenMarks(rendered.spans, checked=False))
+    return artifact, hidden_text.Rendered(s.content, carried.spans if carried else (), {})
 
 
 async def _run_recheck(job: dict[str, Any], lease: Any) -> str:
@@ -1428,7 +1672,7 @@ async def _recut_rows(
     input is unchanged, the rest embedded. Returns the rows and the content class their
     windows were sized by."""
     from server.embedding import get_embedder
-    from server.knowledge.app.writes import embedding_texts, plan_text
+    from server.knowledge.app.writes import embedding_texts, plan_text, with_held
     from server.knowledge.store import chunks as chunks_repo
 
     live, embedder = r.live, get_embedder()
@@ -1441,17 +1685,20 @@ async def _recut_rows(
         shape=shape,
         counter=embedder,
     )
-    vectors, _ = await _vectors(job, embedding_texts(chunks), embedder, live=True)
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
+    marks = hidden_text.chunk_marks(ranges, r.rendered.spans, live.hidden_visible)
+    held = {i for i, m in enumerate(marks) if m.reason == hidden_text.HELD}
+    inputs = [t for i, t in enumerate(embedding_texts(chunks)) if i not in held]
+    vectors, _ = await _vectors(job, inputs, embedder, live=True)
     rows = chunks_repo.build_chunk_rows(
         org=live.org,
         namespace=live.namespace,
         source_uri=live.source_uri,
         title=live.title,
         chunks=chunks,
-        hidden=hidden_text.chunk_marks(ranges, r.rendered.spans, live.hidden_visible),
+        hidden=marks,
         contexts=[c.context for c in chunks],
-        embeddings=vectors,
+        embeddings=with_held(vectors, len(chunks), held),
         tags=list(live.tags),
         metadata=live.metadata,
         doc_version=version,

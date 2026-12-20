@@ -1203,6 +1203,27 @@ nothing was written." and exits 2.
   other worker subject only in a shared namespace; every reader of the namespace reads
   its copies (`access_rule` answers `collection_wide`). Any other pairing answers
   `SOURCE_WORKER_NAMESPACE` (422).
+- With `access: mirrored` (`--access mirrored`) each upload carries the access list the
+  worker read upstream, and a copy is read only by the namespace's readers its list
+  admits, while the list is younger than `permission_lag_bound_s`
+  (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
+  least twice the sync interval and at most the cap
+  `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, 6 hours unless it is raised):
+  `access_rule` answers `source_permission_checked`, and a group admits nobody
+  (`groups_not_expanded`). The preview answers the deployment's limits on the bound, and
+  a bound above the cap answers `BAD_CONFIG` (422) with reason `bound_above_cap`, naming
+  the setting and its value. Inspect answers the bound reads apply as
+  `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
+  above the cap: reads apply the cap until it is raised. At runtime a platform admin
+  changes the cap, and the governance journal records each change. A source keeps the
+  access it was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
+  `changed_since` on a mirrored source, which lists every document each turn. Until every
+  process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
+  (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
+  The source worker reads a list through its mapping's access paths and sends it only on
+  a mirrored turn of a server that stores lists; a document that carries a list is not
+  uploaded to any other server, and the turn counts it `withheld_n1`
+  ([the engine's access lists](../architecture/source-mapping.md#access-lists)).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -2314,14 +2335,14 @@ collection it is registered on. Every entry of `knowledge.source.list`,
 `knowledge.source.inspect` and every `knowledge.source.add` answer, a dry run's too,
 states it in `access_rule`, as codes:
 
-| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                               |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                         |
-| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. |
-| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                   |
-| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                               |
-| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                              |
-| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                              |
+| `reader_policy`             | Who reads the copies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection_wide`           | Every reader of the namespace or collection reads every copy, whatever the provider permits: a source added with a shared credential, or one assigned to a worker subject.                                                                                                                                                                                                                                                                                                                                                                                            |
+| `source_permission_checked` | At most the readers who meet all three: they read the namespace or collection; the provider's permissions, as the last complete listing read them, admit the person the token reads as (the source's owner, or one of that person's verified emails); and that listing is current. For a source assigned to a worker subject with `access: mirrored`, the permissions are the access list the worker sent with each copy, current while it is younger than the source's `permission_lag_bound_s` ([access lists on worker uploads](../architecture/access-lists.md)). |
+| `owner_only`                | At most the source's owner: a connected `notion` source, or a source worker's registration only its owner reads.                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `current_team_access`       | The source's owner, and each member of the collection who links their own account, through that account: a source worker's `live` registration shared with the team.                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `unavailable`               | Nobody, for `reason`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `not_stated`                | The answer does not say. It never means nobody: a worker row this build cannot read as a registration, and a source another build wrote, may be served by that build.                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 - `reason`, on an `unavailable` source: `auth_off` (the deployment requires no sign-in,
   so no reader can be checked) or `mirrored_sources_off`
@@ -3521,6 +3542,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
 | `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
 | `lifecycle`         | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
+| `literal`           | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -3783,6 +3805,31 @@ a primary-key range. `bench/documents_scale.py --leg literal`
 measures both part states and holds the lookups on merged parts to a p95 of 1,500 ms
 over a namespace of 1,500,000 chunks and 500 ms inside a source of 500,000, one search
 at a time.
+
+### Identifiers in the query
+
+`literal: "auto"` adds a literal leg to a hybrid search ordered by relevance that sends
+no `contains`. It takes up to 3 identifiers of the query, such as a ticket code
+(`x-ab-12`) or a dotted or camelCase name, each matched as `contains_whole` matches a
+string: in any case, and only where it does not continue into an identifier character.
+The leg is one statement over `loom.chunks` that keeps the chunks holding any of them,
+nearest the query first, under the request's other filters. It fuses with the other legs
+by reciprocal rank, and its matches rank first, in their fused order, through the
+reranker and the noise section; each carries `literal` in `matched_by`. A query that
+names no identifier runs no such statement. The default, `off`, runs none either, and the
+MCP tool schemas do not list the field.
+
+The text index takes from each identifier its whole inner tokens, or the runs of ASCII
+letters and digits at its ends when it has none, so the leg can miss a chunk where a `~` or
+a letter outside ASCII touches the identifier; the other legs still rank that chunk. In
+one mode, ordered by date, or at a record time no literal leg runs, and `applied` names
+`literal` served `off`. Under `namespace_scope: "all_mine"` a search whose literal leg
+runs reads every namespace in one pass rather than private first, so a close private hit
+that holds no identifier never leaves a public document that holds one unread. A literal
+leg that fails, over the documents or over their mirrored copies, leaves the search to the
+other legs, names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's
+`literal` to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor
+carries the field: a page read with it is not continued by the same search without it.
 
 ### Filtering by date
 
@@ -4200,8 +4247,9 @@ tools), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000) besides th
 addressed one; the rest come back in `namespaces_skipped`. The addressed namespace and
 the private ones are searched first, whatever the addressed one's visibility; public team
 namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
-A search ordered by date, or with a `lifecycle` other than `include`
-([archived sources](#archived-sources)), reads every namespace in one pass.
+A search ordered by date, with a `lifecycle` other than `include`
+([archived sources](#archived-sources)), or whose literal leg runs
+([identifiers in the query](#identifiers-in-the-query)), reads every namespace in one pass.
 
 **A collection and the collections inside it.** Under `this`, a search addressed to a
 [collection](../architecture/sharing.md) also reads the collections inside it that the
@@ -4575,6 +4623,97 @@ passages marked, or, when the extracted text differs from the live revision, fai
 checked, and one deleted after it was listed is counted as `gone`. A count the server
 could not read is said, never printed as zero, and the command then exits 1. With
 `--json` it prints one JSON object per namespace, and every other line on standard error.
+
+### Secret screening
+
+Every document write screens its text before anything chunks or embeds it:
+`knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`, an ingest job, a source sync, a
+source worker's write, a draft's publish, and a new title or description from
+`knowledge.update_metadata`. The screen, in order:
+
+- removes Unicode tag characters, except inside an emoji flag sequence;
+- drops the signature parameters (`X-Store-Signature`, `sig`, `token` and the like)
+  from each link whose signature the detector reads as a credential, so a stored link
+  grants nothing by itself and keeps its path and its other parameters; a link whose
+  signature values the detector does not read as a credential, such as a word, a
+  template or a value too short for its patterns, is kept as written;
+- finds credential-shaped values with the detector memory writes use, keeping a value
+  one of the source's allow patterns matches whole;
+- applies the policy to each value it finds;
+- reads the result again, up to three times, since a masked value can join its
+  neighbours into a new shape;
+- marks HTML and Markdown comments and elements their markup hides (`hidden`,
+  `aria-hidden="true"`, `display:none`, a zero font size or opacity) as
+  [hidden text](#hidden-text), with the reasons `markup_comment` and
+  `invisible_markup`;
+- counts bidirectional control characters, which `knowledge.get` answers in
+  `bidi_controls` and the dashboard notes under the document.
+
+The policy is one of:
+
+| Policy   | What the stored text holds                               | The value                                                                                        |
+| -------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `redact` | `[secret removed: <kind>]`                               | dropped                                                                                          |
+| `hold`   | `[secret held: <kind> <ref>]`, in a chunk never embedded | sealed in `knowledge_held_items`, keyed by an HMAC under the deployment's hold key, out of reads |
+| `refuse` | nothing: the write is refused                            | not stored                                                                                       |
+
+A title, a description, and an uploaded file's table cells, column names and the
+headings of the section path each chunk carries into its context, metadata and embedding
+have no hidden form: a value in one is masked under every policy, `refuse` included, and
+the write goes on; a value the source's allow patterns match whole is kept there too. An
+uploaded file's heading block is masked where `hold` would hold it. A write held as a
+draft masks the values its policy holds, so a draft keeps no held value. A refused write
+answers 422 `SECRET_REFUSED` with the kinds it found in `detail.kinds`, and for
+`knowledge.bulk_add` the entry in `detail.entry`; a source worker's put answers 422
+`VALIDATION_FAILED` with `reason: "secret_refused"` and the kinds, which every worker
+build counts against that one document; an ingest job fails `secret_refused`. A held
+placeholder is a hidden passage with the reason `secret_held` that agents never read and
+no person shows to them (`hidden_visible` refuses it with 422 `hidden_passage_unknown`);
+a search hit counts in `hidden_spans` the passages of its document that reads leave out
+and the tag-character runs the write removed. In an uploaded file, a block that holds a
+comment or a hidden element is left out of agent reads whole, as its chunk is. When the
+screen masks or holds a value or drops a link's signature, the write keeps no uploaded
+original, since its bytes still hold what the text no longer does.
+
+`<ref>` is eight hex characters of a hash of the value's key and the document's address,
+which name its held row and no value: the same value has another `<ref>` in every other
+document, so no placeholder links two documents' values. A later revision whose text
+keeps the placeholder, such as a speaker erasure's rewrite or a rechunk, keeps the held
+value, its preview cut again from the new text, and `knowledge.move` takes the held values
+to where the document goes; a held value whose placeholder the text no longer holds is
+deleted with its sealed copy and preview.
+The held rows of a write whose document row does not land are taken back with it.
+
+`knowledge_secret_policy_default` (default `redact`, changed at runtime) is the policy of
+every write that names no source. A namespace admin sets one source's policy with
+`knowledge.source.update` and `secret_policy` (`redact`, `hold`, `refuse`, or `''` for
+the deployment default), and its allow patterns with `secret_allow_patterns`, RE2
+patterns for identifiers that look like credentials and are not (at most 50, each at
+most 200 characters; `[]` clears them). Both are sent with no other change, over HTTP
+only, and in the dashboard from the source's Privacy and retention… dialog.
+`knowledge.source.inspect` and `knowledge.source.list` answer `secret_policy` and
+`secret_allow_pattern_count`, never the patterns, and `loom sources show` prints them. A
+sync turn counts in `secrets_masked` and `secrets_held` the values of the documents it
+stores, a link that lost a credential's signature as one masked value and none for an
+item it writes again unchanged, and in `documents_refused` the items its policy refuses;
+a refused item is given up on its revision, as any write the store refuses, and tried
+again when it changes. The server's own sync turns fill these three; a source worker's
+turn reports the counts the worker sends, in which a put the policy refuses is a failed
+document. A speaker erasure's rewrite, `loom rechunk`,
+`knowledge.update_metadata` with `reindex=true`, a hidden-text recheck and
+`loom instance import` screen a document under the policy of the source its `source:` tag
+names, its allow patterns included, and mask where that policy refuses: they move or cut
+text the deployment already stores. A recheck screens the text it extracts again before
+it compares it with the stored text. The metric `loom.knowledge.secrets` counts by
+`action` each value a stored revision masked or held, a source worker's included, each
+refusal and each detector error.
+
+Until every replica runs the build that added the screen, `hold` masks as `redact` does,
+a detector error refuses the write with 503 `OVERLOADED` (`reason: "screen_failed"`,
+retried: a sync tries the item again on its next pass, and the write holds the text once
+every replica can), and a policy change answers 503 `OVERLOADED`
+(`reason: "rollout_incomplete"`). Held values are erased with their
+document, and `loom secrets reseal` reseals them and the hold key.
 
 ## Browsing documents like files
 
@@ -6840,5 +6979,7 @@ a decision's **More** menu.
   place.
 - [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
   goes instead of a document.
+- [Bring a document corpus from another search system](../guides/bring-a-document-corpus.md)
+  — which source, filter and check serves each part of a move.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and
   document tables from the inside.

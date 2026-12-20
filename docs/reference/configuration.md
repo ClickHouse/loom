@@ -44,6 +44,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `604800` | `21600` | A mirrored source assigned to a worker trusts a copy's access list for at most 6 hours unless the cap is raised, so a permission removed upstream stops admitting a reader within hours. A source stored with a longer bound is read at the cap and keeps its own value, which applies again once the cap is raised above it. A sync interval above 3 hours needs the cap raised to at least twice the interval, or every bound is refused. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `3` | `16` | Live legs now run in parallel, each under the broker's per-leg deadline, so searching more connected sources no longer adds their times together, up to the org's in-flight share of live legs in each process (at least 4 at once). |
@@ -547,6 +548,8 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_TIER_BEHIND_INTERVAL_SECONDS` | `int` | `5` |  | Seconds a compiler-tier pass (the four delta tiers and the C/C++ full re-index) waits, instead of its interval, after it ended before an entry whose last run would not fit the time the pass had left; the next pass starts at that entry (1 to 300). |
 | `LOOM_CODE_SHARD_GRACE_S` | `int` | `600` |  | Postgres mode, with workers pods: seconds a workers pod stays a member of the code entry shards after its last presence renewal, longer than a restart, so a restart moves no entry; a pod gone longer owns nothing and its entries move to the others, and a pod removes a mirror it has neither kept nor run for this long (60 to 3600). |
 | `LOOM_CODE_SHARD_FORMING_S` | `int` | `300` |  | Postgres mode, with workers pods: seconds after the first workers pod of a cell with no shard member joins (a stop longer than code_shard_grace_s, a restore, a scale from zero) during which the pods starting with it join before their mirror warm-up and wait, running no entry, so each clones only its share; set it above the pods' start spread (scheduling, image pulls, added nodes). A pod starting later warms up first. 0 = every pod warms up before it joins, as a single workers pod should; the chart sets 0 with workers.replicaCount 1 (0 to 3600). |
+| `LOOM_CODE_SHARD_GROUP` | `str` | `''` |  | Postgres mode, with workers pods: the shard group this workers pod serves ("" = the default group). A pod runs the entries whose namespace `code_shard_group_namespaces` lists in its group, by the rendezvous hash among the pods of that group. 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only. |
+| `LOOM_CODE_SHARD_GROUP_NAMESPACES` | `str` | `''` |  | Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace no group lists is in the default group; one listed twice, or a bad group name, is refused at startup. Restart-only. |
 | `LOOM_CODE_SCIP_TS_DELTA_ENABLED` | `bool` | `True` |  | TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer` "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies with lifecycle scripts disabled; needs Node 22+ and the toolchain from scripts/install-code-toolchains.sh (in the image). |
 | `LOOM_CODE_SCIP_TS_DELTA_INTERVAL_SECONDS` | `int` | `600` |  | Seconds between TypeScript delta passes. |
 | `LOOM_CODE_SCIP_TYPESCRIPT_PATH` | `str` | `'scip-typescript'` |  | The scip-typescript binary: a name looked up on PATH, or a path. |
@@ -1127,6 +1130,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_QUERY_HISTORY_MAX_SOURCES` | `int` | `100` | live | Sources one pass reads, at most; each turn is separately time bounded. |
 | `LOOM_KNOWLEDGE_QUERY_HISTORY_MAX_BREAKERS` | `int` | `1000` |  | Query-history circuit states kept per process, at most; the source read least recently goes first. |
 
+### Knowledge reports
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all. |
+
 ### Chunking
 
 | Variable | Type | Default | Live | Meaning |
@@ -1139,6 +1148,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_WINDOW_TOKENS_CJK` | `int` | `400` | live | Tokens in one window of text whose letters are 30% or more Chinese, Japanese or Korean, context included; at most the embedder's limit less 10%. |
 | `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE` | `float` | `0.82` | live | Share of a window's length from its start to the next window's start: 1.0 leaves no overlap, 0.82 overlaps by 18%. |
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
+| `LOOM_KNOWLEDGE_SECRET_POLICY_DEFAULT` | `'redact' \| 'hold' \| 'refuse'` | `'redact'` | live | What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document. |
 
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)
 
@@ -1225,6 +1235,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` | `int` | `1` |  | Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times `knowledge_source_worker_turn_concurrency` plus room for live reads. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY` | `int` | `1` |  | Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` | `int` | `3600` |  | Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody. |
+| `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `int` | `21600` | live | Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored above this is read as this value until it is raised again. Below twice knowledge_source_sync_interval_seconds, the least bound, every bound is refused. A runtime override of it is set by a platform admin and journalled: raising it widens. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` | `int` | `10000` |  | Maximum team and member rows read for one project's complete permission list. A larger list refuses publication rather than granting from a partial page. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | `bool` | `False` |  | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between bounded channel-renewal pages; channels renew a day before expiry. |
@@ -1293,7 +1304,7 @@ The MCP transport: tool listing, lean results, session runs.
 
 | Variable | Type | Default | Live | Meaning |
 | --- | --- | --- | --- | --- |
-| `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` | `float` | `0.3` |  | loom_search drops knowledge hits below this cosine similarity (the conversation leg's floor, applied to the knowledge leg). |
+| `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` | `float` | `0.3` |  | loom_search's default floor: a knowledge hit under this cosine similarity is left out when the request sets no `min_similarity`. A literal match (under `literal: "auto"`, a words or key match too) is kept at any similarity. |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` | `float` | `0.38` |  | loom_search's profile leg: sections the words missed pass by cosine against `label\nvalue` at this hard floor. 0 = lexical only. |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_SOFT_SIMILARITY` | `float` | `0.3` |  | Cosine floor of loom_search's profile leg for a question about the user only (the soft tier). |
 | `LOOM_MCP_LOOM_SEARCH_PROFILE_MARGIN` | `float` | `0.08` |  | Lead a profile section must have over the namespace's runner-up to pass loom_search's soft tier. |
@@ -2309,7 +2320,7 @@ Opt-in tiering, applied as idempotent ALTER TABLE MODIFY TTL by server/storage/r
 | `LOOM_PG_ADMISSION_ROUNDS` | `int` | `3` |  | Passes a writer that reads its heads again makes when a key's head keeps changing between its read and its commit. Past them a write request answers 503 ADMISSION_CONTENDED; memory.consolidate and a background writer leave the keys for their next pass. |
 | `LOOM_SQL_SURFACE_PG_CONNECTIONS` | `int` | `32` |  | Under the Postgres authority, the connection limit of the SQL surface's Postgres role for the whole cell: each session lives for one read of a grant source by a SQL user's query. Changed by the next `loom migrate`. |
 | `LOOM_SQL_SURFACE_PG_HOST` | `str` | `''` |  | host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's host and port. |
-| `LOOM_SQL_SURFACE_PG_PASSWORD` | `str` | *(unset)* |  | Password of the SQL surface's Postgres role when an admin made it, because Loom's own role cannot create roles; Loom then never alters that role. "" = Loom makes the role. |
+| `LOOM_SQL_SURFACE_PG_PASSWORD` | `str` | *(unset)* |  | Password of the SQL surface's Postgres role when an admin set it up, because Loom's own role cannot create roles, or lacks the ADMIN option on the role that exists; Loom then never alters that role. "" = Loom makes or alters the role itself. |
 | `LOOM_SQL_SURFACE_PG_CA_PEM` | `str` | `''` |  | PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" = the file LOOM_PG_DSN's sslrootcert names. |
 | `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS` | `int` | `2000` |  | Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock. |
 | `LOOM_PG_ADMISSION_DEADLINE_MS` | `int` | `3000` |  | Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin, merge or background writer) also judges and writes again within it while other commits land in its namespaces, then answers 503 ADMISSION_CONTENDED. |

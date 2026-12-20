@@ -27,7 +27,7 @@ or retired. The head row is written once the tree is brought over, so a pass its
 cut repeats the comparison and writes nothing twice; the mirror is a cache, and a
 replica that cloned it again compares with the same stored documents.
 
-The documents follow the entry's id, which its remote names. A comparison under
+The documents follow the entry's id, which the entry names. A comparison under
 another id than the head row names, or under a row that names none, reads the
 addresses of this actor's documents under every other id before its writes. A file it
 writes that has such a document, under no legal hold and with no erasure waiting on
@@ -45,9 +45,10 @@ holds or waiting erasures cannot be read, is written as a new document; the
 retirement after the writes deletes the former one unless a hold keeps it.
 
 The document under the new id keeps what was set on the one it replaces. The read
-before a file's write names the file's former addresses beside its own, and at an
-address that holds no live document the write reads the former document again under
-its claim, stores the sticky columns it then holds (`documents.STICKY_COLUMNS`: its
+before a file's write names the file's former addresses beside its own. The write
+holds the address of the former document it names with its own as one claim, and at an
+address that holds no live document it reads the former document again under that
+claim, stores the sticky columns it then holds (`documents.STICKY_COLUMNS`: its
 protection, its hidden-text choice, its check and anchor switches) as they are stored,
 and names it as the document the row is built from; one that is no longer the leg's
 live document by then gives none. Of several former documents the protected one gives
@@ -75,9 +76,9 @@ they change compares again, which retires a document no hold keeps any more. A
 retirement kept because the holds could not be read leaves the head row as it was, so
 the next pass compares again.
 
-Off, on an entry that is no longer the repository's trunk, or on one whose remote names
-no id, the same comparison runs with nothing selected: it retires the documents the leg
-wrote, under every id.
+Off, on an entry that is no longer the repository's trunk, or on one that names no id,
+the same comparison runs with nothing selected: it retires the documents the leg wrote,
+under every id.
 
 The target is the trunk, or a collection of the org the option names. A comparison
 into a collection retires every document the leg wrote in the trunk, whatever its id,

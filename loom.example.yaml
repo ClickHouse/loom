@@ -1977,6 +1977,18 @@ settings:
   # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
   # code_shard_forming_s: 300
 
+  # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+  # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+  # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+  # lower-case letters, digits, `.`, `_` or `-`. Restart-only. [restart]
+  # code_shard_group: ""
+
+  # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+  # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace
+  # no group lists is in the default group; one listed twice, or a bad group name, is
+  # refused at startup. Restart-only. [restart]
+  # code_shard_group_namespaces: ""
+
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
   # with lifecycle scripts disabled; needs Node 22+ and the toolchain from
@@ -3685,6 +3697,13 @@ settings:
   # recently goes first. [restart]
   # knowledge_query_history_max_breakers: 1000
 
+  # --- knowledge reports ---
+
+  # Under the Postgres authority, the most reports a list, fold or reported-targets
+  # count reads; past it the answer says so (truncated, too_large). ClickHouse-only
+  # reads all. [live]
+  # knowledge_reports_scan_cap: 20000
+
   # --- chunking ---
 
   # Tokens of the serving embedder in one window of a prose document, context included;
@@ -3719,6 +3738,11 @@ settings:
   # first write's are younger); never less than an ingest pass plus 5 minutes of clock
   # skew. [restart]
   # knowledge_orphan_chunk_min_age_seconds: 3600
+
+  # What a document write does with a credential-shaped value in its text when its
+  # source sets no secret policy: redact masks it, hold seals it apart and leaves a
+  # placeholder that agent reads never serve, refuse stores no such document. [live]
+  # knowledge_secret_policy_default: "redact"
 
   # --- server-side ingestion (knowledge.upload, knowledge.ingest) ---
 
@@ -3983,6 +4007,14 @@ settings:
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
 
+  # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+  # access list after the worker read it. A larger permission_lag_bound_s is refused,
+  # and one stored above this is read as this value until it is raised again. Below
+  # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+  # refused. A runtime override of it is set by a platform admin and journalled: raising
+  # it widens. [live]
+  # knowledge_source_permission_lag_max_seconds: 21600
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
@@ -4220,8 +4252,9 @@ settings:
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
-  # loom_search drops knowledge hits below this cosine similarity (the conversation
-  # leg's floor, applied to the knowledge leg). [restart]
+  # loom_search's default floor: a knowledge hit under this cosine similarity is left
+  # out when the request sets no `min_similarity`. A literal match (under `literal:
+  # "auto"`, a words or key match too) is kept at any similarity. [restart]
   # mcp_loom_search_knowledge_min_similarity: 0.3
 
   # loom_search's profile leg: sections the words missed pass by cosine against
