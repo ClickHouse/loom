@@ -117,7 +117,7 @@ export interface AssistantCitation {
   source_kind?: string;
   /** The item's tags, at most 20. */
   tags?: string[];
-  /** The start of the cited item's text, at most 200 characters. */
+  /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
   snippet?: string;
   /** For sql: the digest of the statement the read ran. */
   sql_digest?: string;
