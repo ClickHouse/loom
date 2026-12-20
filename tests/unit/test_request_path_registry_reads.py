@@ -193,7 +193,7 @@ async def test_consent_kept_by_a_class_read_lives_the_ttl_from_that_reads_start(
 ) -> None:
     seams.rows = [{"kind": "memory", "tags": [], "capture_generation_io": True}]
     started = clock.t
-    seams.during_read = lambda: setattr(clock, "t", clock.t + 30)
+    seams.during_read = lambda: clock.advance(30)
     assert await reg.registry_class(ORG, "ns") == "production"
     seams.during_read = lambda: None
     clock.t = started + 59.9

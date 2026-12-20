@@ -46,6 +46,8 @@ WHERE org = {org:String} AND namespace = {ns:String}
 LIMIT 1
 """
 
+_PG_CLASS_COLUMNS = ("kind", "tags", *capture_consent.COLUMNS)
+
 
 def _ttl() -> float:
     return max(1.0, float(settings.traffic_class_registry_ttl_seconds))
@@ -82,8 +84,7 @@ async def registry_class(org: str | None, namespace: str | None, *, ch: Any | No
     try:
         if pg.enabled():
             consent_before = capture_consent.before_read(org)
-            columns = ("kind", "tags", *capture_consent.COLUMNS)
-            row = await pg_registry.row(org, namespace, columns)
+            row = await pg_registry.row(org, namespace, _PG_CLASS_COLUMNS)
             capture_consent.keep_row(org, namespace, row, consent_before)
         else:
             if ch is None:
