@@ -693,12 +693,14 @@ or `roles_unread` in `degraded`.
 
 A review runs under the decision's review lease and decides on the head it reads there:
 two reviews of one decision are ordered, and a review whose decision changed while it
-waited answers 409. A repeat writes no record and finishes any write an earlier attempt
-left undone. A mark always beats a later write by the decision extractor; any other write
-after a review's record (a person's edit, another path's reject) wins over it. The audit
-row (`decision.review`) names the decision, the action, the hashes, the record, whether
-the caller took part, and for a withdraw whether it reopened the decision as an admin;
-never the reason, the note or a field's text.
+waited answers 409. A correction whose decision's record another write replaced while it
+wrote answers the same 409, and one whose record was retired, before or during its write,
+answers 404 with its `memory_id`. A repeat writes no record and finishes any write an
+earlier attempt left undone. A mark always beats a later write by the decision extractor;
+any other write after a review's record (a person's edit, another path's reject) wins over
+it. The audit row (`decision.review`) names the decision, the action, the hashes, the
+record, whether the caller took part, and for a withdraw whether it reopened the decision
+as an admin; never the reason, the note or a field's text.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

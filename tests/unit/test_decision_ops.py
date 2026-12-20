@@ -120,6 +120,8 @@ class _CH:
         self.superseded: set[str] = set()
         # keys whose writer's live row was deleted after the record
         self.deleted: set[str] = set()
+        # keys whose writer's live row was deleted before the record write, which retires it
+        self.retired: set[str] = set()
         # when each key's decision took effect, as its record's valid_at; absent = unset
         self.valid_at: dict[str, datetime] = {}
         # what resting_documents answers for any keys
@@ -214,7 +216,8 @@ def env(monkeypatch):
         ch.records[inp.memory_key] = {
             k: (v.value if hasattr(v, "value") else v.get("value")) for k, v in inp.fields.items()
         }
-        return SimpleNamespace(record_id="rec-1")
+        # Under Postgres the write retires the record when the writer's row is gone.
+        return SimpleNamespace(record_id="rec-1", _retired=inp.memory_key in ch.retired)
 
     async def fake_set(inp):
         calls["set"].append(inp)
@@ -461,6 +464,43 @@ def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, m
     assert refused.value.detail["message"].endswith("send the call again")
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == []
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
+    env, monkeypatch, pending
+) -> None:
+    """Fails when a decision whose row was deleted before its record write, which retires
+    the record it wrote, links, supersedes or answers anything but the 409 of a pending row
+    found gone: a 200 would let question.answer close its question on a deleted decision."""
+    from fastapi import HTTPException
+
+    from server.memory.app.decision_supersede import SupersedeResult
+
+    ch, calls, h = env
+    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    if pending:
+        _publication_pending(monkeypatch, h, {})
+    else:
+        monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
+    ch.retired.add(key)
+    superseded: list[Any] = []
+
+    async def supersede_keys(supersession, **kw):
+        superseded.append(supersession)
+        return SupersedeResult([], [])
+
+    monkeypatch.setattr(h, "supersede_keys", supersede_keys)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(h.handle_decision_record(record_input(supersedes=["decision:" + "a" * 32])))
+    assert refused.value.status_code == 409
+    assert refused.value.detail == {
+        "code": "PRECONDITION_FAILED",
+        "message": f"decision {key!r} was deleted while this call recorded it, and its record "
+        "was retired; send the call again",
+    }
+    assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
+    assert calls["link"] == [] and superseded == [] and "tombstone" not in calls
 
 
 def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(

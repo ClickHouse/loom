@@ -652,14 +652,15 @@ async def write(
     close_at: datetime,
     now: datetime,
     retire_unless_live: bool = False,
-) -> tuple[jobs.Job, Written]:
+) -> tuple[jobs.Job, Written, bool]:
     """Commit a keyed record write in one transaction under the key's record lock: draw
     the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
     with its field rows, call `build(prior, version)`, and replace the head. The rows owed
     to ClickHouse go in a `record.publish` job the writer holds and sends. With
     `retire_unless_live`, a writer with no live row of the kind at the key gets no head and
-    the job carries the record retired too. Returns the job and what `build` made; a lock
-    wait past `pg_commit_lock_timeout_ms` answers a retryable 503."""
+    the job carries the record retired too. Returns the job, what `build` made and whether
+    the record was retired; a lock wait past `pg_commit_lock_timeout_ms` answers a
+    retryable 503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -700,7 +701,7 @@ async def write(
             else:
                 records.append(closed_now(written.record))
             payload = encode_payload(records, written.fields, written.conflicts)
-            return await _held(conn, org, namespace, payload), written
+            return await _held(conn, org, namespace, payload), written, not live
 
 
 async def write_anonymous(written: Written) -> jobs.Job:

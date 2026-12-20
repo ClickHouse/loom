@@ -17,11 +17,17 @@ from fastapi import HTTPException
 
 from server.auth import fail_closed
 from server.core import request_work
-from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
+from server.core.errors import (
+    AuthInsufficientError,
+    NotFoundError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.hashing import served_content_sha256
 from server.core.pg_lease import PublicationPending
 from server.knowledge.domain.removals import PRIVACY_CAUSES
 from server.memory.api.models_decision import CorrectFields
+from server.memory.app import decision
 from server.memory.app import decision_review as dr
 from server.memory.app.decision import WrittenDecision
 from server.memory.domain.lineage import LineageEdge
@@ -227,6 +233,44 @@ async def test_a_correction_whose_row_was_deleted_during_its_write_answers_chang
     with pytest.raises(PreconditionFailedError) as e:
         await _correct(outcome="Keep the in-process cache at 80 MB")
     assert str(e.value) == CHANGED and e.value.to_detail()["current_sha256"] == ""
+    assert m.op.world.records == []
+
+
+async def test_a_correction_whose_record_was_retired_during_its_write_answers_its_not_found(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction whose writer's record was retired after its read, which the
+    write's own check finds (`rewrite_decision`), answers the not-found of the record's key
+    instead of the review's own for its memory_id, or writes its `correct` record."""
+
+    async def retired(row: Any, writer: Any, payload: Any, **kw: Any) -> Any:
+        raise decision._no_active_decision(row.org, row.namespace, row.memory_key)
+
+    monkeypatch.setattr(dr, "rewrite_decision", retired)
+    with pytest.raises(NotFoundError) as e:
+        await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert e.value.to_detail() == {
+        "code": "RESOURCE_NOT_FOUND",
+        "message": "the decision has no live record to correct; read it again",
+        "memory_id": MID,
+    }
+    assert m.op.world.records == []
+
+
+async def test_a_correction_whose_record_changed_during_its_write_answers_changed(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction whose writer's record was replaced after its read, which the
+    write's own check finds, answers decision.outcome's refusal instead of the review's 409
+    with the current hash, or writes its `correct` record."""
+
+    async def replaced(row: Any, writer: Any, payload: Any, **kw: Any) -> Any:
+        raise decision._decision_changed()
+
+    monkeypatch.setattr(dr, "rewrite_decision", replaced)
+    with pytest.raises(PreconditionFailedError) as e:
+        await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert str(e.value) == CHANGED and e.value.to_detail()["current_sha256"] == SHA
     assert m.op.world.records == []
 
 
