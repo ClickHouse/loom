@@ -860,6 +860,47 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
 
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_keyless_model_client_built_where_diagnostics_are_not_public_is_not_kept(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """A marked `memory.ask` that first builds the default client, or its `mid_model`'s,
+    for a provider with no key falls back to the fake client and writes no line: neither
+    client is kept, so the next ordinary build logs the fallback, once. A keyed model's
+    client is kept wherever it is built."""
+    from server.llm import client as llm_client
+
+    monkeypatch.setattr(llm_client, "provider_key_missing", lambda p: p == "anthropic")
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_model", "claude-sonnet-x")
+    monkeypatch.setattr(settings, "llm_fallback_model", "")
+    monkeypatch.setattr(llm_client, "_cached", None)
+    monkeypatch.setattr(llm_client, "_override_cache", {})
+    monkeypatch.setattr(llm_client, "_wrapped_cache", {})
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    log = logging.getLogger(llm_client.__name__)
+    lines = unfiltered_lines(monkeypatch, log)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=log.name):
+        with not_public(kind):
+            default = llm_client.get_llm_client()
+            mid = llm_client.get_llm_client_for_model("claude-opus-x")
+            keyed = llm_client.get_llm_client_for_model("fake-kept")
+        assert lines == []
+        assert llm_client.get_llm_client() is not default
+        assert llm_client.get_llm_client_for_model("claude-opus-x") is not mid
+        assert llm_client.get_llm_client() is llm_client.get_llm_client()
+        assert llm_client.get_llm_client_for_model("claude-opus-x") is (
+            llm_client.get_llm_client_for_model("claude-opus-x")
+        )
+        assert llm_client.get_llm_client_for_model("fake-kept") is keyed
+    assert [r.getMessage() for r in caplog.records] == [
+        "LOOM_LLM_PROVIDER=anthropic but its API key is not set; falling back to the fake "
+        "LLM client. Set the key to enable real conversation extraction / entity tagging.",
+        "LOOM_LLM_PROVIDER=anthropic but its API key is not set; falling back to the fake "
+        "LLM client for stage override model='claude-opus-x'.",
+    ]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not_spent(
     metered: None,
     caplog: pytest.LogCaptureFixture,
@@ -867,7 +908,7 @@ async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not
     kind: NotPublic,
 ) -> None:
     """A local reranker whose model failed to load is logged once per process
-    (`LogOnce`). With the customer header set, a call under private work now reaches it; a
+    (`LogOnce`). With the customer header set, a call under private work reaches it; a
     first failure there or later in a marked request writes no line and keeps no key, so
     the same failure under an ordinary request is logged. Provider health counts both."""
     from server.observability import provider_health

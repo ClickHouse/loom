@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 
 import pytest
 
@@ -294,6 +295,7 @@ def test_a_refused_glob_met_where_diagnostics_are_not_public_is_logged_later(
 
     value = f"gen/**,build/{{{kind}"
     monkeypatch.setattr(settings, "code_search_generated_globs", value)
+    monkeypatch.setattr(priors, "_GLOBS_SAID", deque(maxlen=4))
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     lines = unfiltered_lines(monkeypatch, priors.logger)  # what caplog's filter would hide
     with caplog.at_level(logging.WARNING, logger=priors.logger.name):
@@ -305,6 +307,24 @@ def test_a_refused_glob_met_where_diagnostics_are_not_public_is_logged_later(
     assert [r.getMessage() for r in caplog.records] == [
         f"code_search_generated_globs: 'build/{{{kind}' left out: unbalanced braces in glob "
         f"'build/{{{kind}'"
+    ]
+
+
+def test_a_refused_glob_is_logged_once_per_value(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A value met again after another is not logged again: each of the last four logged
+    values is logged once, as the compile cache keeps four."""
+    from server.code.app.search import priors
+
+    monkeypatch.setattr(priors, "_GLOBS_SAID", deque(maxlen=4))
+    with caplog.at_level(logging.WARNING, logger=priors.logger.name):
+        for value in ("once/{a", "once/{b", "once/{a"):
+            monkeypatch.setattr(settings, "code_search_generated_globs", value)
+            assert not priors.is_generated_file("api/http.py")
+    assert [r.getMessage().split(" left out")[0] for r in caplog.records] == [
+        "code_search_generated_globs: 'once/{a'",
+        "code_search_generated_globs: 'once/{b'",
     ]
 
 

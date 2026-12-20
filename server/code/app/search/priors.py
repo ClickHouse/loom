@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+from collections import deque
 from collections.abc import Iterable
 from functools import lru_cache
 from typing import Any
@@ -180,17 +181,18 @@ def _compiled_globs(csv: str) -> tuple[tuple[re.Pattern[str], ...], tuple[str, .
     return tuple(out), tuple(refused)
 
 
-# The value whose refused globs were logged. A search where diagnostics are not public
-# logs none and leaves it, so the next public search logs them.
-_GLOBS_SAID = ""
+# The last four values whose refused globs were logged, as many as `_compiled_globs`
+# keeps. A search where diagnostics are not public logs none and adds none, so the next
+# public search logs them.
+_GLOBS_SAID: deque[str] = deque(maxlen=4)
 
 
 def _generated_globs(csv: str) -> tuple[re.Pattern[str], ...]:
-    """`_compiled_globs`, its refused globs logged once per value."""
-    global _GLOBS_SAID
+    """`_compiled_globs`, its refused globs logged once per value while it is one of the
+    last four logged."""
     patterns, refused = _compiled_globs(csv)
-    if refused and csv != _GLOBS_SAID and public_diagnostics():
-        _GLOBS_SAID = csv
+    if refused and csv not in _GLOBS_SAID and public_diagnostics():
+        _GLOBS_SAID.append(csv)
         for line in refused:
             logger.warning("code_search_generated_globs: %s", line)
     return patterns
