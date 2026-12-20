@@ -761,6 +761,8 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
 ) -> None:
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     assert _run(_bundle(tmp_path / "seed", [_entry("a"), _entry("b"), _entry("c")])) == 0
+    # b's stored value ends in a newline, which its file cannot carry
+    loom.rows[("okf-sync", "-", "b")].update(value="b\n", content_sha256=sha256_value("b\n"))
     repo = tmp_path / "repo"
     _export(repo)
     del loom.rows[("okf-sync", "-", "b")]

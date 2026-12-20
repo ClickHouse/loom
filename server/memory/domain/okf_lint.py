@@ -342,8 +342,9 @@ def _check_relates_to(
 
 def edited_since_export(fm: dict[str, Any], body: str, loom: dict[str, Any]) -> bool:
     """Whether a concept's body no longer hashes to the `loom.content_sha256` its export
-    wrote; False for a concept that carries none."""
-    expected = str(loom.get("content_sha256") or "").strip()
+    wrote, or to the `loom.body_sha256` of the value the body carries; False for a concept
+    that carries neither."""
+    expected = {str(loom.get(k) or "").strip() for k in ("content_sha256", "body_sha256")} - {""}
     if not expected:
         return False
     title = str(fm.get("title") or "")
@@ -353,7 +354,7 @@ def edited_since_export(fm: dict[str, Any], body: str, loom: dict[str, Any]) -> 
     if first.startswith("# "):
         # the exporter's `# <title>` heading survives a frontmatter title edit
         candidates.append(okf.body_to_value(stripped.split("\n", 1)[1] if "\n" in stripped else ""))
-    return all(sha256_value(v) != expected for v in candidates)
+    return all(sha256_value(v) not in expected for v in candidates)
 
 
 def _check_content_hash(

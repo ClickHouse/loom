@@ -55,6 +55,7 @@ from typing import Any
 
 import yaml  # stubs: types-PyYAML (dev extra)
 
+from server.core.hashing import sha256_value
 from server.knowledge.domain.section_split import frontmatter_block
 from server.memory.domain.sensitivity import LEVELS, is_high
 
@@ -310,6 +311,11 @@ def memory_to_concept(
         "verification": entry.get("verification") or "none",
         "entities": [str(e) for e in (entry.get("entities") or [])],
     }
+    # A body carries a value without its outer whitespace. When that changes the hash, the
+    # hash of what the body does carry tells an unedited file from an edited one.
+    carried = sha256_value(body_to_value(body_text))
+    if loom_extra["content_sha256"] and carried != loom_extra["content_sha256"]:
+        loom_extra["body_sha256"] = carried
     if entry.get("valid_at"):
         loom_extra["valid_at"] = _iso(entry["valid_at"])
     if entry.get("updated_at"):
