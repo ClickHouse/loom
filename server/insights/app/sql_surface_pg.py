@@ -206,7 +206,7 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
     )
     for attempt in range(_ATTEMPTS):
         # Made again each time: a table keeps the pool, and the password, it was made with.
-        await store.make_tables(ch, name, replace=True, replicas=replicas)
+        await store.make_tables(ch, name, replace=True, split=(replicas, limit))
         try:
             for client in computes:
                 await store.read_tables(client, replicated)
@@ -409,7 +409,7 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
         ):
             problems.append(f"replicas keeping named collections apart: {', '.join(local)}")
         if overrun := surface_pg.overrun_problem(
-            settings.sql_surface_pg_connections, found.made_for(), len(storage)
+            settings.sql_surface_pg_connections, found.split(), len(storage)
         ):
             problems.append(overrun)
         try:

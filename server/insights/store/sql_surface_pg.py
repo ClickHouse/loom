@@ -83,12 +83,13 @@ async def run(ch: Any, statements: list[str]) -> None:
     await sql_access.run(statements, ch=ch)
 
 
-async def make_tables(ch: Any, name: str, *, replace: bool, replicas: int) -> None:
-    """The three tables, each recording the replica count its pool was split for."""
+async def make_tables(ch: Any, name: str, *, replace: bool, split: tuple[int, int]) -> None:
+    """The three tables, each recording the replica count and the limit its pool was split
+    for."""
     await run(
         ch,
         [
-            surface_pg.table_sql(_db(), t, name, replace=replace, replicas=replicas)
+            surface_pg.table_sql(_db(), t, name, replace=replace, split=split)
             for t in surface_pg.TABLES
         ],
     )
