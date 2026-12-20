@@ -1225,22 +1225,23 @@ async def published_vectors(
     no live row (deleted since, or never held, as for a key a restore brings back), or its
     live row is a stub, or another text's, such as the one a restore replaced until the
     restore's send writes its stub (a restore commits no search document). A check reading
-    ClickHouse finds no peer there either. None when a hash is a placeholder, which proves
-    neither a shared text nor another (`_mirrored`)."""
+    ClickHouse finds no peer there either. None when the key has a live vector and a hash,
+    the revision's or the vector's, is a placeholder, which proves neither a shared text nor
+    another (`_mirrored`)."""
     idents = sorted({key_in_namespace(r) for r in revisions})
     rows = await _live_vector_rows(org, namespace, idents, model, sequential=True, ch=ch)
     live = {key_in_namespace(r): r for r in rows}
     out: list[list[float] | None] = []
     for r in revisions:
-        sha = hash_text(r.get("content_sha256"))
         row = live.get(key_in_namespace(r))
-        if not is_content_hash(sha):
+        if row is None or not row["embedding_dim"]:
+            out.append([])  # no vector of any text, whatever the hashes
+            continue
+        sha = hash_text(r.get("content_sha256"))
+        held = hash_text(row["content_sha256"])
+        if not (is_content_hash(sha) and is_content_hash(held)):
             out.append(None)
-        elif row is None:
-            out.append([])
-        elif not is_content_hash(held := hash_text(row["content_sha256"])):
-            out.append(None)
-        elif held != sha or not row["embedding_dim"]:
+        elif held != sha:
             out.append([])
         else:
             out.append(list(row["embedding"]))

@@ -88,7 +88,8 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
     """A key's live vector measures a revision only when both carry the same real content
     hash. A live vector of another text, a stub of the revision's own (no vector of its text
     yet) and no live row (a key deleted since, or never held) read as empty, so the revision
-    is no peer. A placeholder hash on either side reads as None: nothing to measure."""
+    is no peer, whatever the hashes. A placeholder hash on either side of a live vector reads
+    as None: nothing to measure."""
     from server.memory.store import embeddings
 
     a, b = "a" * 64, "b" * 64
@@ -117,8 +118,10 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
             revision("k1", ""),
             revision("k2", a),
             revision("k3", a),
+            revision("k3", ""),
             revision("k4", a),
             revision("k4", ""),
+            revision("k4", "0"),
             revision("k5", a),
         ],
         model="m1",
@@ -131,6 +134,8 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
         None,
         set(),
         set(),
-        None,
+        set(),
+        set(),
+        set(),
         set(),
     ]

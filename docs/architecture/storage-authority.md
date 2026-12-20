@@ -1248,12 +1248,13 @@ ClickHouse finds. A revision committed with no search document, such as a
 queues it for the embedding worker: the replaced text's vector live, or no live row for a
 key deleted since or new to the namespace. A key deleted after the gap holds no live row
 either, and its delete moved the generation, so the commit writes nothing and judges the
-delete in the next gap. A placeholder hash, on the revision or the live row, proves neither
-a shared text nor another, so its key has no vector to measure and `memory.set` reads its
-peers anew. Other keys' revisions are not waited for, so another writer's unpublished write
-to another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the
-write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from
-a batch's first commit).
+delete in the next gap. A placeholder hash, on the revision or on the key's live vector,
+proves neither a shared text nor another, so the key has no vector to measure and
+`memory.set` reads its peers anew; a key with no live vector is no peer whatever its hash.
+Other keys' revisions are not waited for, so another writer's unpublished write to another
+key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission
+deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's first
+commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503
