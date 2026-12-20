@@ -295,7 +295,7 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
 
     monkeypatch.setattr(sections, "_SECTIONS", {})
     sections.register_section(_Embeds())
-    switch_off(ORG)  # the org `_plan` searches
+    switch_off(ORG)
     genai.set_identity(org=ORG, namespace="home", operation="search.query")
     plan = dataclasses.replace(
         _plan("memory"), knowledge=("knowledge", ReadPlan(ORG, marked=marked))

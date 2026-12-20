@@ -6,7 +6,8 @@ refusal observer of `server.core.hosts`, which cannot import this package.
 
 A ledger row belongs to the deployment, not to a tenant: org and namespace '', agent
 '-', kind 'egress', operation 'egress.refused', and args holding the host, the component
-and the mode. It holds no content, and no per-org read reaches it.
+and the mode. It holds no content, and no per-org read reaches it. A call made under
+private work leaves no tick, line or row (`observe`).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from server.auth import machines
 from server.core import hosts
 from server.core.ch import get_client, query_tag
 from server.core.datetimes import utc_now
+from server.core.diagnostics import public_diagnostics
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics
 from server.observability.events import AgentEvent, get_emitter
@@ -57,7 +59,12 @@ class EgressRefusal:
 
 def observe(host: str, component: str, mode: str) -> None:
     """The refusal observer: counts the call and, once a minute per host, component and
-    mode in this process, logs it and writes its ledger row."""
+    mode in this process, logs it and writes its ledger row; outside private work only."""
+    # Private work's tick, line and row would all be dropped (`public_only`, `public_log`,
+    # the emitter): it takes no slot or host label either, or the next public call within
+    # the minute leaves none.
+    if not public_diagnostics():
+        return
     key = (host, component, mode)
     with _lock:
         if host not in _labelled and len(_labelled) < _HOST_LABELS:

@@ -270,8 +270,9 @@ def admitted_org() -> str:
 
 
 def admitted_identity() -> dict[str, str]:
-    """The identity the transport recorded for the request this context serves (org,
-    namespace, agent, user and session), under `admitted_org`'s rule; {} outside one."""
+    """The whole identity the transport recorded for the request this context serves
+    (org, namespace, agent, user, session, operation and capture level), under
+    `admitted_org`'s rule; {} outside one."""
     return dict(_identity.get() or {}) if admitted_org() else {}
 
 

@@ -1350,9 +1350,11 @@ async def _narrow_spans(
 
         # The windows are the hits' text: the call is judged by the namespace storing each
         # hit, a mirror's included, as the rerank is.
-        with traced("embed.compute.spans", n=len(top)):
-            with endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in top):
-                spans = await best_spans(query_vec, [h.content for h in top], _embed_many)
+        with (
+            traced("embed.compute.spans", n=len(top)),
+            endpoint_posture.carrying(hit_documents.stored_at(h)[0] for h in top),
+        ):
+            spans = await best_spans(query_vec, [h.content for h in top], _embed_many)
         for hit, sp in zip(top, spans, strict=False):
             if sp is not None:
                 hit.span, hit.span_start, hit.span_end = sp.text, sp.start, sp.end

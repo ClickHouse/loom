@@ -5,6 +5,7 @@ problem built from those rows, and the egress state `ops.capabilities` reports."
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import threading
 from collections.abc import Iterator
@@ -15,6 +16,7 @@ from typing import Any
 import pytest
 
 from server.core import hosts
+from server.core.diagnostics import codes_only, private_work
 from server.observability import egress, events, metrics
 from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
@@ -84,6 +86,27 @@ def test_a_row_belongs_to_the_deployment_and_holds_no_content(
         assert set(e.args) == {"host", "component", "mode"}
     assert (refused.success, refused.error_code) == (False, "EGRESS_REFUSED")
     assert (reported.success, reported.error_code) == (True, "")
+
+
+def test_a_call_under_private_work_leaves_the_minutes_line_and_row_to_a_public_one(
+    world: tuple[_Counter, _Emitter],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Private work's tick, line and row are all dropped (`public_only`, `public_log`, the
+    emitter): the same call outside it within the minute still writes its own."""
+    counter, emitter = world
+    rows: list[bool] = []  # whether each row was emitted under private work
+    monkeypatch.setattr(emitter, "emit_threadsafe", lambda event: rows.append(codes_only()))
+    caplog.set_level(logging.WARNING, logger=egress.log.name)
+    with private_work():
+        egress.observe("unlisted.example.com", "web", "report")
+    egress.observe("unlisted.example.com", "web", "report")
+    assert rows == [False]
+    assert [r.getMessage() for r in caplog.records if r.name == egress.log.name] == [
+        "egress: reported a call to unlisted host unlisted.example.com (web)"
+    ]
+    assert len(counter.ticks) == 1
 
 
 def test_metric_hosts_past_the_bound_are_other(
