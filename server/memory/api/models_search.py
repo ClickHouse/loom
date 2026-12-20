@@ -16,7 +16,7 @@ from pydantic import (
 )
 
 from server.core.read_envelope import Coverage, CoverageView
-from server.core.tag_sql import without_blank_tags
+from server.core.tag_sql import BlankFreeTags
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.api.models_identity import IdentityEntry
@@ -80,7 +80,7 @@ class MemorySearchFields(BaseModel):
     # Keep rows carrying any one of these tags, every one under `tags_every`; a rank boost
     # under `tags_soft`. Empty = no tag filter, and a blank tag is dropped. Prefer tags
     # over memory_type for any discrimination finer than the coarse type enum.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
     # Refused with `tags_soft`, which makes `tags` a rank boost.
     tags_every: bool = Field(
         default=False,
@@ -89,7 +89,7 @@ class MemorySearchFields(BaseModel):
     )
     # A hard filter whatever `tags_soft` says: the window fills from the other rows. A
     # shared copy carries no tags, so none is left out. A blank tag is dropped.
-    exclude_tags: list[str] = Field(
+    exclude_tags: BlankFreeTags = Field(
         default_factory=list,
         max_length=64,
         description="Rows carrying any of these tags are left out of the results; default none.",
@@ -543,11 +543,6 @@ class MemorySearchFields(BaseModel):
     # taken-up hit off it gives its place to the next one before the cut to
     # `TAKEN_UP_HITS`. None (every other search) answers every hit, labelled.
     _serve_line: ServeLine | None = None
-
-    @field_validator("tags", "exclude_tags")
-    @classmethod
-    def _drop_blank_tags(cls, v: list[str]) -> list[str]:
-        return without_blank_tags(v)
 
     @model_validator(mode="after")
     def _tags_every_needs_a_hard_filter(self) -> Self:

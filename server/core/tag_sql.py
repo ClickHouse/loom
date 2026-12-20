@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import AfterValidator
 
 # folded_any / folded_all: one tag / every tag in any case (memory.list, knowledge.list);
 # exact_any / exact_all: one tag / every tag as written (memory.search, knowledge.search).
@@ -71,7 +73,7 @@ def tag_where(tag_filter: TagFilter, params: dict[str, Any], column: str = "tags
 
 def list_tag_filter(tags: Sequence[str], *, every: bool) -> TagFilter | None:
     """A list op's filter: every tag when `tags_every` is set, otherwise any one, in any case."""
-    kept = tuple(t for t in tags if t)
+    kept = tuple(without_blank_tags(tags))
     if not kept:
         return None
     return TagFilter(kept, "folded_all" if every else "folded_any")
@@ -81,6 +83,10 @@ def without_blank_tags(tags: Sequence[str]) -> list[str]:
     """`tags` less its blank entries, which no filter applies: a search request drops
     them where it is read, so what narrows it is what its statements filter by."""
     return [t for t in tags if t]
+
+
+# A search request's tag list, read without its blank entries.
+BlankFreeTags = Annotated[list[str], AfterValidator(without_blank_tags)]
 
 
 def exact_tag_filter(

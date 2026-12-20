@@ -30,7 +30,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.read_envelope import Applied, Coverage, CoverageView
-from server.core.tag_sql import without_blank_tags
+from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
@@ -64,14 +64,14 @@ class SearchInput(BaseModel):
     top_k: int = Field(default=5, ge=1, le=100)
     # Tag filter for the memory and knowledge legs, any one of these (every one under
     # `tags_every`); profile, conversations and tracker search ignore it.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` instead of any one, in the memory and knowledge legs;
     # default off.
     tags_every: bool = False
     # Leave out memory rows and documents carrying any one of these tags, as written (at
     # most 64, default none); profile, conversations and tracker search ignore it, and
     # live sources are not searched with it.
-    exclude_tags: list[str] = Field(default_factory=list, max_length=64)
+    exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
     # The first page's memory rows whose `kind:<name>` tag names one of these come first,
     # around the rows that keep their places (the home fact that leads, rows placed by
     # something other than rank), each group in rank order; empty = rank order.
@@ -139,11 +139,6 @@ class SearchInput(BaseModel):
     # `include` (the default) keeps their rank, `down_rank` multiplies their score by the
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = Field(default="include", json_schema_extra=MCP_HIDDEN)
-
-    @field_validator("tags", "exclude_tags")
-    @classmethod
-    def _drop_blank_tags(cls, v: list[str]) -> list[str]:
-        return without_blank_tags(v)
 
     @field_validator("phrase")
     @classmethod
