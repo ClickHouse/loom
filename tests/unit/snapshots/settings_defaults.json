@@ -216,6 +216,7 @@
  "code_egress_connect_timeout_s": 15.0,
  "code_egress_half_close_timeout_s": 10.0,
  "code_egress_idle_timeout_s": 300.0,
+ "code_egress_private_hosts": "",
  "code_egress_slot_wait_s": 5.0,
  "code_embed_exclude": "",
  "code_embed_max_attempts": 8,

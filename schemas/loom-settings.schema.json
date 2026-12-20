@@ -1300,6 +1300,11 @@
           "type": "number",
           "description": "Seconds a repository job's egress tunnel may move no byte before it is closed."
         },
+        "code_egress_private_hosts": {
+          "default": "",
+          "type": "string",
+          "description": "Comma-separated hostnames or IP literals, no port, that a repository job's egress tunnel may reach on a loopback or private address, such as a self-hosted git server or package registry (never a link-local or instance-metadata address); \"\" = none. The tunnel's ports still apply."
+        },
         "code_egress_slot_wait_s": {
           "default": 5.0,
           "exclusiveMinimum": 0,
