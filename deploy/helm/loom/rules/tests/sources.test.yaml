@@ -1,0 +1,44 @@
+# promtool tests for rules/sources.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: two sources whose card probe fails for 40 minutes
+    interval: 1m
+    input_series:
+      - series: loom_catalog_cards_probe_failing{job="loom/loom.loom",instance="workers-1"}
+        values: 2x40
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: "A source card's examples find nothing, or name a field its source lacks"
+              description: "2 active sources have a card whose last probe found nothing for an example, or whose examples rely on a field the source's last complete listing did not provide. ops.incidents names each as a source_contract incident with the reason card_probe_failing."
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcatalogcardprobefailing
+  - name: every probe passes
+    interval: 1m
+    input_series:
+      - series: loom_catalog_cards_probe_failing{job="loom/loom.loom",instance="workers-1"}
+        values: 0x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts: []
+  - name: another release's failing probe
+    interval: 1m
+    input_series:
+      - series: loom_catalog_cards_probe_failing{job="loom/other",instance="workers-1"}
+        values: 3x60
+    alert_rule_test:
+      - eval_time: 45m
+        alertname: LoomCatalogCardProbeFailing
+        exp_alerts: []

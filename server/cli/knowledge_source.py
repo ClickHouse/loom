@@ -19,8 +19,8 @@ with, `add --rule-json` the exclusion rules, and `--follow-store` makes a record
 source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
 the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a worker source, and `update
---description`, `--tag`, `--item-description`, `--item-tag` and `--authority` set a
-source's card, alone in their call. `sync-now` records a sync request and
+--description`, `--tag`, `--item-description`, `--item-tag`, `--authority` and
+`--example-json` set a source's card, alone in their call. `sync-now` records a sync request and
 prints when its sync pass starts; `list` names on stderr each source whose sync pass held
 a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
 follows Slack's deletions and edits, until when Slack limited it, each channel it
@@ -785,6 +785,16 @@ def _carding(p: argparse.ArgumentParser) -> None:
         default=None,
         help="How far readers may rely on the source",
     )
+    p.add_argument(
+        "--example-json",
+        action="append",
+        default=[],
+        metavar="E",
+        help='A question the source answers, as JSON: {"query": "open incidents", "tags": '
+        '["state:open"], "fields": ["severity"]}, run at once and daily as a plain reader; '
+        "repeat for more, at most 5. The examples given replace the stored list",
+    )
+    p.add_argument("--clear-examples", action="store_true", help="Remove every example of the card")
 
 
 def _profile(p: argparse.ArgumentParser) -> None:
@@ -1987,6 +1997,8 @@ _CARD_OPTIONS = (
     "item_description",
     "item_tag",
     "authority",
+    "example_json",
+    "clear_examples",
 )
 
 
@@ -2052,6 +2064,8 @@ def _card_misuse(args: argparse.Namespace) -> str:
         return "--tag replaces the list; use --add-tag and --remove-tag to change it"
     if args.clear_tags and (args.tag is not None or merges):
         return "--clear-tags goes without --tag, --add-tag and --remove-tag"
+    if args.clear_examples and args.example_json:
+        return "--clear-examples goes without --example-json"
     return ""
 
 
@@ -2066,7 +2080,10 @@ def _item_tags(pairs: list[tuple[str, str]]) -> dict[str, list[str]]:
 
 
 def _card_body(
-    args: argparse.Namespace, texts: list[tuple[str, str]], tagged: list[tuple[str, str]]
+    args: argparse.Namespace,
+    texts: list[tuple[str, str]],
+    tagged: list[tuple[str, str]],
+    examples: list[dict[str, Any]],
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"name": args.name}
     if args.description is not None:
@@ -2079,6 +2096,8 @@ def _card_body(
         body["item_tags"] = _item_tags(tagged)
     if args.authority is not None:
         body["authority"] = args.authority
+    if examples or args.clear_examples:
+        body["examples"] = examples
     return body
 
 
@@ -2117,9 +2136,10 @@ def _card_update(args: argparse.Namespace) -> int:
         return 2
     texts = _pairs(args.item_description, "--item-description")
     tagged = _pairs(args.item_tag, "--item-tag")
-    if texts is None or tagged is None:
+    examples = _item_objects(args.example_json, "--example-json")
+    if texts is None or tagged is None or examples is None:
         return 2
-    body = _card_body(args, texts, tagged)
+    body = _card_body(args, texts, tagged, examples)
     if args.add_tag or args.remove_tag:
         stored = _stored_card(args)
         if stored is None:

@@ -76,6 +76,8 @@ class CardUpdate:
     # The column changes for the sent fields of this entry, from `ctx.stored`; raises the
     # entry's 422 refusals and writes nothing.
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
+    # What runs once a write changed one of the entry's columns, after the sources lease.
+    after: Callable[[KnowledgeSource], None] | None = None
 
 
 def _fields(row: Mapping[str, Any] | None) -> CardFields:
@@ -90,6 +92,7 @@ def _fields(row: Mapping[str, Any] | None) -> CardFields:
         item_descriptions=dict(row.get("item_descriptions") or {}),
         item_tags={k: tuple(v) for k, v in (row.get("item_tags") or {}).items()},
         authority=authority if authority in card.AUTHORITIES else card.AUTHORITY_DEFAULT,
+        examples=tuple(card.parse_examples(str(row.get("examples") or ""))),
     )
 
 
@@ -117,12 +120,24 @@ def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     return {name: columns[name] for name in sent}
 
 
+def _example_changes(_ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The sent examples, which replace the stored ones whole."""
+    return {"examples": card.examples_json(sent["examples"])}
+
+
+def _start_probe(src: KnowledgeSource) -> None:
+    from server.knowledge.app import catalog_probe  # catalog_probe imports this module
+
+    catalog_probe.start(src)
+
+
 # Every card field of knowledge.source.update. A change that adds one appends its entry,
 # and `update_card` writes every sent card field of every entry in one row.
 CARD_UPDATES: tuple[CardUpdate, ...] = (
     CardUpdate(
         ("description", "tags", "item_descriptions", "item_tags", "authority"), _text_changes
     ),
+    CardUpdate(("examples",), _example_changes, after=_start_probe),
 )
 CARD_FIELDS = tuple(f for u in CARD_UPDATES for f in u.fields)
 REPO_CARD_FIELDS = ("description", "tags", "item_descriptions")  # a repository set takes no grade
@@ -224,14 +239,20 @@ def _texts(fields: Mapping[str, Any]) -> list[tuple[str, str, int]]:
     return [t for t in texts if t[1]]
 
 
+def _examples(fields: Mapping[str, Any]) -> list[card.CardExample]:
+    return list(fields.get("examples") or ())
+
+
 def linked_hosts(fields: Mapping[str, Any]) -> tuple[str, ...]:
-    """The hosts the texts in `fields` link to."""
-    hosts = (h for _, text, _ in _texts(fields) for h in card.link_hosts(text))
+    """The hosts the texts and the examples' questions in `fields` link to."""
+    texts = [text for _, text, _ in _texts(fields)] + [e.query for e in _examples(fields)]
+    hosts = (h for text in texts for h in card.link_hosts(text))
     return tuple(dict.fromkeys(h for h in hosts if h))
 
 
 def _lint(fields: Mapping[str, Any], origins: Sequence[str] | None) -> list[LintFinding]:
-    """The lint of the texts and tags in `fields`; an empty text is not linted."""
+    """The lint of the texts, tags and examples in `fields`; an empty text is not linted,
+    and an example's question takes the refusing rules alone."""
     names, said = registry_names(), phrases()
     found = card.check_tags(fields.get("tags") or (), field="tags")
     for key, tags in (fields.get("item_tags") or {}).items():
@@ -245,6 +266,17 @@ def _lint(fields: Mapping[str, Any], origins: Sequence[str] | None) -> list[Lint
             registry_names=names,
             phrases=said,
         )
+    for i, example in enumerate(_examples(fields)):
+        found += card.check_example_tags(example.tags, field=f"examples[{i}].tags")
+        question = card.lint(
+            example.query,
+            field=f"examples[{i}].query",
+            max_chars=card.EXAMPLE_QUERY_MAX,
+            origins=origins,
+            registry_names=names,
+            phrases=said,
+        )
+        found += card.refusing(question)
     return found
 
 
@@ -321,6 +353,11 @@ def summary_for(
         tags=list(shown.tags),
         authority=shown.authority,
     )
+    for i, example in enumerate(shown.examples):
+        found = caught_in(example.query, f"examples[{i}].query", card.EXAMPLE_QUERY_MAX)
+        caught += found
+        if not found:
+            summary.examples.append(example)
     if items and (admin or item_maps_for_all):
         texts: dict[str, str] = {}
         for key, text in shown.item_descriptions.items():
@@ -333,6 +370,14 @@ def summary_for(
     if admin:
         summary.card_lint = _wire([*caught, *advice])
     return summary
+
+
+def shown_examples(raw: str) -> list[card.CardExample]:
+    """A card's stored examples (`raw`) as its answers show them (`summary_for`): each one
+    whose query no refusing finding holds now. The probe runs these, so each of its
+    results indexes the list a reader sees."""
+    stored = CardFields(examples=tuple(card.parse_examples(raw)))
+    return summary_for(stored, admin=False).examples
 
 
 async def cards_of(
@@ -481,9 +526,18 @@ async def update_card(
             )
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
         row = await write_changes(live, stored, _changes(CardContext(live, stored), sent))
+    if row is not None:
+        _after(live, stored or CARD_DEFAULTS, row)
     shown = summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
     registration = await card_update_registration(live)
     return KnowledgeSourceUpdateOutput(name=live.name, card=shown, **registration)
+
+
+def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, Any]) -> None:
+    """Each entry's `after` whose columns the write changed, once."""
+    for u in CARD_UPDATES:
+        if u.after is not None and any(before[f] != row[f] for f in u.fields):
+            u.after(src)
 
 
 async def check_add_card(kind: str, sent: Mapping[str, Any], *, dry_run: bool) -> SourceCardSummary:
