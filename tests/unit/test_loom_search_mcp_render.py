@@ -335,7 +335,7 @@ def _asked(plan: SearchPlan) -> dict[str, Any]:
         "namespace": plan.namespace,
         "agent": plan.agent,
         "query": plan.query,
-        "phrase": asked.phrase,
+        "contains": asked.contains,
         "top_k": plan.top_k,
         "tags": [t for t in asked.tags if t],
         "kinds_first": asked.kinds_first,

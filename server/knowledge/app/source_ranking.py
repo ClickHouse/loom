@@ -121,6 +121,7 @@ def rank(
             pools.get("semantic", []),
             pools.get("lexical", []),
             keyed=pools.get("keys", []),
+            literal=pools.get("literal"),
             top_k=sum(map(len, pools.values())),
             w_lex=lexical_weight,
         )
