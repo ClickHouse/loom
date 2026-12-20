@@ -103,6 +103,7 @@ def test_the_ephemeral_pair_runs_under_its_own_home_and_restores_the_environment
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # the home directory on Windows
     monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
     monkeypatch.delenv(_MODELS, raising=False)
     first, second = _pair(monkeypatch, leaks=False)

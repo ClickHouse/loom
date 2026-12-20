@@ -751,7 +751,7 @@ def _stdin_closed() -> bool:
 
     try:
         # What a caller writes is read and dropped; an empty read is the end. One look
-        # reads up to 1 MiB, more than a pipe holds, so the end shows behind it.
+        # reads up to 1 MiB, 16 times a pipe's usual size, so the end shows behind it.
         for _ in range(16):
             if not select.select([0], [], [], 0)[0]:
                 return False

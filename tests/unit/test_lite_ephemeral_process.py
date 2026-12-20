@@ -342,8 +342,9 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
     holder = run.start([str(application), *run.lite, *([str(worker)] if forks else [])])
     forked = 0
     try:
-        ready = run.until("the SDK started no Lite", lambda: list(run.tmp.glob("*/ready.json")))
-        known = run.until("Lite did not serve", lambda: _serving(ready[0]), holder)
+        # The file is there, whole, once Lite serves.
+        ready = run.until("Lite did not serve", lambda: list(run.tmp.glob("*/ready.json")), holder)
+        known = _serving(ready[0])
         (data,) = run.directories()
         assert data == Path(known["path"]) and _answers(known["url"])
         if forks:
