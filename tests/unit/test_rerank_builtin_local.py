@@ -35,6 +35,7 @@ from server.memory.domain.rerank_names import (
     check_rerank_name,
     is_rerank_choice,
 )
+from server.memory.domain.search_types import RANK_SCORE_PRE_RERANK
 from server.observability import degradations
 from server.settings import Settings, catalog, settings
 from tests.unit.clock_fake import ManualClock
@@ -2331,13 +2332,13 @@ async def test_code_search_keeps_its_fused_order_within_the_bound(
         stub_model.hold = gate
     units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(3)]
     try:
-        ordered, scored = await asyncio.wait_for(
+        out, ordered = await asyncio.wait_for(
             code_rerank._rerank_units("builtin:local", "q", units, org="o"), timeout=2
         )
     finally:
         gate.set()
         await _loaded()  # the loader's write to `made` lands in this test, not a later one
-    assert scored == 0 and ordered == units
+    assert ordered == 0 and out == units
     assert len(stub_model.made) == 1
 
 
@@ -2644,10 +2645,11 @@ def test_code_search_default_rerank_reads_its_top_whichever_the_reranker(
 
 @pytest.mark.asyncio
 async def test_code_search_names_only_the_units_builtin_local_scored(
-    stub_model: type[_StubCrossEncoder],
+    stub_model: type[_StubCrossEncoder], in_memory_spans: Any
 ) -> None:
     """A request's reranker gets 50 units, builtin:local too; it scores the first 30, so the
-    stage names those 30 as ordered (`ordered_count`) and leaves the rest in fused order."""
+    stage names those 30 as ordered (`ordered_count`) and leaves the rest in fused order.
+    The stage's span counts the 50 it handed, builtin:local's the 30 it read and scored."""
     from server.code.app.search import rerank as code_rerank
     from server.code.domain.units import CodeUnit
 
@@ -2663,6 +2665,10 @@ async def test_code_search_names_only_the_units_builtin_local_scored(
         *(f"u{i}" for i in reversed(range(LOCAL_RERANK_TOP))),
         *(f"u{i}" for i in range(LOCAL_RERANK_TOP, 60)),
     ]
+    spans = {s.name: s.attributes for s in in_memory_spans.get_finished_spans()}
+    assert spans["code.search.rerank"]["loom.code.results"] == 50
+    local = spans["rerank.local"]
+    assert (local["candidates"], local["scored"]) == (LOCAL_RERANK_TOP, LOCAL_RERANK_TOP)
 
 
 def _fit(monkeypatch: pytest.MonkeyPatch, n: int) -> None:
@@ -2853,6 +2859,47 @@ async def test_an_identifier_pin_keeps_its_slot_and_is_not_scored(
     await ranking._run_external_rerank(ctx)
     assert [h.memory_key for h in ctx.all_hits] == ["b", "ERR_4012", "c", "a"]
     assert stub_model.calls == [("q", ["a 0.1", "b 0.9", "c 0.5"])]
+
+
+@pytest.mark.asyncio
+async def test_memory_search_serves_a_partial_head_with_its_note_and_the_rest_unmoved(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """memory.search with a head of two of five that fits: the two are ordered by score,
+    the three after them keep their places and their own scores, and the note reaches the
+    list memory.search answers as `degraded`."""
+    from server.memory.app.search import ranking
+
+    await _loaded()
+    _fit(monkeypatch, 2)
+    hits = [
+        _hit("a", 0.9, "a 0.1"),
+        _hit("b", 0.8, "b 0.9"),
+        _hit("c", 0.7, "c 0.5"),
+        _hit("d", 0.6, "d 0.7"),
+        _hit("e", 0.5, "e 0.3"),
+    ]
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(org="o", query="q", namespace="n", search_mode="semantic"),
+        endpoint="builtin:local",
+        prompt_template="",
+        all_hits=hits,
+        chronological_intent=None,
+        actual_work={},
+    )
+    degradations.begin()
+    await ranking._run_external_rerank(ctx)
+    assert stub_model.calls == [("q", ["a 0.1", "b 0.9"])]
+    assert [h.memory_key for h in ctx.all_hits] == ["b", "a", "c", "d", "e"]
+    assert [h.rank_score for h in ctx.all_hits] == [0.9, 0.8, 0.7, 0.6, 0.5]
+    assert [h.score_components[RANK_SCORE_PRE_RERANK] for h in ctx.all_hits] == [
+        0.8,
+        0.9,
+        0.7,
+        0.6,
+        0.5,
+    ]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 5 scored)"]
 
 
 @pytest.mark.parametrize(
