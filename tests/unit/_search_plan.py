@@ -9,6 +9,7 @@ Consent is not narrowed: a test that checks it patches `narrow_to` and calls the
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -116,28 +117,10 @@ def knowledge_plan(agent: str = "a", **fields: Any) -> SearchPlan:
 
 
 def section_plan(*names: str, **fields: Any) -> SearchPlan:
-    """A plan built by hand that runs the sections `names` for "deploy day" in acme/home
-    alone, with no tracker or knowledge scope, not narrowed; `fields` go to its input."""
+    """`plan_of` "deploy day" in acme/home, with `fields` in its input, running the
+    sections `names` as caller `a`."""
     input = SearchInput(org="acme", namespace="home", query="deploy day", **fields)
-    return SearchPlan(
-        input=input,
-        org="acme",
-        namespace="home",
-        agent="a",
-        query=input.query,
-        top_k=input.top_k,
-        namespace_scope="this",
-        namespaces=("home",),
-        namespaces_skipped=(),
-        repo_namespace="",
-        tracker=None,
-        sections=frozenset(names),
-        narrowed=False,
-        view="summary",
-        knowledge=None,
-        min_similarity=0.3,
-        filters=plan_filters(input),
-    )
+    return dataclasses.replace(plan_of(input), agent="a", sections=frozenset(names))
 
 
 def turns_found(hits: Sequence[Any] = ()) -> ConversationSearchOutput:

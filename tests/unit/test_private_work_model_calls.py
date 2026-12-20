@@ -25,7 +25,6 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 import server.embedding._cache as ec
-from server.auth import directory as directory_mod
 from server.clients import _http
 from server.core import provider_keys
 from server.core.diagnostics import codes_only, private_work, public_log
@@ -45,9 +44,9 @@ from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_
 from tests.unit.posture_world import (
     MIRROR,
     ORG,
-    RestrictedDirectory,
     knowledge_hit,
     memory_hit,
+    wire_client,
 )
 from tests.unit.posture_world import ask as ask  # the fixture
 from tests.unit.posture_world import assistant as assistant  # the fixture
@@ -345,26 +344,14 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
 
 
 @pytest.fixture
-def plain_http_wire(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Request]]:
-    """A keyless operator reranker at a plain-HTTP host, on the model client, with
-    namespace `secret` of ORG restricted: what reached the client's wire."""
-    kept = directory_mod._directory
-    directory_mod.use_directory(RestrictedDirectory(frozenset({"secret"})))  # type: ignore[arg-type]
-    seen: list[httpx.Request] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={"ranked": []})
-
-    def client() -> httpx.AsyncClient:
-        return _http._build(
-            transport=httpx.MockTransport(answer), event_hooks={"request": [_http._on_request]}
-        )
-
-    monkeypatch.setattr(_http, "get_model_client", client)
+def plain_http_wire(
+    sent: list[httpx.Request], monkeypatch: pytest.MonkeyPatch
+) -> list[httpx.Request]:
+    """A keyless operator reranker at a plain-HTTP host, on the model client: what reached
+    its wire (posture_world's `sent`, where namespace `secret` of ORG is restricted)."""
+    monkeypatch.setattr(_http, "get_model_client", lambda: wire_client(sent))
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"lab": "http://rerank.example/v1"}')
-    yield seen
-    directory_mod.use_directory(kept)
+    return sent
 
 
 @pytest.mark.parametrize("private", [False, True])
@@ -850,3 +837,39 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     if kind == "private_work":  # private work opens no span
         assert traced_before == []
         assert [s.name for s in spans.get_finished_spans()] == ["rerank.http"]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not_spent(
+    metered: None, monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """A local reranker whose model failed to load is logged once per process
+    (`LogOnce`). With the customer header set, a call under private work now reaches it; a
+    first failure there or later in a marked request writes no line and keeps no key, so
+    the same failure under an ordinary request is logged. Provider health counts both."""
+    from server.observability import provider_health
+
+    class _Unloaded:
+        async def scores(self, query: str, passages: list[str], budget: float) -> Any:
+            raise local_rerank.Unready("jina-v1-tiny", OSError("no route to the model host"))
+
+    failures: list[str] = []
+    monkeypatch.setattr(catalog, "fastembed_installed", lambda: True)
+    monkeypatch.setattr(local_rerank, "reranker", lambda alias: _Unloaded())
+    monkeypatch.setattr(R, "_LOCAL_LOAD_FAILED_LOGGED", R.LogOnce())
+    monkeypatch.setattr(provider_health, "record_failure", lambda p, err: failures.append(p))
+    _admitted(ORG)
+    lines = unfiltered_lines(monkeypatch, R.log)  # what caplog's filter would hide
+    with not_public(kind):
+        await R.rerank(
+            endpoint="builtin:local", prompt_template="", query="q", candidates=_candidates()
+        )
+    assert lines == []
+    await R.rerank(
+        endpoint="builtin:local", prompt_template="", query="q", candidates=_candidates()
+    )
+    assert [line for line in lines if "failed to load" in line] == [
+        "builtin:local:jina-v1-tiny failed to load (OSError('no route to the model host')); "
+        "searches keep their input order and the load is tried again after 60 s"
+    ]
+    assert failures == ["rerank:local", "rerank:local"]
