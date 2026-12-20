@@ -16,44 +16,44 @@ from server.insights.store import sql_access
 from server.settings import settings
 
 _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
-# The role's privileges on every relation, column and schema of the database (`held`), then
-# its privileges on every database, a plain CONNECT on this one aside, and every other
-# object of the cluster it owns or whose ACL names it, from pg_shdepend (`other_objects`),
-# spelled as `RoleState.privileges` says; and the grantor of each privilege in `held` the
-# object's owner did not grant.
+# The role's privileges on every relation, column and schema of the database and on every
+# database, a plain CONNECT on this one aside (`held`), every other object of the cluster it
+# owns or whose ACL names it, from pg_shdepend (`other_objects`), and each grant it made on
+# a column, spelled as `RoleState.privileges` says; then the grantor of each privilege in
+# `held` the object's owner did not grant.
 _ROLE = """
 WITH objects AS (
   SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS object,
-         c.relowner AS owner, c.relacl AS acl
+         c.relowner AS owner, c.relacl AS acl, false AS col
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   UNION ALL
   SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) || '.' || quote_ident(t.attname),
-         c.relowner, t.attacl
+         c.relowner, t.attacl, true
   FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
        JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE t.attacl IS NOT NULL AND NOT t.attisdropped
   UNION ALL
-  SELECT quote_ident(n.nspname), n.nspowner, n.nspacl FROM pg_namespace n
+  SELECT quote_ident(n.nspname), n.nspowner, n.nspacl, false FROM pg_namespace n
+), here AS (
+  SELECT oid FROM pg_database WHERE datname = current_database()
 ), held AS (
   SELECT o.object || ' ' || a.privilege_type
            || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END AS privilege,
-         a.grantor, a.grantee, o.owner
+         a.grantor, a.grantee, o.owner, o.col
   FROM objects o, aclexplode(o.acl) a
-), here AS (
-  SELECT oid FROM pg_database WHERE datname = current_database()
-), other_objects AS (
-  SELECT a.grantee AS holder,
-    a.privilege_type || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END
-      || ' on database ' || quote_ident(db.datname) AS privilege
+  UNION ALL
+  SELECT a.privilege_type || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END
+           || ' on database ' || quote_ident(db.datname),
+         a.grantor, a.grantee, db.datdba, false
   FROM pg_database db, here d, aclexplode(db.datacl) a
   WHERE a.grantee <> db.datdba
     AND NOT (db.oid = d.oid AND a.privilege_type = 'CONNECT' AND NOT a.is_grantable)
-  UNION ALL
-  SELECT s.refobjid,
+), other_objects AS (
+  SELECT s.refobjid AS holder,
     CASE s.deptype WHEN 'o' THEN 'ownership of ' ELSE 'privileges on ' END
       || CASE WHEN s.dbid IN (0, d.oid) THEN pg_describe_object(s.classid, s.objid, s.objsubid)
          ELSE 'an object in database '
-           || (SELECT quote_ident(datname) FROM pg_database WHERE oid = s.dbid) END
+           || (SELECT quote_ident(datname) FROM pg_database WHERE oid = s.dbid) END AS privilege
   FROM pg_shdepend s, here d
   WHERE s.refclassid = 'pg_authid'::regclass AND s.deptype IN ('o', 'a')
     AND NOT (s.deptype = 'a' AND (s.classid = 'pg_database'::regclass
@@ -62,6 +62,9 @@ WITH objects AS (
 SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
   ARRAY(SELECT h.privilege FROM held h WHERE h.grantee = r.oid
         UNION ALL SELECT o.privilege FROM other_objects o WHERE o.holder = r.oid
+        UNION ALL SELECT 'a grant it made of ' || h.privilege || ' to '
+          || CASE h.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(h.grantee)::text END
+        FROM held h WHERE h.grantor = r.oid AND h.col
         ORDER BY 1) AS privileges,
   ARRAY(SELECT ARRAY[h.privilege, pg_get_userbyid(h.grantor)::text] FROM held h
         WHERE h.grantee = r.oid AND h.grantor <> h.owner ORDER BY 1) AS granted_by_others,
