@@ -463,9 +463,9 @@ edges are. The speaker scope does not count the table: a speaker erasure reaches
 proposal only through its key, whose purge deletes the key's proposals. No writer stores
 a proposal yet, and one needs the speaker erasure to judge a proposal by its own quotes
 first. It also needs a privacy purge below a live revision to reach the proposals quoting
-a purged revision: a proposal stores no revision, so only a whole document purge deletes
-it. Storing the quoted `doc_revision` and adding the table to the purge's floored tables
-(`_FLOORED` in `server/knowledge/store/document_purge.py`) would do that.
+a purged revision: a proposal stores no revision, so of the document purges only a whole
+one deletes it. Storing the quoted `doc_revision` and adding the table to the purge's
+floored tables (`_FLOORED` in `server/knowledge/store/document_purge.py`) would do that.
 
 `loom erasure-re-verify --completed-since <time> --resume` repairs an erasure that a
 build with no step for the table completed: it counts the edges the census would count
