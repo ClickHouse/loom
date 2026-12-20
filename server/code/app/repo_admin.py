@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
 from dataclasses import replace
@@ -64,6 +65,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    ErasureRunningError,
     GovernanceOutboxUnavailable,
     GrantBusyError,
     LegalHoldError,
@@ -178,6 +180,25 @@ def _require_git_proxy_admin(identity: str, refusal: str) -> None:
 _NAMES_GIT_PROXY_IDENTITY = "git_proxy_identity is a platform admin's to set"
 
 
+async def _unfinished_erasure(org: str, namespace: str) -> str:
+    """The id of an unfinished erasure that names `namespace`, or ""."""
+    from server.erasure.app import ledger_reads
+    from server.erasure.domain.scopes import names_namespace
+
+    rows = await ledger_reads.unfinished_since(
+        org, int(time.time()), ledger_reads.LEDGER_CLOCK_MARGIN_S
+    )
+    return next(
+        (
+            str(r["erasure_id"])
+            for r in rows
+            if r["state"] != "completed"
+            and names_namespace(str(r["scope_type"]), str(r["scope_value"]), namespace)
+        ),
+        "",
+    )
+
+
 async def _namespace_taken(org: str, namespace: str) -> bool:
     from server.code.domain.index.repos import repo_for_namespace
     from server.identity.app.registration import namespace_claimable
@@ -218,6 +239,7 @@ async def _register(
     columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
+    from server.code.app.index import erasing
     from server.code.app.index.bootstrap import set_stage
     from server.code.app.index.registry import ensure_registered, sync_maintainers
     from server.code.store.index import CodeRepo
@@ -231,6 +253,7 @@ async def _register(
                 f"{repo} @ {branch} is {namespace}, already in use here (join it if it is indexed)",
                 code="REPO_EXISTS",
             )
+        await erasing.refuse_erased(org, namespace, "the add")
         from server.identity.app.registration import namespace_row, put_back
         from server.identity.domain.take_back import kept_join_rule, soft_deleted
 
@@ -482,7 +505,7 @@ async def _add_extra_branches(
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
             continue
-        except (GrantBusyError, NotClaimed) as e:  # busy or unreadable: nothing of it stored
+        except (GrantBusyError, NotClaimed, ErasureRunningError) as e:  # nothing stored
             skipped.append({"branch": branch, "reason": caller_text(e)})
             continue
         except LoomServerError as e:  # failed or cut short under its claim
@@ -647,6 +670,18 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     await reg.refresh_db_repos(force=True)
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
+        # Retired, its erasure not finished: repeating the removal names that erasure.
+        if erasure_id := await _unfinished_erasure(input.org, input.namespace):
+            return CodeRepoRemoveOutput(
+                org=input.org,
+                namespace=input.namespace,
+                repo="",
+                branch="",
+                registry_deactivated=False,
+                directory_deactivated=False,
+                purged_tables=0,
+                erasure_id=erasure_id,
+            )
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
     await _require_retirable(cfg)
     await _take_back_card(cfg)
