@@ -242,8 +242,8 @@ async def test_tombstones_skip_saved_and_tombstoned_messages_and_keep_the_newer_
 async def test_a_release_supersedes_the_saved_version(
     stores: str, ch_client: Any, user: str
 ) -> None:
-    """A removing unsave by the saver '-' names '-' as its releaser, and its job names no
-    user for a user erasure to find."""
+    """For the saver '-' too: its removing unsave names '-' as its releaser, and its job
+    names no user for a user erasure to find."""
     org = unique_org("states")
     key = ("t", "a", "m1")
     assert await _save(org, key, user)
