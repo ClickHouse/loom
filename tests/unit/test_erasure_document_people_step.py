@@ -275,11 +275,11 @@ async def test_a_repeated_run_fails_on_the_rewrite_that_keeps_failing_and_sends_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a run the saga repeats sends a rewrite behind the one a run before it
-    left pending: no run finds another's command by its own tag, and a command queued
-    behind one that keeps failing lists no reason of its own, so the run would wait out
-    the mutation budget and the ledger would not name the cause. The run waits on the
-    pending command, found by the saga's tags, and fails with its reason at the third
-    poll that reports one."""
+    left pending: no run finds another's command by its own tag, and the wait for a
+    mutation fails on the reason of the command that carries its tag alone, so the run
+    would wait on its own command, queued behind the failing one, and every run would
+    queue one more. The run waits on the pending command, found by the saga's tags, and
+    fails with its reason at the third poll that reports one."""
     stores = _Stores(monkeypatch)
     stores.found = [[A]]
     stores.commands = [_command(_CANNOT_APPLY)] * 5
