@@ -715,6 +715,22 @@ test("a checkout whose origin names a host in brackets is matched to its index e
     { slug: "acme/api", via: "origin", name: "acme/api", at: remoteAt("git@[2001:db8::2]:acme/api.git") },
   ];
   assert.deepEqual(candidateLookupOutcome({ repos: [listed] }, elsewhere, "main"), { indexed: false });
+  // An address is read as the remote spells it, lower-cased, in a URL as after
+  // a login: the entry's name and key hold that text, not a shorter form of it.
+  const spelled = { ...listed, repo: "[2001:0db8::1]/acme/api", repo_key: "[2001:0db8::1]:8443/acme/api" };
+  for (const url of [
+    "https://[2001:0DB8::1]:8443/acme/api.git",
+    "ssh://git@[2001:0db8::1]:2222/acme/api.git",
+    "git@[2001:0DB8::1]:acme/api.git",
+  ]) {
+    assert.equal(remoteAt(url), "[2001:0db8::1]/acme/api", url);
+    const own = [{ slug: "acme/api", via: "origin", name: "acme/api", at: remoteAt(url) }];
+    for (const row of [spelled, { ...spelled, repo_key: undefined }]) {
+      assert.equal(candidateLookupOutcome({ repos: [row] }, own, "main").hit, row, url);
+    }
+  }
+  assert.equal(remoteAt("https://[2001:db8:0:0:0:0:0:1]/acme/api.git"), "[2001:db8:0:0:0:0:0:1]/acme/api");
+  assert.equal(remoteAt("https://[::ffff:1.2.3.4]/acme/api.git"), "[::ffff:1.2.3.4]/acme/api");
   // A `[` that no `]` closes right before the `:` opens no host in brackets:
   // the host ends at the first `:`.
   assert.equal(remoteAt("git@[2001:db8::1]x:acme/api.git"), "[2001/db8::1]x:acme/api");

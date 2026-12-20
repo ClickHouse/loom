@@ -83,8 +83,10 @@ const HOST_ALIASES = {
  *  every other field of a candidate is. The host is the one the URL
  *  spells: an alias of the SSH configuration is not resolved. A host written
  *  in brackets is read whole, with its brackets and the `:` it holds, after a
- *  login as in a URL: the key names such a host the same way, so
- *  `git@[2001:db8::1]:owner/name.git` gives `[2001:db8::1]/owner/name`. "" for
+ *  login as in a URL, and as the remote spells it, lower-cased: the key names
+ *  such a host the same way, so `git@[2001:db8::1]:owner/name.git` gives
+ *  `[2001:db8::1]/owner/name` and `https://[2001:0db8::1]/owner/name` gives
+ *  `[2001:0db8::1]/owner/name`. "" for
  *  a local path, for anything that names no host, for a remote longer than a
  *  reference may be, and for a path that holds an `@`: a remote that is a
  *  candidate has none in its path (`identityParts`), so the text before the
@@ -99,7 +101,10 @@ export function remoteAt(remoteUrl) {
   if (!scp) {
     try {
       const parsed = new URL(url);
-      host = parsed.hostname;
+      // `URL` rewrites an address in brackets; the key holds it as the remote
+      // spells it. The reader has cut the user info, so the host follows the
+      // scheme.
+      host = url.match(/^[a-z][a-z0-9+.-]*:\/\/(\[[^\]/?#@\s]*\])/i)?.[1] ?? parsed.hostname;
       at = parsed.pathname;
     } catch {
       return "";

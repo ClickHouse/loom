@@ -12290,10 +12290,13 @@ in ClickHouse as before.
      answer of N, and from an answer of N-1 they find the entry by its name and do
      not take it as the checkout's own, so `prompt_pack` `auto` searches a prompt
      only where N answered the lookup, until every replica runs N. The plugins read
-     `git@[2001:db8::1]:owner/name.git` as that host and path from the plugin version
-     that carries the rule; a plugin without it reads the text before the first `:`
-     of that form as its host, and answers such a checkout as one this server does
-     not index. A URL whose port is
+     `git@[2001:db8::1]:owner/name.git` as that host and path, and the address of a
+     URL as the remote spells it, lower-cased, which is how N names and keys the entry
+     (`[2001:0db8::1]/owner/name`), from the plugin version that carries the rule; a
+     plugin without it reads the text before the first `:` of that form as its host
+     and the address of a URL in its shortest form, and answers a checkout whose
+     origin is of that form, or is a URL that spells the address in a longer form, as
+     one this server does not index. A URL whose port is
      no number, or whose host in brackets is no address, is refused by both builds
      with the code `BAD_REPO`: N answers it in the fixed words it answers a value
      that is no remote with. No fleet gate. After a rollback N-1 reads the rows N

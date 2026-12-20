@@ -272,6 +272,18 @@ def test_a_host_written_in_brackets_keeps_them_in_the_name_the_url_and_the_key(
     assert tags == [reference_tag(value)] == ["repo:fb62a7ab5f"]
 
 
+def test_a_host_written_in_brackets_is_named_and_keyed_as_the_remote_spells_it() -> None:
+    """Fails when `parse_remote` or `repo_key` writes an address in brackets in another
+    form than the remote's own, lower-cased (a leading zero dropped, a run of zeros
+    folded): the coding-agent plugins compare the host a checkout's remote spells with
+    the entry's name and key, so the entry would not be found as the checkout's own."""
+    value = "https://[2001:0DB8::1]:8443/acme/api.git"
+    spec = parse_remote(value)
+    assert spec.repo == "[2001:0db8::1]/acme/api"
+    assert spec.url == "https://[2001:0db8::1]:8443/acme/api.git"
+    assert repo_key(spec.repo, spec.url) == repo_key("", value) == "[2001:0db8::1]:8443/acme/api"
+
+
 @pytest.mark.parametrize(
     "value",
     [
