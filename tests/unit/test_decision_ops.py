@@ -203,8 +203,9 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp):
+    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True):
         calls["record"].append(inp)
+        calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
         if inp.valid_at is None:
             ch.valid_at.pop(inp.memory_key, None)
@@ -238,7 +239,7 @@ def env(monkeypatch):
         return SimpleNamespace(results=hits, embedding_model="fake")
 
     async def fake_tombstone(*_a, **_k):
-        return None
+        calls.setdefault("tombstone", []).append(_a)
 
     async def fake_get_by_key(identity, memory_key, **kw):
         # The writer's live row: the last memory.set under the key.
@@ -304,7 +305,7 @@ def env(monkeypatch):
     monkeypatch.setattr(hrec, "_schema_by_name", fake_schema_by_name)
     monkeypatch.setattr(hrec, "_schema_fields", fake_schema_fields)
     monkeypatch.setattr(hrec, "handle_memory_schema_register", fake_register)
-    monkeypatch.setattr(hrec, "handle_memory_record_write", fake_record_write)
+    monkeypatch.setattr(hrec, "write_record", fake_record_write)
     monkeypatch.setattr(write_mod, "handle_memory_set", fake_set)
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", write_mod.handle_memory_set)
     monkeypatch.setattr(mops, "handle_memory_link", fake_link)
@@ -366,6 +367,20 @@ def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
     # second write for the same scenario: schema not re-registered, prior reported
     again = asyncio.run(h.handle_decision_record(record_input(outcome="hotfix forward")))
     assert again.superseded_prior is True and len(calls["schema"]) == 1
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
+    """The record write retires the record when the writer's row was deleted before it:
+    under Postgres in its own transaction (`retire_unless_live`), with no ClickHouse
+    tombstone after it; in ClickHouse by the tombstone statement after the write."""
+    from types import SimpleNamespace
+
+    ch, calls, h = env
+    monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: postgres))
+    asyncio.run(h.handle_decision_record(record_input()))
+    assert calls["flags"] == [(True, False)]
+    assert len(calls.get("tombstone", [])) == (0 if postgres else 1)
 
 
 def test_a_scenario_without_latin_letters_records_under_its_own_key(env) -> None:
