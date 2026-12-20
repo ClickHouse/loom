@@ -17,8 +17,9 @@ Two inputs, restricted wins:
 **This IS an authorization input**, unlike `namespace_visibility`, and it
 fails CLOSED: one decision statement per org (`ch.decision_reads`), cached for
 `_TTL_S`; on a ClickHouse error the last good snapshot for that org is served;
-with no snapshot the lookup raises `ClassificationUnavailable`, which carries the
-failure's kind (`caller_text`), and the authorization gate denies.
+with no snapshot the lookup raises `ClassificationUnavailable`, whose text is
+`caller_text` of the failure (a Loom error's code and message, any other error's
+kind), and the authorization gate denies.
 A read that spans orgs fills the snapshots of all of them from one statement
 (`restricted_sets`), under the same rule.
 A stale snapshot can only delay a *new* restriction by `_TTL_S`; it can never

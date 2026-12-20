@@ -72,7 +72,8 @@ async def test_error_without_snapshot_raises(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_both_reads_refuse_with_the_kind_of_the_failure(monkeypatch) -> None:
     """With no snapshot, the read of one org and the read of several refuse with one
-    text, the failure's kind (`caller_text`), and none of the text the failure carried."""
+    text, `caller_text` of the failure: for an error that is not Loom's, its kind and
+    none of its text."""
     import server.core.ch as ch
 
     monkeypatch.setattr(ch, "get_client", lambda: _Client(fail=True))
