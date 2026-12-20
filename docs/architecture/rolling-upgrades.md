@@ -12315,6 +12315,35 @@ in ClickHouse as before.
      `tests/unit/test_source_worker_mirrored.py` check N's side; the mixed-version gate
      does not check this rule.
 
+575. **A worker turn's qualification** (`contract_v2` in the `server_features` of every
+     `knowledge.source.worker.claim` answer; the turn's `qualify`; `qualification` in
+     `knowledge.source.worker.commit` and in its answer; the sync-state keys
+     `qualification` and `qualify_tried`; no migration). A worker of N-1 reads no
+     `contract_v2` and no `qualify` and sends no report: N's claims keep naming `qualify`
+     while no report is stored for the assigned digest, one small object a claim, and the
+     source's words stay unproven until the worker is upgraded. A worker of N against N-1
+     reads no `contract_v2` in the claim answer and never qualifies. A claim N answered
+     whose last commit an N-1 replica serves: N-1 drops `qualification`, names it in
+     `ignored_args` and answers the commit as it would without the field, the worker logs
+     the report `ignored`, and since N-1 writes no `qualify_tried`, N's next claim asks
+     again. `qualification` is no close match of a field N-1 declares on the commit, so
+     N-1 never refuses it as a misspelling. Every N-1 writer of a source's sync state
+     either carries the keys it does not know (the commit through `schedule.ended`, a
+     native turn, a sync request) or starts a new detail for a new registration, which is
+     a new spec, so a report N stored outlives N-1's turns and a report never outlives
+     its spec. A rollback leaves the two keys in some sources' sync state, which N-1
+     carries and never reads: the catalogue then shows no word of a worker source proven,
+     and a native kind's words declared and unproven.
+     `tests/unit/test_source_state_round_trip.py` classifies every write of the sync
+     state and drives each writer that carries it; `tests/unit/test_source_worker_ops.py`
+     checks the field against N-1's commit fields;
+     `tests/unit/test_source_conformance.py` checks that a claim asks again while no
+     report holds for the digest, and `source_worker/tests/test_sync_qualification.py`
+     that a worker sends no report to a server without `contract_v2` and logs one a
+     server drops as `ignored`; the mixed-version gate claims a turn on N, has N-1 answer
+     its last commit's report `ok` with the field in `ignored_args`, and checks that N's
+     next claim asks again.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

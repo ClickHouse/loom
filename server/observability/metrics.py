@@ -92,6 +92,7 @@ _store_check_checked: Any = None
 _access_withheld: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
+_source_qualification: Any = None
 _source_clock_lag: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
@@ -522,7 +523,7 @@ def _init_access_instruments(meter: Any) -> None:
 
 def _init_catalog_instruments(meter: Any) -> None:
     """The instruments of the source card lint, the catalogue's reads and its clocks."""
-    global _catalog_lint_findings, _catalog_requests, _source_clock_lag
+    global _catalog_lint_findings, _catalog_requests, _source_clock_lag, _source_qualification
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
@@ -532,6 +533,12 @@ def _init_catalog_instruments(meter: Any) -> None:
     _catalog_requests = meter.create_counter(
         name="loom.catalog.requests",
         description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_qualification = meter.create_counter(
+        name="loom.source.qualification",
+        description="Capability word results stored from a qualification, by stage, word "
+        "and outcome",
         unit="1",
     )
     _source_clock_lag = meter.create_histogram(
@@ -2038,6 +2045,21 @@ def record_catalog_request(result: str) -> None:
     try:
         if _catalog_requests is not None:
             _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_qualification(stage: str, word: str, outcome: str) -> None:
+    """Add one capability word result of a stored qualification report. `stage`: offline
+    or live; `word`: the capability word, as `kind`; `outcome`: proven, failed or
+    not_claimed. No org or source; one stored inside a private scope is not counted.
+    Never raises."""
+    try:
+        if _source_qualification is not None:
+            _source_qualification.add(
+                1, attributes={"stage": stage, "kind": word, "outcome": outcome}
+            )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

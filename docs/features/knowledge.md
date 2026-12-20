@@ -2047,6 +2047,8 @@ it is read and how current it is. An agent reads it to choose where to search.
   items. Nothing of a source's configuration or credential is in it. A namespace admin's
   card also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate)
   as the Library row shows it, except a connected source's; anyone else's holds null.
+  A word's `reason`, why it is unproven, is shown to a namespace admin and is `''` for
+  any other reader.
 - Items come described first by name, then by documents, then by name. An item answers
   its key, name, follow state, confirmation, listing state, description and tags, its
   copies' count and date range, and `content_state` (`behind` past the content bound). A
