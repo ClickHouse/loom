@@ -261,7 +261,6 @@ async function main() {
     seen: nextSeen,
     whole,
   } = renderRecall(res, readJsonFile(sp, []), {
-    cap: 3,
     maxChars: MAX_CHARS,
     holds,
     defer,

@@ -881,7 +881,7 @@ export function recallPayload(text, event = "UserPromptSubmit") {
  *  transcript's `objs`. The host starts a subagent after its call is written
  *  and writes the result after the start. Calls started together share the
  *  query, each redacted and cut to an equal part of the QUERY_CHARS
- *  characters context.pack takes: the event does not say which call the subagent runs. "" for none. */
+ *  characters the recall sends: the event does not say which call the subagent runs. "" for none. */
 export function subagentQuery(objs, agentType) {
   const pending = new Map();
   for (const obj of objs) {
