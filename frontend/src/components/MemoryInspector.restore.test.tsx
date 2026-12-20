@@ -220,6 +220,32 @@ describe("MemoryInspector restore of a superseded row", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Restore" })).toBeNull());
   });
 
+  it("keeps the restored row when the read of the memory the drawer came back to answers last", async () => {
+    seed("writer");
+    const { finish, view } = await restoreThenMove(() => {});
+    // Back to user_city: its load read is held, and answers the superseded row after the
+    // restore's own read.
+    let answer: (m: MemoryDetail) => void = () => {};
+    vi.mocked(getMemory).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    vi.mocked(getMemory).mockResolvedValue({ ...SUPERSEDED, status: "active" });
+    view.rerender(
+      <MemoryInspector identity={{ ...identity }} memoryKey="user_city" onClose={() => {}} onChanged={() => {}} />,
+    );
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(1));
+    finish({ restored: true });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Restored user_city", "ok"));
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
+    answer(SUPERSEDED);
+    expect(await screen.findByText("lives in Lisbon")).toBeVisible();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+
   it("names the key of a restore that fails after the drawer moved to another memory", async () => {
     seed("writer");
     const { fail } = await restoreThenMove(() => {});

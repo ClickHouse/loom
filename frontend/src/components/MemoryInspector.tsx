@@ -408,14 +408,17 @@ export function MemoryInspector({
   // The inspection whose row `detail` holds: the section reads keyed to the row (Evidence)
   // wait for it, since a key change leaves the previous row on screen for a render.
   const detailOf = useRef(-1);
-  // The drawer's tag and expiry writes, one after another (`queueWrite`), the tag edits
-  // counted, and what the writes since the drawer last settled them owe it: a read of the
-  // row, or a change told to the page.
+  // The drawer's writes that restate the row, one after another (`queueWrite`), and the last
+  // one sent for each memory, which a read of that memory waits for; the tag edits counted,
+  // and what the writes since the drawer last settled them owe it: a read of the row, or a
+  // change told to the page.
   const rowWrites = useRef<Promise<unknown>>(Promise.resolve());
+  const lastWrite = useRef(new Map<string, Promise<unknown>>());
   const tagEdits = useRef(0);
   const tagsOwed = useRef<"" | "change" | "read">("");
-  // The drawer's reads of the row and its tag edits, counted, and the reads still out: a
-  // read's answer is shown only if nothing was read or edited since it was sent (`reread`).
+  // The drawer's reads of the row and the changes it shows before a write answers, counted,
+  // and the reads still out: a read's answer is shown only if nothing was read or shown
+  // since it was sent (`readInTurn`).
   const rowTurns = useRef(0);
   const readsOut = useRef(0);
   const [links, setLinks] = useState<{ in: MemoryBacklinkEdge[]; out: MemoryBacklinkEdge[] } | null>(null);
@@ -568,6 +571,49 @@ export function MemoryInspector({
     }
     return row;
   }, [identity, memoryKey, verifyWriter]);
+  // A read of the row for the drawer: it goes after the writes of this memory already sent,
+  // and answers null once `live` no longer holds or a later read or shown change began, as
+  // the row it read would take back what that one shows. It throws only for a read still
+  // current.
+  const readInTurn = async (live: () => boolean): Promise<MemoryDetail | null> => {
+    const turn = ++rowTurns.current;
+    const current = () => live() && rowTurns.current === turn;
+    readsOut.current += 1;
+    try {
+      const writes = lastWrite.current.get(shownAs(identity, memoryKey));
+      if (writes) await writes;
+      if (!current()) return null;
+      const row = await readMemory();
+      return current() ? row : null;
+    } catch (e) {
+      if (current()) throw e;
+      return null;
+    } finally {
+      readsOut.current -= 1;
+    }
+  };
+  // A change the drawer shows on its own rather than from a read: a read still out would
+  // take it back, so its answer is dropped, and the caller reads the row in its place where
+  // this says one was out (true).
+  const showChange = () => {
+    rowTurns.current += 1;
+    return readsOut.current > 0;
+  };
+  // The writes that restate the row (tags, expiry, pin, attestation, edit) go out one after
+  // another, each after any read it makes first: two could otherwise land out of order, and
+  // the later one put back a tag, a recheck time or a pin the earlier one changed.
+  const queueWrite = <T,>(send: () => Promise<T>): Promise<T> => {
+    const write = rowWrites.current.then(send);
+    const key = shownAs(identity, memoryKey);
+    const settled = write.catch(() => undefined);
+    rowWrites.current = settled;
+    lastWrite.current.set(key, settled);
+    // Once the memory's last write has settled, a read of it waits for none.
+    void settled.then(() => {
+      if (lastWrite.current.get(key) === settled) lastWrite.current.delete(key);
+    });
+    return write;
+  };
   const searchByTag = useStore((s) => s.searchByTag);
   const openConversationThread = useStore((s) => s.openConversationThread);
   // A dialog over the drawer owns the keys and the outside clicks while it is open.
@@ -677,12 +723,14 @@ export function MemoryInspector({
     setDone(new Set());
     // A read for a key the drawer has moved off must not land: its value under the new
     // key would be what Edit, Pin and Verify then write back.
+    // It goes after the writes of this memory still out, so a tag edit made before the drawer
+    // left and came back is shown, and a later read shows the row in its place.
     let live = true;
-    readMemory()
+    readInTurn(() => live)
       .then((res) => {
         if (!live) return;
         detailOf.current = inspection.current;
-        setDetail(res);
+        if (res) setDetail(res);
         setLoading(false);
       })
       .catch((e) => {
@@ -1009,16 +1057,18 @@ export function MemoryInspector({
     if (!detail || pinReason) return;
     const wasPinned = detail.pinned;
     setDetail({ ...detail, pinned: !wasPinned });
+    const dropped = showChange();
     try {
-      if (wasPinned) {
+      // In turn with the drawer's other writes: a pin writes the row's tags and confirms its
+      // recheck time (`queueWrite`).
+      await queueWrite(async () => {
+        if (!wasPinned) return pinMemory(identity, memoryKey, detail);
         // The row pinMemory writes to.
         const result = await unpinMemory(rowIdentity(identity, detail), memoryKey);
         if (!result.unpinned && result.reason !== "not_pinned") {
           throw new Error(result.reason || "memory was not unpinned");
         }
-      } else {
-        await pinMemory(identity, memoryKey, detail);
-      }
+      });
       toast(
         wasPinned
           ? "Unpinned"
@@ -1032,13 +1082,14 @@ export function MemoryInspector({
     } catch (e) {
       if (!committedAnyway("Pin failed", e)) {
         setDetail((d) => (d ? { ...d, pinned: wasPinned } : d));
+        if (dropped) await reread();
         return;
       }
     }
     // A row whose tags read undecided changes stage on a pin or an unpin, and a pin writes
     // its kept tags; a pin restates the value, which confirms a recheck time: read it again
-    // to show them.
-    if (detail.kept_tags?.length || (!wasPinned && detail.recheck_at)) await reread();
+    // to show them, and in place of a read the pin dropped.
+    if (dropped || detail.kept_tags?.length || (!wasPinned && detail.recheck_at)) await reread();
     else onChanged();
   };
 
@@ -1051,11 +1102,14 @@ export function MemoryInspector({
     const live = detail.verification === "human" || detail.verification === "process";
     try {
       // At the row's own identity: the hash is that row's, and the drawer's agent may
-      // name another row or none.
-      const r = await verifyMemory(rowIdentity(identity, detail), memoryKey, {
-        revoke: live,
-        ifMatchSha256: detail.content_sha256,
-      });
+      // name another row or none. An attestation confirms a recheck time, so it goes in
+      // turn with the drawer's writes (`queueWrite`).
+      const r = await queueWrite(() =>
+        verifyMemory(rowIdentity(identity, detail), memoryKey, {
+          revoke: live,
+          ifMatchSha256: detail.content_sha256,
+        }),
+      );
       if (!r.found) {
         // The row went after the drawer read it: nothing was attested or revoked.
         toast("This memory is no longer live", "info");
@@ -1070,10 +1124,16 @@ export function MemoryInspector({
         await reread();
         return;
       }
-      if (inspection.current === mine)
+      // A read still out would put back the attestation shown before: it is read again.
+      if (inspection.current === mine) {
         setDetail((d) =>
           d ? { ...d, verified_by: r.verified_by, verified_at: r.verified_at, verification: r.verification } : d,
         );
+        if (showChange()) {
+          await reread();
+          return;
+        }
+      }
       onChanged();
     } catch (e) {
       await verifyFailed(e, "Verify failed");
@@ -1121,10 +1181,12 @@ export function MemoryInspector({
       return;
     }
     try {
-      const r = await verifyMemory(rowIdentity(identity, detail), memoryKey, {
-        revoke: false,
-        ifMatchSha256: detail.content_sha256,
-      });
+      const r = await queueWrite(() =>
+        verifyMemory(rowIdentity(identity, detail), memoryKey, {
+          revoke: false,
+          ifMatchSha256: detail.content_sha256,
+        }),
+      );
       if (!r.found) {
         toast("This memory is no longer live", "info");
         await reread();
@@ -1294,23 +1356,16 @@ export function MemoryInspector({
 
   // A write changes the row: read it again, unless the drawer moved off the key this
   // closure was made for or `wanted` no longer holds, before the read or when it answers;
-  // a failed re-read leaves the drawer as it was. The read goes after the tag and expiry
-  // writes already sent, and its answer is dropped once a later read or tag edit begins:
-  // the row it read would take back tags the drawer shows. Answers the row it read, or null
-  // when it read or showed none.
+  // a failed re-read leaves the drawer as it was. The read takes its turn (`readInTurn`).
+  // Answers the row it read, or null when it read or showed none.
   const showing = () => shown.current === shownAs(identity, memoryKey);
   const reread = async (wanted = () => true): Promise<MemoryDetail | null> => {
     if (!wanted()) return null;
     onChanged();
     if (!showing()) return null;
-    const turn = ++rowTurns.current;
-    const current = () => showing() && wanted() && rowTurns.current === turn;
-    readsOut.current += 1;
     try {
-      await rowWrites.current;
-      if (!current()) return null;
-      const row = await readMemory();
-      if (!current()) return null;
+      const row = await readInTurn(() => showing() && wanted());
+      if (!row) return null;
       setDetail(row);
       // A row the write took away leaves no form open behind "not found".
       if (!row.found) {
@@ -1319,10 +1374,8 @@ export function MemoryInspector({
       }
       return row;
     } catch (e) {
-      if (current()) toastError("Couldn't read the memory again", e, { read: true });
+      toastError("Couldn't read the memory again", e, { read: true });
       return null;
-    } finally {
-      readsOut.current -= 1;
     }
   };
 
@@ -1462,15 +1515,19 @@ export function MemoryInspector({
   // again first, so a time set, confirmed or cleared since the drawer read it stands; a read
   // that fails, finds another row of the key or other text of this one refuses the change.
   // The write carries the text's hash, so text changed after that read refuses it too. A
-  // cadence always has a time.
+  // cadence always has a time. Answers the fields the write keeps, and the tags the read
+  // found.
   const keptRecheck = async (d: MemoryDetail) => {
     const now = await readMemory().catch(() => null);
     if (!now?.found || now.memory_id !== d.memory_id || now.content_sha256 !== d.content_sha256)
       throw new Error(CHANGED_SINCE);
     return {
-      recheckAt: now.recheck_at,
-      recheckAfterSeconds: now.recheck_at ? now.recheck_after_seconds : undefined,
-      ifMatchSha256: now.content_sha256 || undefined,
+      kept: {
+        recheckAt: now.recheck_at,
+        recheckAfterSeconds: now.recheck_at ? now.recheck_after_seconds : undefined,
+        ifMatchSha256: now.content_sha256 || undefined,
+      },
+      tags: now.tags,
     };
   };
 
@@ -1487,14 +1544,6 @@ export function MemoryInspector({
     return true;
   };
 
-  // Tag and expiry writes go out one after another, each after its read of the recheck time:
-  // two writes could otherwise land out of order, and the later one keep the older tags.
-  const queueWrite = <T,>(send: () => Promise<T>): Promise<T> => {
-    const write = rowWrites.current.then(send);
-    rowWrites.current = write.catch(() => undefined);
-    return write;
-  };
-
   // Persist a tag list outside Edit mode — each click is its own commit, sent after the
   // writes before it (`queueWrite`).
   const persistTags = async (nextTags: string[]) => {
@@ -1504,14 +1553,12 @@ export function MemoryInspector({
     const mine = inspection.current;
     const here = () => inspection.current === mine;
     const prev = detail.tags || [];
-    // A read still out answers the tags this edit replaces, so its answer is dropped
-    // (`reread`) and the edit owes the read in its place.
-    rowTurns.current += 1;
-    if (readsOut.current > 0) tagsOwed.current = "read";
     setDetail({ ...detail, tags: nextTags });
-    let kept: Awaited<ReturnType<typeof keptRecheck>> | undefined;
+    // A read still out answers the tags this edit replaces: the edit owes the read in its place.
+    if (showChange()) tagsOwed.current = "read";
+    let kept: Awaited<ReturnType<typeof keptRecheck>>["kept"] | undefined;
     const write = queueWrite(async () => {
-      kept = await keptRecheck(detail);
+      kept = (await keptRecheck(detail)).kept;
       return setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
         memoryType: detail.memory_type || "semantic",
         tags: nextTags,
@@ -1570,24 +1617,25 @@ export function MemoryInspector({
     void persistTags([...(detail.tags || []), t]);
   };
 
-  // An expiry change goes out in turn with the tag writes (`queueWrite`), with the tags the
-  // drawer showed when it was made: a tag edit made while it waits for its read is written
-  // after it, and that write, which sends no expiry, keeps the row's.
+  // An expiry change goes out in turn with the drawer's other writes (`queueWrite`), with the
+  // tags its read finds: a tag edit sent before it has landed or failed by then, and one made
+  // while it waits is written after it, which keeps the row's expiry as it sends none.
   const onChangeExpiry = async (ttlSeconds: number | null) => {
     if (!detail || setReason) return;
     try {
-      await queueWrite(async () =>
-        setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
+      await queueWrite(async () => {
+        const now = await keptRecheck(detail);
+        return setMemory(rowIdentity(identity, detail), memoryKey, detail.value, {
           memoryType: detail.memory_type || "semantic",
-          tags: detail.tags,
+          tags: now.tags,
           // ttlSeconds=null is "Never expire" — clearExpiry overrides any
           // inherited per-tag retention default.
           ttlSeconds: ttlSeconds ?? undefined,
           clearExpiry: ttlSeconds === null,
           charLimit: detail.char_limit ?? undefined,
-          ...(await keptRecheck(detail)),
-        }),
-      );
+          ...now.kept,
+        });
+      });
       toast(ttlSeconds === null ? "Expiry cleared — never expires" : "Expiry updated", "ok");
     } catch (e) {
       if (await refusedAsChanged(e)) return;
@@ -1625,13 +1673,17 @@ export function MemoryInspector({
           /* keep raw string */
         }
       }
-      const saved = await setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
-        memoryType: detail.memory_type || "semantic",
-        // The person read the text and saved it: that decides a row that reads undecided by
-        // its tags, unless they kept it undecided to reword the idea only.
-        tags: detail.kept_tags?.length && !keepUndecided ? detail.kept_tags : detail.tags,
-        charLimit: detail.char_limit ?? undefined,
-      });
+      // In turn with the drawer's other writes (`queueWrite`): a tag edit made while the save
+      // is out is written after it, and refused there, as the text it read changed.
+      const saved = await queueWrite(() =>
+        setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
+          memoryType: detail.memory_type || "semantic",
+          // The person read the text and saved it: that decides a row that reads undecided by
+          // its tags, unless they kept it undecided to reword the idea only.
+          tags: detail.kept_tags?.length && !keepUndecided ? detail.kept_tags : detail.tags,
+          charLimit: detail.char_limit ?? undefined,
+        }),
+      );
       // The new version is epoch nanoseconds: the settle memory keeps whole milliseconds, as
       // a note's `since` reads, so a note raised after this write still shows.
       if (settles && detail.memory_id && hitRow) rememberRow(detail.memory_id, hitRow, Math.floor(saved.version / 1e6));
@@ -1704,9 +1756,9 @@ export function MemoryInspector({
         // restore, so read it again.
         if (r.restored && showing()) {
           const now = inspection.current;
-          readMemory()
+          readInTurn(() => inspection.current === now)
             .then((fresh) => {
-              if (inspection.current === now) setDetail(fresh);
+              if (fresh) setDetail(fresh);
             })
             .catch(() => {
               /* the restore was reported; the drawer keeps what it shows */
@@ -1718,10 +1770,10 @@ export function MemoryInspector({
       // Nothing to restore means the row changed since it was read: show it as it is now.
       toast(r.restored ? "Restored" : "Nothing to restore", r.restored ? "ok" : "info");
       try {
-        const fresh = await readMemory();
-        if (!stale()) setDetail(fresh);
+        const fresh = await readInTurn(() => !stale());
+        if (fresh) setDetail(fresh);
       } catch (e) {
-        if (!stale()) toastError("Reload failed", e, { read: true });
+        toastError("Reload failed", e, { read: true });
       }
     } catch (e) {
       if (stale()) toastError(`Restore of ${memoryKey} failed`, e);

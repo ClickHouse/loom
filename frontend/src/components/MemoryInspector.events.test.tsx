@@ -123,19 +123,48 @@ async function open(detail: MemoryDetail = MARKED, whoami: WhoAmI = bob, role: M
 
 const stillTrue = (events: HTMLElement) => within(events).getByRole("button", { name: "Still true" });
 
-/** Reads answer the row as the writes left it; `hold` keeps the next read out until the
- *  function it answers is called, and that read then answers the row as it was sent. */
+/** The row as the server keeps it behind the drawer's reads and writes. A tag or expiry
+ *  write stores its tags, its expiry and the recheck time it sends; one that sends no time,
+ *  an attestation and a pin confirm the time (`CONFIRMED`), and new text gets a new hash.
+ *  `hold`, `holdWrite` and `holdVerify` keep the next read, write or attestation out until
+ *  the function they answer is called: a held read answers the row as it was when sent, a
+ *  held write or attestation lands when released. */
 function serve(start: MemoryDetail) {
   let stored = start;
+  const confirm = () => (stored.recheck_at ? CONFIRMED : {});
+  const write = (value: unknown, opts: Parameters<typeof api.setMemory>[3] = {}) => {
+    const kept = opts.recheckAt ? { recheck_at: opts.recheckAt, recheck_due: opts.recheckAt < TODAY } : confirm();
+    const expiry = opts.ttlSeconds
+      ? { expires_at: `in ${opts.ttlSeconds} s` }
+      : opts.clearExpiry
+        ? { expires_at: null }
+        : {};
+    const text = value === stored.value ? {} : { value, content_sha256: `${stored.content_sha256}+` };
+    stored = { ...stored, tags: opts.tags ?? [], ...kept, ...expiry, ...text };
+    return { version: 4, pinned: stored.pinned };
+  };
+  const attest = () => {
+    const { verified_by, verified_at, verification } = ATTESTED;
+    stored = { ...stored, ...confirm(), verified_by, verified_at, verification };
+    return ATTESTED;
+  };
   vi.mocked(api.getMemory).mockImplementation(async () => stored);
-  vi.mocked(api.setMemory).mockImplementation(async (_id, _key, _value, opts) => {
-    stored = { ...stored, tags: opts?.tags ?? [] };
-    return { version: 4, pinned: false };
+  vi.mocked(api.setMemory).mockImplementation(async (_id, _key, value, opts) => write(value, opts));
+  vi.mocked(api.verifyMemory).mockImplementation(async () => attest());
+  vi.mocked(api.pinMemory).mockImplementation(async () => {
+    stored = { ...stored, pinned: true, ...confirm() };
+    return { version: 4, pinned: true };
   });
   onTestFinished(() => {
     vi.mocked(api.setMemory).mockImplementation(async () => ({ version: 4, pinned: false }));
+    vi.mocked(api.pinMemory).mockImplementation(async () => ({ version: 4, pinned: true }));
+    vi.mocked(api.verifyMemory).mockReset();
   });
   return {
+    stored: () => stored,
+    change: (fields: Partial<MemoryDetail>) => {
+      stored = { ...stored, ...fields };
+    },
     hold: () => {
       let answer: () => void = () => {};
       vi.mocked(api.getMemory).mockImplementationOnce(() => {
@@ -146,8 +175,38 @@ function serve(start: MemoryDetail) {
       });
       return () => answer();
     },
-    change: (fields: Partial<MemoryDetail>) => {
-      stored = { ...stored, ...fields };
+    holdWrite: () => {
+      let land: () => void = () => {};
+      vi.mocked(api.setMemory).mockImplementationOnce(
+        (_id, _key, value, opts) =>
+          new Promise((resolve) => {
+            land = () => resolve(write(value, opts));
+          }),
+      );
+      return () => land();
+    },
+    holdVerify: () => {
+      let land: () => void = () => {};
+      vi.mocked(api.verifyMemory).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            land = () => resolve(attest());
+          }),
+      );
+      return () => land();
+    },
+    holdPin: () => {
+      let land: () => void = () => {};
+      vi.mocked(api.pinMemory).mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            land = () => {
+              stored = { ...stored, pinned: true, ...confirm() };
+              resolve({ version: 4, pinned: true });
+            };
+          }),
+      );
+      return () => land();
     },
   };
 }
@@ -291,6 +350,50 @@ describe("MemoryInspector out-of-date events", () => {
     expect(screen.queryByRole("region", { name: "Out of date" })).toBeNull();
   });
 
+  it("keeps a pin on screen when a read sent before it answers last", async () => {
+    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
+    const events = await open({ ...MARKED, tags: ["release"] });
+    const row = serve({ ...MARKED, tags: ["release"] });
+    row.change(CLEARED);
+    const answer = row.hold(); // the read after Still true
+    await userEvent.click(stillTrue(events));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Pin" }),
+    );
+    await waitFor(() => expect(api.pinMemory).toHaveBeenCalledTimes(1));
+    // The pin reads the row in place of the read it dropped.
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    const menu = await screen.findByRole("menu", { name: "More actions" });
+    expect(within(menu).getByRole("menuitem", { name: "Unpin" })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Out of date" })).toBeNull();
+  });
+
+  it("keeps an attestation on screen when a read sent before it answers last", async () => {
+    // Kept tags: a pin reads the row back.
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"], kept_tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    const answer = row.hold(); // the read after Pin
+    const more = async () => {
+      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+      return within(await screen.findByRole("menu", { name: "More actions" }));
+    };
+    await userEvent.click((await more()).getByRole("menuitem", { name: "Pin" }));
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    await userEvent.click((await more()).getByRole("menuitem", { name: "Verify" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Verified as human:bob@example.com", "ok"));
+    // Verify reads the row in place of the read it dropped.
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
+    answer();
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await more()).getByRole("menuitem", { name: "Remove verification" })).toBeVisible();
+  });
+
   it("shows a viewer Still true, Edit and Delete unavailable with the role they need", async () => {
     const events = await open(MARKED, bob, "viewer");
     for (const name of ["Still true", "Edit", "Delete"]) {
@@ -335,8 +438,10 @@ const DUE: MemoryDetail = {
   recheck_after_seconds: 604800,
   recheck_due: true,
 };
-// What Still true leaves on a due memory: its next recheck time.
+// What Still true leaves on a due memory: its next recheck time. A recheck time before
+// TODAY is due.
 const CONFIRMED = { recheck_at: "2026-12-17 08:00:00", recheck_due: false };
+const TODAY = "2026-12-10";
 
 describe("MemoryInspector recheck due", () => {
   const due = () => screen.getByRole("region", { name: "Due for a recheck" });
@@ -670,6 +775,13 @@ describe("MemoryInspector recheck due", () => {
       [["release", "ops"], undefined],
     ]);
     await waitFor(() => expect(toast).toHaveBeenCalledWith("Expiry updated", "ok"));
+    // Both writes sent the row's own time: it is still due, and keeps the hour.
+    expect(row.stored()).toMatchObject({
+      tags: ["release", "ops"],
+      expires_at: "in 3600 s",
+      recheck_at: DUE.recheck_at,
+      recheck_due: true,
+    });
     expect(screen.getByText("ops")).toBeVisible();
   });
 
@@ -689,13 +801,36 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
     await new Promise((r) => setTimeout(r, 20));
     expect(screen.getByText("ops")).toBeVisible();
+    expect(row.stored()).toMatchObject({ tags: ["release", "ops"], expires_at: "in 3600 s" });
+  });
+
+  it("leaves a failed tag edit out of an expiry change made while it was out", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    fail(new Error("network"));
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith("Tag update failed", expect.any(Error)));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.setMemory).mock.calls[1][3]).toMatchObject({ tags: ["release"], ttlSeconds: 3600 });
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Expiry updated", "ok"));
+    expect(row.stored().tags).toEqual(["release"]);
+    expect(screen.queryByText("ops")).toBeNull();
   });
 
   it("keeps a tag added while the read after Still true is out", async () => {
-    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
     await openDrawer({ ...DUE, tags: ["release"] });
     const row = serve({ ...DUE, tags: ["release"] });
-    row.change(CONFIRMED);
     const answer = row.hold(); // the read after Still true
     await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
     await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
@@ -712,36 +847,54 @@ describe("MemoryInspector recheck due", () => {
     expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull();
   });
 
-  it("keeps a tag added while Still true's attestation is out", async () => {
-    let attest: (r: typeof ATTESTED) => void = () => {};
-    vi.mocked(api.verifyMemory).mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          attest = resolve;
-        }),
-    );
+  it("writes a tag added while Still true's attestation is out after it, with the time it moved", async () => {
     await openDrawer({ ...DUE, tags: ["release"] });
     const row = serve({ ...DUE, tags: ["release"] });
+    const attest = row.holdVerify();
     await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
     await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    const land = row.holdWrite(); // ops's write
     await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
-    // ops's write, and the read after it.
-    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(3));
-    row.change(CONFIRMED);
-    row.hold(); // the read after Still true, which never answers
-    attest(ATTESTED);
-    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
+    await new Promise((r) => setTimeout(r, 20));
+    attest();
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    land();
+    // The tag write read the row after the attestation: the time stays where it moved.
+    await waitFor(() => expect(row.stored().tags).toEqual(["release", "ops"]));
+    expect(row.stored()).toMatchObject(CONFIRMED);
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
     expect(screen.getByText("ops")).toBeVisible();
     await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
     await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
     expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["release", "ops", "dev"]);
   });
 
+  // Verify under More actions and Pin confirm the time as Still true does.
+  for (const [action, item, held] of [
+    ["Verify", "Verify", "holdVerify"],
+    ["a pin", "Pin", "holdPin"],
+  ] as const)
+    it(`writes a tag added while ${action} is out after it, with the time it moved`, async () => {
+      const unverified: MemoryDetail = { ...DUE, verification: "none", verified_by: "", verified_at: null };
+      await openDrawer({ ...unverified, tags: ["release"] });
+      const row = serve({ ...unverified, tags: ["release"] });
+      const lands = row[held]();
+      await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+      const menu = await screen.findByRole("menu", { name: "More actions" });
+      await userEvent.click(within(menu).getByRole("menuitem", { name: item }));
+      const land = row.holdWrite(); // ops's write
+      await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+      await new Promise((r) => setTimeout(r, 20));
+      lands();
+      await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+      land();
+      await waitFor(() => expect(row.stored().tags).toEqual(["release", "ops"]));
+      expect(row.stored()).toMatchObject(CONFIRMED);
+    });
+
   it("keeps a tag on screen when an earlier read answers while its write waits", async () => {
-    vi.mocked(api.verifyMemory).mockResolvedValue(ATTESTED);
     await openDrawer({ ...DUE, tags: ["release"] });
     const row = serve({ ...DUE, tags: ["release"] });
-    row.change(CONFIRMED);
     const answer = row.hold(); // the read after Still true
     await userEvent.click(within(due()).getByRole("button", { name: "Still true" }));
     await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
@@ -756,6 +909,53 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(4));
     await waitFor(() => expect(screen.queryByRole("region", { name: "Due for a recheck" })).toBeNull());
     expect(screen.getByText("ops")).toBeVisible();
+  });
+
+  it("refuses a tag added while an edit's save is out, as the text it read changed", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const land = row.holdWrite(); // the save
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await new Promise((r) => setTimeout(r, 20));
+    land();
+    // The tag edit goes after the save, and its read finds the saved text: it is refused
+    // and said, never written under the old text.
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    expect(api.setMemory).toHaveBeenCalledTimes(1);
+    expect(row.stored()).toMatchObject({ value: "PR #4127 merged; the release is unblocked", tags: ["release"] });
+    expect(await screen.findByText("PR #4127 merged; the release is unblocked")).toBeVisible();
+    expect(screen.queryByText("ops")).toBeNull();
+  });
+
+  it("reads a memory it comes back to after the tag write still out for it", async () => {
+    const other: MemoryDetail = { ...DUE, memory_id: "m-2", value: "the deploy runbook lives in the wiki", tags: [] };
+    const rerender = await openMovable({ ...DUE, tags: ["release"] });
+    const row = serve({ ...DUE, tags: ["release"] });
+    const send = row.hold(); // the read before ops's write
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.getMemory).toHaveBeenCalledTimes(2));
+    vi.mocked(api.getMemory).mockImplementationOnce(async () => other);
+    rerender("deploy/window");
+    await screen.findByText(other.value as string);
+    rerender("release/blocker");
+    await new Promise((r) => setTimeout(r, 20));
+    send();
+    // The drawer's read of the memory goes after ops's write.
+    await waitFor(() => expect(screen.getByText("ops")).toBeVisible());
+    await userEvent.type(screen.getByLabelText("Add a tag"), "dev{Enter}");
+    await waitFor(() => expect(row.stored().tags).toEqual(["release", "ops", "dev"]));
   });
 
   it("reads the memory for an earlier tag change when the later one fails", async () => {
