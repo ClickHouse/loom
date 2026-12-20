@@ -26,6 +26,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from importlib.util import find_spec
 from pathlib import Path
@@ -391,7 +392,7 @@ def _say(notice: str) -> None:
             os.dup2(null.fileno(), sys.stdout.fileno())
 
 
-# The stop signals that came, none while Lite starts and serves. A handler only records
+# The stop signals that came; empty until one does. A handler only records
 # its signal and raises nothing, so no call is cut short: the start of a child, which
 # would then run with no supervisor, the stop of the children, the making and the
 # removal of an ephemeral directory. The supervisor looks here where it waits, and stops
@@ -420,7 +421,7 @@ def _pause(seconds: float) -> None:
 
 def _stop_signals() -> list[int]:
     """Ctrl-C and the termination signals Lite acts on. A Ctrl-C or a hangup the process
-    started out ignoring (a shell's background job, `nohup`) stays ignored. SIGTERM is
+    started out ignoring (a script's background job, `nohup`) stays ignored. SIGTERM is
     always acted on: it is the request to stop."""
     return [
         signum
@@ -859,6 +860,8 @@ def _supervise(
                 break
         if body is None:
             return server.returncode or 1
+        # A stop request that came with the server's last answers: no banner follows it.
+        _check_stop(data, service_stop, stop_on_stdin_close)
         known = {
             "pid": os.getpid(),
             "server_pid": _server_pid(server, data),
@@ -873,7 +876,9 @@ def _supervise(
         if args.open:
             import webbrowser
 
-            webbrowser.open(f"{url}/")
+            # On a thread of its own: a browser that runs in the terminal returns when
+            # it is closed, and the supervisor looks for a stop request meanwhile.
+            threading.Thread(target=webbrowser.open, args=(f"{url}/",), daemon=True).start()
         return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
         try:

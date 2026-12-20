@@ -183,14 +183,16 @@ can stop both when it receives Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
   up to 30 seconds for both children to exit, then kills any that remain.
   - Once the supervisor starts its children, a Ctrl-C or a termination signal is
-    recorded and interrupts nothing. The supervisor stops at its next look: within a
-    quarter second while it serves, and once the request in flight has answered or
-    timed out while the server starts.
+    recorded and interrupts nothing. The supervisor stops at its next look, within a
+    quarter second while it serves. Before that, between two looks it waits on its
+    requests to the server: up to three health requests of 2 seconds each as the
+    server starts, and behind the banner two settings requests of 5 seconds each and
+    one of 2 seconds to a local model server.
   - So a child that was starting as the signal came is stopped with the other, and
     two signals at once make one stop.
   - A signal that comes while the children stop kills them at once, so no child is
     left running.
-  - A Ctrl-C or a hangup the process started out ignoring (a shell's background job,
+  - A Ctrl-C or a hangup the process started out ignoring (a script's background job,
     `nohup clickhouse-loom-lite`) stays ignored. A start through `npx` ignores
     neither: Node resets signal handling as it starts, so a hangup stops a Lite
     started as `nohup npx @clickhouse/loom-lite`.

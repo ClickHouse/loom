@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -125,7 +126,7 @@ _UP = {"status": "ok", "instance": "server", "build_commit": "abc"}
 @pytest.fixture(autouse=True)
 def started_from_a_terminal() -> Iterator[None]:
     """Each test starts with Ctrl-C and the hangup as a start from a terminal has them,
-    whatever this test run started with (a shell's background job starts out ignoring
+    whatever this test run started with (a script's background job starts out ignoring
     Ctrl-C, `nohup` the hangup), and leaves the stop signals' handlers as it found them."""
     before = {s: signal.getsignal(s) for s in (signal.SIGINT, *lite._TERMINATION)}
     signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -447,6 +448,14 @@ def test_a_pause_ends_at_a_stop_signal(monkeypatch: pytest.MonkeyPatch) -> None:
         lite._STOPPING.clear()
 
 
+def test_the_serving_loop_waits_in_pauses(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Never in one sleep, which a stop signal would not end."""
+    pauses: list[float] = []
+    monkeypatch.setattr(lite, "_pause", pauses.append)
+    _, _, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP])
+    assert code == 0 and pauses and set(pauses) == {1.0}
+
+
 @pytest.mark.parametrize("child", ["loom_extractor", "server.cli"])
 def test_a_stop_signal_as_a_child_starts_stops_that_child_too(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, child: str
@@ -543,6 +552,53 @@ def test_ctrl_c_or_a_hangup_stops_a_serving_lite_unless_the_process_started_out_
     # Ignored, it stops nothing: the server runs until it exits by itself.
     assert server.terminated is not ignored and extractor.terminated
     assert signal.getsignal(signum) is given
+
+
+def test_a_stop_signal_as_the_server_becomes_ready_shows_no_banner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+    real = lite._is_process
+
+    def is_process(body: dict[str, Any], pid: int) -> bool:
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)  # the signal arrives with the server's answer
+        return real(body, pid)
+
+    monkeypatch.setattr(lite, "_is_process", is_process)
+    (extractor, server), shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], server_polls=10**6
+    )
+    assert code == 0 and shown == [] and server.terminated and extractor.terminated
+    assert not (data / "lite.json").exists() and lite._STOPPING == []
+
+
+def test_a_browser_that_stays_open_does_not_hold_the_serving_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`--open` with a browser that runs in the terminal, which returns when it is
+    closed: a stop signal meanwhile stops Lite."""
+    data = tmp_path / "lite"
+    closed, returned = threading.Event(), threading.Event()
+    opened: list[tuple[str, bool]] = []
+
+    def browse(url: str) -> bool:
+        opened.append((url, closed.wait(5)))
+        returned.set()
+        return True
+
+    monkeypatch.setattr("webbrowser.open", browse)
+    signalled, sent = _signalled_once_it_serves(data, signal.SIGTERM)
+    try:
+        (_, server), _, code = _lite(
+            monkeypatch, data, health=[None, _UP], proc=signalled, flags={"open": True}
+        )
+    finally:
+        closed.set()
+    assert code == 0 and sent == [signal.SIGTERM] and server.terminated
+    # Closed once Lite had stopped: a start the browser held would have waited it out.
+    assert returned.wait(5) and opened == [("http://127.0.0.1:7781/", True)]
 
 
 def test_a_termination_stops_a_serving_lite_that_started_out_ignoring_it(
@@ -730,17 +786,11 @@ class _SignalledAtFirstPoll(_Proc):
 
 
 def test_a_signal_as_the_stop_begins_kills_the_child_and_does_not_interrupt_it() -> None:
-    signums = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    before = {s: signal.getsignal(s) for s in signums}
-    signal.signal(signal.SIGINT, signal.default_int_handler)
     child = _SignalledAtFirstPoll()
     try:
         lite._stop([child, None])  # type: ignore[list-item]
     except KeyboardInterrupt:
         pytest.fail("the signal interrupted the stop, which left its child running")
-    finally:
-        for signum, handler in before.items():
-            signal.signal(signum, handler)
     assert child.killed
 
 
@@ -1541,6 +1591,28 @@ def test_a_termination_during_an_ephemeral_start_removes_its_directory(
         return real_settings(args)
 
     monkeypatch.setattr(lite, "_settings", settings_then_fetch)
+    started, _, code = _lite(monkeypatch, scratch, health=[None], flags=_EPHEMERAL)
+    assert (started, code) == ([], 130) and not scratch.exists()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_a_stop_signal_as_an_ephemeral_directory_is_made_removes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The start takes its stop signals before it makes the directory: one that comes
+    there is recorded, the start ends at its first look and the directory goes."""
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    make = lite.tempfile.mkdtemp
+    before = signal.getsignal(signal.SIGTERM)
+
+    def mkdtemp(*args: Any) -> str:
+        made = make(*args)
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler), "the directory is made before the stop signals are taken"
+        handler(signal.SIGTERM, None)  # the signal arrives
+        return made
+
+    monkeypatch.setattr(lite.tempfile, "mkdtemp", mkdtemp)
     started, _, code = _lite(monkeypatch, scratch, health=[None], flags=_EPHEMERAL)
     assert (started, code) == ([], 130) and not scratch.exists()
     assert signal.getsignal(signal.SIGTERM) is before
