@@ -1493,6 +1493,9 @@ type DecisionPrecedentsInput = wire.DecisionPrecedentsInput
 // DecisionPrecedentsOutput is the response from decision.precedents.
 type DecisionPrecedentsOutput = wire.DecisionPrecedentsOutput
 
+// DecisionQuoteHit is a model used by Loom operations.
+type DecisionQuoteHit = wire.DecisionQuoteHit
+
 // DecisionRecordInput is the request to decision.record.
 type DecisionRecordInput = wire.DecisionRecordInput
 

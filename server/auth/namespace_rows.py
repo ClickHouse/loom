@@ -25,6 +25,7 @@ async def write(
     *,
     edit: pg_registry.Change | None = None,
     grants: bool = False,
+    keep_date: bool = False,
     autoregister: bool = False,
     ch: Any = None,
     settings: Mapping[str, Any] | None = None,
@@ -36,16 +37,19 @@ async def write(
     Under the Postgres authority `edit` (when given) rewrites each one's head row under
     its lock instead (`pg_registry.change_all`: the row it returns for the row read, or
     for None when there is none), journalled in that transaction against the locked rows,
-    and `grants` moves the org's grant maps with them. `autoregister` rows land only below
-    any explicit row (`pg_registry.autoregister`; in ClickHouse by their version), so only
-    those of a name with no row are journalled. Under ClickHouse `rows` are inserted under
-    the org's identity write, with the insert `settings`."""
+    and `grants` moves the org's grant maps with them. `keep_date` marks an erasure's
+    rewrite through `edit`: the head versions it a second above the row it replaces, never
+    by the clock (`pg_registry.put`); ClickHouse stores the row's own `updated_at`.
+    `autoregister` rows land only below any explicit row (`pg_registry.autoregister`; in
+    ClickHouse by their version), so only those of a name with no row are journalled.
+    Under ClickHouse `rows` are inserted under the org's identity write, with the insert
+    `settings`."""
 
     whole = [dict(r) for r in rows]
     if pg.enabled() and edit is not None:
         namespaces = [str(r["namespace"]) for r in whole]
         return await pg_registry.change_all(
-            org, namespaces, edit, grants=grants, journal=_journalled
+            org, namespaces, edit, grants=grants, journal=_journalled, keep_date=keep_date
         )
     if pg.enabled():
         # Before governed_write records a narrowing that never commits.

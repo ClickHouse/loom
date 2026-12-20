@@ -70,7 +70,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
-from server.settings import settings
+from server.settings import PERMISSION_LAG_CAP_SETTING, settings
 
 # What a change keeps: another worker subject, reader or connection is another source,
 # whose copies need a new id.
@@ -135,10 +135,14 @@ def _check_bound(bound: int, *, access: str | None) -> None:
             f"permission_lag_bound_s is at least {floor} s on this deployment: each list "
             "must be read again before it expires"
         )
-    if bound > (ceiling := int(settings.knowledge_source_permission_lag_max_seconds)):
+    if bound > (cap := int(settings.knowledge_source_permission_lag_max_seconds)):
         raise BadConfigError(
-            f"permission_lag_bound_s is at most {ceiling} s on this deployment "
-            "(LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS)"
+            f"permission_lag_bound_s is at most {cap} s on this deployment, the cap "
+            f"{PERMISSION_LAG_CAP_SETTING} sets: send a bound within it, or have a platform "
+            "admin raise the cap",
+            reason="bound_above_cap",
+            setting=PERMISSION_LAG_CAP_SETTING,
+            limit=cap,
         )
 
 
@@ -408,7 +412,8 @@ async def handle_knowledge_source_worker_assign_preview(
     request = _request(input)
     plan = await _planned(request)
     # The rule list and inspect answer for the stored row, so the source then shows it.
-    rule = source_ops._access_rule(plan.row, items_shown=True, selection=request.config.selection)
+    config, _items = decode_assigned_source(plan.row)
+    rule = source_ops._access_rule(plan.row, items_shown=True, assignment=config)
     limits = (
         {
             "permission_lag_bound_min_s": bound_floor_s(),

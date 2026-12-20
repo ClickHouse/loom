@@ -93,6 +93,7 @@ from server.core.errors import (
     ClaimLostError,
     ModelCallDeferred,
     ModelCallRefused,
+    SecretRefusedError,
     SourceAddressTakenError,
     ValidationError,
 )
@@ -100,6 +101,7 @@ from server.core.hashing import sha256_document_text, sha256_text
 from server.core.pg_lease import PublicationPending
 from server.core.ratelimit import Slot, admit_route, caller_slot, org_charged
 from server.core.shielded import finish_cleanup, shielded
+from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
     READER_OPTIONS_MAX_BYTES,
@@ -130,7 +132,9 @@ from server.knowledge.app import (
     document_gate,
     mirrors,
     private_sync,
+    screening,
     source_claims,
+    source_controls,
     source_exclusions,
     source_retirements,
     suppression,
@@ -195,6 +199,12 @@ _REPORTED = retirement_queue.REPORTED
 # The word a claim adds to `server_features` once every live process stores the access
 # list a mirrored source's upload carries.
 ACCESS_LISTS_FEATURE = "access_lists"
+
+# A turn's secret policy, by source and holder: its puts read the source's controls and
+# compile its allow patterns once, and screen under a policy at most 30 s old.
+_turn_policies: TtlCache[tuple[str, str, str, str, str], screening.ScreenPolicy] = TtlCache(
+    30, name="knowledge.worker_screen_policy"
+)
 
 
 def _worker_subject(org: str) -> str:
@@ -1274,6 +1284,18 @@ async def handle_knowledge_source_worker_put(
     return answer
 
 
+async def _screen_policy(turn: Turn) -> screening.ScreenPolicy:
+    """The secret policy of the turn's source (`_turn_policies`)."""
+    src = turn.src
+    key = (src.org, src.namespace, src.name, src.source_id, turn.holder)
+    policy = _turn_policies.get(key, MISS)
+    if policy is MISS:
+        controls = await source_controls.controls_of(src)
+        policy = screening.policy_for(controls, source_name=src.name)
+        _turn_policies.put(key, policy)
+    return policy
+
+
 async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     now = utc_now()
     try:
@@ -1393,6 +1415,20 @@ async def _store_upload(
     tags, metadata = card_tags.stamp(
         await catalog_tags.wanted_for(src), tags, uri=uri, metadata=metadata
     )
+    # Screened before the hash below, which is then the one the row builder writes.
+    try:
+        seen = await screening.screen_text(
+            org=src.org,
+            namespace=src.namespace,
+            source_uri=uri,
+            content=text,
+            title=title,
+            description="",
+            policy=await _screen_policy(turn),
+        )
+    except SecretRefusedError as e:
+        # A code every worker build counts against the one document and goes on past.
+        raise ValidationError(e.message, reason="secret_refused", kinds=e.extra["kinds"]) from e
     with sequential_reads():  # a replica behind a person's write would say free
         held = await store.document_at(src.org, home, uri)
         if held is not None and held["actor"] != SYNC_WORKER_ACTOR:
@@ -1403,7 +1439,7 @@ async def _store_upload(
         # that of a copy that can be searched, and either the revision and the list are
         # the copy's too, and nothing is written, or the title, text and tags are, and
         # the row alone is.
-        digest = sha256_document_text(f"{title}\n{text}")
+        digest = sha256_document_text(f"{seen.title}\n{seen.content}")
         if held is not None and held["searchable"] and held["content_sha256"] == digest:
             same_list = permissions is None or _entries(held["access"]) == _entries(permissions)
             refresh = permissions is not None and not access_list.fresh(
@@ -1414,7 +1450,7 @@ async def _store_upload(
             ) or await _keeps_chunks(
                 turn,
                 uri,
-                (title, text, tags),
+                (seen.title, seen.content, tags),
                 {**metadata, "source_worker_subject": src.worker_subject},
                 access=permissions,
             ):
@@ -1429,9 +1465,9 @@ async def _store_upload(
         org=src.org,
         namespace=home,
         source_uri=uri,
-        content=text,
-        title=title,
-        description=convert.description_of(text),
+        content=seen.content,
+        title=seen.title,
+        description=convert.description_of(seen.content),
         tags=tags,
         metadata=metadata,
         source_class="imported",
@@ -1446,6 +1482,7 @@ async def _store_upload(
                 duplicate_hints=False,  # no caller reads a sync write's answer
                 review_route="knowledge.source.worker.put",
                 embed_path="worker_put",
+                screened=seen,
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put

@@ -19213,6 +19213,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_omitted: NotRequired[int]
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
+    bidi_controls: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
@@ -21476,6 +21477,7 @@ class SearchHit(TypedDict, total=False):
     keys_matched: NotRequired[list[str]]
     glossary_name: NotRequired[str]
     noise: NotRequired[bool]
+    hidden_spans: NotRequired[int]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     code_state: NotRequired[
         Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
@@ -21791,6 +21793,8 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     stores_copy: NotRequired[Optional[bool]]
     later_matches: NotRequired[Optional[bool]]
     limits: NotRequired[list[str]]
+    permission_lag_bound_s: NotRequired[Optional[int]]
+    capped: NotRequired[bool]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):
@@ -22004,6 +22008,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     store_check: NotRequired[Optional["StoreCheck"]]
     recording_links: NotRequired[bool]
     optout_reaction: NotRequired[str]
+    secret_policy: NotRequired[str]
+    secret_allow_pattern_count: NotRequired[int]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
@@ -22052,6 +22058,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     too_large: NotRequired[int]
     comments_cut: NotRequired[int]
     comments_unread: NotRequired[int]
+    secrets_masked: NotRequired[int]
+    secrets_held: NotRequired[int]
+    documents_refused: NotRequired[int]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -22289,6 +22298,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     store_check: NotRequired[Optional["StoreCheck"]]
     recording_links: NotRequired[bool]
     optout_reaction: NotRequired[str]
+    secret_policy: NotRequired[str]
+    secret_allow_pattern_count: NotRequired[int]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     rule_counts: NotRequired[dict[str, int]]
@@ -22711,6 +22722,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
+    secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
+    secret_allow_patterns: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -22748,6 +22761,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
+    secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
+    secret_allow_patterns: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):

@@ -6,7 +6,7 @@ leaves its own temporary directory, which holds Lite's output.
 
 Each case takes a few seconds, most of it the supervisor's imports. They stay in the
 unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
-test sends a real signal or closes a real pipe on the supervisor."""
+test runs the supervisor as a process of its own."""
 
 from __future__ import annotations
 
@@ -55,30 +55,48 @@ server.serve_forever()
 """
 
 # `clickhouse-loom-lite <flags>` from this tree, its server child replaced by the stand-in.
-# Told to, it takes a stop signal in the instant before an ephemeral directory's removal,
-# or a termination signal inside a destructor once it serves.
+# Told to, it takes a termination signal as its server starts (the server's process ID
+# goes to the file named), once the start returned, before an ephemeral directory's
+# removal, or inside a destructor once it serves. Ctrl-C and the hangup reach it as they
+# do a start from a terminal, whatever the test run itself started with; told to, it
+# starts out ignoring the hangup, as under `nohup`.
 _LITE = """
 import os, signal, subprocess, sys
 from server.cli import app, lite
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
+nohup = os.environ.get("STAND_IN_IGNORES_THE_HANGUP")
+signal.signal(signal.SIGHUP, signal.SIG_IGN if nohup else signal.SIG_DFL)
+
+
+def signalled():
+    os.kill(os.getpid(), signal.SIGTERM)
+    for _ in range(1000):  # the handler runs in here
+        pass
 
 
 def child(module, args, env, **kwargs):
     assert module == "server.cli", module
     port = args[args.index("--port") + 1]
-    return subprocess.Popen(
+    server = subprocess.Popen(
         [sys.executable, sys.argv[1], port], env=env, start_new_session=True, **kwargs
     )
+    if started := os.environ.get("STAND_IN_SIGNAL_AS_THE_SERVER_STARTS"):
+        with open(started, "w") as said:
+            said.write(str(server.pid))
+        signalled()
+    return server
 
 
-def interrupted():
-    raise KeyboardInterrupt
+def start(args, started=lite._start):
+    code = started(args)
+    signalled()
+    return code
 
 
 class Signalled:
-    def __del__(self):
-        os.kill(os.getpid(), signal.SIGTERM)
-        for _ in range(1000):  # the handler runs in here, where Python drops what it raises
-            pass
+    def __del__(self):  # Python drops what a handler raises in here
+        signalled()
 
 
 def banner(*args, said=lite._banner, **kwargs):
@@ -88,7 +106,7 @@ def banner(*args, said=lite._banner, **kwargs):
 
 lite._child = child
 if os.environ.get("STAND_IN_SIGNAL_BEFORE_REMOVAL"):
-    lite._ignore_stop_signals = interrupted
+    lite._start = start
 if os.environ.get("STAND_IN_SIGNAL_IN_DESTRUCTOR"):
     lite._banner = banner
 raise SystemExit(app.main(["lite", *sys.argv[2:]]))
@@ -277,9 +295,9 @@ def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Pat
         _end(lite)
 
 
-def test_a_stop_signal_just_before_the_removal_leaves_it_to_the_exit_of_the_process(
-    tmp_path: Path,
-) -> None:
+def test_a_stop_signal_just_before_the_removal_does_not_interrupt_it(tmp_path: Path) -> None:
+    """The children were stopped: the signal repeats the stop request and is only
+    recorded, so the start's exit code stands."""
     run = _Run(tmp_path)
     run.env["STAND_IN_SIGNAL_BEFORE_REMOVAL"] = "1"
     ready = tmp_path / "ready.json"
@@ -289,8 +307,7 @@ def test_a_stop_signal_just_before_the_removal_leaves_it_to_the_exit_of_the_proc
         assert run.directories() == [Path(known["path"])]
         assert lite.stdin is not None
         lite.stdin.close()
-        # The signal ends the process as an interrupt does, and the directory goes as it exits.
-        assert run.stopped(lite) == -signal.SIGINT, run.said()
+        assert run.stopped(lite) == 0, run.said()
         assert run.directories() == [] and not _answers(known["url"])
     finally:
         _end(lite)
@@ -299,17 +316,100 @@ def test_a_stop_signal_just_before_the_removal_leaves_it_to_the_exit_of_the_proc
 def test_a_termination_signal_that_lands_in_a_destructor_still_stops_lite(
     tmp_path: Path,
 ) -> None:
-    """Python drops what a signal handler raises there, so the request must be kept."""
+    """Python drops what a signal handler raises there: the handler raises nothing,
+    and the supervisor finds the signal at its next look."""
     run = _Run(tmp_path)
     run.env["STAND_IN_SIGNAL_IN_DESTRUCTOR"] = "1"
     ready = tmp_path / "ready.json"
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
     try:
         assert run.stopped(lite) == 0, run.said()
-        assert "Exception ignored" in run.said() and "Stopping Loom Lite" in run.said()
+        assert "Exception ignored" not in run.said() and "Stopping Loom Lite" in run.said()
         assert run.directories() == [] and not ready.exists()
     finally:
         _end(lite)
+
+
+def test_a_stop_signal_as_the_server_starts_leaves_no_server(tmp_path: Path) -> None:
+    """The signal is handled before the supervisor holds the server's process: a
+    handler that raised there would leave the server running with no supervisor."""
+    run = _Run(tmp_path)
+    started = tmp_path / "server.pid"
+    run.env["STAND_IN_SIGNAL_AS_THE_SERVER_STARTS"] = str(started)
+    lite = run.start(run.lite, "--ephemeral")
+    server = 0
+    try:
+        assert run.stopped(lite) == 0, run.said()
+        server = int(started.read_text())
+        with pytest.raises(ProcessLookupError):
+            os.kill(server, 0)
+        assert "Stopping Loom Lite" in run.said() and list(run.tmp.iterdir()) == []
+    finally:
+        _end(lite)
+        if server:  # a server the supervisor left running
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(server, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(
+    "together",
+    [("SIGTERM", "SIGHUP"), ("SIGTERM", "SIGINT")],  # by name: Windows has no SIGHUP
+    ids=["two terminations", "a termination and Ctrl-C"],
+)
+def test_two_stop_signals_at_once_still_stop_the_server(
+    tmp_path: Path, together: tuple[str, str]
+) -> None:
+    """Both are pending when the supervisor runs again. After a first handler that raised,
+    Python would run the second as the stop of the children begins, and interrupt it."""
+    run = _Run(tmp_path)
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
+    known: dict[str, Any] = {}
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        # Held while both are sent, so neither is handled before the other is pending.
+        os.kill(lite.pid, signal.SIGSTOP)
+        try:
+            for name in together:
+                os.kill(lite.pid, getattr(signal, name))
+        finally:
+            os.kill(lite.pid, signal.SIGCONT)
+        assert run.stopped(lite) == 0, run.said()
+        with pytest.raises(ProcessLookupError):
+            os.kill(known["server_pid"], 0)
+        assert "Stopping Loom Lite" in run.said()
+        assert list(run.tmp.iterdir()) == [] and not ready.exists()
+    finally:
+        _end(lite)
+        if known:  # a server the supervisor left running
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(known["server_pid"], signal.SIGKILL)
+
+
+def test_a_hangup_does_not_stop_a_lite_that_started_out_ignoring_it(tmp_path: Path) -> None:
+    """As under `nohup`. A termination signal still stops it."""
+    run = _Run(tmp_path)
+    run.env["STAND_IN_IGNORES_THE_HANGUP"] = "1"
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
+    known: dict[str, Any] = {}
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        os.kill(lite.pid, signal.SIGHUP)
+        # A Lite that took the hangup begins its stop within a quarter second and exits.
+        with pytest.raises(subprocess.TimeoutExpired):
+            lite.wait(2)
+        assert _answers(known["url"]), run.said()
+        os.kill(lite.pid, signal.SIGTERM)
+        assert run.stopped(lite) == 0, run.said()
+        with pytest.raises(ProcessLookupError):
+            os.kill(known["server_pid"], 0)
+        assert list(run.tmp.iterdir()) == [] and not ready.exists()
+    finally:
+        _end(lite)
+        if known:  # a server the supervisor left running
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(known["server_pid"], signal.SIGKILL)
 
 
 def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path) -> None:

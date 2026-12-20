@@ -44,6 +44,7 @@ Every change to a setting's default, from `server/settings/_history.py`. A deplo
 
 | Release | Variable | Was | Is | Why |
 | --- | --- | --- | --- | --- |
+| 1.5.0 | `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `604800` | `21600` | A mirrored source assigned to a worker trusts a copy's access list for at most 6 hours unless the cap is raised, so a permission removed upstream stops admitting a reader within hours. A source stored with a longer bound is read at the cap and keeps its own value, which applies again once the cap is raised above it. A sync interval above 3 hours needs the cap raised to at least twice the interval, or every bound is refused. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_RESPONSE_MAX_BYTES` | `262144` | `1048576` | Parallel legs under the broker's per-leg deadline read up to 1 MiB from each provider response, room for the larger hit count. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_HITS` | `10` | `100` | Parallel legs under the broker's per-leg deadline return more hits in the same time; a request still asks fewer with top_k. |
 | 1.5.0 | `LOOM_KNOWLEDGE_LIVE_SEARCH_MAX_SOURCES` | `3` | `16` | Live legs now run in parallel, each under the broker's per-leg deadline, so searching more connected sources no longer adds their times together, up to the org's in-flight share of live legs in each process (at least 4 at once). |
@@ -1147,6 +1148,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_WINDOW_TOKENS_CJK` | `int` | `400` | live | Tokens in one window of text whose letters are 30% or more Chinese, Japanese or Korean, context included; at most the embedder's limit less 10%. |
 | `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE` | `float` | `0.82` | live | Share of a window's length from its start to the next window's start: 1.0 leaves no overlap, 0.82 overlaps by 18%. |
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
+| `LOOM_KNOWLEDGE_SECRET_POLICY_DEFAULT` | `'redact' \| 'hold' \| 'refuse'` | `'redact'` | live | What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document. |
 
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)
 
@@ -1233,7 +1235,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_CONCURRENCY` | `int` | `1` |  | Copies and access checks a process's copy turn sends at once; 1 sends one at a time. Raise it only with each worker's `concurrent_per_org` at least this times `knowledge_source_worker_turn_concurrency` plus room for live reads. |
 | `LOOM_KNOWLEDGE_SOURCE_WORKER_TURN_CONCURRENCY` | `int` | `1` |  | Worker sources whose copy turns a process runs at once in the mirrored phase; 1 runs them one at a time. Up to this times the copy concurrency requests reach one worker. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` | `int` | `3600` |  | Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody. |
-| `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `int` | `604800` | live | Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored before this was lowered is read as this value. |
+| `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` | `int` | `21600` | live | Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored above this is read as this value until it is raised again. Below twice knowledge_source_sync_interval_seconds, the least bound, every bound is refused. A runtime override of it is set by a platform admin and journalled: raising it widens. |
 | `LOOM_KNOWLEDGE_SOURCE_ACL_MAX_ENTRIES` | `int` | `10000` |  | Maximum team and member rows read for one project's complete permission list. A larger list refuses publication rather than granting from a partial page. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | `bool` | `False` |  | Enable optional source push setup, callbacks and Drive renewal; false keeps polling only. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | `int` | `300` |  | Seconds between bounded channel-renewal pages; channels renew a day before expiry. |

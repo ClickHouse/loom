@@ -28,7 +28,8 @@ def _hold_cause(error: BaseException) -> BaseException:
 
 class RebuildEmbedder:
     """Raw provider requests, at most eight concurrently, without cache writes. Its token
-    count and input limit are those of `counter`, the target embedder `fetch` belongs to."""
+    count and input limit are those of `counter`, the target embedder `fetch` belongs to.
+    `root` is the API root a compatible target posts to, '' for another provider."""
 
     def __init__(
         self,
@@ -36,8 +37,10 @@ class RebuildEmbedder:
         dim: int,
         fetch: Callable[[str], Awaitable[list[float]]],
         counter: TokenCounter,
+        *,
+        root: str = "",
     ) -> None:
-        self.model_name, self.dim, self.fetch = model, dim, fetch
+        self.model_name, self.dim, self.fetch, self.root = model, dim, fetch, root
         self._counter = counter
 
     @property
@@ -77,6 +80,7 @@ def rebuild_target(
         else environment_provider_key(provider)
     )
     target: TokenCounter
+    root = ""
     if provider == "bedrock":
         target = bedrock = BedrockEmbedder(model=model, dim=dim)
         fetch = bedrock._embed_document_raw
@@ -92,7 +96,7 @@ def rebuild_target(
         target = compatible = CompatibleEmbedder(
             model=model, dim=dim, base_url=url, send_dimensions=send_dimensions, api_key=key
         )
-        fetch = compatible._embed_one_raw
+        fetch, root = compatible._embed_one_raw, url
     elif provider == "fake":
         target = fake = FakeNGramEmbedder(dim=dim)
         fetch = fake.embed
@@ -101,4 +105,4 @@ def rebuild_target(
         fetch = local.embed
     else:
         raise ValueError("Unsupported rebuild provider")
-    return RebuildEmbedder(model, dim, fetch, target)
+    return RebuildEmbedder(model, dim, fetch, target, root=root)

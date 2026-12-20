@@ -189,6 +189,10 @@ def _reads(person: str) -> dict[str, Read]:
             {owner},
         ),
         "SCIM holder": (lambda: _decision(person).holder([person]), {contact}),
+        "SCIM link time": (
+            lambda: pg_sso_links.linked_since(ORG, person, 0, 0),
+            {owner},
+        ),
     }
 
 

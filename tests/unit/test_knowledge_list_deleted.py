@@ -291,6 +291,8 @@ async def test_a_copy_past_its_sources_retention_says_so(
         "follow_store": 0,
         "recording_links": 0,
         "optout_reaction": "",
+        "secret_policy": "",
+        "secret_allow_patterns": [],
         "version": 1,
     }
 

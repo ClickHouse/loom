@@ -423,6 +423,25 @@ reader of the namespace reads is made of it. A worker release that sends no list
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
 
+## The permission bound's cap
+
+`LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, the cap on how long a mirrored
+source assigned to a worker trusts a copy's access list, defaults to 21,600 seconds (6
+hours). A deployment that does not set it reads every source stored with a longer
+`permission_lag_bound_s` at 6 hours from the upgrade: a copy whose list is older admits
+nobody until the worker's next turn lists it again. Each source keeps its stored bound,
+so no migration runs and nothing is rewritten. `loom doctor` counts these sources
+(`sources_capped`), and inspect answers `access_rule.capped: true` for each. To keep the
+longer bounds, a platform admin raises the cap (`loom settings set
+knowledge_source_permission_lag_max_seconds <seconds>`, at most 604,800), which the
+governance journal records as a widening; the stored bounds apply again at once. The
+least bound an assignment may set is twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`:
+a deployment whose sync interval is above 10,800 seconds (3 hours) raises the cap to at
+least twice the interval, or every bound sent is refused and an access list can expire
+before the turn that reads it again. `sources_capped` warns while the cap is below that
+floor. During the rollout a replica of the previous build reads its own default until it
+is replaced.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the
@@ -722,8 +741,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    `LOOM_DOCUMENT_OBJECT_STORE=s3`, since the previous build reads a bucket row's empty
    `data` and answers its download `410 BLOB_GONE` (rule 9); and
    `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs could write
-   the mirror's packs through a tier checkout (rule 64). Save a local embedder in Admin ›
-   Models only then as well, when the previous build cannot read one: a process of that
+   the mirror's packs through a tier checkout (rule 64). Wait until then to save a local
+   embedder, a local LLM or an embedding-only configuration in Settings › Models & keys
+   if the previous build cannot read that choice. A process of that
    build refuses to start on one, and one already running stops applying model changes
    (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
@@ -1739,8 +1759,8 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
-Before rolling back to a build that
-cannot read a local embedder saved in Admin › Models, reset the model settings to the
+Before rolling back to a build that cannot read a saved local embedder, local LLM or
+embedding-only configuration, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
 reset. A failed one is retried (Retry rebuild in Admin › Models, or

@@ -3315,8 +3315,10 @@ funnels that do are the erasure residue census, the speaker erasure's census, th
 deletion's residue count, the residue count of a released hold's documents and the whole
 speaker release runner, the directory read of a person's spellings, the revocation
 snapshot and the keyed and outright revocation reads, the grant load, the reads of the
-restricted or closed directory rows of one org and of several, a mirror's per-row
-permission check and its admission of the access lists a catalogue count is kept by
+restricted or closed directory rows of one org and of several, the provisioning decision
+of a cell that requires SCIM provisioning (under the Postgres authority its reads of the
+tables that moved are Postgres statements), a mirror's per-row permission check and its
+admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
 stored copies, the idempotency replay read, the keyed revision lookup of a memory
 update resend and the read of the instance transfers' org index a reconcile after a

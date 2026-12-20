@@ -69,14 +69,24 @@ within the source's `permission_lag_bound_s` of the read, and no listing is read
 source. A list from a future clock, or one with no `checked_at`, is no evidence.
 
 `permission_lag_bound_s` is set where the source is assigned: at least twice the sync
-interval, so each list is read again before it expires, and at most
-`LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`. Left out, it is
-`LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, raised to twice the sync interval when that is
-longer, and never above the ceiling. A bound stored before the ceiling was lowered is
-read as the ceiling. A mirrored source's turn comes every sync interval and lists
-every document, so each list is read again; an upload whose text, revision and list are
-the copy's writes nothing, and one whose list differs, or whose stored list is past half
-the bound, writes the document row alone with the new list and keeps the chunks.
+interval, so each list is read again before it expires, and at most the cap
+`LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS` (6 hours unless it is raised). A cap
+below twice the sync interval leaves no bound to send, and `loom doctor` warns of it
+(`sources_capped`). A larger bound is refused with `BAD_CONFIG`, reason
+`bound_above_cap`, naming the setting and its value. Left out, the bound is `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`,
+raised to twice the sync interval when that is longer, and never above the cap. A source
+keeps the bound it stored: every read applies the cap in force, so lowering the cap
+narrows each source at its next read and raising it again restores the stored bound with
+no rewrite. `knowledge.source.inspect` answers the bound reads apply as
+`access_rule.permission_lag_bound_s`, with `capped: true` while the stored one is above
+the cap, and `loom doctor` counts those sources (`sources_capped`). At runtime a platform
+admin changes the cap (`/v1/admin/settings.set`, `loom settings set`), and the governance
+journal records a raise as a widening and a cut as a restriction.
+
+A mirrored source's turn comes every sync interval and lists every document, so each list
+is read again; an upload whose text, revision and list are the copy's writes nothing, and
+one whose list differs, or whose stored list is past half the bound, writes the document
+row alone with the new list and keeps the chunks.
 
 A read binds the source's mirror only while the registration the request first read is
 still the latest, still mirrored, still decodes, and the caller reads its namespace; a

@@ -1501,7 +1501,12 @@ async def _namespace_tier_refusal(call: _AdmittedCall, traffic_class: str) -> di
             {
                 "content": [{"type": "text", "text": msg}],
                 "isError": True,
-                "structuredContent": {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait},
+                "structuredContent": {
+                    "error": msg,
+                    "code": "RATE_LIMITED",
+                    "retry_after_s": wait,
+                    "tier": rl.tier,
+                },
             },
         )
     return None

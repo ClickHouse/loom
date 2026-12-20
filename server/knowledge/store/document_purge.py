@@ -153,6 +153,7 @@ PURGED_TABLES: Final = (
     "loom.chunk_vectors",
     "loom.document_parses",
     "loom.discussion_turns",
+    "loom.knowledge_held_items",
     "loom.document_anchors",
     "loom.dataset_rows",
     "loom.datasets",
@@ -236,6 +237,7 @@ _FLOORED: Final = (
     ("loom.chunk_supersessions", "vers", VER),
     ("loom.document_parses", "revs", REV),
     ("loom.discussion_turns", "revs", REV),
+    ("loom.knowledge_held_items", "revs", REV),
     ("loom.document_anchors", "pvers", PVER),
     ("loom.dataset_rows", "vers", VER),
     ("loom.datasets", "revs", REV),
@@ -247,6 +249,7 @@ _MUTATED: Final = (
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
+    "knowledge_held_items",
     "document_anchors",
     "datasets",
     "dataset_rows",
@@ -605,10 +608,12 @@ async def _purge_slice(
     else:
         await index_state.request_purge(DOCUMENT_INDEX, org, namespace, actor=PURGE_ACTOR, ch=ch)
     sent += 1
-    # 5: section paths hold transcript words; 5b: speakers and participants; 6: anchors
+    # 5: section paths hold transcript words; 5b: speakers and participants; 5c: held
+    # values, sealed, and their previews; 6: anchors
     for table, floor, below in (
         ("loom.document_parses", "revs", REV),
         ("loom.discussion_turns", "revs", REV),
+        ("loom.knowledge_held_items", "revs", REV),
         ("loom.document_anchors", "pvers", PVER),
     ):
         await ch.execute(

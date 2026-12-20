@@ -36,6 +36,8 @@ def _row(**over: Any) -> dict[str, Any]:
         "follow_store": 0,
         "recording_links": 0,
         "optout_reaction": "",
+        "secret_policy": "",
+        "secret_allow_patterns": [],
         "version": 7,
         **over,
     }
@@ -86,6 +88,10 @@ class TestDecodeControls:
             ("slack", {"optout_reaction": "x" * 101}),
             ("gdrive", {"retention_days": 0, "optout_reaction": "no_entry"}),
             ("gdrive", {"retention_days": "thirty"}),
+            ("gdrive", {"secret_policy": "shred"}),
+            ("gdrive", {"secret_allow_patterns": "acme-.*"}),
+            ("gdrive", {"secret_allow_patterns": ["x" * 201]}),
+            ("gdrive", {"secret_allow_patterns": ["a"] * 51}),
         ],
     )
     def test_a_value_this_build_does_not_write_is_unreadable(
@@ -93,6 +99,11 @@ class TestDecodeControls:
     ) -> None:
         with pytest.raises(ControlsUnreadable):
             sc.decode_controls(_row(**over), kind=kind, source_id=SID)
+
+    def test_a_secret_policy_and_its_allow_patterns_decode(self) -> None:
+        row = _row(secret_policy="hold", secret_allow_patterns=["acme-\\d+"])
+        got = sc.decode_controls(row, kind="gdrive", source_id=SID).controls
+        assert (got.secret_policy, got.secret_allow_patterns) == ("hold", ("acme-\\d+",))
 
     def test_slack_decodes_its_retention_and_its_reaction(self) -> None:
         assert "slack" in sc.RETENTION_KINDS and sc.REACTION_KINDS == {"slack"}

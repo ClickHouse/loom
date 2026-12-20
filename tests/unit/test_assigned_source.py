@@ -949,7 +949,7 @@ def test_an_assigned_source_states_its_access_rule(
     shown, decoded = source_ops._assignment(row, {})
     assert shown["items"] == [{"id": "space-1"}] and decoded is not None
     assert decoded.selection == selection
-    answered = source_ops._access_rule(row, items_shown=bool(shown), selection=decoded.selection)
+    answered = source_ops._access_rule(row, items_shown=bool(shown), assignment=decoded)
     assert answered.reader_policy == "collection_wide" and answered.stores_copy is True
     assert answered.later_matches is later and answered.limits == []
     # A worker row that is not assigned states no rule.
@@ -1276,6 +1276,8 @@ def test_a_mirrored_assignment_stores_its_access_and_bound(
     monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 604_800)
     preview = _preview(access="mirrored")
     assert preview.access_rule.reader_policy == domain.POLICY_SOURCE_PERMISSION_CHECKED
+    rule = preview.access_rule
+    assert (rule.permission_lag_bound_s, rule.capped) == (86_400, False)
     assert (
         preview.permission_lag_bound_min_s,
         preview.permission_lag_bound_max_s,

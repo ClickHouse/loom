@@ -46,6 +46,7 @@ from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
 from server.code.domain.index.remote import written_ref
 from server.core import ch, governance_journal, leases, pg, request_work, rmt_carry
+from server.core.caller_regex import compile_caller_regex
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
 from server.core.diagnostics import private_work
@@ -111,6 +112,7 @@ from server.knowledge.app import (
     document_rules,
     document_state,
     legal_holds,
+    screening,
     source_access,
     source_draw,
     source_gates,
@@ -641,13 +643,15 @@ def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
 
 
 def _access_rule(
-    src: KnowledgeSource, *, items_shown: bool, selection: str = ""
+    src: KnowledgeSource, *, items_shown: bool, assignment: AssignedSourceConfig | None = None
 ) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
     follows from the items, so only a caller shown them (`items_shown`) gets it. An
-    assigned source's follows from its `selection` (`_assignment`): it lists a container
-    (`listed`) or reads the documents it names. A source worker's registration names
-    exact resources and no mode adds one, so its answer is false for every reader."""
+    assigned source's follows from its `assignment`'s selection (`_assignment`): it lists
+    a container (`listed`) or reads the documents it names. A source worker's registration
+    names exact resources and no mode adds one, so its answer is false for every reader.
+    A mirrored assignment also answers the bound every read applies to a copy's list, and
+    whether its own is above the deployment's cap, which applies instead."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -661,16 +665,24 @@ def _access_rule(
         later_matches = False
     elif stated and items_shown:
         later_matches = (
-            selection == "listed"
+            assignment is not None and assignment.selection == "listed"
             if domain.is_assigned(src)
             else domain.takes_later_matches(src.kind, src.items)
         )
+    bound: int | None = None
+    capped = False
+    if assignment is not None and src.access == domain.MIRRORED_ACCESS:
+        bound = assigned_bound_s(assignment)
+        # The bound read is the cap exactly when the source's own is above it.
+        capped = (assignment.permission_lag_bound_s or 0) > bound
     return KnowledgeSourceAccessRule(
         reader_policy=rule.reader_policy,
         reason=rule.reason,
         stores_copy=rule.stores_copy,
         later_matches=later_matches,
         limits=list(rule.limits),
+        permission_lag_bound_s=bound,
+        capped=capped,
     )
 
 
@@ -1139,7 +1151,7 @@ async def handle_knowledge_source_list(
                 access_rule=_access_rule(
                     s,
                     items_shown=details or bool(assigned),
-                    selection=assignment.selection if assignment else "",
+                    assignment=assignment,
                 ),
                 mine_decisions=domain.mines(s),
                 repo=s.repo,
@@ -1358,7 +1370,7 @@ async def handle_knowledge_source_inspect(
             access_rule=_access_rule(
                 src,
                 items_shown=details or bool(assigned),
-                selection=assignment.selection if assignment else "",
+                assignment=assignment,
             ),
             mine_decisions=domain.mines(src),
             repo=src.repo,
@@ -2244,8 +2256,11 @@ async def handle_knowledge_source_update(
 async def _update(
     src: KnowledgeSource, input: KnowledgeSourceUpdateInput
 ) -> KnowledgeSourceUpdateOutput:
-    # First: a source of any kind takes its card, and `paused` beside a card field is
-    # refused as any other change is.
+    # First: the secret policy, of a source of any kind, set in a call of its own.
+    if catalog_admin.sent_fields(input) & _SCREENING_FIELDS:
+        return await _set_screening(src, input)
+    # A source of any kind takes its card, and `paused` beside a card field is refused as
+    # any other change is.
     if catalog_admin.card_fields_sent(input):
         return await catalog_admin.update_card(src, input)
     # Before `paused`, which a source assigned to a worker takes beside it.
@@ -2325,6 +2340,48 @@ async def _update(
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
         **_registration_answer(updated, links.value),
     )
+
+
+_SCREENING_FIELDS = frozenset({"secret_policy", "secret_allow_patterns"})
+
+
+async def _set_screening(
+    src: KnowledgeSource, input: KnowledgeSourceUpdateInput
+) -> KnowledgeSourceUpdateOutput:
+    """Set the source's secret policy and allow patterns, for a namespace administrator,
+    sent with no other change, once every live replica screens with them (503
+    `rollout_incomplete` before: an older build's controls write would drop them). Each
+    pattern compiles under RE2's bound (422 naming what RE2 refused). Written into the
+    source's controls under the sources lease, its other controls carried; a value the
+    source already holds writes nothing."""
+    from server.knowledge.app import source_controls  # it imports this module
+
+    if other := sorted(catalog_admin.sent_fields(input) - _SCREENING_FIELDS):
+        raise ValidationError(
+            "secret_policy and secret_allow_patterns are set in their own call: send them "
+            f"without {', '.join(other)}",
+            reason="screening_alone",
+        )
+    await _require_source_admin(input.org, input.namespace)
+    await source_controls.require_controls_fleet()
+    await screening.require_open()
+    patterns = None if input.secret_allow_patterns is None else tuple(input.secret_allow_patterns)
+    for p in patterns or ():
+        compile_caller_regex(p, match_only=True, max_mem=screening.ALLOW_PATTERN_MAX_MEM)
+    async with sources_lease(input.org, input.namespace):
+        fresh = await _fresh_under_lease(src, "knowledge.source.update")
+        stored = await source_controls.stored_controls(fresh)
+        now = stored.controls
+        after = dataclasses.replace(
+            now,
+            secret_policy=now.secret_policy if input.secret_policy is None else input.secret_policy,
+            secret_allow_patterns=now.secret_allow_patterns if patterns is None else patterns,
+        )
+        if after != now:
+            await source_controls.write_controls(
+                fresh, after, actor=writer_actor(), raw_scope=stored.raw_scope
+            )
+    return KnowledgeSourceUpdateOutput(name=fresh.name, **await card_update_registration(fresh))
 
 
 async def _set_rate_budget(
@@ -3741,6 +3798,17 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
     return sent
 
 
+def _screening_audit(input: KnowledgeSourceUpdateInput) -> dict[str, Any]:
+    """The secret policy a call set and how many allow patterns, never the patterns: an
+    identifier a pattern names may be one the source's documents hold."""
+    out: dict[str, Any] = {}
+    if input.secret_policy is not None:
+        out["secret_policy"] = input.secret_policy
+    if input.secret_allow_patterns is not None:
+        out["secret_allow_pattern_count"] = len(input.secret_allow_patterns)
+    return out
+
+
 def _rate_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> dict[str, Any]:
     """The declared rate a call sent, as stored: a limit, never content."""
     budget = _sent_rate_budget(input.rate_budget)
@@ -3819,6 +3887,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         }
     if card := _card_audit(input):
         return {"org": input.org, "namespace": input.namespace, "name": response["name"], **card}
+    if policy := _screening_audit(input):
+        return {"org": input.org, "namespace": input.namespace, "name": response["name"], **policy}
     # `paused` is a flag and a declared rate a limit, not content: a marked request's row
     # names them too.
     paused = {} if input.paused is None else {"paused": input.paused}

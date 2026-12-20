@@ -563,6 +563,15 @@ Latency, throughput and storage at scale.
   runs the fake 3,072-dimension embedder, and the run refuses a ClickHouse that holds
   another organization's rows
   ([results](../docs/benchmarks/results.md#documents-at-scale)).
+- **`documents_scale_load.py`** — the documents load mix: the read mix of a documents
+  deployment against `documents_scale.py`'s corpus, open loop at a target search rate
+  with bursts, beside a peak namespace's searches and a back-fill, each consumer class
+  under its own token and the deployment's rate limits in force. Holds each entry's
+  quantiles to fixed bars by their confidence intervals and fails on any 429, which it
+  counts by the tier that refused it; an entry the build lacks, a schedule more than 5%
+  behind, the spend cap or a server with auth off withholds the run. Spends: replayed
+  assistant answers call the server's model, so `--spend-cap-usd` is required
+  ([results](../docs/benchmarks/results.md#load-mix)).
 - **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of

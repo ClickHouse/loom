@@ -32,6 +32,7 @@ from server.knowledge.app import (
     dedup,
     document_gate,
     document_rules,
+    screening,
     source_sync,
     source_sync_mirror,
 )
@@ -39,6 +40,7 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
 from server.knowledge.domain import access_list
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
+from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents as documents_repo
 from tests.unit.test_knowledge_delete_looks_again import (
@@ -53,10 +55,14 @@ from tests.unit.test_knowledge_delete_looks_again import (
 )
 
 Op = Callable[[], Awaitable[Any]]
+CLOUD = "AKIA" + "Q7" * 8  # a cloud key's shape, joined while a test runs
 
 
-def _name(uri: str) -> str:
-    return f"knowledge-source:o:n:{uri}"
+MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _name(uri: str, namespace: str = "n") -> str:
+    return f"knowledge-source:o:{namespace}:{uri}"
 
 
 class _Claimed(_Deletes):
@@ -125,13 +131,14 @@ def _keeps_chunks(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
     held = store.documents[URI]
     store.documents[URI] = held.model_copy(update={"actor": SYNC_WORKER_ACTOR})
     monkeypatch.setattr(turns, "_commit_guard", guard)
-    turn = SimpleNamespace(src=SimpleNamespace(org="o", namespace="n"))
+    turn = SimpleNamespace(src=SimpleNamespace(org="o", namespace="n"), home="n")
     upload = (held.title, held.content, list(held.tags))
-    return lambda: turns._keeps_chunks(turn, URI, upload, {})  # type: ignore[arg-type]
+    return lambda: turns._keeps_chunks(turn, URI, upload, {}, access=None)  # type: ignore[arg-type]
 
 
 def _write_lists(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
-    """A mirror's rewrite of its documents' permission lists."""
+    """A mirror's rewrite of its documents' permission lists: the documents live in the
+    mirror, as only a mirror stores a list."""
 
     @contextlib.asynccontextmanager
     async def guard(src: Any) -> AsyncIterator[None]:
@@ -143,7 +150,9 @@ def _write_lists(store: _Claimed, monkeypatch: pytest.MonkeyPatch) -> Op:
     monkeypatch.setattr(source_sync, "ours", lambda src, doc: True)
     monkeypatch.setattr(source_sync, "require_current", current)
     monkeypatch.setattr(source_sync, "publication_guard", guard)
-    src = SimpleNamespace(org="o", mirror="n")
+    for uri in (URI, OTHER):
+        store.documents[uri] = store.documents[uri].model_copy(update={"namespace": MIRROR})
+    src = SimpleNamespace(org="o", mirror=MIRROR)
     lists = {u: access_list.AccessList(emails=("a@example.com",)) for u in (URI, OTHER)}
     return lambda: source_sync_mirror._write_lists(src, lists)  # type: ignore[arg-type]
 
@@ -176,7 +185,7 @@ def test_every_write_route_holds_its_claim_at_insert(
     store.at_insert.clear()
     takes = len(store.claims.takes)
     asyncio.run(write())
-    claimed = {_name(u) for u in uris}
+    claimed = {_name(u, store.documents[u].namespace) for u in uris}
     assert store.at_insert and all(held == claimed for held in store.at_insert)
     [take] = store.claims.takes[takes:]
     assert set(take.names) == claimed and take.settle_writes
@@ -491,6 +500,41 @@ def test_reindex_refused_when_an_ingest_publishes_before_the_claim(
     assert len(store.claims.takes) == takes + 1
     assert (store.documents[URI].ingestion_id, store.documents[URI].title) == ("job-1", "T")
     assert "datasets carried" not in store.log
+
+
+def test_a_metadata_edit_masks_its_title_once_unless_the_live_row_names_another_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The title is masked before the claim and kept under it; a live row whose source
+    tag changed since has other allow patterns, so it is masked again under them."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_upsert("first text"))
+    policies: list[list[str]] = []
+    owner_policy = screening.owner_policy
+    # The drive source's allow pattern matches the value whole: under it the value stays.
+    drive = screening.policy_for(Controls("drive-1", secret_allow_patterns=(CLOUD,)))
+
+    async def recorded(org: str, namespace: str, tags: Any) -> Any:
+        policies.append(list(tags))
+        return drive if "source:drive" in tags else await owner_policy(org, namespace, [])
+
+    monkeypatch.setattr(screening, "owner_policy", recorded)
+    asyncio.run(_metadata(title=f"Key {CLOUD}"))
+    assert store.documents[URI].title == "Key [secret removed: cloud_key]"
+    assert policies == [[]]
+    admission = kh._title_admission
+
+    async def tagged_since(edited: Any, row: Any) -> Any:
+        held = store.documents[URI]
+        moved = {"tags": ["source:drive"], "version": held.version + 100}
+        store.documents[URI] = held.model_copy(update=moved)
+        return await admission(edited, row)
+
+    monkeypatch.setattr(kh, "_title_admission", tagged_since)
+    policies.clear()
+    out = asyncio.run(_metadata(title=f"New {CLOUD}"))
+    assert policies == [[], ["source:drive"]]
+    assert out.title == f"New {CLOUD}"
 
 
 def test_retire_leftovers_takes_no_claim_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3738,6 +3738,11 @@ settings:
   # skew. [restart]
   # knowledge_orphan_chunk_min_age_seconds: 3600
 
+  # What a document write does with a credential-shaped value in its text when its
+  # source sets no secret policy: redact masks it, hold seals it apart and leaves a
+  # placeholder that agent reads never serve, refuse stores no such document. [live]
+  # knowledge_secret_policy_default: "redact"
+
   # --- server-side ingestion (knowledge.upload, knowledge.ingest) ---
 
   # Largest file POST /v1/knowledge.upload accepts, in bytes; a larger body is refused
@@ -4003,8 +4008,11 @@ settings:
 
   # Most seconds a source assigned to a worker with mirrored access may trust a copy's
   # access list after the worker read it. A larger permission_lag_bound_s is refused,
-  # and one stored before this was lowered is read as this value. [live]
-  # knowledge_source_permission_lag_max_seconds: 604800
+  # and one stored above this is read as this value until it is raised again. Below
+  # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+  # refused. A runtime override of it is set by a platform admin and journalled: raising
+  # it widens. [live]
+  # knowledge_source_permission_lag_max_seconds: 21600
 
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]

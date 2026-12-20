@@ -596,6 +596,29 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText(/read this destination/)).toBeNull();
   });
 
+  it("names the bound each copy's list is trusted for, and the cap that cuts a longer one", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      access: "mirrored",
+      access_rule: {
+        reader_policy: "source_permission_checked",
+        reason: "",
+        stores_copy: true,
+        later_matches: false,
+        limits: [],
+        permission_lag_bound_s: 21_600,
+        capped: true,
+      },
+    });
+    collection();
+    await screen.findByText("Runbook");
+    expect(rowLines("Who reads")).toEqual([
+      "Someone reads a copy only if they can see this collection and the provider's permissions, as Loom last listed them, also admit them.",
+      "Each copy's access list is trusted for 6 hours after the worker read it: this deployment's cap. The source's own bound is longer and applies again once a platform admin raises the cap.",
+      TOKEN,
+    ]);
+  });
+
   it("words a shared source's rule without the token line or the owner's live results", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,

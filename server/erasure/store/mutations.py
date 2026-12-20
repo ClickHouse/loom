@@ -137,6 +137,31 @@ def recorded_at() -> datetime:
     return to_naive_utc(recorded())
 
 
+# When the completed erasure a reconcile runs again completed. An erasure covers what its
+# user wrote by its completion: a step that would rewrite what the same user wrote in a
+# later second leaves it. A saga names none.
+_COMPLETED: contextvars.ContextVar[datetime | None] = contextvars.ContextVar(
+    "loom_erasure_completed", default=None
+)
+
+
+@contextlib.contextmanager
+def completed_scope(at: datetime) -> Iterator[None]:
+    """Inside the block, `completed()` is the second of `at`: when the erasure a replay
+    runs again completed, as its ledger row holds it."""
+    token = _COMPLETED.set(as_aware_utc(at).replace(microsecond=0))
+    try:
+        yield
+    finally:
+        _COMPLETED.reset(token)
+
+
+def completed() -> datetime | None:
+    """The second the erasure a replay runs again completed in; None in a saga, whose
+    steps bound nothing by it."""
+    return _COMPLETED.get()
+
+
 # The document tables an erasure's document steps change, by how a legal hold's filter
 # names their rows (server/erasure/domain/held_scope.py). Every census table with a
 # `source_uri` column is here or in DOC_FILTER_EXEMPT (tests/unit/test_doc_filter_coverage.py).
@@ -155,6 +180,7 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.document_link_targets": "doc",
     "loom.datasets": "doc",
     "loom.dataset_rows": "doc",
+    "loom.knowledge_held_items": "doc",
     "loom.discussion_turns": "doc",
     # An agent's proposed edit of a document: a held document keeps its drafts too.
     "loom.document_drafts": "doc",

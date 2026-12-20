@@ -53,6 +53,7 @@ from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import (
+    completed,
     current_doc_filter,
     current_saga,
     doc_filter_scope,
@@ -223,6 +224,12 @@ async def _step_delete_pg_reports_by_user(org: str, user_id: str) -> int:
 async def _step_delete_corrections_by_user(org: str, user_id: str) -> int:
     """The corrections that rest on the user, and the user's name on those they decided."""
     return await ledger_steps.delete_corrections_by_user(org, await folded_spellings(org, user_id))
+
+
+async def _step_delete_pg_corrections_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the corrections that rest on the user, and the user's
+    name and words on those they decided, under any of the user's spellings."""
+    return await pg_steps.delete_pg_corrections_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
@@ -633,18 +640,23 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     blanked under the namespace's directory claim, the whole row carried. The entries
     stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
     list this build does not read (a newer build's) stops no other: the step blanks every
-    list it reads, then fails, so a later run reaches the rest."""
+    list it reads, then fails, so a later run reaches the rest. A replay of a completed
+    erasure names the second it completed in (`completed`): an entry the user added in a
+    later second is a new write and keeps its adder. The head's rewrite takes a second
+    above the row and never the clock (`keep_date`), so the row keeps the date of its last
+    writer, which the check after a Postgres failover reads."""
     forms = frozenset(ledger_steps.requester_forms(await folded_spellings(org, user_id)))
+    through = completed()
     with own_write_reads():
         listed = await principal_steps.opt_out_lists(org)
 
     def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
-        return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms)[0]}
+        return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms, through)[0]}
 
     blanked, unread = 0, 0
     for namespace in sorted(listed):
         try:
-            if not forget_adder(listed[namespace], forms)[1]:
+            if not forget_adder(listed[namespace], forms, through)[1]:
                 continue
         except ValueError:
             unread += 1
@@ -653,7 +665,7 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
             with own_write_reads():
                 row = await principal_steps.namespace_row(org, namespace)
             try:
-                stored, n = forget_adder((row or {}).get(OPT_OUT), forms)
+                stored, n = forget_adder((row or {}).get(OPT_OUT), forms, through)
             except ValueError:
                 unread += 1
                 continue
@@ -661,7 +673,7 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
                 continue
             stamp = max(naive_utc_now_seconds(), row["updated_at"] + timedelta(seconds=1))
             await namespace_rows.write(
-                org, [{**row, OPT_OUT: stored, "updated_at": stamp}], edit=edit
+                org, [{**row, OPT_OUT: stored, "updated_at": stamp}], edit=edit, keep_date=True
             )
             blanked += n
     if unread:
@@ -1230,8 +1242,9 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
     ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
-    # Under the Postgres authority, the reports' heads.
+    # Under the Postgres authority, the reports' and the corrections' heads.
     ("pg_reports.delete", pg_steps.delete_pg_reports_by_namespace),
+    ("pg_corrections.delete", pg_steps.delete_pg_corrections_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_namespace),
@@ -1268,6 +1281,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),
     ("pg_reports.delete", _step_delete_pg_reports_by_user),
+    ("pg_corrections.delete", _step_delete_pg_corrections_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
@@ -1317,6 +1331,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_personal.retire",
         "pg_collections.forget_owner",
         "pg_reports.delete",
+        "pg_corrections.delete",
     }
 )
 

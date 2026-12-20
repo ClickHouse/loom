@@ -456,6 +456,17 @@
    }
   ]
  ],
+ "count_bound_above": [
+  [
+   "query_one",
+   "\nWITH JSONExtractString(config_json, {key:String}) AS assignment\nSELECT count() AS n FROM loom.knowledge_sources FINAL\nWHERE active AND credential_mode = 'worker' AND access = 'mirrored'\n  AND worker_subject != '' AND JSONType(config_json, {key:String}) = 'String'\n  AND JSONType(assignment, 'permission_lag_bound_s') = 'Int64'\n  AND JSONExtractInt(assignment, 'permission_lag_bound_s') > {cap:UInt32}\n",
+   "",
+   {
+    "cap": 21600,
+    "key": "worker_assignment"
+   }
+  ]
+ ],
  "failing_sources": [
   [
    "query_all",

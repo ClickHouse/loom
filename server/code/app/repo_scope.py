@@ -72,7 +72,7 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     in `org` is that one. It reads the configured snapshot: the caller refreshes it
     (`refresh_db_repos`) and gates."""
     from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import entry_tag
 
     slug = repo_slug(repo)
     entries = [c for c in configured_repos() if slug and c.org == org and repo_slug(c.repo) == slug]
@@ -81,7 +81,7 @@ def repo_trunk(org: str, repo: str) -> tuple[str, str]:
     # The entries that spell the repository as the first does; any of them may be the one
     # that names the remote.
     same = [c for c in entries if c.repo == entries[0].repo]
-    tag = next((t for c in same if (t := repo_tag(c.git_remote or c.repo))), "")
+    tag = next((t for c in same if (t := entry_tag(c.git_remote, c.repo))), "")
     return trunk_namespace_of(org, entries[0].namespace), tag
 
 
@@ -89,13 +89,13 @@ def namespace_repo_tag(org: str, namespace: str) -> str:
     """`repo:<id>` of the repository configured for code namespace `namespace` in
     `org`, whichever of its branches that is; "" when none is, or the registry is
     unread (closed). The namespace's name is never read as a repository id."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import entry_tag
 
     try:
         cfg = repo_for_namespace(org, namespace)
     except RegistryUnread:
         return ""
-    return repo_tag(cfg.git_remote or cfg.repo) if cfg is not None else ""
+    return entry_tag(cfg.git_remote, cfg.repo) if cfg is not None else ""
 
 
 async def session_repo_tag(org: str, write_namespace: str) -> str:
@@ -116,12 +116,12 @@ def repo_names(org: str) -> dict[str, tuple[str, str]]:
     """`repo:<id>` tag -> (owner/name, trunk code namespace) of each repository
     configured in `org`."""
     from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import entry_tag
 
     names: dict[str, tuple[str, str]] = {}
     with derived_once():  # each entry is asked for its trunk
         for c in configured_repos():
-            if c.org == org and (tag := repo_tag(c.git_remote or c.repo)):
+            if c.org == org and (tag := entry_tag(c.git_remote, c.repo)):
                 name = repo_slug(c.repo) or c.repo
                 names.setdefault(tag, (name, trunk_namespace_of(org, c.namespace)))
     return names
@@ -190,7 +190,7 @@ def shown_reference(org: str, repo_id: str, ref: str) -> str:
     stores. It scans the org's entries: a caller asks once for each distinct pair of a
     read."""
     from server.code.app.repos import repo_slug
-    from server.code.domain.index.remote import repo_key, repo_tag, stated_repo_key
+    from server.code.domain.index.remote import entry_tag, repo_key, stated_repo_key
 
     ref = ref.strip()
     if not repo_id or not ref:
@@ -198,9 +198,7 @@ def shown_reference(org: str, repo_id: str, ref: str) -> str:
     tag = f"repo:{repo_id}"
     try:
         entries = [
-            c
-            for c in configured_repos()
-            if c.org == org and repo_tag(c.git_remote or c.repo) == tag
+            c for c in configured_repos() if c.org == org and entry_tag(c.git_remote, c.repo) == tag
         ]
     except RegistryUnread:  # unread: closed, never the text as stored
         return ""
