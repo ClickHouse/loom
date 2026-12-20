@@ -152,8 +152,9 @@ behind a required inference gateway. Its aliases are `jina-v1-tiny`, the default
 (jina-reranker-v1-tiny-en), and `jina-v1-turbo` (jina-reranker-v1-turbo-en), both
 Apache-2.0; each reads at most 512 tokens of the query and a candidate's excerpt
 together. It scores the first 30 candidates of the pool, or fewer once the server has
-timed an inference: those the last one's rate says end within the rerank timeout, or
-fewer still when the inference runs slower and stops short of the timeout, named as
+timed an inference: those the last one's rate says end within the rerank timeout. Any
+inference that would run past the timeout, the first after a load included, stops short
+of it with the scores it has. Either way the count is named as
 `partly_reranked` in `degraded`. It orders the scored ones by score (ties in fused order)
 and keeps the rest after them in fused order. A deployment serves the aliases
 `LOOM_LOCAL_RERANKERS` lists (`jina-v1-tiny` by default; empty turns it off), where the

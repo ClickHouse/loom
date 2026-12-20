@@ -95,11 +95,18 @@ def batch_for(threads: int) -> int:
     return 1 if threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
 
 
-def _pair_sizes(query: str, passages: list[str], batch: int) -> list[int]:
-    """Each pair's characters as `_Turns.rate` counts them, its text and PAIR_CHARS, at the
-    longest pair of its batch of `batch`: a batch pads every pair to its longest."""
+def _head_sizes(query: str, passages: list[str], batch: int) -> list[int]:
+    """The characters of the first n + 1 pairs, at n, as `_Turns.rate` counts them: each
+    pair's text and PAIR_CHARS, at the longest pair of its batch of `batch` among those
+    first pairs, as a batch pads every pair to its longest. A head that ends mid-batch pads
+    its last batch to that batch's pairs within the head alone."""
     sizes = [len(query) + len(p) + PAIR_CHARS for p in passages]
-    return [max(sizes[i - i % batch : i - i % batch + batch]) for i in range(len(sizes))]
+    heads: list[int] = []
+    for i in range(len(sizes)):
+        start = i - i % batch
+        before = heads[start - 1] if start else 0
+        heads.append(before + (i - start + 1) * max(sizes[start : i + 1]))
+    return heads
 
 
 def _clock() -> float:
@@ -112,24 +119,26 @@ def score(
     model: _CrossEncoder, query: str, passages: list[str], batch: int, until: float | None = None
 ) -> list[float]:
     """The scores of the first passages, in input order, `batch` pairs per ONNX run. With
-    `until`, a `_clock` time, it stops before a batch that would end past it, were it as
-    long as the longest batch so far or as long as this run's seconds per character take
-    for its text, whichever is longer, each batch counted at its padded size (`_pair_sizes`);
-    the first batch always runs. Raises ValueError when the model answers another count for
-    the passages it scored."""
-    sizes = _pair_sizes(query, passages, batch)
+    `until`, a `_clock` time, it stops before a batch that would end past it, were each of
+    its pairs as long as a pair of the longest batch so far, or were it as long as this
+    run's seconds per character take for its text, whichever is longer, the text at its
+    padded size (`_head_sizes`); the first batch always runs. Raises ValueError when the
+    model answers another count for the passages it scored."""
+    heads = _head_sizes(query, passages, batch)
     scores: list[float] = []
     started = mark = _clock()
-    longest = 0.0
+    per_pair = 0.0
     # fastembed runs a batch as its first score is read, so the inference stops between two
     for s in model.rerank(query, passages, batch_size=batch):
         scores.append(float(s))
         done = len(scores)
         if until is not None and done % batch == 0 and done < len(passages):
             now = _clock()
-            longest, mark = max(longest, now - mark), now
-            per_char = (now - started) / sum(sizes[:done])
-            if now + max(longest, per_char * sum(sizes[done : done + batch])) > until:
+            per_pair, mark = max(per_pair, (now - mark) / batch), now
+            per_char = (now - started) / heads[done - 1]
+            pairs = min(batch, len(passages) - done)
+            chars = heads[done + pairs - 1] - heads[done - 1]
+            if now + max(per_pair * pairs, per_char * chars) > until:
                 return scores
     if len(scores) != len(passages):
         raise ValueError(f"{len(scores)} scores for {len(passages)} passages")
@@ -180,8 +189,8 @@ class _Turns:
     kept, so with three orgs asking at once the third can still find no turn. The org is the
     one the search addresses, which its caller passes.
 
-    `rate` holds each alias's seconds per character in its last inference here, a pair's
-    characters counted as `_pair_sizes` counts them, and sets how many of a search's first
+    `rate` holds each alias's seconds per character in its last inference here, a head's
+    characters counted as `_head_sizes` counts them, and sets how many of a search's first
     pairs are scored (`fits`); `ends` holds when the running inference should end at its
     alias's rate, in loop time: None while there is no rate, or no inference."""
 
@@ -204,30 +213,28 @@ class _Turns:
         self.ends = None if rate is None else asyncio.get_running_loop().time() + rate * chars
 
     def fits(
-        self, alias: str, deadline: float, sizes: list[int], starts: float | None = None
+        self, alias: str, deadline: float, heads: list[int], starts: float | None = None
     ) -> int:
-        """How many of the first pairs, of `sizes` characters each (as `rate` counts them),
-        started now, or at `starts` if later, end HANDOFF_S before `deadline`, in loop time,
-        at the rate of `alias`'s last finished inference here: all of them while there is
-        none."""
+        """How many of the first pairs, whose first n + 1 count `heads[n]` characters
+        (`_head_sizes`), started now, or at `starts` if later, end HANDOFF_S before
+        `deadline`, in loop time, at the rate of `alias`'s last finished inference here: all
+        of them while there is none."""
         rate = self.rate.get(alias)
         if rate is None:
-            return len(sizes)
+            return len(heads)
         now = asyncio.get_running_loop().time()
         left = deadline - HANDOFF_S - (now if starts is None else max(now, starts))
-        total = 0
-        for n, size in enumerate(sizes):
-            total += size
-            if rate * total > left:
+        for n, chars in enumerate(heads):
+            if rate * chars > left:
                 return n
-        return len(sizes)
+        return len(heads)
 
-    async def admit(self, alias: str, deadline: float, sizes: list[int], org: str) -> int:
+    async def admit(self, alias: str, deadline: float, heads: list[int], org: str) -> int:
         """Take the slot for `org`'s inference of `alias` that must end by `deadline`, in
-        loop time, and return how many of the first pairs, of `sizes` characters each, it
-        scores: those that fit the time left then (`fits`), and at least one for a search
-        that found the slot free, so a model slower than the budget fails as such and the
-        estimate stays current. The slot is held on return.
+        loop time, and return how many of the first pairs, whose heads count `heads`
+        characters, it scores: those that fit the time left then (`fits`), and at least one
+        for a search that found the slot free, so a model slower than the budget fails as
+        such and the estimate stays current. The slot is held on return.
 
         Raises Busy, holding nothing:
         - the slot is free but the caller's cut is due;
@@ -260,8 +267,8 @@ class _Turns:
             if cut_deadline.left_s() <= 0:
                 raise Busy(alias)
             await self.slot.acquire()  # free: returns without suspending
-            n = max(1, self.fits(alias, deadline, sizes))
-            self._hold(alias, sum(sizes[:n]), org)
+            n = max(1, self.fits(alias, deadline, heads))
+            self._hold(alias, heads[n - 1], org)
             return n
         # Before the seat: a search likely to wait only to be refused would keep other
         # searches from the wait meanwhile, a seated one of the holder's org included. The
@@ -272,7 +279,7 @@ class _Turns:
         if (
             left <= 0
             or (self.ends is not None and until < self.ends)
-            or not self.fits(alias, deadline, sizes, self.ends)
+            or not self.fits(alias, deadline, heads, self.ends)
         ):
             raise Busy(alias)
         if (seated := self.seat) is not None:
@@ -301,12 +308,12 @@ class _Turns:
             # displacing search's, which the release wakes
             self.release()
             raise Busy(alias)
-        if not (n := self.fits(alias, deadline, sizes)):
+        if not (n := self.fits(alias, deadline, heads)):
             # Started, it would end past its deadline and hold the slot from the next search,
             # leaving that one the same short time.
             self.release()
             raise Busy(alias)
-        self._hold(alias, sum(sizes[:n]), org)
+        self._hold(alias, heads[n - 1], org)
         return n
 
 
@@ -381,11 +388,11 @@ class LocalReranker:
         model = self.model()
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
-        sizes = _pair_sizes(query, passages, batch)
+        heads = _head_sizes(query, passages, batch)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
         turns = _turns()
-        n = await turns.admit(self.alias, deadline, sizes, org)
+        n = await turns.admit(self.alias, deadline, heads, org)
         head = passages[:n]
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
@@ -402,8 +409,8 @@ class LocalReranker:
             if task.cancelled():
                 return
             if (error := task.exception()) is None:
-                scored = _pair_sizes(query, head[: len(task.result())], batch)
-                turns.rate[self.alias] = (loop.time() - started) / sum(scored)
+                scored = heads[len(task.result()) - 1]
+                turns.rate[self.alias] = (loop.time() - started) / scored
                 return
             # A shield whose caller left stops reading the inference (it drops its own
             # callback), so the error is read here and named, as nobody else will.

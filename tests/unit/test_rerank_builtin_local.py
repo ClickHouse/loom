@@ -1788,6 +1788,33 @@ async def test_a_batch_is_judged_and_counted_at_its_padded_size(
 
 
 @pytest.mark.asyncio
+async def test_a_head_ending_mid_batch_is_priced_and_run_at_its_own_padding(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In batches of four, a head that ends mid-batch pads its last batch to its own longest
+    pair, not to the pairs past it, and the run judges a short last batch by its pairs. At
+    1 ms a padded character, with six short pairs before two long ones and 0.7 s, the rate
+    fits six (0.62 s), where the long pairs' padding would price the fifth and sixth at
+    0.79 s and fit four. The run's first four take 0.42 s and its last two 0.21 s, so it
+    scores them, where a whole batch's 0.42 s would stop it at four."""
+    monkeypatch.setattr(local_rerank, "onnx_threads", lambda: 8)
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    stub_model.clock, stub_model.char_s = clock, 0.001
+    alias = catalog.DEFAULT_LOCAL_RERANK_MODEL
+    turns = local_rerank._turns()
+    turns.rate[alias] = 0.001
+    texts = ["a 1", "b 2", "c 3", "d 4", "e 5", "f 6", _LONG, _LONG]
+    degradations.begin()
+    await _local(_cands(*texts), timeout_s=0.7)
+    assert stub_model.calls == [("q", texts[:6])]
+    assert degradations.current() == ["rerank:local: partly_reranked (first 6 of 8 scored)"]
+    assert turns.rate[alias] == pytest.approx(0.001)
+
+
+@pytest.mark.asyncio
 async def test_a_partly_reranked_search_records_what_it_scored_on_its_span(
     stub_model: type[_StubCrossEncoder], in_memory_spans: Any
 ) -> None:
@@ -2328,7 +2355,7 @@ async def test_code_search_names_only_the_units_builtin_local_scored(
 def _fit(monkeypatch: pytest.MonkeyPatch, n: int) -> None:
     """Every search scores its first `n` candidates (`_Turns.fits`)."""
     monkeypatch.setattr(
-        local_rerank._Turns, "fits", lambda self, alias, deadline, sizes, starts=None: n
+        local_rerank._Turns, "fits", lambda self, alias, deadline, heads, starts=None: n
     )
 
 
