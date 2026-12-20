@@ -428,7 +428,7 @@ def parse_concept(rel_path: str, text: str) -> Concept:
     verified_raw = fm.get("verified") or []
     if isinstance(verified_raw, dict):
         verified_raw = [verified_raw]
-    # okf-lint reports a `tags` that is not a list; --force-import still reads the file.
+    # `loom lint` reports a `tags` that is not a list; --force-import still reads the file.
     tags = fm.get("tags")
     return Concept(
         id=cid,

@@ -4,33 +4,35 @@ seo:
   title: Export agent memory as Markdown
 ---
 
-# OKF bundles
+# Export memory to Markdown
 
-A namespace can be rendered as an OKF (Open Knowledge Format) v0.2 bundle: one Markdown
-file per memory with YAML frontmatter, an `index.md` per directory listing each concept
-with a one-line description, and a `log.md` of changes. The CLI is client-side, over the
-HTTP API. A bundle can be diffed, reviewed in a pull request and read offline; Loom stays
-the store.
+`loom export` writes a namespace's memories to a folder: one Markdown file per memory
+with YAML frontmatter, an `index.md` per directory listing each memory with a one-line
+description, and a `log.md` of changes. `loom import` writes such a folder back into a
+namespace, and `loom lint` checks one offline. The folder, called a bundle below, follows
+the OKF (Open Knowledge Format) v0.2 layout. The commands are client-side, over the HTTP
+API. A bundle can be committed to git, diffed, reviewed in a pull request and read
+offline; Loom stays the store.
 
 The bundle is a projection, not a second store: it is regenerated from the namespace,
 and an edit comes back through the ordinary write path (conflict detection, blacklist,
 audit).
 
 ```bash
-loom export-okf --namespace <ns> --out ./knowledge        # render
-loom okf-lint ./knowledge                                 # offline check: exit 2 critical, 1 warnings, 0 clean
-loom import-okf ./knowledge --namespace <ns> --dry-run    # plan the write-back
+loom export --namespace <ns> --out ./knowledge        # render
+loom lint ./knowledge                                 # offline check: exit 2 critical, 1 warnings, 0 clean
+loom import ./knowledge --namespace <ns> --dry-run    # plan the write-back
 ```
 
 All three take `--server-url`, `--token` and `--org` (default: the token's `org` claim).
 The server and the token come from the flags, the environment, the session `loom login`
 stored or a saved token, in the
-[client commands' order](../../reference/cli.md#where-it-runs); `okf-lint` needs none of
+[client commands' order](../../reference/cli.md#where-it-runs); `loom lint` needs none of
 them. Every flag is in the [CLI reference](../../reference/cli.md).
 
 ## Export
 
-`loom export-okf` is read-only. It pages every live row of the namespace (all agents)
+`loom export` is read-only. It pages every live row of the namespace (all agents)
 through `memory.list`, fetches full values with `memory.bulk_get`, and writes the planned
 files under `--out`, overwriting a file whose text changed. An export that read every row
 (one the root index marks `loom.complete: true`) also removes the files an earlier export
@@ -74,7 +76,7 @@ trip cannot turn an inference into a first-hand fact.
 
 ## Lint
 
-`loom okf-lint DIR` reads the bundle directory and nothing else: no server, no ClickHouse,
+`loom lint DIR` reads the bundle directory and nothing else: no server, no ClickHouse,
 no network. Each finding carries an id, a path, a message and a severity
 (`server/memory/domain/okf_lint.py`).
 
@@ -110,14 +112,14 @@ Read `okf_version` in the root `index.md`. Loom exports v0.2. To check format
 conformance, follow the rules for the declared version, such as the
 [OKF v0.3 specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md).
 
-`loom okf-lint` checks for a version declaration and the fields Loom needs. A
+`loom lint` checks for a version declaration and the fields Loom needs. A
 Markdown concept can conform to its format and still raise `required_keys` if it
 lacks `loom.memory_key` or `loom.memory_type`. Map the concepts you intend to
 import to stable keys and memory types, then [preview the import in an empty test namespace](#test-agent-memory-portability).
 
 ## Import
 
-`loom import-okf DIR --namespace NS` lints first and refuses a bundle with critical
+`loom import DIR --namespace NS` lints first and refuses a bundle with critical
 findings unless `--force-import` (`--no-lint` skips the gate). It then writes each concept
 through `memory.set`, with identity from the token or the `--agent`, `--user-id` and
 `--session-id` flags, subject to conflict detection, the blacklist and the audit log.
@@ -171,7 +173,7 @@ keeps deleted rows in the bundle), or from an older release. Each delete goes th
 `memory.delete_version` with the version the import's listing saw with an `okf:` trace,
 under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept,
 and a target too old to know the op deletes nothing. A bundle written over an older one
-without removing its files no longer matches its digest; `loom export-okf` removes them. [Copying a
+without removing its files no longer matches its digest; `loom export` removes them. [Copying a
 namespace to another Loom](../../operations/okf-sync.md) runs export and import on a
 schedule.
 
@@ -193,10 +195,10 @@ Set `SOURCE_URL` and `TARGET_URL` to the server URLs. Set `SOURCE_NAMESPACE` and
 
 ```bash
 bundle=$(mktemp -d)
-LOOM_API_KEY="$SOURCE_VIEWER" loom export-okf --server-url "$SOURCE_URL" \
+LOOM_API_KEY="$SOURCE_VIEWER" loom export --server-url "$SOURCE_URL" \
   --namespace "$SOURCE_NAMESPACE" --no-evidence --out "$bundle"
-loom okf-lint "$bundle"
-LOOM_API_KEY="$TARGET_WRITER" loom import-okf "$bundle" --server-url "$TARGET_URL" \
+loom lint "$bundle"
+LOOM_API_KEY="$TARGET_WRITER" loom import "$bundle" --server-url "$TARGET_URL" \
   --namespace "$TARGET_NAMESPACE" --agent portability-check --no-evidence --dry-run
 ```
 
@@ -222,7 +224,7 @@ an unchanged file alone and removes the file of a key that left the namespace, s
 pull request diff is the memory that changed, deletions included. See [Import](#import).
 
 ```console
-$ loom export-okf --namespace local --out memory-bundle
+$ loom export --namespace local --out memory-bundle
 ```
 
 A concept file has YAML frontmatter (`type`, `loom.memory_key`) and the fact as the
@@ -231,9 +233,9 @@ body. Edit or delete files in the branch, then import. A dry run writes nothing.
 bundle wrote every row; the next dry run wrote none:
 
 ```console
-$ loom import-okf memory-bundle --namespace local --no-evidence
+$ loom import memory-bundle --namespace local --no-evidence
 8 rows from the bundle into namespace local: 8 written, 0 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
-$ loom import-okf memory-bundle --namespace local --dry-run --no-evidence
+$ loom import memory-bundle --namespace local --dry-run --no-evidence
 dry run: 0 of 8 rows (8 unchanged), 0 raw chunks and 0 session digests would be written to namespace local, 0 typed edges would be linked (0 unchanged)
 ```
 
@@ -260,7 +262,7 @@ others, such as from a laptop's Loom Lite to a devbox's. On the writing machine,
 into a clone of the repository and push:
 
 ```bash
-loom export-okf --namespace <ns> --no-evidence --out ~/loom-memory
+loom export --namespace <ns> --no-evidence --out ~/loom-memory
 git -C ~/loom-memory add -A
 git -C ~/loom-memory commit -m "Export <ns>" && git -C ~/loom-memory push
 ```
@@ -270,7 +272,7 @@ machine is deleted there too:
 
 ```bash
 git -C ~/loom-memory pull
-loom import-okf ~/loom-memory --namespace <ns> --agent from-laptop --prune --no-evidence
+loom import ~/loom-memory --namespace <ns> --agent from-laptop --prune --no-evidence
 ```
 
 The copy goes one way. Rows written on the other machines stay there: an export from
@@ -310,8 +312,8 @@ The same command gives the same result:
 ```bash
 git clone https://github.com/ClickHouse/loom .okf-lint-loom
 git -C .okf-lint-loom checkout <LOOM_REF>
-uv run --project .okf-lint-loom --frozen --python 3.12 loom okf-lint <OKF_ROOT>          # human report
-uv run --project .okf-lint-loom --frozen --python 3.12 loom okf-lint <OKF_ROOT> --json   # the CI report
+uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT>          # human report
+uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --json   # the CI report
 ```
 
 ## Limits

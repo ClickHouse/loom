@@ -53748,8 +53748,8 @@
       }
      ]
     },
-    "export-okf": {
-     "prog": "loom export-okf",
+    "export": {
+     "prog": "loom export",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -54002,8 +54002,8 @@
       }
      ]
     },
-    "import-okf": {
-     "prog": "loom import-okf",
+    "import": {
+     "prog": "loom import",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -54319,8 +54319,8 @@
       }
      ]
     },
-    "okf-lint": {
-     "prog": "loom okf-lint",
+    "lint": {
+     "prog": "loom lint",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -70042,9 +70042,9 @@
     "code": "loom code",
     "decisions": "loom decisions",
     "knowledge": "loom knowledge",
-    "export-okf": "loom export-okf",
-    "import-okf": "loom import-okf",
-    "okf-lint": "loom okf-lint",
+    "export": "loom export",
+    "import": "loom import",
+    "lint": "loom lint",
     "up": "loom up",
     "down": "loom down",
     "ch-setup": "loom ch-setup",
@@ -70337,19 +70337,19 @@
      "metavar": "knowledge"
     },
     {
-     "dest": "export-okf",
-     "help": "Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory.",
-     "metavar": "export-okf"
+     "dest": "export",
+     "help": "Write a namespace's memories to a folder as Markdown files, one per memory, ready to commit to git.",
+     "metavar": "export"
     },
     {
-     "dest": "import-okf",
-     "help": "Write the concepts of an OKF v0.2 bundle into a namespace via memory.set.",
-     "metavar": "import-okf"
+     "dest": "import",
+     "help": "Write the memories of a folder `loom export` wrote into a namespace.",
+     "metavar": "import"
     },
     {
-     "dest": "okf-lint",
-     "help": "Lint an OKF bundle directory offline — the compile gate a mirror repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
-     "metavar": "okf-lint"
+     "dest": "lint",
+     "help": "Check a folder `loom export` wrote, offline: the gate a memory repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
+     "metavar": "lint"
     },
     {
      "dest": "up",

@@ -1,5 +1,5 @@
 # Copy into the repository that holds Loom OKF bundles as
-# .github/workflows/okf-lint.yml. It runs `loom okf-lint`, the offline compile
+# .github/workflows/okf-lint.yml. It runs `loom lint`, the offline compile
 # gate for an OKF bundle, on every push and pull request:
 #   exit 2  a critical finding fails the job
 #   exit 1  warnings only: the job passes and keeps the JSON report
@@ -61,7 +61,7 @@ jobs:
           test -f "$OKF_ROOT/index.md" || { echo "::error::no index.md under OKF_ROOT=$OKF_ROOT"; exit 2; }
           set +e
           uv run --project .okf-lint-loom --frozen --python 3.12 --quiet \
-            loom okf-lint "$OKF_ROOT" --json > okf-lint.json
+            loom lint "$OKF_ROOT" --json > okf-lint.json
           code=$?
           set -e
           case "$code" in

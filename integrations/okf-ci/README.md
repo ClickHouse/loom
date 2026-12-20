@@ -2,14 +2,14 @@
 
 Loom renders a namespace as an OKF v0.2 bundle (one Markdown
 file per memory, YAML frontmatter, an `index.md` per directory, a `log.md`)
-with `loom export-okf`; committing that bundle into a git repository makes
+with `loom export`; committing that bundle into a git repository makes
 memory changes arrive as diffs the team already reviews. A diff nobody can
-gate is a log, not a review. `loom okf-lint` is the gate, and this directory
+gate is a log, not a review. `loom lint` is the gate, and this directory
 is how such a repository runs it in CI.
 
 ## What the gate checks
 
-`loom okf-lint DIR` reads the bundle directory and nothing else: no server,
+`loom lint DIR` reads the bundle directory and nothing else: no server,
 no ClickHouse, no network. Findings carry an id, a path, a message and a
 severity.
 
@@ -34,7 +34,7 @@ Exit codes follow the shape a compile step needs: **2** on any critical
 finding, **1** on warnings only, **0** clean. `--strict` makes warnings exit
 2 as well; `--json` prints the machine-readable report.
 
-The same gate runs in `loom import-okf`, which lints before writing and
+The same gate runs in `loom import`, which lints before writing and
 refuses on a critical finding unless `--force-import`.
 
 ## Install
@@ -67,8 +67,8 @@ The same command, the same result:
 ```bash
 git clone https://github.com/ClickHouse/loom .okf-lint-loom
 git -C .okf-lint-loom checkout <LOOM_REF>
-uv run --project .okf-lint-loom --frozen --python 3.12 loom okf-lint <OKF_ROOT>          # human report
-uv run --project .okf-lint-loom --frozen --python 3.12 loom okf-lint <OKF_ROOT> --json   # the CI report
+uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT>          # human report
+uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --json   # the CI report
 ```
 
 ## The generation digest

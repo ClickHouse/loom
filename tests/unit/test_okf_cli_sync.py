@@ -1,4 +1,4 @@
-"""`loom import-okf` on a schedule: an unchanged concept or edge is skipped (re-sending
+"""`loom import` on a schedule: an unchanged concept or edge is skipped (re-sending
 it would count as a reinforcement), a changed or new one is written, and `--prune`
 deletes only the rows an earlier import wrote, from a bundle that is a complete export."""
 
@@ -243,7 +243,7 @@ def _export(out: Path, *flags: str) -> dict[str, Any]:
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["export-okf", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
+        ["export", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
         + ["--out", str(out), "--no-evidence", "--no-links", *flags]
     )
     assert int(args.func(args)) == 0
@@ -260,7 +260,7 @@ def _run(
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["import-okf", str(root), "--token", _TOKEN, "--namespace", namespace]
+        ["import", str(root), "--token", _TOKEN, "--namespace", namespace]
         + (["--org", org] if org is not None else [])
         + (["--agent", agent] if agent is not None else [])
         + list(flags)
