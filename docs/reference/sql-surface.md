@@ -448,14 +448,15 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   Postgres since the last `loom migrate` fails it. For a role Loom owns, `loom migrate`
   resets its limit, its bounds and the privileges in schema `loom` that the owner of the
   schema or of a relation granted it, with any grant the role made on the schema or a
-  relation through such a grant option. Postgres keeps a grant to the role that another
-  role made, and the setup names that role; it also keeps a grant the role made on a
-  column, which the role itself revokes while it still holds the grant option it used. The
+  relation through such a grant option. Postgres keeps a grant to the role that another role
+  made, and the setup names that role. A revoke of a grant option on a table does not reach
+  a column grant the role made through it, so the setup refuses a role that made any grant
+  on a column; the role revokes such a grant while it still holds the option it used. The
   setup refuses any other difference, or an admin's role that differs, and closes the
-  surface, leaving a role Loom owns unaltered when it holds what the setup cannot reset.
-  The doctor names `loom migrate` only when that run would open the surface; otherwise it
-  asks an admin to fix the role first, and it does so for a sound role too once Loom's own
-  role may no longer set it up.
+  surface, leaving a role Loom owns unaltered when it holds what the setup cannot reset or
+  made a grant on a column. The doctor names `loom migrate` only when that run would open
+  the surface; otherwise it asks an admin to fix the role first, and it does so for a sound
+  role too once Loom's own role may no longer set it up.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

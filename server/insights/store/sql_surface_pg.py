@@ -17,10 +17,10 @@ from server.settings import settings
 
 _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
 # The role's privileges on every relation, column and schema of the database and on every
-# database, a plain CONNECT on this one aside (`held`), every other object of the cluster it
-# owns or whose ACL names it, from pg_shdepend (`other_objects`), and each grant it made on
-# a column, spelled as `RoleState.privileges` says; then the grantor of each privilege in
-# `held` the object's owner did not grant.
+# database, a plain CONNECT on this one aside (`held`), and every other object of the
+# cluster it owns or whose ACL names it, from pg_shdepend (`other_objects`), spelled as
+# `RoleState.privileges` says; then the grantor of each privilege in `held` the object's
+# owner did not grant, and each grant the role made on a column (`RoleState.made`).
 _ROLE = """
 WITH objects AS (
   SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS object,
@@ -62,12 +62,12 @@ WITH objects AS (
 SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
   ARRAY(SELECT h.privilege FROM held h WHERE h.grantee = r.oid
         UNION ALL SELECT o.privilege FROM other_objects o WHERE o.holder = r.oid
-        UNION ALL SELECT 'a grant it made of ' || h.privilege || ' to '
-          || CASE h.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(h.grantee)::text END
-        FROM held h WHERE h.grantor = r.oid AND h.col
         ORDER BY 1) AS privileges,
   ARRAY(SELECT ARRAY[h.privilege, pg_get_userbyid(h.grantor)::text] FROM held h
         WHERE h.grantee = r.oid AND h.grantor <> h.owner ORDER BY 1) AS granted_by_others,
+  ARRAY(SELECT h.privilege || ' to '
+          || CASE h.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(h.grantee)::text END
+        FROM held h WHERE h.grantor = r.oid AND h.col ORDER BY 1) AS made,
   ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
         WHERE m.member = r.oid ORDER BY 1) AS member_of,
   array_remove(ARRAY[
@@ -256,6 +256,7 @@ async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
         tuple(row["member_of"]),
         tuple(row["attributes"]),
         tuple((str(p), str(g)) for p, g in row["granted_by_others"]),
+        tuple(row["made"]),
         bool(row["admin_option"]),
     )
 

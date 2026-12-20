@@ -134,7 +134,8 @@ def role_access_sql(role: str, version_num: int) -> list[str]:
     or a superuser as the owner's, and leaves every other grantor's grant. The setup refuses
     a role left holding one. CASCADE also takes each grant the role made on the schema or a
     relation through an option the owner gave it: without it Postgres refuses the revoke. It
-    does not reach a grant the role made on a column, which the setup refuses too."""
+    does not reach a grant the role made on a column through an option on the table, so the
+    setup refuses a role that made any grant on a column."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
@@ -185,10 +186,8 @@ class RoleState:
     # by ` WITH GRANT OPTION` when grantable. Names are quoted as quote_ident quotes them,
     # so only schema loom's privileges start with `loom.` or `loom `. Then
     # `<privilege>[ WITH GRANT OPTION] on database <db>` for each database privilege except
-    # a plain CONNECT on this one, `ownership of <object>` or `privileges on <object>` for
-    # every other object of the cluster it owns or whose ACL names it, and
-    # `a grant it made of <schema.table.column privilege> to <grantee or PUBLIC>` for each
-    # grant it made on a column.
+    # a plain CONNECT on this one, and `ownership of <object>` or `privileges on <object>`
+    # for every other object of the cluster it owns or whose ACL names it.
     privileges: tuple[str, ...] = ()
     # The roles it is a member of, and its attributes beyond LOGIN.
     member_of: tuple[str, ...] = ()
@@ -196,6 +195,9 @@ class RoleState:
     # `(privilege, grantor)` for each of `privileges` that a role other than the owner of
     # its relation, schema or database granted.
     granted_by_others: tuple[tuple[str, str], ...] = ()
+    # `<column privilege> to <grantee or PUBLIC>`, the privilege spelled as in `privileges`,
+    # for each grant it made on a column.
+    made: tuple[str, ...] = ()
     # Whether Loom's Postgres role holds the ADMIN option on it, as altering it takes (a
     # superuser holds it on every role).
     admin_option: bool = False
@@ -232,6 +234,9 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
         return f"it is a member of {', '.join(state.member_of)}"
     if state.attributes:
         return f"it holds {', '.join(state.attributes)}"
+    if state.made:
+        grants = ", ".join(state.made)
+        return f"it granted {grants}, which it revokes while it holds the grant option it used"
     if extra := sorted(set(state.privileges) - _WANTED):
         held = ", ".join(_granted(state, privilege) for privilege in extra)
         return f"it holds {held}, beyond USAGE on schema loom and SELECT on the three views"
@@ -258,13 +263,14 @@ def _granted(state: RoleState, privilege: str) -> str:
 
 
 def holds_beyond_setup(state: RoleState) -> bool:
-    """Whether the role holds what `role_spec_sql` leaves in place: a membership, an
-    attribute, a privilege outside schema loom, an object it owns, a grant it made on a
-    column, or a privilege in schema loom, beyond its USAGE and the three SELECTs, that a
-    role other than the owner granted."""
+    """Whether the setup refuses the role whatever `role_spec_sql` resets: it holds a
+    membership, an attribute, a privilege outside schema loom, an object it owns, or a
+    privilege in schema loom, beyond its USAGE and the three SELECTs, that a role other than
+    the owner granted; or it made a grant on a column, which the revoke of an option on the
+    table does not reach."""
     outside = any(not p.startswith(("loom.", "loom ")) for p in state.privileges)
     others = any(p not in _WANTED for p, _ in state.granted_by_others)
-    return bool(state.member_of or state.attributes or outside or others)
+    return bool(state.member_of or state.attributes or state.made or outside or others)
 
 
 def setup_problem(

@@ -362,8 +362,11 @@ async def test_a_column_grant_the_role_made_is_left_to_an_admin(ch: Any, public:
     grantee = "PUBLIC" if public else f"loom_test_grantee_{uuid.uuid4().hex[:12]}"
     scope = f"loom.{surface_pg.SCOPE}"
     option = f"{scope} SELECT WITH GRANT OPTION"
-    made = f"a grant it made of {scope}.user_name SELECT to {grantee}"
-    problem = f"the Postgres role {role}: it holds {made}, {option}, {_BEYOND}"
+    made = f"{scope}.user_name SELECT to {grantee}"
+    problem = (
+        f"the Postgres role {role}: it granted {made}, which it revokes while it holds the "
+        "grant option it used"
+    )
     grant = f"GRANT SELECT (user_name) ON {scope} TO {grantee}"
     revoke = f"REVOKE SELECT (user_name) ON {scope} FROM {grantee}"
     async with pg.dedicated() as conn:
@@ -383,7 +386,7 @@ async def test_a_column_grant_the_role_made_is_left_to_an_admin(ch: Any, public:
             await tx.start()
             for sql in surface_pg.role_access_sql(role, await store.version_num(conn)):
                 await conn.execute(sql)
-            assert made in (await store.role_state(conn, role)).privileges
+            assert (await store.role_state(conn, role)).made == (made,)
             await tx.rollback()
         closed = (await sql_surface_pg.point(ch, rotate=True)).closed
         assert closed == f"{problem}: an admin fixes it, then run `loom migrate`"
