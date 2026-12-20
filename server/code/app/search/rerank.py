@@ -20,7 +20,7 @@ from server.llm import customer, endpoint_posture
 from server.llm.traits import is_complete_stop
 from server.memory.domain.rerank_names import BUILTIN_PICK, scored_top
 from server.observability import degradations
-from server.settings import settings
+from server.settings import local_rerank_alias, settings
 
 logger = logging.getLogger(__name__)
 
@@ -42,9 +42,10 @@ async def _rerank_stage(
     rerank_endpoint, top, chars, picker = plan
     if not rerank_endpoint:
         return ranked, frozenset()
-    # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
-    # builtin:local search waiting for its inference slot is cut here too, as the request's
-    # deadline (`partial_reason`), not as a busy reranker.
+    # under a budget: skipped when what is left cannot pay for it, cut at what is left.
+    # builtin:local takes what is left as its timeout, so it keeps the order as busy when
+    # it could not run within it, before or after its wait for the inference slot; a wait
+    # the deadline ends is cut here, as the request's deadline (`partial_reason`).
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
     floor_ms = _RERANK_MIN_MS if picker is None else MODEL_LEG_MIN_MS
@@ -64,6 +65,7 @@ async def _rerank_stage(
                         org=org,
                         top=top,
                         excerpt_chars=chars,
+                        left_s=None if left_ms is None else left_ms / 1000.0,
                     )
                     ordered, said = (min(len(ranked), top) if reranked else 0), ""
         except TimeoutError:
@@ -157,11 +159,22 @@ async def _rerank_units(
     org: str,
     top: int = 50,
     excerpt_chars: int = 300,
+    left_s: float | None = None,
 ) -> tuple[list[CodeUnit], bool]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
     Returns (units, reranked): False when the call failed and the fused
-    order was kept, so the caller can count only real rerank assists."""
+    order was kept, so the caller can count only real rerank assists. `left_s` is what
+    the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, rerank
+
+    # builtin:local judges its turn at the inference slot by its timeout, which is the
+    # stage's cut when that comes first: judged by a later one, a search that the stage
+    # then cuts could take the wait from another. It counts the timeout from its own call,
+    # just after the stage's timer starts, so the stage cuts first, as it cuts the others.
+    timeout_s = None
+    if left_s is not None and local_rerank_alias(endpoint) is not None:
+        if left_s < settings.memory_search_rerank_timeout_s:
+            timeout_s = left_s
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
@@ -188,6 +201,7 @@ async def _rerank_units(
                 candidates=candidates,
                 org=org,
                 excerpt_chars=excerpt_chars,
+                timeout_s=timeout_s,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault

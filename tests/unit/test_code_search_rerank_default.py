@@ -58,7 +58,7 @@ class _Embedder:
 def _run(query: str, default: str, kinds: str = "responsibility", **kw: Any):
     calls: list[tuple[str, int]] = []
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
         calls.append((endpoint, top))
         return list(reversed(units)), True
 
@@ -173,7 +173,7 @@ def test_the_functions_first_table_ranks_a_report_unless_a_reranker_reads_it() -
     )
     read: list[list[str]] = []
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
         read.append([u.unit_id for u in units])
         return units, True
 
@@ -268,7 +268,7 @@ def _stage(outcome: bool, extra: str) -> Any:
     from server.code.app.search.state import CodeSearchResult
     from server.code.domain.units import CodeUnit
 
-    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+    async def fake_rerank(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
         return units, outcome
 
     result = CodeSearchResult(score_explanation_extra=extra)
@@ -287,7 +287,7 @@ def test_the_stage_names_the_units_the_reranker_ordered() -> None:
     units = [CodeUnit(unit_id=f"u{i}", path=f"{i}.py", score=1.0 - i / 10) for i in range(3)]
 
     def stage(outcome: bool) -> Any:
-        async def swap_head(endpoint, query, units, *, org, top=50, excerpt_chars=300):
+        async def swap_head(endpoint, query, units, *, org, top=50, excerpt_chars=300, left_s=None):
             return [*reversed(units[:top]), *units[top:]], outcome
 
         with (

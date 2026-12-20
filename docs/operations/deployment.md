@@ -1030,8 +1030,9 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   inference included), and the search it displaced keeps its fused order as `busy` at
   once. So one org's steady stream of reranked searches keeps another org's searches
   waiting for one inference at most; a wait held by a third org is kept, so with
-  three orgs reranking at once one can still keep its order as `busy`. A `code.search`
-  `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
+  three orgs reranking at once one can still keep its order as `busy`. In `code.search`
+  the rerank timeout is what `deadline_ms` leaves the stage when that ends first, and
+  that deadline cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
   a token every character or two, and code is denser than prose too. The aliases share a
   tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs

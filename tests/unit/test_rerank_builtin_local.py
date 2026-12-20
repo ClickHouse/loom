@@ -1448,7 +1448,8 @@ async def test_a_waiting_section_reads_its_cut_again_as_the_other_sections_infer
     budgets.get_overrides().set(
         "search.query", round((first_left_s + sections.SEARCH_RESERVE_S) * 1000)
     )
-    # the first section's two pairs should end 0.2 s after the wait's end at arrival
+    # the rate says the first section's two pairs end 0.2 s after the section's deadline at
+    # arrival, as the held inference does
     pair = len("q") + len("a 1") + local_rerank.PAIR_CHARS
     local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = (first_left_s + 0.2) / (
         2 * pair
@@ -1686,6 +1687,33 @@ async def test_a_switched_off_org_is_refused_not_kept_in_order(
     assert stub_model.calls == [] and stub_model.made == []
 
 
+@pytest.mark.asyncio
+async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inference(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checks before the inference count against the rerank timeout, and when they
+    spend it no inference starts, which would hold the slot for scores nobody reads: the
+    search keeps its order, with no provider failure when the timeout is its caller's."""
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+
+    async def _slow_checks() -> None:
+        clock.advance(2.0)
+
+    monkeypatch.setattr(R.customer, "require", _slow_checks)
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    degradations.begin()
+    out = await _local(_cands("a 1", "b 2"), timeout_s=1.0, own_deadline=True)
+    assert [c.content_excerpt for c in out] == ["a 1", "b 2"]
+    assert stub_model.calls == [] and failures == []
+    assert not local_rerank._turns().slot.locked()
+    assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
+
+
 # ---- the searches ---------------------------------------------------------------------
 
 
@@ -1770,6 +1798,62 @@ async def test_code_search_deadline_cuts_a_wait_for_the_slot_as_a_stage(
     finally:
         stub_model.hold.set()
     await running
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("checks_s", [0.0, 1.0], ids=["no checks", "slow checks"])
+async def test_code_search_takes_no_seat_its_deadline_would_cut(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch, checks_s: float
+) -> None:
+    """A code.search whose `deadline_ms` leaves the rerank stage less than the rerank
+    timeout is judged at the slot by what it leaves, counted from the rerank's call: by
+    the later timeout, a search of another org would take the seat from the holder's
+    org's waiter and then be cut by the stage, and both keep their order. The running
+    inference should end at 4 s and the stage has 3.5 s, its checks taking `checks_s` of
+    them: the search keeps its order as busy at once, and the waiter keeps the seat."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    held = ["h 1"] * 20
+    pair = len("q") + len("h 1") + local_rerank.PAIR_CHARS
+    turns = local_rerank._turns()
+    turns.rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = 4.0 / (len(held) * pair)
+    stub_model.hold = threading.Event()
+    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
+    cut: list[str] = []
+    budget = SimpleNamespace(
+        left_ms=lambda: 3_500.0 + code_rerank._PAGE_RESERVE_MS, drop=cut.append
+    )
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    plan = ("builtin:local", 50, 300, None)
+    try:
+        running = asyncio.create_task(_local(_cands(*held), timeout_s=30, org="a"))
+        await _until(lambda: len(stub_model.calls) == 1)
+        waiting = asyncio.create_task(_local(_cands("w 1", "w 2"), timeout_s=30, org="a"))
+        await _until(lambda: turns.seat is not None)
+        assert turns.ends == pytest.approx(4.0)
+
+        async def _slow_checks() -> None:
+            clock.advance(checks_s)
+
+        monkeypatch.setattr(R.customer, "require", _slow_checks)
+        degradations.begin()
+        searching = asyncio.create_task(
+            code_rerank._rerank_stage(plan, "q", units, {}, result, org="b")
+        )
+        await _until(lambda: searching.done() or waiting.done())
+        assert not waiting.done() and turns.seat is not None and turns.seat.org == "a"
+        assert await searching == (units, frozenset())
+        assert cut == [] and degradations.current() == ["rerank:local: input_order_kept (busy)"]
+    finally:
+        stub_model.hold.set()
+    await running
+    out = await waiting
+    assert [c.content_excerpt for c in out] == ["w 2", "w 1"]
 
 
 @pytest.mark.asyncio

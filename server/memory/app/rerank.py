@@ -371,14 +371,15 @@ async def _rerank_with_builtin_local(
     `LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
     then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
     builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
-    HTTP reranker's read does; with `own_deadline` it is the caller's, and an inference it
-    cuts counts no provider failure. Fail-open: an alias this install does not serve
-    (`local_rerankers` does not list it, or fastembed is missing), a model still loading
-    or that failed to load, a busy slot, a timeout or an inference error keeps the input
-    order."""
+    HTTP reranker's read does, counted from this call; with `own_deadline` it is the
+    caller's, and an inference it cuts counts no provider failure. Fail-open: an alias
+    this install does not serve (`local_rerankers` does not list it, or fastembed is
+    missing), a model still loading or that failed to load, a busy slot, a timeout or an
+    inference error keeps the input order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
+    called = asyncio.get_running_loop().time()
     if unserved := local_rerank_unserved(alias, settings.local_reranker_aliases()):
         if _LOCAL_UNSERVED_LOGGED.first(alias):
             log.warning("%s; searches naming it keep their input order", unserved)
@@ -394,7 +395,11 @@ async def _rerank_with_builtin_local(
         with traced("rerank.local", model=alias, candidates=len(head)):
             # not provider_health.recording: it would count a loading model as a failure
             try:
-                scores = await local_rerank.reranker(alias).scores(query, passages, budget, org=org)
+                # The budget counts from the call, so a caller that cuts at its end
+                # (code.search's stage) is not judged by a later deadline at the slot,
+                # however long the checks above took.
+                left = budget - (asyncio.get_running_loop().time() - called)
+                scores = await local_rerank.reranker(alias).scores(query, passages, left, org=org)
             # caught inside the span: a loading model, a busy slot (a deadline passed while
             # waiting for it included) or an inference the caller's own deadline cut is a
             # kept order, not a failed span or call
