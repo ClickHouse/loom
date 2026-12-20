@@ -1510,6 +1510,17 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
+async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.register applied: the filled drive's `dry_run` answers the preview before the
+    inbox checks. The filled input sends no opt-out list (each dummy fails its length check),
+    so the drive reaches the inbox ownership read and ends at its refusal: the stub holds none."""
+    from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.app.namespace import handle_namespace_register
+
+    filled = make_input(NamespaceRegisterInput, filled=True)
+    await handle_namespace_register(filled.model_copy(update={"dry_run": False}))
+
+
 async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     from server.tasks.store import inbox_notices
 
@@ -3563,6 +3574,15 @@ def cases() -> list[Case]:
             "handlers.category_guard",
             "server.identity.app.namespace_catalog",
             _category_guard,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
+            "handlers.namespace_register_applied",
+            "server.identity.app.namespace",
+            _namespace_register_applied,
             {},
             rows=_HANDLER_ROWS,
         )

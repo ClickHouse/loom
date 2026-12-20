@@ -1250,12 +1250,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    steps that copy the document sources' registry, their push setups and the mirrors
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
    row per source name, push setup and mirror, and the steps of rule 460 write one row per
-   pending retirement and one per exclusion list. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
-   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
-   new build's fingerprint of its unchanged configuration, which no longer lists its
-   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
-   with the cell's settings and a file of `version: 1` alone ([rolling
+   pending retirement and one per exclusion list. The steps of rule 553 write the newest
+   active record of each typed record key, and of each writer of a requirement, hypothesis
+   or experiment key, as its head, then those records' field rows, measured at about 20,000
+   heads and 28,000 field rows a second: about two minutes for a million keyed records of
+   two fields each. A router runs `loom router migrate` and starts on the new build before
+   the cells ([the org registry](#the-org-registry)). Then, before any process of a cell
+   with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the new build's fingerprint of
+   its unchanged configuration, which no longer lists its end-user issuers: run the new
+   build's `loom cell update --cell <cell> --config <file>` with the cell's settings and a
+   file of `version: 1` alone ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it the
    cell's processes stay unready, their reason naming that command. A platform end-user
    issuer's token for an org placed nowhere now goes to the first cell, which places the org

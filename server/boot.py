@@ -912,6 +912,18 @@ def _copy_instances(ch: Any, unfinished: Unfinished) -> Step:
     return instances.copy_step(ch)
 
 
+def _records(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import records_boot
+
+    return records_boot.heads_step(ch, unfinished)
+
+
+def _record_fields(ch: Any, unfinished: Unfinished) -> Step:
+    from server.memory.app import records_boot
+
+    return records_boot.fields_step(ch, unfinished)
+
+
 # The one-time steps of the first boot under the Postgres authority, in the order a boot runs
 # them: each step's name and the function that makes its `mode_steps.Step` from the ClickHouse
 # client and the scopes it leaves out, or its `mode_steps.Split` for a step every booting
@@ -997,6 +1009,10 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "heads_copied:knowledge_source_exclusions": _knowledge_source_exclusions,
     # Each record schema name's newest row with its fields; the ClickHouse rows stay.
     "heads_copied:record_schemas": _record_schemas,
+    # The active keyed records, then their field rows: the field rows' copy keeps those of
+    # a record a head holds. The ClickHouse rows stay, the projection the heads publish to.
+    "heads_copied:records": _records,
+    "heads_copied:record_fields": _record_fields,
     # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,
