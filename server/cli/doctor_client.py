@@ -87,9 +87,8 @@ _FLUSH_RE = re.compile(r"^loom-(?:flush|record-[A-Za-z]+)-(\d{13})-\d+\.json$")
 # The write spool (lib/write-spool.mjs): its spool and claim files, and its drop counts.
 _SPOOL_RE = re.compile(r"^loom-write-spool(?:-claim)?-[0-9a-f]{12}\.writes\.jsonl$")
 _DROPS_RE = re.compile(r"^loom-write-spool-[0-9a-f]{12}\.drops\.json$")
-WRITE_SPOOL_MAX_AGE_S = (
-    24 * 3600
-)  # not a setting: MAX_AGE_MS of lib/write-spool.mjs, the hooks' expiry
+# not a setting: MAX_AGE_MS of lib/write-spool.mjs, the hooks' expiry
+WRITE_SPOOL_MAX_AGE_S = 24 * 3600
 WRITE_SPOOL_OLD_S = 3600  # not a setting: the doctor's warning age for a waiting write
 _DROP_REASONS = ("evicted", "expired", "refused", "conflict", "off_record")
 

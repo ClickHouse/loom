@@ -169,11 +169,11 @@ function firstTs(file) {
   }
 }
 
-/** Enforce the caps on the spool of one server and token, at the cost of a
- *  stat, a 64-byte read and, once the file could hold more than MAX_EVENTS
- *  lines, a native count of its newlines while it is within them: only a spool
- *  past MAX_EVENTS lines or MAX_BYTES, or whose first line is a day old, is
- *  parsed. It is claimed by rename and put back cut to TRIM_TO of both caps,
+/** Enforce the caps on the spool of one server and token. A spool within
+ *  them costs a stat, a 64-byte read and, once the file could hold more than
+ *  MAX_EVENTS lines, a read of the whole file (at most MAX_BYTES) to count its
+ *  newlines, with no JSON parse. Only a spool past MAX_EVENTS lines or
+ *  MAX_BYTES, or whose first line is a day old, is parsed. It is claimed by rename and put back cut to TRIM_TO of both caps,
  *  oldest lines first, so a line another process appends meanwhile lands in a
  *  new file, kept, and a full spool is rewritten once in many appends. */
 function trim(srv, tid, { tmp, now }) {
@@ -251,7 +251,9 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
 /** What waits and what was dropped, over this user's spool and claim files
  *  of every server and token: `events` and `bytes` of the lines not older
  *  than MAX_AGE_MS, `oldestMs` the ts_ms of the oldest (0 for none), `drops`
- *  the counts by reason, each forgotten MAX_AGE_MS after its last change.
+ *  the counts by reason, each forgotten MAX_AGE_MS after its last change; a
+ *  drops file past that is removed. The hooks do not call it: it is the read
+ *  the tests check the spool through (`loom doctor` reads the files itself).
  *  Never throws. */
 export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
   const out = { events: 0, bytes: 0, oldestMs: 0, drops: Object.fromEntries(DROP_KEYS.map((k) => [k, 0])) };

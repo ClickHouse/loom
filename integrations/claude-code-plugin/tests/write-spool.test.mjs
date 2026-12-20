@@ -808,7 +808,7 @@ test("a replayer that exits before its pass ends puts the lines back and leaves 
     const lib = new URL("../lib/write-spool.mjs", import.meta.url).href;
     const script = `import { replayWrites } from ${JSON.stringify(lib)};
       setTimeout(() => process.exit(0), 300);
-      await replayWrites({ post: () => new Promise(() => {}), isOff: () => false });`;
+      await replayWrites({ post: () => (console.log("posting"), new Promise(() => {})), isOff: () => false });`;
     const r = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
       env: hostEnv({
         PATH: process.env.PATH,
@@ -821,6 +821,7 @@ test("a replayer that exits before its pass ends puts the lines back and leaves 
       timeout: 20_000,
     });
     assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.includes("posting"), "the replay reached its first post before the exit");
     assert.deepEqual(keys(tmp), ["one", "two"]);
     assert.equal(fs.readdirSync(tmp).filter((f) => f.startsWith("loom-write-spool-claim-")).length, 0);
   }));
