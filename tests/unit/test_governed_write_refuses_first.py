@@ -342,8 +342,16 @@ async def _token(created_by: str, monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_token(postgres: Log, monkeypatch: pytest.MonkeyPatch) -> None:
     # The name held a revoked token with more roles: the new one narrows its roles and lifts
     # the revocation.
-    stored = {"org": ORG, "name": "ci", "roles": ["reader", "writer"], "revoked_at": AT}
-    _stored(monkeypatch, {**stored, "namespaces": ["team"]})
+    _stored(
+        monkeypatch,
+        {
+            "org": ORG,
+            "name": "ci",
+            "namespaces": ["team"],
+            "roles": ["reader", "writer"],
+            "revoked_at": AT,
+        },
+    )
     await _refused(postgres, _token(SURROGATE, monkeypatch))
     _head(monkeypatch, postgres, pg_service_accounts, "upsert")
     await _token("ann", monkeypatch)
