@@ -74,9 +74,9 @@ def _cmd_lite_service(args: argparse.Namespace) -> int:
     return lite_service.run(args)
 
 
-def _lite_location(parser: argparse.ArgumentParser, *, free_port: str = "") -> None:
+def _lite_location(parser: argparse.ArgumentParser, *, port_note: str = "") -> None:
     parser.add_argument(
-        "--port", type=int, help=f"Loopback port to serve on (default: 7777){free_port}"
+        "--port", type=int, help=f"Loopback port to serve on (default: 7777){port_note}"
     )
     parser.add_argument("--path", help="Data directory (default: LOOM_CHDB_PATH, ~/.loom/lite)")
 
@@ -211,7 +211,7 @@ def _add_serve_and_migrate_parsers(sub: Any) -> None:
         "lite",
         help="Run Loom Lite: the server on embedded chDB, for one user on this machine.",
     )
-    _lite_location(p_lite, free_port=". 0 takes a free port, for a start in the foreground")
+    _lite_location(p_lite, port_note=". 0 takes a free port, for a start in the foreground")
     p_lite.add_argument(
         "--open", action="store_true", help="Open the dashboard in a browser once it is up"
     )

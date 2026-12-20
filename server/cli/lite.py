@@ -750,8 +750,14 @@ def _stdin_closed() -> bool:
     import select
 
     try:
-        # What a caller writes is read and dropped; an empty read is the end.
-        return bool(select.select([0], [], [], 0)[0]) and not os.read(0, 4096)
+        # What a caller writes is read and dropped; an empty read is the end. One look
+        # reads up to 1 MiB, more than a pipe holds, so the end shows behind it.
+        for _ in range(16):
+            if not select.select([0], [], [], 0)[0]:
+                return False
+            if not os.read(0, 65536):
+                return True
+        return False
     except OSError:
         return True
 

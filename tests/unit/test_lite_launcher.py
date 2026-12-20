@@ -1679,6 +1679,21 @@ def test_standard_input_closing_ends_the_wait_for_another_start(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptors")
+def test_a_caller_that_wrote_to_the_pipe_and_went_is_seen_at_the_first_look() -> None:
+    kept = os.dup(0)
+    try:
+        ours, callers = os.pipe()
+        os.dup2(ours, 0)
+        os.close(ours)
+        os.write(callers, b"x" * 12288)
+        os.close(callers)
+        assert lite._stdin_closed()  # all of it read and dropped, and the end behind it
+    finally:
+        os.dup2(kept, 0)
+        os.close(kept)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptors")
 def test_standard_input_is_closed_once_no_caller_holds_its_pipe() -> None:
     kept = os.dup(0)
     try:
