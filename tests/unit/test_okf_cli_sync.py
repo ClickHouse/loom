@@ -220,12 +220,16 @@ class _Deployment:
     """A fake Loom per namespace, and the namespace listings a caller of every namespace
     reads: the org's for an org admin, else its own, where list_mine also lists a
     namespace the token holds no role on (`unheld`): a member's claimed one (`jwt`), or
-    for a token scoped per namespace or delegated, one its subject holds."""
+    for a token scoped per namespace or delegated, one its subject holds. `note` is a
+    degraded note on the listing the caller reaches."""
 
-    def __init__(self, *, caller: str = "admin", listing: str = "") -> None:
+    def __init__(
+        self, *, caller: str = "admin", listing_refused: bool = False, note: str = ""
+    ) -> None:
         self.by_namespace: dict[str, _FakeLoom] = {}
         self.caller = caller
-        self.listing = listing
+        self.listing_refused = listing_refused
+        self.notes = [note] if note else []
 
     def __getitem__(self, namespace: str) -> _FakeLoom:
         return self.by_namespace.setdefault(namespace, _FakeLoom())
@@ -233,14 +237,8 @@ class _Deployment:
     async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         rows = [{"namespace": ns, "kind": "memory"} for ns in sorted(self.by_namespace)]
         if op == "namespace.list":
-            if self.listing == "refused":
+            if self.listing_refused:
                 raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
-            note = {
-                "narrowed": "identity: restricted_unverified",  # a restricted one left out
-                "noted": "identity: metadata_defaulted",  # leaves no namespace out
-            }.get(self.listing)
-            if note:
-                return {"rows": rows, "degraded": [note]}
             code = {
                 "member": "AUTH_INSUFFICIENT",
                 "delegated": "AUTH_INSUFFICIENT",  # _check_creator refuses first
@@ -249,7 +247,10 @@ class _Deployment:
             if code:
                 refusal = json.dumps({"detail": {"code": code}}).encode()
                 raise cli_okf._OpRefused(f"namespace.list → {code}", refusal)
-            return {"rows": [*rows, {"namespace": "code-x", "kind": "code"}], "next_cursor": None}
+            if any("restricted_unread" in n for n in self.notes):
+                return {"rows": [], "degraded": self.notes}  # with the restricted set unread
+            listed = [*rows, {"namespace": "code-x", "kind": "code"}]
+            return {"rows": listed, "next_cursor": None, "degraded": self.notes}
         if op == "namespace.list_mine":
             # The token's role is answered on every row of these, else on a `jwt` row only.
             every_row = self.caller in ("scoped", "delegated")
@@ -258,7 +259,11 @@ class _Deployment:
             unheld = {"namespace": "unheld", "kind": "memory", "token_role": None}
             unheld["role"] = "writer" if every_row else "jwt"
             pending = {"namespace": "asked", "kind": "memory", "status": "pending"}
-            return {"rows": [*mine, unheld, pending], "token_roles_read": True}
+            return {
+                "rows": [*mine, unheld, pending],
+                "token_roles_read": True,
+                "degraded": self.notes,
+            }
         return await self[body["namespace"]].post(op, body)
 
     async def __aenter__(self) -> _Deployment:
@@ -1004,11 +1009,20 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert follow["work"].rows == {}
 
 
-@pytest.mark.parametrize(("listing", "rc"), [("refused", 1), ("narrowed", 1), ("noted", 0)])
-def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: str, rc: int
+@pytest.mark.parametrize(
+    ("caller", "note", "rc"),
+    [
+        ("admin", "", 1),  # namespace.list answers 503
+        ("admin", "identity: restricted_unread", 1),
+        ("admin", "identity: restricted_unverified", 1),
+        ("member", "namespace.list_mine: inherited_rows_unread (RuntimeError)", 1),
+        ("member", "namespace.list_mine: owners_unread (RuntimeError)", 0),
+    ],
+)
+def test_an_export_of_every_namespace_stops_on_a_listing_that_may_leave_some_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str, note: str, rc: int
 ) -> None:
-    deployment = _Deployment(listing=listing)
+    deployment = _Deployment(caller=caller, listing_refused=not note, note=note)
     deployment["work"].put("claude", "deploy")
     monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
     parser = argparse.ArgumentParser()
