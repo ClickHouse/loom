@@ -317,10 +317,10 @@ async def test_missing_provisioning_does_not_borrow_authentication_memo(provisio
 
 
 async def test_the_census_reads_are_decision_statements(provisioned_run, monkeypatch):
-    """Every statement sent under the census's query tag is built inside
-    `ch.decision_reads()` and carries `use_query_condition_cache = 0`: the three pages, a
-    session's state read and a person's decision reads. A census block that leaves
-    `ch.decision_reads()` out fails it."""
+    """Every statement the census sends is built inside `ch.decision_reads()` and carries
+    `use_query_condition_cache = 0`: the three pages, a session's state read and a person's
+    decision reads. A census block that leaves `ch.decision_reads()` out fails it, and so
+    does a census statement sent outside the block."""
     run, people, _native = provisioned_run
     people.accounts = [("o", "person@example.test", "person@example.test", True)]
     people.sessions = [("", "refresh-id", "o", "handle", "person@example.test", "family", 0, 1)]
@@ -330,9 +330,8 @@ async def test_the_census_reads_are_decision_statements(provisioned_run, monkeyp
 
     def recording(read):
         async def recorded(sql, params=None):
-            if ch.query_tag_var.get() == "cli.cell.scim_precondition":
-                cache = ch.statement_settings(sql, None).get("use_query_condition_cache")
-                seen.append((" ".join(sql.split()), cache, ch.decision_reads_var.get()))
+            cache = ch.statement_settings(sql, None).get("use_query_condition_cache")
+            seen.append((" ".join(sql.split()), cache, ch.decision_reads_var.get()))
             return await read(sql, params)
 
         return recorded

@@ -6,7 +6,8 @@ A statement whose answer decides access, erasure or existence sends
 statement outside the block, a caller's own value that turns the cache back on inside it,
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
-its funnel to `FUNNELS`.
+its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
+case in `tests/unit/test_cell_scim_precondition.py`.
 """
 
 from __future__ import annotations
