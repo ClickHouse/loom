@@ -2114,6 +2114,58 @@ def _compiled_delta(
     return json.loads((tmp_path / "delta.json").read_text())
 
 
+def test_a_file_a_config_stopped_listing_outside_its_directory_is_retired(tmp_path: Path) -> None:
+    """`lib` lists `../app/x.ts`, which `app` never lists, and the window drops it from
+    `lib`'s include: scip-typescript emits a document only for a file of its project's list,
+    so no build compiles x.ts, and the window, which rebuilds `lib` alone, retires its rows
+    and keeps `app/a.ts`'s."""
+    references = [{"path": "app"}, {"path": "lib"}]
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": references}),
+            "app/tsconfig.json": json.dumps({"files": ["a.ts"]}),
+            "app/a.ts": "export const a = 1;\n",
+            "app/x.ts": "export const x = 1;\n",
+            "lib/tsconfig.json": json.dumps({"include": [".", "../app/x.ts"]}),
+            "lib/l.ts": "export const l = 1;\n",
+        },
+    )
+    (repo / "lib/tsconfig.json").write_text(json.dumps({"include": ["."]}))
+    head = _commit(repo, "lib stops listing x")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    assert delta["deleted_files"] == ["app/x.ts"]
+
+
+def test_a_moved_file_that_drops_a_covered_member_rebuilds_every_member(tmp_path: Path) -> None:
+    """The root's include covers `packages/*/src`, so `a` and `b`, whose configs list `src`
+    and `test`, are members (`_covered_umbrella`). The window moves a's one source to `lib`:
+    `a` then shares no file with the root and is no member, which no config change names,
+    so the window rebuilds every member and converts in full, and a's test file, which no
+    build at the head compiles, is retired."""
+    from server.code.app.index.compiler_tier import gone_documents
+    from server.code.app.index.delta_file import open_delta
+
+    files = {
+        "tsconfig.json": json.dumps({"include": ["packages/*/src/**/*.ts"]}),
+        "package.json": json.dumps({"name": "root", "private": True}),
+    }
+    for name in "ab":
+        files[f"packages/{name}/tsconfig.json"] = json.dumps({"include": ["src", "test"]})
+        files[f"packages/{name}/src/index.ts"] = f"export const {name} = 1;\n"
+        files[f"packages/{name}/test/x.test.ts"] = "export const t = 1;\n"
+    repo, base = _layout(tmp_path, files)
+    (repo / "packages/a/lib").mkdir()
+    _git(repo, "mv", "packages/a/src/index.ts", "packages/a/lib/index.ts")
+    head = _commit(repo, "a's source moves to lib")
+    delta = _compiled_delta(tmp_path, repo, base, head)
+    live = {p for p in files if p.endswith(".ts")}
+    gone = gone_documents(live, open_delta(tmp_path / "delta.json"), "typescript")
+    assert "packages/a/test/x.test.ts" in gone
+    assert "packages/b/test/x.test.ts" not in gone
+    assert "packages/b/src/index.ts" in {f["path"] for f in delta["files"]}
+
+
 def test_a_config_rebuild_retires_a_file_its_project_no_longer_compiles(tmp_path: Path) -> None:
     """The root project's `files` lists consumer.ts and keep.ts, and the window drops the
     unimported consumer.ts from it, leaving the file tracked: tsc 5.9.3 `--showConfig`

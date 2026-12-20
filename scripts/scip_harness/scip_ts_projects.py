@@ -19,7 +19,10 @@ cannot read it fails with a message. This module turns the oracle into:
   window, a `package.json` link changing when the file it names does
   (`manifest_links`). A change to a shared config or lockfile, to an umbrella
   config the members are read from, to a config a project extends or reads a
-  reference through (`extended_configs`), or, where the workspace `paths`
+  reference through (`extended_configs`), to a workspace package's `tsconfig.json`
+  or `package.json` that makes it a member at one end of the window alone
+  (`workspace_moved`), an added or deleted file that can move a member an
+  umbrella's `include` covers (`covered_moved`), or, where the workspace `paths`
   rewrite runs, to a package's name or export targets (`exports_moved`) or to
   the files its exports resolve to, by adding or deleting one or changing a
   link (`sources_moved`), keeps the full set, and so does a TypeScript path
@@ -1757,6 +1760,46 @@ def hubs_at(
     return held
 
 
+def covered_moved(
+    tree: _Tree, checkout: Path, base: str | None, edited: list[str], deleted: list[str]
+) -> bool:
+    """Whether a TypeScript file the window adds or deletes can add or drop a member an
+    umbrella's `include` covers (`_covered_umbrella`): discovery makes a config under the
+    root, or under a config a reference names, a member while its compiler file list shares
+    a file with the umbrella's, so a window whose added files alone make that overlap, or
+    that deletes a file the directories of both hold while they share none, can move the
+    member list, and no config change names it. The file lists are the head's; a deleted
+    file's lists are unknown, so it counts where both directories hold it. A file added
+    is one `git diff` from `base` lists as added, any changed one without a base."""
+    added = _added_at(checkout, base, frozenset(p for p in edited if is_typescript_path(p)))
+    gone = [posix_path(p) for p in deleted if is_typescript_path(p)]
+    if not added and not gone:
+        return False
+    extended = _extended_config_paths(tree)
+    configs = [
+        entry
+        for entry in tree.configs.values()
+        if entry["parsed"] and not _is_base_config(tree, entry["path"], extended)
+    ]
+    holding = {e["path"] for e in configs if added & set(e["fileNames"])}
+    for umbrella in {"tsconfig.json", *_referenced_config_paths(tree)}:
+        entry = tree.entry(umbrella)
+        if entry is None or not entry["parsed"] or not entry["fileNames"]:
+            continue
+        scope, files = _config_dir(umbrella), set(entry["fileNames"])
+        for other in configs:
+            directory = _config_dir(other["path"])
+            if other["path"] == umbrella or directory == scope or not _under(scope, directory):
+                continue
+            beneath = [p for p in gone if _under(scope, p) and _under(directory, p)]
+            if not beneath and not (umbrella in holding and other["path"] in holding):
+                continue
+            shared = files & set(other["fileNames"])
+            if not shared - added and (shared or beneath):
+                return True
+    return False
+
+
 def workspace_moved(checkout: Path, commit: str, paths: Iterable[str]) -> bool:
     """Whether the window from `commit` adds or drops a workspace member, a package
     directory discovery names for its named `package.json` beside a `tsconfig.json`
@@ -2710,12 +2753,15 @@ def main(argv: list[str] | None = None) -> int:
         "--umbrella",
         action="store_true",
         help="the projects are the checkout's umbrella members (`discover`): a change to "
-        "an umbrella config they are read from keeps the full set",
+        "an umbrella config they are read from keeps the full set, and so does an added or "
+        "deleted file that can move a member an umbrella's include covers (`covered_moved`)",
     )
     filt.add_argument(
         "--base",
         help="the window's base commit: with --umbrella, a change to a config that was an "
-        "umbrella config there keeps the full set too (`hubs_at`); with --workspace-paths, "
+        "umbrella config there keeps the full set too (`hubs_at`), as does a change to a "
+        "workspace package's tsconfig.json or package.json that makes it a member at one "
+        "end of the window alone (`workspace_moved`); with --workspace-paths, "
         "each changed manifest's name and export targets are compared with theirs there "
         "(`exports_moved`), and a changed path the diff from it lists as added is an "
         "added one, and one it lists as a link at either end a changed link "
@@ -2771,6 +2817,14 @@ def main(argv: list[str] | None = None) -> int:
         "file or changes a link that moves an alias the paths rewrite writes",
     )
     config.add_argument("--checkout", type=Path)
+    config.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
+    config.add_argument(
+        "--discovered",
+        action="store_true",
+        help="the projects, none for a root pass, are the ones `discover` read from the "
+        "checkout: a window that adds or deletes a TypeScript file that can move a member "
+        "an umbrella's include covers counts (`covered_moved`)",
+    )
     config.add_argument(
         "--base",
         help="the window's base commit: a changed path the diff from it lists as added is an "
@@ -2830,6 +2884,9 @@ def main(argv: list[str] | None = None) -> int:
             counted = any(
                 is_member_config_change(p, projects) or extended.changes(p) for p in changed
             )
+            if not counted and args.discovered and args.checkout:
+                tree = load_or_build_tree(args.checkout, args.tree, _explicit_configs(projects))
+                counted = covered_moved(tree, args.checkout, args.base, edited, deleted)
             if not counted and args.workspace_paths and args.checkout:
                 counted = sources_moved(args.checkout, args.base, edited, deleted, projects)
         except Exception as e:  # noqa: BLE001 — exit 1 would read as "no config changed"
@@ -2857,9 +2914,12 @@ def main(argv: list[str] | None = None) -> int:
                 hubs = umbrella_configs(args.checkout, args.tree)
                 if args.base:
                     hubs |= hubs_at(args.checkout, args.base, changed, args.projects)
-                    moved = workspace_moved(args.checkout, args.base, changed)
             if args.checkout:
                 changed = _with_links(changed, manifest_links(args.checkout, args.projects))
+                if args.umbrella and tree is not None:
+                    moved = covered_moved(tree, args.checkout, args.base, edited, deleted)
+                    if args.base and not moved:
+                        moved = workspace_moved(args.checkout, args.base, changed)
                 if args.workspace_paths and not moved:
                     moved = exports_moved(args.checkout, args.base, changed) or sources_moved(
                         args.checkout, args.base, edited, deleted, args.projects

@@ -161,7 +161,8 @@ def rebuilt_by(
     out = []
     for path in paths:
         holders = _preferred_owners(known_projects, path)
-        if owner_of is not None and path not in owner_of and set(holders) <= parsed:
+        held = (member for member in known_projects if project_owns(member, path))
+        if owner_of is not None and path not in owner_of and all(m in parsed for m in held):
             out.append(path)
             continue
         owners = [_member_id(owner, known_projects) for owner in holders]
@@ -341,7 +342,8 @@ def main(argv: list[str] | None = None) -> int:
         default=[],
         help="a member the pass indexed whole; with --paths, the paths whose every "
         "preferred owner, and the project whose compiler file list holds them, is one "
-        "that did not fail, or that no file list holds, are written to --rebuilt-paths",
+        "that did not fail, or that no file list holds where the tree read the config of "
+        "each member whose directory holds them, are written to --rebuilt-paths",
     )
     parser.add_argument("--rebuilt-paths", type=Path, help="where the rebuilt members' paths go")
     parser.add_argument("indexes", nargs="+", type=Path)

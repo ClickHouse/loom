@@ -504,6 +504,81 @@ def test_a_deleted_member_selects_the_member_whose_file_list_holds_its_files(
     assert [p for p in out.stdout.decode().split("\0") if p] == members
 
 
+def test_a_window_that_drops_a_workspace_member_through_a_manifest_link_keeps_the_full_set(
+    tmp_path: Path,
+) -> None:
+    """`packages/b/package.json` is a tracked link to `shared/b.json`, and the window drops
+    the package name there: git reports the link's target alone, which names `b`'s
+    manifest (`manifest_links`), and `b` is no member then, so every member rebuilds."""
+    _workspace(tmp_path, ["a"])
+    _write(tmp_path, "shared/b.json", json.dumps({"name": "b"}))
+    _write(tmp_path, "packages/b/tsconfig.json", json.dumps({"include": ["."]}))
+    _write(tmp_path, "packages/b/b.ts", "export const b = 1;\n")
+    (tmp_path / "packages/b/package.json").symlink_to("../../shared/b.json")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD").strip()
+    assert "packages/b" in discover_umbrella_projects(tmp_path)
+    _write(tmp_path, "shared/b.json", json.dumps({"version": "1.0.0"}))
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "head")
+    members = discover_umbrella_projects(tmp_path)
+    assert "packages/b" not in members
+    out = _run("filter", tmp_path, "shared/b.json", "--umbrella", "--base", base, "--", *members)
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == members
+
+
+@pytest.mark.parametrize("change", ["moved", "added-beside"])
+def test_a_file_that_moves_a_covered_member_keeps_the_full_set(tmp_path: Path, change: str) -> None:
+    """The root's include covers `packages/*/src`, which makes `a` and `b` members. Moving
+    a's one source out of `src` leaves `a` sharing no file with the root, so the member
+    list moves, and the filter and the config check both count it (`covered_moved`). A file
+    added beside b's covered source moves none."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"include": ["packages/*/src/**/*.ts"]}))
+    for name in "ab":
+        _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["src", "test"]}))
+        _write(tmp_path, f"packages/{name}/src/index.ts", f"export const {name} = 1;\n")
+        _write(tmp_path, f"packages/{name}/test/x.test.ts", "export const t = 1;\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    base = _git(tmp_path, "rev-parse", "HEAD").strip()
+    assert discover_umbrella_projects(tmp_path) == ["packages/a", "packages/b", "."]
+    if change == "moved":
+        (tmp_path / "packages/a/lib").mkdir()
+        _git(tmp_path, "mv", "packages/a/src/index.ts", "packages/a/lib/index.ts")
+        edited, deleted = ["packages/a/lib/index.ts"], ["packages/a/src/index.ts"]
+    else:
+        _write(tmp_path, "packages/b/src/more.ts", "export const m = 1;\n")
+        edited, deleted = ["packages/b/src/more.ts"], []
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "head")
+    members = discover_umbrella_projects(tmp_path)
+    tree = _MOD.load_tree(tmp_path)
+    assert _MOD.covered_moved(tree, tmp_path, base, edited, deleted) is (change == "moved")
+    lists = {"--changed-file-list": edited, "--deleted-file-list": deleted}
+    argv = ["--checkout", str(tmp_path), "--base", base]
+    for flag, paths in lists.items():
+        listed = tmp_path / f"{flag}.txt"
+        listed.write_bytes(b"".join(os.fsencode(p) + b"\0" for p in paths))
+        argv += [flag, str(listed)]
+    config = subprocess.run(
+        [sys.executable, str(_SCRIPT), "has-config", "--discovered", *argv, "--", *members],
+        capture_output=True,
+    )
+    assert config.returncode == (0 if change == "moved" else 1), config.stderr
+    out = subprocess.run(
+        [sys.executable, str(_SCRIPT), "filter", "--umbrella", *argv, "--", *members],
+        capture_output=True,
+    )
+    assert out.returncode == 0, out.stderr
+    selected = [p for p in out.stdout.decode().split("\0") if p]
+    # the root's own member owns every path by its directory, as it does without the rule
+    assert selected == (members if change == "moved" else ["packages/b", "."])
+
+
 def test_a_member_config_that_is_a_link_is_the_member_by_its_own_name(tmp_path: Path) -> None:
     """The root names `a/tsconfig.build.json`, a tracked link to `../shared/one.json`
     (`include: ["."]`): tsc 5.9.3 builds `a/tsconfig.build.json` and compiles a's files,

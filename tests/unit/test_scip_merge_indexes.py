@@ -467,6 +467,11 @@ def test_a_path_no_compiler_file_list_holds_is_rebuilt_where_its_members_configs
     parsed = frozenset({"app", "lib"})
     assert _MOD.rebuilt_by(paths, ["lib"], [], known, owner_of, parsed) == ["app/x.ts"]
     assert _MOD.rebuilt_by(paths, ["lib"], [], known, owner_of) == []
+    # `app` above `app/sub` runs a generated config the tree did not read: its run can
+    # still compile the file, so the file keeps its rows
+    known = ["app", "app/sub", "lib"]
+    parsed = frozenset({"app/sub", "lib"})
+    assert _MOD.rebuilt_by(["app/sub/gen.js"], ["lib"], [], known, {}, parsed) == []
 
 
 def test_the_rebuilt_paths_are_written_back_nul_separated(tmp_path: Path) -> None:

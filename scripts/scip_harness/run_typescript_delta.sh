@@ -62,7 +62,8 @@ TS_GLOBS=('*.[tT][sS]' '*.[tT][sS][xX]' '*.[mM][tT][sS]' '*.[cC][tT][sS]'
   '*.[jJ][sS]' '*.[jJ][sS][xX]' '*.[mM][jJ][sS]' '*.[cC][jJ][sS]')
 
 PROJECTS=()
-UMBRELLA=() # `filter --umbrella`: the members come from the root's references
+UMBRELLA=()   # `filter --umbrella`: the members come from the root's references
+DISCOVERED=() # `has-config --discovered`: the member list, empty or not, is discovery's
 if [[ -n "${SCIP_TS_PROJECTS:-}" ]]; then
   read -r -a PROJECTS <<<"$SCIP_TS_PROJECTS"
   WORKSPACES=""   # every target below has a tsconfig; inference would write one into the tree
@@ -72,6 +73,7 @@ else
   # read it stops here with that message, `set -e` and no member list to fall back on.
   "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" discover --tree "$WORK/tree.json" "$CHECKOUT" \
     >"$WORK/discovered"
+  DISCOVERED=(--discovered)
   if [[ -s "$WORK/discovered" ]]; then
     # umbrella root tsconfig: index member projects instead of loading the root.
     # One NUL-terminated path per record (a member directory may contain a space, a tab
@@ -508,14 +510,16 @@ JSONEOF
 cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 # has_config: whether the window changes a config `scip_ts_projects.py has-config`
-# counts, the configs every member reads included, or, with the paths rewrite, adds or
+# counts, the configs every member reads included, adds or deletes a TypeScript file that
+# can move a member an umbrella's include covers, or, with the paths rewrite, adds or
 # deletes a file or changes a link that moves an alias it writes; a check that fails,
 # rather than answering no, fails the run.
 has_config() {
   local rc=0 projects=() rewrite=()
   ((${#ALL_PROJECTS[@]} == 0)) || projects=(-- "${ALL_PROJECTS[@]}")
-  [[ "$SCIP_TS_PATHS" != "1" ]] || rewrite=(--workspace-paths --base "$BASE")
-  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" "${rewrite[@]}" \
+  [[ "$SCIP_TS_PATHS" != "1" ]] || rewrite=(--workspace-paths)
+  "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" has-config --checkout "$CHECKOUT" \
+    --tree "$WORK/tree.json" --base "$BASE" "${DISCOVERED[@]}" "${rewrite[@]}" \
     "${filter_args[@]}" "${projects[@]}" || rc=$?
   ((rc <= 1)) || exit "$rc"
   return "$rc"

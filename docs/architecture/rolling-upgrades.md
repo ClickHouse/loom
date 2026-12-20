@@ -12354,15 +12354,19 @@ in ClickHouse as before.
      runs that changes the file again. N's TypeScript harness likewise lists as deleted, in
      a window whose config change, or added or deleted file or changed link that moves the
      source the workspace `paths` rewrite maps an export to, rebuilds projects, each
-     tracked file that no project left out of the rebuild owns and that the rebuilt index
+     tracked file that no project left out of the rebuild owns, by its directory or by its
+     compiler file list, or that no compiler file list holds, and that the rebuilt index
      holds no document for, in any other window that runs the indexer each such file it
      changed
      (under an umbrella root, one no member owns only beside a changed file a member
      owns), and rebuilds every member for a
      change to an umbrella tsconfig the member list is read from, a nested one included, or
-     to a link to one or on the way to one, and for a change to a config that was an
+     to a link to one or on the way to one, for a change to a config that was an
      umbrella at the window's base or to a link the base held that a hub's path can pass
-     through; a window N-1 runs keeps those rows, which then read as current on both builds,
+     through, for a change to a workspace package's `tsconfig.json` or `package.json`
+     that makes it a member at one end of the window alone, and for an added or deleted
+     file that can move a member an umbrella's `include` covers; a window N-1 runs keeps
+     those rows, which then read as current on both builds,
      as they do on N-1 alone, until N's next full run, a window N runs that changes the file
      and runs the indexer, or one that rebuilds the file's project for a config change (any
      such window, for a file no member owns). N reads a nested umbrella once per path a

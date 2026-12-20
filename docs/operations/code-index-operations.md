@@ -1002,8 +1002,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
   fails, so its files read stale. With no member list (a root tsconfig that references no
-  project and whose files no other config covers, or a pnpm or Yarn workspace without a
-  root tsconfig) the indexer indexes every project in one process and skips
+  project, whose files no other config covers, beside no workspace package with a
+  `tsconfig.json`, or a pnpm or Yarn workspace without a root tsconfig) the indexer
+  indexes every project in one process and skips
   a project whose config does not load (an `extends` it cannot read, an option its
   TypeScript does not know), printing the diagnostic without failing. The diagnostic
   rarely names the project, so the pass lists each tracked file the index lacks as a
