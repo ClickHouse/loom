@@ -22799,7 +22799,7 @@ class KnowledgeSourceWorkerAttention(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerBudget(TypedDict, total=False):
-    "The share of the source's upstream budget the turn may spend: the worker sends at"
+    "The share of the source's upstream budget the turn may spend: the worker starts at"
 
     rps: Required[float]
     ends_in_s: Required[float]

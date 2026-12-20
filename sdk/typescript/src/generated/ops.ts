@@ -10998,7 +10998,7 @@ export interface KnowledgeSourceWorkerClaimInput {
   readers: string[];
   /** The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. */
   profile_digests: string[];
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
 }
 
@@ -11109,7 +11109,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   reader_options?: Record<string, boolean | number | string | Record<string, boolean | number | string> | null> | null;
   /** With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. */
   reader_stats?: Record<string, number> | null;
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
   rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
@@ -11153,7 +11153,7 @@ export interface KnowledgeSourceWorkerPutInput {
   payload: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
   rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
@@ -11174,7 +11174,7 @@ export interface KnowledgeSourceWorkerRenewInput {
   name: string;
   /** The claim the turn was answered with. */
   claim: string;
-  /** The upstream calls a second the turn could use; the answer's `budget` is the share it may spend. */
+  /** The reader steps a second the turn could use; the answer's `budget` is the share it may spend. */
   budget_want_rps: number;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
   rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
@@ -11200,7 +11200,7 @@ export interface KnowledgeSourceWorkerStoredInput {
   limit?: number;
   /** The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. */
   document_ids?: string[];
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
 }
 

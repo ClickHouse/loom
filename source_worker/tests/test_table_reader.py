@@ -489,7 +489,8 @@ async def test_a_cut_body_or_an_exception_in_the_body_is_upstream_unavailable(
 ) -> None:
     """Fails when an answer that was cut, that an exception ended, that names another
     count of rows than it holds or that is no success lists a row, when a redirect is
-    followed, or when an origin that asks for a wait is not reported as one."""
+    followed, or when an origin that asks for a wait is not reported as one, a removal
+    check's included."""
     table = Table(_rows(1))
     table.instead[("listing", 1)] = answer
     reader = table.reader(profile(password))
@@ -502,6 +503,17 @@ async def test_a_cut_body_or_an_exception_in_the_body_is_upstream_unavailable(
     table = Table(_rows(1))
     table.instead[("body", 1)] = answer
     assert await _refused(table.reader(profile(password)).fetch("row-1", deadline=_soon())) == code
+
+    # A removal check reads it as `unknown`, but for a wait, which ends the turn.
+    table = Table(_rows(1))
+    reader = table.reader(profile(password, "deleted"))
+    await _pages(reader)
+    table.instead[("marks", 1)] = answer
+    checked = reader.removed("row-1", deadline=_soon())
+    if code == "rate_limited":
+        assert await _refused(checked) == code
+    else:
+        assert await checked == "unknown"
 
 
 @pytest.mark.parametrize(

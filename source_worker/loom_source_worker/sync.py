@@ -13,12 +13,13 @@ is in no count and no observation. The list is that claim's: the next turn reads
 A listed document that moved to an excluded id is not uploaded either, and its listed
 copy is retired as for any move.
 
-Each upstream call of the reader (a page of the listing, a fetch, a removal or move
-check) is a step the turn's share of its source's upstream budget allows first
-(`budget.Pacer`). The exchanges with the server renew the share when it is due, and
-`renew` does when none is; a server that answers no share leaves the steps unpaced. A
-renewal the server does not answer, from a build without the op or over its rate limit,
-is a wait and never ends the turn.
+Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
+step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
+share counts a step once: a step that sends the upstream more than one request sends the
+rest at the reader's own pace. The exchanges with the server renew the share when it is
+due, and `renew` does when none is; a server that answers no share leaves the steps
+unpaced. A renewal the server does not answer, from a build without the op or over its
+rate limit, is a wait and never ends the turn.
 """
 
 from __future__ import annotations
@@ -348,9 +349,10 @@ class _Turn:
             paced = e.retry_after_s or POLL_INTERVAL_S
         except ReaderError as e:
             error = e.code if e.code in _TURN_ERRORS else "protocol"
-            if e.code == "rate_limited":
-                # The last commit reports the answer, before the share is released.
-                self.pacer.throttled(e.observation)
+            if e.observation is not None:
+                # The upstream's rate limit: the last commit reports it before the share
+                # is released.
+                self.pacer.report(e.observation)
         except LoomError:
             error = "internal"
         try:
@@ -374,9 +376,11 @@ class _Turn:
         answers: bool = False,
     ) -> dict[str, Any]:
         """Send one op with the budget's fields: the renewal when one is due and
-        `renewal` allows it, and with `answers` the rate-limit answers queued, which only
-        `commit` and `renew` take. An op that is not answered queues its answers again;
-        the share an answer carries is taken."""
+        `renewal` allows it, and with `answers` the rate-limit answers queued, which
+        `commit`, `put` and `renew` take. A put carries none: its arguments were measured
+        against the channel's bound without them, and the only answer a turn queues, the
+        rate limit that ends it, rides on the last commit. An op that is not answered
+        queues its answers again; the share an answer carries is taken."""
         pacer = self.pacer
         fields = pacer.fields(renewal=renewal and pacer.renewal_due(), answers=answers)
         try:
@@ -388,7 +392,7 @@ class _Turn:
         return answer
 
     async def _step(self) -> None:
-        """Wait until the turn's share allows one more upstream call, renewing it as it
+        """Wait until the turn's share allows one more reader step, renewing it as it
         asks; `_Spent` at the turn's deadline."""
         while True:
             match await self.pacer.step(self._deadline):
@@ -549,7 +553,7 @@ class _Turn:
         )
         try:
             with self._bound():
-                # A page is an upstream call: the first, and each after a page with more.
+                # A page is a step: the first, and each after a page with more.
                 asks = True
                 while True:
                     if asks:
@@ -755,7 +759,8 @@ class _Turn:
             raise ReaderError("reconnect_required")
         self._puts += 1
         try:
-            # The bound above is the document's: the put carries no rate-limit answer.
+            # The bound above measured the document alone: the put carries no
+            # rate-limit answer (`_exchange`).
             answer = await self._exchange(self._loom.put, arguments)
         except LoomError as e:
             if e.code == _PUT_TOO_LARGE:
