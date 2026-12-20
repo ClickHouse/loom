@@ -1376,7 +1376,9 @@ host and path (`https://host/owner/name@v2`, `https://host/owner/name.git?ref=ma
 no repository: the rows of its checkout carry no `repo:` tag, its requests carry
 no `X-Loom-Repo`, its run begins with an empty `repo` and states its intent with none, and
 neither that remote nor a configured repository
-(`code_repo`) with no identity is asked about in the code index. `LOOM_REPO_REMOTE` set to
+(`code_repo`) with no identity is asked about in the code index. Nor is a configured
+repository written as two parts with an `@` in the first and no `:` (`acme@corp/api`):
+the two parts after the `@` are the key of another repository. `LOOM_REPO_REMOTE` set to
 an address of the repository that has an identity tags the checkout by it.
 
 ## Modes

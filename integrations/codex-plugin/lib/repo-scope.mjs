@@ -262,15 +262,26 @@ const MIN_STATUS_MS = 500;
 /** The header the MCP connection carries: `org/namespace`. */
 export const SCOPE_HEADER = "X-Loom-Code-Scope";
 
+/** The parts of the configured repository as it is read (`identityParts`), []
+ *  for one that is no candidate: a value with no repository identity, and a
+ *  name of two parts with an `@` in its first and no `:` before its `/`. The
+ *  key of `code.repos` (`repo_slug` in server/code/app/repos.py) reads such a
+ *  name as a path whose owner holds the `@`, so the two parts after the `@`
+ *  are the key of another repository. */
+function configuredParts(read) {
+  const parts = identityParts(read);
+  return parts.length === 2 && /^[^/:]*@[^/:]*\//.test(read) ? [] : parts;
+}
+
 /** The cache key for a session: the checkout's root, or — outside a checkout
  *  — the named repository (`resolveCodeRepo`) as it is read (`readReference`),
  *  so the hooks and the MCP headers helper still share one entry. null when
- *  neither exists, and for a named value with no repository identity
- *  (`identityParts`), which is no candidate: nothing is asked or kept for it. */
+ *  neither exists, and for a named value that is no candidate
+ *  (`configuredParts`): nothing is asked or kept for it. */
 export function scopeKey(root, env = process.env) {
   if (root) return root;
   const read = readReference(resolveCodeRepo(env));
-  return identityParts(read).length ? `code-repo:${read.toLowerCase()}` : null;
+  return configuredParts(read).length ? `code-repo:${read.toLowerCase()}` : null;
 }
 
 /** The cache file of `root` for the server and token of `asked`
@@ -433,15 +444,16 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * login, and one longer than a reference may be is no candidate. Neither is a
  * remote or a configured repository with no repository identity: a path on
  * the machine, or an `@`, a `?` or a `#`, written or percent-encoded, or a
- * `\` in a part of its reduction.
+ * `\` in a part of its reduction. Nor is a configured name of two parts with
+ * an `@` in its first and no `:` before its `/` (`configuredParts`).
  * The answer is what one lookup takes (`withinLookup`), so every caller names
  * the candidates that are asked about.
  */
 export function checkoutRemotes(root, env = process.env) {
   const out = root ? gitRemotes(root) : [];
   const read = readReference(resolveCodeRepo(env));
-  // The last two parts, or the one part of a bare name; null with no identity.
-  const slug = identityParts(read).slice(-2).join("/") || null;
+  // The last two parts, or the one part of a bare name; null for no candidate.
+  const slug = configuredParts(read).slice(-2).join("/") || null;
   if (slug && !out.some((c) => c.slug === slug)) {
     out.push({ slug, stated: statedCandidate(read, slug), via: "configured", name: spelledSlug(read, slug) });
   }

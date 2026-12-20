@@ -1232,7 +1232,9 @@ sends no `X-Loom-Repo` header, an empty `repo` with `run.begin`, none with `run.
 no `repo_id` or `repo_slug` with its run or its observations, the
 session's first lines print no part of that remote, and the code index is asked about no
 name from it. A configured repository (`code_repo`) with no identity is not asked about
-either. `LOOM_REPO_REMOTE` set to an address of the repository
+either, and neither is one written as two parts with an `@` in the first and no `:`
+(`acme@corp/api`): the two parts after the `@` are the key of another repository.
+`LOOM_REPO_REMOTE` set to an address of the repository
 that has an identity tags the checkout by it, and for a checkout whose only remote is a
 path on the machine the configured repository (`LOOM_CODE_REPO`, `code_repo`) names its
 code index; a repository whose own path holds an `@` is named in an operation by its

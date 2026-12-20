@@ -396,6 +396,31 @@ test("outside a git checkout, a named repository stands in for the remotes", asy
   }
 });
 
+test("a configured name of two parts with an `@` in its first and no `:` is not asked about by the parts after the `@`", async () => {
+  // The key of `code.repos` reads such a name as a path whose owner holds the `@`
+  // (the path rows of tests/unit/test_code_repos_key.py), so the two parts after the
+  // `@` are the key of another repository: one the caller reads is not taken for it.
+  const other = { org: "o", namespace: "code-other", branch: "main" };
+  const rows = ["corp/api", "git.example/api"].map((repo) => ({ repo, ...other }));
+  for (const value of ["acme@corp/api", "Acme@Corp/Api.git", "team@corp/api", "ci@git.example/api"]) {
+    assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: value }), [], value);
+    assert.equal(scopeKey(null, { LOOM_CODE_REPO: value }), null, value);
+    assert.equal(scopeKey("/some/checkout", { LOOM_CODE_REPO: value }), "/some/checkout", value);
+    const { calls, post } = server(rows);
+    const kept = fs.mkdtempSync(path.join(os.tmpdir(), "loom-at-owner-cache-"));
+    const asked = { env: { LOOM_CODE_REPO: value }, token: "t", post, tmp: kept };
+    assert.equal((await resolveIndexedRepo(null, asked)).indexed, false, value);
+    const looked = await lookupIndexedRepo(null, asked);
+    assert.deepEqual([looked.remotes, looked.entry.indexed], [[], false], value);
+    assert.equal(calls.length, 0, value);
+    assert.deepEqual(fs.readdirSync(kept), [], value);
+  }
+  // With a `:` before its `/`, or with three parts, the key reads a login before the
+  // `@` too: the name is asked about by its last two parts.
+  assert.deepEqual(checkoutRepoSlugs(null, { LOOM_CODE_REPO: "helper::acme@corp/api" }), ["corp/api"]);
+  assert.deepEqual(checkoutRepoSlugs(null, { LOOM_CODE_REPO: "ci@git.example/acme/api" }), ["acme/api"]);
+});
+
 test("inside an indexed checkout, the checkout's own index wins over LOOM_CODE_REPO", async () => {
   const dir = checkout([["origin", "https://github.com/ClickHouse/loom.git"]]);
   const LOOM = { repo: "ClickHouse/loom", org: "clickhouse", namespace: "code-loom", branch: "main" };
@@ -706,10 +731,9 @@ test("the configured repository is read without the user info of its URL", () =>
   assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "https://ci:made-up@Api" }), [
     { slug: "api", stated: "api", via: "configured", name: "Api" },
   ]);
-  // A login before the host is no part of the candidate, with a scheme or without one.
-  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "acme@corp/api" }), [
-    { slug: "corp/api", stated: "corp/api", via: "configured", name: "corp/api" },
-  ]);
+  // A name of two parts with an `@` in its first and no `:` is no candidate.
+  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "acme@corp/api" }), []);
+  // A login before the host is no part of the candidate.
   assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "ci:made-up@Git.Example:Api.git" }), [
     { slug: "git.example/api", stated: "git.example/api", via: "configured", name: "git.example/api" },
   ]);

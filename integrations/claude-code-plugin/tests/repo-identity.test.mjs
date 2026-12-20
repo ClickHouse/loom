@@ -504,15 +504,17 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
   const short = [
     "ci:made-up@git.example/api",
     "ci:made-up@git.example:api.git",
-    "made-up@git.example/api",
     "made-up@git.example",
-    "acme@corp/api",
     "git@git.example:api.git",
     "ci@corp@git.example:api.git",
     "https://git.example:8443/api.git",
   ];
+  // Two parts with an `@` in the first and no `:`. As a configured repository such a
+  // name is no candidate: the key of `code.repos` reads its owner with the `@`, so the
+  // two parts after it are the key of another repository.
+  const atOwner = ["made-up@git.example/api", "acme@corp/api"];
   let candidates = 0;
-  for (const reference of [...named, ...short, ...SLASH_PATHS, ...BACKSLASH_PATHS]) {
+  for (const reference of [...named, ...short, ...atOwner, ...SLASH_PATHS, ...BACKSLASH_PATHS]) {
     const shown = JSON.stringify(reference);
     for (const remotes of [
       checkoutRemotes(tmpRepo(reference), {}),
@@ -529,16 +531,15 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
       }
     }
   }
-  // Each is a candidate as a configured repository, and all but a bare host as an
-  // origin; a path on the machine is neither.
-  assert.equal(candidates, 2 * (named.length + short.length) - 1);
+  // Each named and short one is a candidate as a configured repository, and all but a
+  // bare host as an origin; an `atOwner` one as an origin alone; a path on the machine
+  // is neither.
+  assert.equal(candidates, 2 * (named.length + short.length) - 1 + atOwner.length);
   // A login before a host and a name: the candidate is named by the host and the name.
   assert.deepEqual(checkoutRemotes(tmpRepo("ci:made-up@git.example/api"), {}), [
     { slug: "git.example/api", stated: "git.example/api", via: "origin", name: "git.example/api", at: "" },
   ]);
-  assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "acme@corp/api" }), [
-    { slug: "corp/api", stated: "corp/api", via: "configured", name: "corp/api" },
-  ]);
+  for (const name of atOwner) assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: name }), [], name);
   // A host alone is the bare name of a configured repository, and no remote's.
   assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: "made-up@git.example" }), [
     { slug: "git.example", stated: "git.example", via: "configured", name: "git.example" },
