@@ -42,7 +42,8 @@ access ([worker status](monitoring.md#worker-status)).
   15 minutes for a new release's pods to be scheduled, pull their image and export once. A
   rule that fires on a missing reading fires only while the release exports
   `loom.process.open_fds` and also exported it a startup probe's budget ago
-  (`probes.startup.periodSeconds` times `failureThreshold`, 15 minutes by default), so a
+  (`failureThreshold` times the longer of `probes.startup.periodSeconds` and
+  `timeoutSeconds`, 15 minutes by default), so a
   release that exports nothing pages once, as LoomTelemetryAbsent.
 - **Groups.** `requests`, `objectives`, `clickhouse`, `process`, `workers`, `code-tiers`,
   `vector-index`, `auth`, `retention`, `meter` and `sources` always render; `postgres` and `delivery`

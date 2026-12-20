@@ -213,7 +213,9 @@ probes:
     # A first boot can run the migrations, or wait on another pod's
     # migration lease, and clone the git mirrors: up to 15 minutes. The
     # readings alert rules wait out the same budget after a release first
-    # exports before a missing reading fires.
+    # exports before a missing reading fires. Each try takes the longer of
+    # periodSeconds and timeoutSeconds, so the budget, those rules' wait and the
+    # Deployment's progressDeadlineSeconds follow a timeout above the period.
     periodSeconds: 10
     failureThreshold: 90
     timeoutSeconds: 3

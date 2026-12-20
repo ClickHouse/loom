@@ -1023,6 +1023,13 @@ its own (`workers.claim.existingClaim`). */}}
 {{- add (int $s.readyDelaySeconds) (int $s.gracefulSeconds) (int $s.drainSeconds) }}
 {{- end }}
 
+{{- /* The startup probe's budget in seconds: each try takes the longer of the period and the
+timeout, since the kubelet waits for a request to end before it sends the next. */ -}}
+{{- define "loom.startupSeconds" -}}
+{{- $s := .Values.probes.startup -}}
+{{- mul (max (int $s.periodSeconds) (int ($s.timeoutSeconds | default 3))) (int $s.failureThreshold) }}
+{{- end }}
+
 {{- define "loom.probes" -}}
 {{- $scheme := ternary ", scheme: HTTPS" "" (not (empty (include "loom.tls" . | fromYaml).secretName)) -}}
 startupProbe:
