@@ -5,6 +5,7 @@ after; the list merges the seed under the namespace's entries."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import namespace_ontology as onto
 from server.identity.domain import relations
+from server.identity.store import ontology as store
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
@@ -361,6 +363,29 @@ async def test_a_register_reaches_load_relations_at_once(
     await _register(name="closes", aliases=["shuts"])
     after = await onto.load_relations("acme", "eng")
     assert after.spellings["shuts"] == ("closes", False)
+
+
+async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
+    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read answers its own caller, and the next read sees the registration."""
+    read = store.read_snapshot
+    held, release = asyncio.Event(), asyncio.Event()
+
+    async def first_held(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await read(*args, **kwargs)
+        if not held.is_set():
+            held.set()
+            await release.wait()
+        return rows
+
+    monkeypatch.setattr(store, "read_snapshot", first_held)
+    reading = asyncio.create_task(onto.load_relation_cardinality("acme", "eng"))
+    await held.wait()
+    await _register(name="works_at", cardinality="one")
+    release.set()
+    assert await reading == {}
+    assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
 
 
 def _stored(name: str, **fields: Any) -> dict[str, Any]:

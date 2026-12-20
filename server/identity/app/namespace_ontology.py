@@ -131,7 +131,7 @@ async def handle_namespace_register_ontology(
         **_columns(candidate),
     }
     await store.insert_entry(row)
-    _ontology_cache.pop((org, ns), None)
+    _forget(org, ns)
     seed = relations.seed_entry(input.name) if relation else None
     previous: _OntologyEntry | None = None
     if stored is not None:
@@ -413,17 +413,31 @@ _ontology_cache: TtlCache[tuple[str, str], tuple[float, OntologySnapshot]] = Ttl
     name="identity.ontology_cardinality",
     maxsize=50_000,
 )
+# The registrations this process stored: a snapshot read under way across one is not kept.
+# One count for every namespace, so nothing grows per namespace: a registration is rare,
+# and a read of another namespace it voids costs that namespace one more read.
+_registrations = 0
+
+
+def _forget(org: str, namespace: str) -> None:
+    """Drop the namespace's snapshot after a registration, and keep no read already under
+    way: it may hold the rows from before the registration."""
+    global _registrations
+    _registrations += 1
+    _ontology_cache.pop((org, namespace), None)
 
 
 async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
     """The namespace's entries, cached per process (`namespace_ontology_cardinality_ttl_s`);
-    register_ontology drops the entry so a fresh registration reaches the next read. A
-    failed read raises and is not cached, so the next call reads again."""
+    register_ontology drops the entry, and a read under way across it is not kept, so a
+    fresh registration reaches the next read. A failed read raises and is not cached, so
+    the next call reads again."""
     key = (org, namespace)
     now = time.monotonic()
     hit = _ontology_cache.get(key)
     if hit is not None and now - hit[0] < settings.namespace_ontology_cardinality_ttl_s:
         return hit[1]
+    registrations = _registrations
     rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
     defs, unreadable = _relation_defs(rows)
     snapshot = OntologySnapshot(
@@ -439,7 +453,8 @@ async def _snapshot(org: str, namespace: str) -> OntologySnapshot:
         ),
         relations=relations.index(defs, unreadable=unreadable),
     )
-    _ontology_cache.put(key, (now, snapshot), started=now)
+    if _registrations == registrations:
+        _ontology_cache.put(key, (now, snapshot), started=now)
     return snapshot
 
 
