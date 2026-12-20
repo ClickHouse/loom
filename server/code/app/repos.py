@@ -61,9 +61,9 @@ def repo_slug(value: str) -> str:
     part, the key holds no `@` and is the owner/name the Python client names a checkout
     by (`owner_name` in loom/_checkout.py); a value with no identity, which a registry
     entry can hold, is keyed by the same two parts. A key that holds no `:`, does not
-    end in `.git` and has no white space at either end is its own key, so it names the
-    entry it is the key of. '' when the value has fewer than two parts: a bare name, or
-    a URL with a host alone."""
+    end in `.git`, written with an `i` or with a dotless one (U+0131), and has no white
+    space at either end is its own key, so it names the entry it is the key of. '' when
+    the value has fewer than two parts: a bare name, or a URL with a host alone."""
     read = without_user_info(value or "")
     # The reduction reads a login only where a value starts, and a path starts with `/`.
     is_path = ":" not in read.partition("/")[0]

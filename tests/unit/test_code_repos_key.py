@@ -4,10 +4,11 @@ with no `:` before its first `/` is a path and holds no login. The key of a URL 
 starts with a scheme of letters and `+` alone and names a path, or of `user@host:path`,
 holds neither its port nor its login, and for a reference with a repository identity
 that is no path with an `@` in its first part the key is the name the Python client
-gives a checkout (`owner_name`). A key that holds no `:`, does not end in `.git` and
-has no white space at either end is its own key, so it names the entry it is the key
-of. The values swept are the shared table of reference forms
-(tests/fixtures/repo_reference_rows.json) and the rows of `KEYS`."""
+gives a checkout (`owner_name`). A key that holds no `:`, does not end in `.git`,
+written with an `i` or with a dotless one (U+0131), and has no white space at either
+end is its own key, so it names the entry it is the key of. The values swept are the
+shared table of reference forms (tests/fixtures/repo_reference_rows.json) and the rows
+of `KEYS`."""
 
 from __future__ import annotations
 
@@ -100,6 +101,8 @@ KEYS: dict[str, tuple[str, str]] = {
     "ci:made-up@git.example/api": ("git.example/api", LOGIN),
     "acme/api.GIT": ("acme/api", SUFFIX),
     "https://git.example/acme/api.g\u0131t": ("acme/api", SUFFIX),
+    # One suffix is dropped: the one before it, written with a dotless `\u0131`, stays.
+    "acme/api.g\u0131t.git": ("acme/api.g\u0131t", SUFFIX),
     "https://git.example/\u200bacme/api.git\u2060": ("acme/api", INVISIBLE),
     "\ufeffacme/api": ("acme/api", INVISIBLE),
     "https://git.example/": ("", HOST_ALONE),
@@ -170,9 +173,10 @@ _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]
 
 # Each swept value whose key is read as another key, and that key: a key that holds a
 # `:` is read as a remote or split at it, one that ends in `.git` loses the suffix, and
-# one with white space at an end loses that white space. Its key names no entry: such a
-# repository is named by the value its entry holds, by its `repo:<id>` or by its code
-# namespace.
+# one with white space at an end loses that white space. The pattern that drops `.git`
+# in any letter case reads a dotless `\u0131` as an `i`, so a key that ends in
+# `.g\u0131t` loses a suffix too. Its key names no entry: such a repository is named by
+# the value its entry holds, by its `repo:<id>` or by its code namespace.
 READ_AGAIN = {
     "https://[2001:db8::1]/api.git": ":1]/api",
     "https://[2001:db8::1]:8443/api.git": ":1]/api",
@@ -181,6 +185,7 @@ READ_AGAIN = {
     "git@git.example:acme/api:v2": "api/v2",
     "helper::https://git.example:8443/api": "git.example/api",
     "acme/api.git.git": "acme/api",
+    "acme/api.g\u0131t.git": "acme/api",
     "git.example/ acme/api": "acme/api",
     "acme/api /": "acme/api",
 }
@@ -244,14 +249,15 @@ def test_the_key_of_every_listed_value_is_the_one_its_row_gives() -> None:
 
 def test_a_key_with_no_colon_no_git_suffix_and_no_white_space_at_an_end_is_its_own_key() -> None:
     """Fails when the key of a swept value is read as another key, so that the key of
-    an entry would not name it; when a key that holds a `:`, ends in `.git` or has
-    white space at an end is read as another key than its row of `READ_AGAIN` gives; or
-    when a value listed there has a key that is its own key after all."""
+    an entry would not name it; when a key that holds a `:`, ends in `.git`, written
+    with an `i` or with a dotless one (U+0131), or has white space at an end is read as
+    another key than its row of `READ_AGAIN` gives; or when a value listed there has a
+    key that is its own key after all."""
     assert set(READ_AGAIN) <= set(SWEPT)
     for value in SWEPT:
         key = repo_slug(value)
         assert repo_slug(key) == READ_AGAIN.get(value, key), ascii(value)
-        read_again = ":" in key or key.endswith(".git") or key != key.strip()
+        read_again = ":" in key or key.endswith((".git", ".g\u0131t")) or key != key.strip()
         assert (value in READ_AGAIN) == read_again, ascii(value)
     assert all(repo_slug(value) != again for value, again in READ_AGAIN.items())
 
