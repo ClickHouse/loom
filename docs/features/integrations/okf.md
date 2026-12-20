@@ -39,9 +39,11 @@ files under `--out`, overwriting a file whose text changed. An export that read 
 wrote there for rows that have left: concept files that carry `loom.memory_key`, and raw
 chunks and session digests when it carries evidence, with the index of a directory that
 leaves empty. So a directory exported into again, such as a git checkout, holds the
-namespace and nothing it no longer holds. Files without Loom's frontmatter, and another
-namespace's, stay, and `--dry-run` lists what it would remove. Session digests past the
-first 2,000 the server serves are neither written nor removed, and the export says so.
+namespace and nothing it no longer holds. Only files at the paths an export writes are
+candidates: a file without Loom's frontmatter, a file in a deeper subfolder, and the
+concept file of another namespace stay, and `--dry-run` lists what it would remove. When
+a namespace holds more than the 2,000 session digests the server serves, the export says
+so and removes no session digest file.
 The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested); `server/cli/okf.py` is the transport and the file system.
 
 | Memory                             | Concept                                                                                                                                                                                                                                                                                                                                                        |
@@ -175,9 +177,9 @@ keeps deleted rows in the bundle), or from an older release. Each delete goes th
 `memory.delete_version` with the version the import's listing saw with an `okf:` trace,
 under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept,
 and a target too old to know the op deletes nothing. A bundle written over an older one
-without removing its files no longer matches its digest; a complete export removes them. [Copying a
-namespace to another Loom](../../operations/okf-sync.md) runs export and import on a
-schedule.
+without removing its files no longer matches its digest; a complete export removes
+them. [Copying a namespace to another Loom](../../operations/okf-sync.md) runs export and
+import on a schedule.
 
 `--verify` never forges an attestation. The server decides the actor from the token; the
 bundle's original verifier is recorded in the memory's tags for provenance.
