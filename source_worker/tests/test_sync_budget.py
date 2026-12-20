@@ -11,7 +11,7 @@ import random
 from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from loom_source_worker import sync
@@ -22,13 +22,17 @@ from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_types import ReaderError, SyncDocument, ToolResult
 from table_fakes import Table, profile
-from test_budget import OUT_OF_RANGE_DATES
 from test_sync_engine import _Backend, _Clock, _refused, _Server, _Upstream
 from test_table_reader import _Held, _rows
 from test_table_reader import password as password  # the fixture
 
 _THROTTLED = {"status": 429, "headers": {"retry-after": "30"}}
 _BUDGET_FIELDS = ("budget_want_rps", "rate_limit_answers")
+# A year or a zone offset too large for a datetime: a date parser raises OverflowError.
+OUT_OF_RANGE_DATES = (
+    "Mon, 01 Jan 99999999999 00:00:00 GMT",
+    "Mon, 01 Jan 2026 00:00:00 +999999999999999999",
+)
 
 
 class _Shares(_Server):
@@ -72,21 +76,32 @@ class _Shares(_Server):
 
 class _Slow(_Upstream):
     """A reader whose every fetch takes `fetch_s` on the clock, and whose fetch of a
-    `throttled` document is answered 429 with `throttle_headers`."""
+    `throttled` document, and removal check of a `throttled_removals` one, is answered
+    429 with `throttle_headers`."""
 
     def __init__(self, documents: dict[str, str], clock: _Clock, fetch_s: float) -> None:
         super().__init__(documents, page_size=5)
         self.clock, self.fetch_s = clock, fetch_s
         self.fetched_at: list[float] = []
         self.throttled: set[str] = set()
+        self.throttled_removals: set[str] = set()
         self.throttle_headers = {"Retry-After": "30"}
+
+    def _limited(self) -> ReaderError:
+        return ReaderError("rate_limited", observation=observation(429, self.throttle_headers))
 
     async def fetch(self, document_id: str, *, deadline: float) -> SyncDocument:
         self.fetched_at.append(self.clock.t)
         if document_id in self.throttled:
-            seen = observation(429, self.throttle_headers)
-            raise ReaderError("rate_limited", observation=seen)
+            raise self._limited()
         return await super().fetch(document_id, deadline=deadline)
+
+    async def removed(
+        self, document_id: str, *, deadline: float
+    ) -> Literal["gone", "present", "unknown"]:
+        if document_id in self.throttled_removals:
+            raise self._limited()
+        return await super().removed(document_id, deadline=deadline)
 
 
 def _documents(count: int) -> dict[str, str]:
@@ -159,6 +174,20 @@ async def test_the_upstreams_rate_limit_answer_reaches_the_last_commit() -> None
     assert last["rate_limit_answers"] == [_THROTTLED]
     reported = [one.get("rate_limit_answers", []) for _, one in server.requests]
     assert sum(map(len, reported)) == 1
+
+
+async def test_a_rate_limit_a_removal_check_met_ends_the_turn_and_reaches_the_last_commit() -> None:
+    """Fails when the turn steps on after a removal check met the upstream's rate limit,
+    or when the answer is not reported on the last commit."""
+    clock = _Clock()
+    server, upstream = _Shares(clock), _Slow(_documents(4), clock, fetch_s=0.0)
+    _holding(server, upstream)
+    upstream.fails = {"doc-01": "protocol"}
+    upstream.throttled_removals = {"doc-01"}
+    report = await _turn(server, upstream, clock)
+    assert (report.outcome, report.error) == ("done", "rate_limited")
+    assert upstream.fetched == ["doc-00", "doc-01"]
+    assert server.sent("commit")[-1]["rate_limit_answers"] == [_THROTTLED]
 
 
 @pytest.mark.parametrize("date", OUT_OF_RANGE_DATES)

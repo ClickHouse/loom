@@ -29,6 +29,7 @@ from server.knowledge.api.models_source_worker import (
 from server.knowledge.app import source_draw
 from server.knowledge.domain.sources import KnowledgeSource
 from server.observability.metrics import record_upstream_answer
+from server.settings import settings
 
 # The words the claim answers as `server_features`: what this server serves of the
 # worker protocol. A worker sends a field only when its word is listed.
@@ -36,8 +37,6 @@ WORKER_FEATURES: Final = ("budget_reservations",)
 # Whom a worker turn's reservation is held for: the share every sync turn of the budget
 # splits.
 PRINCIPAL: Final = "sync"
-# How long a worker waits before it renews a share the store could not answer for.
-UNANSWERED_S: Final = 1.0  # not a setting: the share's end, so the worker asks again soon
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,8 +79,9 @@ class TurnBudget:
 
     async def lease(self, want_rps: float) -> KnowledgeSourceWorkerBudget:
         """Reserve up to `want_rps` for the turn, replacing its share. A store that does
-        not answer grants nothing: the share is 0 and ends soon, so the worker waits and
-        asks again."""
+        not answer grants nothing: the share is 0 for one lease, so the worker waits and
+        asks again as often as it renews a granted share, and an outage multiplies no
+        renewal."""
         declared = self.declared is not None
         try:
             got = await upstream_budget.reserve(
@@ -93,7 +93,8 @@ class TurnBudget:
                 declared=self.declared,
             )
         except upstream_budget.Unavailable:
-            return KnowledgeSourceWorkerBudget(rps=0.0, ends_in_s=UNANSWERED_S, declared=declared)
+            lease_s = float(settings.upstream_budget_lease_seconds)
+            return KnowledgeSourceWorkerBudget(rps=0.0, ends_in_s=lease_s, declared=declared)
         # A pause is answered only while it runs, so it ends after `at`.
         paused = (got.paused_until - got.at).total_seconds() if got.paused_until else 0.0
         return KnowledgeSourceWorkerBudget(

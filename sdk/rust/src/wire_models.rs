@@ -11453,6 +11453,17 @@ pub enum AssistantCitationKind {
     Sql,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantCitationDateKind {
+    #[serde(rename = "created")]
+    Created,
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "")]
+    Empty,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantCitation {
@@ -11466,6 +11477,40 @@ pub struct AssistantCitation {
     pub r#ref: String,
     #[serde(default = "default_assistant_citation_anchor")]
     pub anchor: String,
+    #[serde(default = "default_assistant_citation_title")]
+    pub title: String,
+    #[serde(default = "default_assistant_citation_link")]
+    pub link: String,
+    #[serde(default = "default_assistant_citation_date")]
+    pub date: String,
+    #[serde(default = "default_assistant_citation_date_kind")]
+    pub date_kind: AssistantCitationDateKind,
+    #[serde(default = "default_assistant_citation_modified_at")]
+    pub modified_at: String,
+    #[serde(default = "default_assistant_citation_created_at")]
+    pub created_at: String,
+    #[serde(default = "default_assistant_citation_synced_at")]
+    pub synced_at: String,
+    #[serde(default = "default_assistant_citation_status")]
+    pub status: String,
+    #[serde(default = "default_assistant_citation_authority")]
+    pub authority: String,
+    #[serde(default = "default_assistant_citation_complete")]
+    pub complete: bool,
+    #[serde(default = "default_assistant_citation_origin")]
+    pub origin: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_assistant_citation_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_assistant_citation_source")]
+    pub source: String,
+    #[serde(default = "default_assistant_citation_source_kind")]
+    pub source_kind: String,
+    #[serde(default = "default_assistant_citation_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_assistant_citation_snippet")]
+    pub snippet: String,
+    #[serde(default = "default_assistant_citation_sql_digest")]
+    pub sql_digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108665,6 +108710,57 @@ fn default_assistant_citation_ref() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_citation_anchor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_link() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_date() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_date_kind() -> AssistantCitationDateKind {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_modified_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_created_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_synced_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_status() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_authority() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_complete() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_citation_origin() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_citation_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_source_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_citation_snippet() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_assistant_ask_output_citations() -> Vec<AssistantCitation> {
