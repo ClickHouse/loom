@@ -272,9 +272,8 @@ class _TraversalNode(BaseModel):
     # Typed walk only: provenance tier of the edge that reached
     # this node — "extracted", "inferred" or "facet"; "" on the co-occurrence walk.
     via_provenance: str = ""
-    # The validity window of the edge that reached this node:
-    # ISO text, empty when the edge carries no bound. The facts block prints
-    # them so the reader sees when a fact held, not only that it holds.
+    # The validity window of the edge that reached this node, as ISO text: the span of its
+    # observations' intervals, a bound empty when any observation leaves it open.
     valid_from: str = ""
     valid_to: str = ""
     # Community of the node in the latest entity_communities pass; None when the worker

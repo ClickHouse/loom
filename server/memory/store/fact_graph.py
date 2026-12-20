@@ -145,6 +145,7 @@ def _traverse_hop_sql(
     ]
     if supported and windowed:
         return _windowed_hop_sql(pairs, tested, rank_by=rank_by, past=past, fact=fact)
+    returned = ", ".join(_HOP_COLUMNS)
     reached = ""
     if supported:
         # The facts the hop reached and may still visit: the support test keys the links
@@ -160,11 +161,10 @@ def _traverse_hop_sql(
             past=past,
         )
         pairs = f"""
-        SELECT {", ".join(_HOP_COLUMNS)}
+        SELECT {returned}
         FROM reached
         WHERE {followed_sql(past=past, fact=fact)}
     """
-    returned = ", ".join(_HOP_COLUMNS)
     if rank_by == "co_occur":
         return f"""{reached}
     SELECT {returned}

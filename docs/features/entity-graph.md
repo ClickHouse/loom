@@ -446,7 +446,8 @@ namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per 
 Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the stored chain to the node), `valid_from` /
 `valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight. `valid_from` /
 `valid_to` span the intervals of the observations behind the edge that reached the node, and a bound is empty when any
-of those observations leaves it open.
+of those observations leaves it open. Like `via_co_occur`, the span counts a retired row's observations while another
+row keeps the edge, so a deleted row's observation with no start still leaves `valid_from` empty.
 
 **What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair under
 [the rule above](#what-a-graph-read-serves): only while a live row names both of its entities in its current value.
