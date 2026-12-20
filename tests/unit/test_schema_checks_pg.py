@@ -694,8 +694,8 @@ def test_a_user_scope_counts_the_definitions_by_who_wrote_them(
     assert written == 2
     sql, args = session.sql.pop()
     assert sql == (
-        "SELECT (SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
-        "AND actor = ANY($3::text[]) AND at > $2)"
+        "SELECT count(*) FROM loom.knowledge_schema_checks WHERE org = $1 "
+        "AND actor = ANY($3::text[]) AND at > $2"
     )
     assert args == (ORG, after, label_actors(["bo"]))
     asyncio.run(

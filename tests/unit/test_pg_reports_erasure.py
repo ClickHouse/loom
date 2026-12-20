@@ -377,8 +377,8 @@ def test_a_users_later_writes_count_the_reports_that_name_any_spelling(
     assert asyncio.run(count("o", "user_id", "u1", after, {STEP}, spellings=["u1", "Ünn"])) == 1
     [(sql, args)] = conn.asked
     assert sql == (
-        "SELECT (SELECT count(*) FROM loom.knowledge_reports WHERE org = $1"
-        " AND person_keys && $3::text[] AND updated_at > $2)"
+        "SELECT count(*) FROM loom.knowledge_reports WHERE org = $1"
+        " AND person_keys && $3::text[] AND updated_at > $2"
     )
     assert args == ("o", after, ["o/u1", "o/ünn"])
     conn.asked.clear()

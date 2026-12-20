@@ -3854,7 +3854,7 @@ async def _session_states(org: str, scope_value: str) -> int:
     return int(n or 0)
 
 
-async def _residue_by_name(conn: Any, org: str, names: list[str]) -> dict[str, int]:
+async def _residue_no_user_id_finds(conn: Any, org: str, names: list[str]) -> dict[str, int]:
     """A user scope's rows that no user id finds, as the user's steps take them: the org's
     curator drafts whose report is gone, whatever the user id (a candidate has no user
     column), and the rows that name the user under any spelling (`_BY_PERSON`)."""
@@ -3862,11 +3862,14 @@ async def _residue_by_name(conn: Any, org: str, names: list[str]) -> dict[str, i
         "pg:loom.learning_candidates": sum([len(page) async for page in _orphan_drafts(conn, org)])
     }
     keys = person_keys(org, names)
-    for table in _BY_PERSON if keys else ():
-        n = await conn.fetchval(
-            f"SELECT count(*) FROM {table} WHERE org = $1 AND person_keys && $2::text[]", org, keys
-        )
-        out["pg:" + table] = int(n)
+    if keys:
+        for table in _BY_PERSON:
+            n = await conn.fetchval(
+                f"SELECT count(*) FROM {table} WHERE org = $1 AND person_keys && $2::text[]",
+                org,
+                keys,
+            )
+            out["pg:" + table] = int(n)
     return out
 
 
@@ -3918,7 +3921,7 @@ async def pg_residue(
     names = [s for s in spellings if not pg.unstorable(s)]
     async with pg.dedicated(session_class="long") as conn:
         if scope_type != "namespace":
-            out |= await _residue_by_name(conn, org, names)
+            out |= await _residue_no_user_id_finds(conn, org, names)
         if not held:
             return out
         # The redactions' rows count though they hold no namespace in use. A job, a task, a
@@ -4129,10 +4132,10 @@ _ACCESS_WRITES = {
 def _written_by_name(
     org: str, tables: Sequence[tuple[str, str]], spellings: Sequence[str]
 ) -> list[tuple[str, list[str]]]:
-    """The count of each of `tables`, (table, write time) pairs a user step reaches by a
-    name its rows hold rather than by user_id, written after $2, with the names it binds as
-    $3: who wrote the row (`_BY_ACTOR`) or any name the row holds (`_BY_PERSON`). A table
-    for which no name can be stored has none."""
+    """The statement counting each of `tables`, (table, write time) pairs a user step
+    reaches by a name its rows hold rather than by user_id, written after $2, and the names
+    it binds as $3: who wrote the row (`_BY_ACTOR`) or any name the row holds
+    (`_BY_PERSON`). A table for which no name can be stored has none."""
     actors = _label_actors(spellings)
     keys = person_keys(org, (s for s in spellings if not pg.unstorable(s)))
     out = []
@@ -4142,7 +4145,7 @@ def _written_by_name(
         else:
             names, held = keys, "person_keys && $3::text[]"
         if names:
-            sql = f"SELECT (SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $2)"
+            sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held} AND {at} > $2"
             out.append((sql, names))
     return out
 
