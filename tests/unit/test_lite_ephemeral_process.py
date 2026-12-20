@@ -55,14 +55,15 @@ server.serve_forever()
 """
 
 # `clickhouse-loom-lite <flags>` from this tree, its server child replaced by the stand-in.
-# Told to, it takes a stop signal in the instant before an ephemeral directory's removal,
-# or a termination signal inside a destructor once it serves. Ctrl-C interrupts it as it
-# does a start from a terminal, whatever the test run itself started with.
+# Told to, it takes a termination signal once the start returned, before an ephemeral
+# directory's removal, or one inside a destructor once it serves. Ctrl-C and the hangup
+# reach it as they do a start from a terminal, whatever the test run itself started with.
 _LITE = """
 import os, signal, subprocess, sys
 from server.cli import app, lite
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
 
 
 def child(module, args, env, **kwargs):
@@ -73,8 +74,12 @@ def child(module, args, env, **kwargs):
     )
 
 
-def interrupted():
-    raise KeyboardInterrupt
+def start(args, started=lite._start):
+    code = started(args)
+    os.kill(os.getpid(), signal.SIGTERM)
+    for _ in range(1000):  # the handler runs in here
+        pass
+    return code
 
 
 class Signalled:
@@ -91,7 +96,7 @@ def banner(*args, said=lite._banner, **kwargs):
 
 lite._child = child
 if os.environ.get("STAND_IN_SIGNAL_BEFORE_REMOVAL"):
-    lite._ignore_stop_signals = interrupted
+    lite._start = start
 if os.environ.get("STAND_IN_SIGNAL_IN_DESTRUCTOR"):
     lite._banner = banner
 raise SystemExit(app.main(["lite", *sys.argv[2:]]))
@@ -280,9 +285,9 @@ def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Pat
         _end(lite)
 
 
-def test_a_stop_signal_just_before_the_removal_leaves_it_to_the_exit_of_the_process(
-    tmp_path: Path,
-) -> None:
+def test_a_stop_signal_just_before_the_removal_does_not_interrupt_it(tmp_path: Path) -> None:
+    """The children were stopped: the signal repeats the stop request and is only
+    recorded, so the start's exit code stands."""
     run = _Run(tmp_path)
     run.env["STAND_IN_SIGNAL_BEFORE_REMOVAL"] = "1"
     ready = tmp_path / "ready.json"
@@ -292,8 +297,7 @@ def test_a_stop_signal_just_before_the_removal_leaves_it_to_the_exit_of_the_proc
         assert run.directories() == [Path(known["path"])]
         assert lite.stdin is not None
         lite.stdin.close()
-        # The signal ends the process as an interrupt does, and the directory goes as it exits.
-        assert run.stopped(lite) == -signal.SIGINT, run.said()
+        assert run.stopped(lite) == 0, run.said()
         assert run.directories() == [] and not _answers(known["url"])
     finally:
         _end(lite)

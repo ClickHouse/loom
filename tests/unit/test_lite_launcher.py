@@ -123,6 +123,20 @@ def _lite(
 _UP = {"status": "ok", "instance": "server", "build_commit": "abc"}
 
 
+@pytest.fixture(autouse=True)
+def started_from_a_terminal() -> Iterator[None]:
+    """Each test starts with Ctrl-C and the hangup as a start from a terminal has them,
+    whatever this test run started with (a shell's background job starts out ignoring
+    Ctrl-C, `nohup` the hangup), and leaves the stop signals' handlers as it found them."""
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, *lite._TERMINATION)}
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    for signum in lite._TERMINATION[1:]:
+        signal.signal(signum, signal.SIG_DFL)
+    yield
+    for signum, handler in before.items():
+        signal.signal(signum, handler)
+
+
 def test_lite_starts_the_server_and_its_extractor_on_loopback(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -400,15 +414,6 @@ def test_a_second_signal_while_stopping_kills_both_children_and_cleans_up(
     assert signal.getsignal(signal.SIGTERM) is before
 
 
-@pytest.fixture
-def ctrl_c_interrupts() -> Iterator[None]:
-    """Ctrl-C as a start from a terminal has it, whatever this test run started with: a
-    shell's background job starts out ignoring it."""
-    before = signal.signal(signal.SIGINT, signal.default_int_handler)
-    yield
-    signal.signal(signal.SIGINT, before)
-
-
 def test_only_the_first_stop_signal_interrupts() -> None:
     try:
         with pytest.raises(KeyboardInterrupt):
@@ -424,7 +429,7 @@ def test_only_the_first_stop_signal_interrupts() -> None:
 
 @pytest.mark.parametrize("second", [lite._TERMINATION[-1], signal.SIGINT])
 def test_a_stop_signal_that_comes_with_another_does_not_interrupt_the_stop(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ctrl_c_interrupts: None, second: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, second: int
 ) -> None:
     """Both are pending when the supervisor wakes: Python handles the second as the
     stop of the children begins."""
@@ -457,36 +462,87 @@ def test_a_stop_signal_that_comes_with_another_does_not_interrupt_the_stop(
     assert not (data / "lite.json").exists() and lite._STOPPING == []
 
 
+def _signalled_once_it_serves(data: Path, signum: int) -> tuple[type[_Proc], list[int]]:
+    """A server that gets `signum`, a real signal, at its first poll once Lite serves
+    `data`, and what it got."""
+    sent: list[int] = []
+
+    class Signalled(_Proc):
+        def poll(self) -> int | None:
+            if "server.cli" in self.argv and (data / "lite.json").exists() and not sent:
+                sent.append(signum)
+                signal.raise_signal(signum)
+            return super().poll()
+
+    return Signalled, sent
+
+
 @pytest.mark.parametrize("signum", [signal.SIGINT, *lite._TERMINATION[1:]])  # a hangup off Windows
 @pytest.mark.parametrize("ignored", [False, True])
 def test_ctrl_c_or_a_hangup_stops_a_serving_lite_unless_the_process_started_out_ignoring_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signum: int, ignored: bool
 ) -> None:
-    sent: list[int] = []
-
-    class Signalled(_Proc):
-        def poll(self) -> int | None:
-            # Once, while the start's handlers are in.
-            serving = signal.getsignal(signal.SIGTERM) is lite._interrupted
-            if "server.cli" in self.argv and serving and not sent:
-                sent.append(signum)
-                signal.raise_signal(signum)
-            return super().poll()
-
+    data = tmp_path / "lite"
+    signalled, sent = _signalled_once_it_serves(data, signum)
     # A handler of the test's own where it is not ignored: the signal's default action
     # would end the test run if the start did not take it.
     given: Any = signal.SIG_IGN if ignored else (lambda signum, frame: None)
-    before = signal.signal(signum, given)
-    try:
-        (extractor, server), _, code = _lite(
-            monkeypatch, tmp_path / "lite", health=[None, _UP], proc=Signalled
-        )
-        assert signal.getsignal(signum) is given
-    finally:
-        signal.signal(signum, before)
-    assert code == 0 and sent == [signum]
+    signal.signal(signum, given)
+    (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=signalled)
+    assert code == 0 and len(shown) == 1 and sent == [signum]
     # Ignored, it stops nothing: the server runs until it exits by itself.
     assert server.terminated is not ignored and extractor.terminated
+    assert signal.getsignal(signum) is given
+
+
+def test_a_termination_stops_a_serving_lite_that_started_out_ignoring_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+    signalled, sent = _signalled_once_it_serves(data, signal.SIGTERM)
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=signalled)
+    assert code == 0 and len(shown) == 1 and sent == [signal.SIGTERM]
+    assert server.terminated and extractor.terminated
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_IGN
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, *lite._TERMINATION[1:]])  # a hangup off Windows
+def test_ctrl_c_or_a_hangup_the_process_started_out_ignoring_stays_ignored_while_lite_stops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, signum: int
+) -> None:
+    data = tmp_path / "lite"
+    killed_at_the_signal: list[bool] = []
+
+    class Waited(_Proc):
+        """A server that ignores SIGTERM. A termination comes once it serves, and
+        `signum`, a real signal, as the supervisor waits for it to stop."""
+
+        def __init__(self, argv: list[str], env: dict[str, str], polls: int) -> None:
+            super().__init__(argv, env, polls, ignores_term="server.cli" in argv)
+            self.asked = False
+
+        def poll(self) -> int | None:
+            if self.ignores_term and (data / "lite.json").exists() and not self.asked:
+                self.asked = True
+                handler = signal.getsignal(signal.SIGTERM)
+                assert callable(handler)
+                handler(signal.SIGTERM, None)
+            return super().poll()
+
+        def wait(self, timeout: float | None = None) -> int | None:
+            if self.ignores_term and not killed_at_the_signal:
+                signal.raise_signal(signum)
+                killed_at_the_signal.append(self.killed)
+            return super().wait(timeout)
+
+    signal.signal(signum, signal.SIG_IGN)
+    (extractor, server), shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], server_polls=10**6, proc=Waited
+    )
+    # Acted on, the signal would have killed the server at once: it ran to the deadline.
+    assert code == 0 and len(shown) == 1 and killed_at_the_signal == [False] and server.killed
+    assert extractor.terminated and signal.getsignal(signum) is signal.SIG_IGN
 
 
 def test_a_start_while_another_holds_the_directory_waits_for_it(
@@ -1378,44 +1434,60 @@ def test_a_termination_during_an_ephemeral_start_removes_its_directory(
     assert signal.getsignal(signal.SIGTERM) is before
 
 
-def test_a_signal_during_the_removal_of_an_ephemeral_directory_is_ignored(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+# How an ephemeral start ended before its directory goes: its children stopped, or a
+# refused setting ended it before it ran any.
+_REFUSED = {"LOOM_WEB_WORKERS": "2"}
+_ENDED = ["its children stopped", "it ran no child"]
+
+
+@pytest.mark.parametrize(("env", "code"), [(None, 0), (_REFUSED, 2)], ids=_ENDED)
+def test_a_stop_signal_during_the_removal_of_an_ephemeral_directory_does_not_interrupt_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env: dict[str, str] | None, code: int
 ) -> None:
     scratch = _ephemeral(monkeypatch, tmp_path)
     stops = (signal.SIGINT, *lite._TERMINATION)
     before = {s: signal.getsignal(s) for s in stops}
     real = lite._remove
-    during: list[Any] = []
+    interrupted: list[int] = []
 
     def remove(made: tempfile.TemporaryDirectory[str]) -> None:
-        during.extend(signal.getsignal(s) for s in stops)
+        for signum in stops:
+            handler = signal.getsignal(signum)
+            assert callable(handler)
+            try:
+                handler(signum, None)
+            except KeyboardInterrupt:
+                interrupted.append(signum)
         real(made)
 
     monkeypatch.setattr(lite, "_remove", remove)
-    _, _, code = _lite(monkeypatch, scratch, health=[None, _UP], flags=_EPHEMERAL)
-    assert code == 0 and during == [signal.SIG_IGN] * len(stops) and not scratch.exists()
-    assert {s: signal.getsignal(s) for s in stops} == before
+    _, _, exited = _lite(monkeypatch, scratch, health=[None, _UP], env=env, flags=_EPHEMERAL)
+    assert exited == code and interrupted == [] and not scratch.exists()
+    assert {s: signal.getsignal(s) for s in stops} == before and lite._STOPPING == []
 
 
-def test_a_stop_request_repeated_as_the_removal_begins_is_dropped(
-    ctrl_c_interrupts: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(("env", "code"), [(None, 0), (_REFUSED, 130)], ids=_ENDED)
+def test_a_stop_signal_as_an_ephemeral_start_returns_leaves_no_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, env: dict[str, str] | None, code: int
 ) -> None:
-    """The signal lands after the start returned and before it is ignored."""
+    """Once the children were stopped the signal repeats the stop request, and the
+    start's exit code stands. A start that ran no child was not stopping: the signal is
+    the first, and interrupts as it does during the start."""
     scratch = _ephemeral(monkeypatch, tmp_path)
-    real = signal.signal
-    landed: list[int] = []
+    real = lite._start
 
-    def set_handler(signum: int, handler: Any) -> Any:
-        if handler is signal.SIG_IGN and not landed:
-            landed.append(signum)
-            raise KeyboardInterrupt
-        return real(signum, handler)
+    def start(args: argparse.Namespace) -> int:
+        returned = real(args)
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)
+        return returned
 
-    monkeypatch.setattr(lite.signal, "signal", set_handler)
-    before = signal.getsignal(signal.SIGINT)
-    _, _, code = _lite(monkeypatch, scratch, health=[None, _UP], flags=_EPHEMERAL)
-    assert code == 0 and landed == [signal.SIGINT] and not scratch.exists()
-    assert signal.getsignal(signal.SIGINT) is before
+    monkeypatch.setattr(lite, "_start", start)
+    before = signal.getsignal(signal.SIGTERM)
+    _, _, exited = _lite(monkeypatch, scratch, health=[None, _UP], env=env, flags=_EPHEMERAL)
+    assert exited == code and not scratch.exists()
+    assert signal.getsignal(signal.SIGTERM) is before and lite._STOPPING == []
 
 
 def test_an_ephemeral_directory_that_cannot_be_removed_is_named(

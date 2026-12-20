@@ -385,18 +385,20 @@ def _say(notice: str) -> None:
 
 
 # Why Lite is stopping, empty while it starts and serves: each stop signal that came,
-# and `_OWN_STOP` once the supervisor stops the children, whatever began that (a signal,
-# the server's exit, standard input at its end). Python drops an exception raised where
-# none can propagate (a destructor, a garbage collection), so `_check_stop` looks here
-# too. A list, not an event: a handler can run inside another, where a lock is not free.
+# and `_OWN_STOP` once the supervisor stops the children or removes an ephemeral
+# directory, whatever began that (a signal, the server's exit, standard input at its
+# end). Python drops an exception raised where none can propagate (a destructor, a
+# garbage collection), so `_check_stop` looks here too. A list, not an event: a handler
+# can run inside another, where a lock is not free.
 _STOPPING: list[int] = []
 _OWN_STOP = 0  # no signal has this number
 
 
 def _interrupted(signum: int, frame: object) -> None:
     """A stop signal. The first interrupts the start. One that comes with it, after it
-    or once the children are being stopped is only recorded: raised too, it would
-    interrupt that stop before `_stop` has its own handlers in, and leave them running."""
+    or once Lite is stopping is only recorded: raised too, it would interrupt the stop
+    of the children before `_stop` has its own handlers in and leave them running, or
+    the removal of an ephemeral directory."""
     first = not _STOPPING
     _STOPPING.append(signum)
     if first:
@@ -588,8 +590,16 @@ def _configure_output() -> None:
 
 def run(args: argparse.Namespace) -> int:
     _configure_output()
-    if not getattr(args, "ephemeral", False):
+    try:
+        if getattr(args, "ephemeral", False):
+            return _start_ephemeral(args)
         return _start(args)
+    finally:
+        _STOPPING.clear()
+
+
+def _start_ephemeral(args: argparse.Namespace) -> int:
+    """`_start` on a new directory, which goes when the start ends."""
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
     scratch: tempfile.TemporaryDirectory[str] | None = None
     try:
@@ -601,26 +611,13 @@ def run(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         return 130
     finally:
-        _ignore_stop_signals()
+        # Before anything else, as in `_supervise`: from here a stop signal is only
+        # recorded, so a repeated stop request leaves no half of the directory behind.
+        _STOPPING.append(_OWN_STOP)
         if scratch is not None:
             _remove(scratch)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        _STOPPING.clear()
-
-
-def _ignore_stop_signals() -> None:
-    """Ignore Ctrl-C and the termination signals from here on, so a repeated stop
-    request leaves no half of an ephemeral directory behind. One that arrives while
-    they are being ignored raises here and is dropped; the instant on either side of
-    that stays open."""
-    while True:
-        try:
-            for signum in (signal.SIGINT, *_TERMINATION):
-                signal.signal(signum, signal.SIG_IGN)
-            return
-        except KeyboardInterrupt:
-            continue
 
 
 def _remove(scratch: tempfile.TemporaryDirectory[str]) -> None:
@@ -685,7 +682,6 @@ def _start(args: argparse.Namespace) -> int:
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        _STOPPING.clear()
         os.close(lock)
 
 
