@@ -68,6 +68,8 @@ jobs:
             0 | 1 | 2) ;;
             *) echo "::error::okf-lint did not run (exit $code)"; exit 1 ;;
           esac
+          # argparse refusing an unknown command or flag also exits 2, with no report.
+          test -s okf-lint.json || { echo "::error::okf-lint did not run (exit $code)"; exit 1; }
           python3 - <<'PY'
           import json
           d = json.load(open("okf-lint.json"))

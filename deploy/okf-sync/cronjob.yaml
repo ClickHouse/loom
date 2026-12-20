@@ -11,7 +11,8 @@
 #   203.0.113.10/32                     the public Loom's address(es), for egress
 #   app.kubernetes.io/instance: loom    the private Loom's Helm release name
 #   kubernetes.io/metadata.name: loom   the namespace the private Loom runs in
-#   ghcr.io/clickhouse/loom:1.0.0       the Loom image (pin a digest)
+#   ghcr.io/clickhouse/loom:1.4.1       the Loom image (pin a digest): the release this file
+#                                       comes from or a later one, which run the commands below
 #
 # The Secret `okf-sync` holds the two tokens (see the runbook):
 #   kubectl create secret generic okf-sync \
@@ -57,7 +58,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: okf-sync
-              image: ghcr.io/clickhouse/loom:1.0.0
+              image: ghcr.io/clickhouse/loom:1.4.1
               imagePullPolicy: IfNotPresent
               # Each command reads its token from LOOM_API_KEY, so neither token is on a
               # command line. The import runs only when the export exited 0.

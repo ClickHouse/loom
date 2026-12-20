@@ -599,10 +599,18 @@ def _loom_block(text: str) -> dict[str, Any]:
     fm_text, _body, has_fm = okf.split_frontmatter(text)
     try:
         fm = yaml.safe_load(fm_text) if has_fm else None
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # ValueError: a date such as 2024-02-30
         return {}
     loom = fm.get("loom") if isinstance(fm, dict) else None
     return loom if isinstance(loom, dict) else {}
+
+
+def _export_shaped(rel: str) -> bool:
+    """A path an export writes: `<type>/<name>.md`, `digests/<session>.md` or
+    `evidence/<session>/<n>.md`. A file deeper down, such as an older export in a
+    subfolder, is never one this export wrote."""
+    parts = rel.split("/")
+    return len(parts) == (3 if parts[0] == okf_ev.EVIDENCE_DIR else 2)
 
 
 def _stale_files(
@@ -612,17 +620,18 @@ def _stale_files(
     not, of `kinds` (`concept`, `chunk`, `digest`), with the index of each directory they
     leave holding nothing else. Left there, a deleted row's file would break the corpus
     digest (so `--prune` refuses) and an import would write the row again. A file without
-    Loom's frontmatter, or another namespace's, stays."""
+    Loom's frontmatter, or the concept file of another namespace, stays."""
     bundle = okf_lint.read_bundle(out_dir)
     stale = []
     for rel, text in bundle.items():
+        if rel in files or not _export_shaped(rel):
+            continue
         loom = _loom_block(text)
         if okf_ev.is_evidence_path(rel):
             kind = str(loom.get("kind") or "")
         else:
             kind = "concept" if okf.is_concept_path(rel) and loom.get("memory_key") else ""
-        ours = str(loom.get("namespace") or namespace) == namespace
-        if rel not in files and kind in kinds and ours:
+        if kind in kinds and str(loom.get("namespace") or namespace) == namespace:
             stale.append(rel)
     gone = set(stale)
     for d in {Path(rel).parent for rel in stale if "/" in rel}:
@@ -641,9 +650,9 @@ def _stale_files(
 def _removable(
     out_dir: Path,
     files: dict[str, str],
-    args: argparse.Namespace,
-    namespace: str,
     *,
+    namespace: str,
+    evidence: bool,
     complete: bool,
     all_digests: bool,
 ) -> list[str]:
@@ -652,7 +661,7 @@ def _removable(
     if not complete:
         return []
     kinds = {"concept"}
-    if not args.no_evidence:
+    if evidence:
         kinds |= {"chunk", "digest"} if all_digests else {"chunk"}
     return _stale_files(out_dir, files, namespace=namespace, kinds=kinds)
 
@@ -725,7 +734,14 @@ async def _export_namespace(
         server_url=args.server_url,
         complete=complete,
     )
-    stale = _removable(out_dir, files, args, namespace, complete=complete, all_digests=all_digests)
+    stale = _removable(
+        out_dir,
+        files,
+        namespace=namespace,
+        evidence=not args.no_evidence,
+        complete=complete,
+        all_digests=all_digests,
+    )
     n_concepts = len(entries) - skipped_high
     evidence_note = (
         f", {len(chunks)} raw chunks, {len(digests)} session digests"
@@ -751,8 +767,8 @@ async def _export_namespace(
         )
     if not all_digests:
         print(
-            f"  only the first {_DIGESTS} session digests were read: the files of later "
-            "sessions stay as an earlier export wrote them"
+            f"  only the first {_DIGESTS} session digests were read: no session digest "
+            "file was removed, and those of later sessions stay as an earlier export wrote them"
         )
     if skipped_high:
         print(
@@ -1709,7 +1725,7 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
 
     p_imp = sub.add_parser(
         "import",
-        help="Write the memories of a folder `loom export` wrote into a namespace.",
+        help="Write the memories in a folder from `loom export` into a namespace.",
     )
     p_imp.add_argument("path", help="Bundle directory (contains index.md)")
     _common(p_imp)
