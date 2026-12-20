@@ -6653,15 +6653,15 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
      487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
-     their field rows' copies (rule 553), `shared_copy` and `shared_unpartition`, which copy
-     each shared copy's newest `loom.shared` row into its Postgres head, then rebuild
-     `loom.shared` without its partition key, and `table_copied:instances`, which copies
-     every process's heartbeat row, stopped and old ones too, before the first beat and
-     keeps the KeeperMap. A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
-     N's first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     their field rows' copies (rule 553), `table_copied:instances`, which copies every
+     process's heartbeat row, stopped and old ones too, before the first beat and keeps the
+     KeeperMap, and last `shared_copy` and `shared_unpartition`, which copy each shared
+     copy's newest `loom.shared` row into its Postgres head, then rebuild `loom.shared`
+     without its partition key. A step may be added only by a release whose upgrade is a
+     full stop: a process of the build before it would run sagas while the step copies. N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot. Under the ClickHouse authority N runs no step and reads no
+     record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 

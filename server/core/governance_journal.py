@@ -214,7 +214,8 @@ _PATHS: dict[str, PathRule] = {
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
-    # records, cached answers and precedents that quote the key, and link suggestions.
+    # records and the decision proposals built on them, cached answers and precedents that
+    # quote the key, and link suggestions.
     "memory.redact": _removal(
         frozenset(
             {
@@ -225,6 +226,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_versions",
                 "loom.memory_record_fields",
                 "loom.memory_record_conflicts",
+                "loom.decision_proposals",
                 "loom.memory_suggestions",
                 "loom.code_answers",
                 "loom.llm_response_cache",
@@ -506,7 +508,8 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        _DOCUMENT_PURGE,
+        # A whole purge also takes the decision proposals that quote the document.
+        _DOCUMENT_PURGE | {"loom.decision_proposals"},
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),

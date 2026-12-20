@@ -59,6 +59,20 @@ _KEY_COLUMNS: Final = "namespace, agent, user_id, session_id, memory_key, doc_na
 _KEY: Final = f"({_KEY_COLUMNS})"
 _KEYS: Final = "{keys:Array(Tuple(String, String, String, String, String, String, String))}"
 _CROSS: Final = "doc_namespace IN {ns:Array(String)} AND namespace NOT IN {ns:Array(String)}"
+# A proposal's sort key below org, and the keys of the proposals a step chose.
+_PROPOSAL_KEY_NAMES: Final = (
+    "namespace",
+    "agent",
+    "user_id",
+    "session_id",
+    "memory_key",
+    "proposal_id",
+)
+_PROPOSAL_KEY_COLUMNS: Final = ", ".join(_PROPOSAL_KEY_NAMES)
+_PROPOSAL_KEYS: Final = (
+    f"({_PROPOSAL_KEY_COLUMNS}) IN "
+    "{keys:Array(Tuple(String, String, String, String, String, String))}"
+)
 # No expression reads a column, so REPLACE shadows nothing (`steps_principals`' form). The
 # speaker of an edge's outcome quote and its person keys go with the quotes.
 _STAMP: Final = (
@@ -251,7 +265,18 @@ async def delete_proposals_by_namespace(
 
 async def delete_proposals_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Every version of the proposals quoting a document the user wrote: a proposal is
-    mined text, and its reviewer's act lives in the reviews."""
-    return await delete_scoped(
-        PROPOSALS, org=org, scope_where=USER_DOC_EDGE_MATCH, params={"uid": user_id}, ch=ch
+    mined text, and its reviewer's act lives in the reviews. The proposals are chosen
+    first and deleted by their keys: a mutation of a replicated table reads no subquery."""
+    client = ch or _default_client()
+    rows = await client.query_all(
+        f"SELECT DISTINCT {_PROPOSAL_KEY_COLUMNS} FROM {PROPOSALS}"
+        f" WHERE org = {{org:String}} AND {USER_DOC_EDGE_MATCH}",
+        {"org": org, "uid": user_id},
     )
+    keys = [tuple(str(r[c]) for c in _PROPOSAL_KEY_NAMES) for r in rows]
+    total = 0
+    for part in ch_params.chunks(keys):
+        total += await delete_scoped(
+            PROPOSALS, org=org, scope_where=_PROPOSAL_KEYS, params={"keys": part}, ch=client
+        )
+    return total
