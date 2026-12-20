@@ -12,7 +12,9 @@ job without the sandbox before it starts (`server/code/app/index/sandbox.py`).
 tells the refusal observers (a log line, a metric and a ledger row, wired by
 `server/wiring.py`) and sends, `enforce` tells them and refuses (`EgressRefused`). A host
 is listed when `outbound_hosts_allowlist` names it, when a URL in an endpoint setting
-(`server.settings.ENDPOINT_SETTINGS`) names it, or when it is loopback.
+(`server.settings.ENDPOINT_SETTINGS`) names it, or when it is loopback. For a live
+source's call, and only for one, a host of a live source of the same org whose spec is
+approved is listed too (`live_org`, `set_registered_hosts`).
 
 A host `vet_host` accepts must also be public: it resolves, and every address it resolves
 to is globally reachable (`ipaddress.is_global`, not multicast) once an IPv4 address
@@ -206,15 +208,62 @@ def is_loopback_host(host: str) -> bool:
     return ip is not None and ip.is_loopback
 
 
-def egress_check(host: str, *, component: str = "") -> str:
+# Per org, the hosts of its live sources whose spec is approved, as `_normal` spells them.
+# Replaced whole, never changed in place, so a reader holds one snapshot or the next.
+# Empty until the first read of them: none of them is listed before it.
+_registered: Mapping[str, frozenset[str]] = {}
+
+
+def set_registered_hosts(by_org: Mapping[str, Iterable[str]]) -> None:
+    """Replace every org's approved live source hosts with what one read of them found."""
+    global _registered
+    _registered = {org: frozenset(map(_normal, found)) for org, found in by_org.items()}
+
+
+def note_registered(org: str, found: Iterable[str]) -> None:
+    """Add the hosts of a live source of `org` whose spec this process approved: this
+    process lists them at once, every other one at its next read."""
+    global _registered
+    held = _registered.get(org, frozenset())
+    _registered = {**_registered, org: held.union(map(_normal, found))}
+
+
+def _listed(h: str, live_org: str) -> bool:
+    """Whether a call to `h` (as `_normal` spells it) may go: loopback, admitted by the
+    allowlist or, for a live source's call for `live_org`, an approved host of that org."""
+    return (
+        is_loopback_host(h)
+        or _allowlist().admits(h)
+        or (bool(live_org) and h in _registered.get(live_org, ()))
+    )
+
+
+def unlisted_hosts(found: Iterable[str], *, live_org: str) -> list[str]:
+    """The hosts of `found` that a live source's call for `live_org` reaches only while
+    `outbound_hosts_mode` is not `enforce`, as the allowlist spells them, sorted, once each."""
+    return sorted({h for h in map(_normal, found) if h and not _listed(h, live_org)})
+
+
+# What a live source's refusal adds: a namespace admin registers the source, and only a
+# platform admin can list its host.
+_LIVE_REFUSAL = (
+    "; a platform admin adds it with `loom settings set outbound_hosts_allowlist` or on "
+    "Deployment settings (search outbound_hosts_allowlist): approving a live source adds "
+    "no host while enforce is on"
+)
+
+
+def egress_check(host: str, *, component: str = "", live_org: str = "") -> str:
     """ "" when a call to `host` may go; in enforce mode, the refusal sentence for a host
     the allowlist does not admit. In report and enforce mode an unlisted host is told to
-    the refusal observers, with `component` (this process's, by default)."""
+    the refusal observers, with `component` (this process's, by default). `live_org`: the
+    org a live source's call is for, whose approved live source hosts are listed for it
+    and for no other call."""
     mode: EgressMode = settings.outbound_hosts_mode
     if mode == "off":
         return ""
     h = _normal(host)
-    if not h or is_loopback_host(h) or _allowlist().admits(h):
+    if not h or _listed(h, live_org):
         return ""
     who = component or process_component()
     for fn in tuple(_observers):
@@ -224,7 +273,8 @@ def egress_check(host: str, *, component: str = "") -> str:
             log.warning("egress: a refusal observer failed: %s", type(e).__name__)
     if mode == "report":
         return ""
-    return f"{h} is not on the outbound host allowlist (outbound_hosts_mode=enforce)"
+    refused = f"{h} is not on the outbound host allowlist (outbound_hosts_mode=enforce)"
+    return refused + _LIVE_REFUSAL if live_org else refused
 
 
 async def egress_hook(request: httpx.Request) -> None:
@@ -391,6 +441,7 @@ async def vet_host(
     allow_private: bool = False,
     name_address: bool = True,
     private_listed: bool = False,
+    live_org: str = "",
 ) -> tuple[str, str]:
     """(refusal, address): refusal is "" when the host is acceptable, else one
     sentence saying why not; address is the validated one to connect to ("" when
@@ -405,11 +456,12 @@ async def vet_host(
     may also be loopback or of an RFC 1918 or unique local range, never link-local or an
     instance-metadata address, which its refusal says. Every host passes `egress_check`
     first, before any lookup: the private-host list is not the outbound host allowlist.
-    The first address is returned, so the caller pins it."""
+    `live_org` is `egress_check`'s, for a live source's host. The first address is
+    returned, so the caller pins it."""
     h = (host or "").strip()
     if not h:
         return "host is required", ""
-    refused = egress_check(h)
+    refused = egress_check(h, live_org=live_org)
     if refused:
         return refused, ""
     try:

@@ -12233,6 +12233,7 @@ export interface LiveSourceSetSpecOutput {
   removed?: string[];
   changes?: LiveOpChange[];
   header?: LiveHeaderChange | null;
+  hosts_added?: string[];
 }
 
 export interface MemoryAgentsListInput {

@@ -58786,6 +58786,8 @@ pub struct LiveSourceSetSpecOutput {
     pub changes: Vec<LiveOpChange>,
     #[serde(default = "default_live_source_set_spec_output_header")]
     pub header: Option<LiveHeaderChange>,
+    #[serde(default = "default_live_source_set_spec_output_hosts_added")]
+    pub hosts_added: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116353,6 +116355,9 @@ fn default_live_header_change_after() -> std::collections::HashMap<String, Value
 }
 fn default_live_source_set_spec_output_header() -> Option<LiveHeaderChange> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_live_source_set_spec_output_hosts_added() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_aggregate_row_group() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")

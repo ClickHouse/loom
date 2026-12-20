@@ -3456,7 +3456,8 @@ to a private or loopback address, never to a link-local, multicast, unspecified 
 instance-metadata one.
 
 A host that comes from a table and not a setting is not listed implicitly: a webhook
-receiver, a tracker, query-history or live source, a namespace's classifier, an org's issuer, a
+receiver, a tracker or query-history source, a live source until its spec is approved
+([approved live hosts](#approved-live-hosts)), a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
 names: the model hub a local embedding model or a `builtin:local` reranker downloads from
 and the file host it redirects to; the object store's AWS host
@@ -3494,6 +3495,30 @@ layer, off by default: the chart's
 [per-component egress rules](../operations/kubernetes.md#per-component-egress) list the
 addresses a component's pods may reach, and an FQDN-aware egress proxy can match names.
 They cover what the process does not check, such as ClickHouse and Postgres connections.
+
+### Approved live hosts
+
+A live source's host and replica hosts are listed for its org's live calls once its spec
+is approved and its golden check passed on the target it names now, with no change to
+`outbound_hosts_allowlist`, which stays the operator's. Only the vetting of a live
+source's host (`registrations.vet`, which the source's checks and every connection to it
+run) asks the check with the source's org, so another org's live calls, a webhook, a
+tracker, a model call and every other client still need the host on the allowlist.
+
+Every server and workers process reads these hosts when it starts and every 30 seconds
+after (`server/live/app/egress_hosts.py`), and an approval lists its source's hosts on
+the process that made it at once. Another process lists a newly approved host within 30
+seconds, and a removed or moved source's hosts leave at its next read. Until the first
+read succeeds none of them is listed, and a failed read keeps the hosts of the last one.
+
+`live.source.set_spec` answers `hosts_added`: the source's hosts the check does not list
+for its org's live calls yet, which approving the digest adds. It is read for each answer,
+whatever the mode, and never stored. Under `enforce` the add and every check refuse a host
+the check does not list, the approval's golden check among them, so an approval adds no
+host while enforce is on: a platform admin lists a new source's hosts first, with `loom
+settings set outbound_hosts_allowlist` or on Deployment settings (search
+outbound_hosts_allowlist), as that refusal says. A source approved before `enforce` was
+turned on keeps its hosts listed for its org.
 
 ## Outbound webhooks
 

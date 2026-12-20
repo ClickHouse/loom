@@ -47,6 +47,7 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
     from server.core.ch import query_tag, set_query_tag
     from server.core.model_work_gate import get_model_work_gate
     from server.insights.app.provider_runtime import load_active_configuration, refresh_loop
+    from server.live.app import egress_hosts
     from server.observability import get_emitter
     from server.tracker.app import registry_sources
 
@@ -69,6 +70,8 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
             track(asyncio.create_task(refresh_loop(), name="provider-configuration-refresh")),
             track(asyncio.create_task(_trackers(), name="loom-tracker-sources-refresh")),
             track(await repo_registry.start_refresher(ch)),
+            # The live source re-check vets the hosts the org's approved specs list.
+            track(egress_hosts.start_refresher(ch)),
             # The workers read LIVE settings too: their passes see the deployment's overrides.
             track(boot.start_runtime_overrides()),
         ]

@@ -12375,6 +12375,7 @@ type LiveSourceSetSpecOutput struct {
 	Removed     *[]string                  `json:"removed,omitempty"`
 	Changes     *[]LiveOpChange            `json:"changes,omitempty"`
 	Header      Optional[LiveHeaderChange] `json:"header,omitempty"`
+	HostsAdded  *[]string                  `json:"hosts_added,omitempty"`
 }
 
 // LostName is a model used by Loom operations.

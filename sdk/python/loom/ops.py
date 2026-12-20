@@ -24285,6 +24285,7 @@ class LiveSourceSetSpecOutput(TypedDict, total=False):
     removed: NotRequired[list[str]]
     changes: NotRequired[list["LiveOpChange"]]
     header: NotRequired[Optional["LiveHeaderChange"]]
+    hosts_added: NotRequired[list[str]]
 
 
 class LiveOpChange(TypedDict, total=False):

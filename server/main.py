@@ -327,6 +327,10 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     from server.code.app.index import repo_registry as _repo_registry
 
     track(await _repo_registry.start_refresher(ch))
+    from server.live.app import egress_hosts as _live_egress_hosts
+
+    # The outbound host check lists each org's approved live source hosts for its live calls.
+    track(_live_egress_hosts.start_refresher(ch))
     for loop in boot.start_mirror_loops():
         track(loop)
     boot.publish_frontend_assets(ch)

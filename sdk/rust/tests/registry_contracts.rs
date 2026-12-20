@@ -7691,6 +7691,11 @@ fn live_source_set_spec() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "live.source.set_spec:header"
     );
+    assert_eq!(
+        encoded["hosts_added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:hosts_added"
+    );
 }
 #[test]
 fn live_source_approve() {

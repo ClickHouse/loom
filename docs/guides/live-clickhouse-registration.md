@@ -20,7 +20,10 @@ in its IDNA form, as it reads the list, so `DB.example.com.` matches a listed
 `db.example.com` and names the same target.
 
 Under `outbound_hosts_mode` `enforce`, list the host in `outbound_hosts_allowlist` first
-([outbound hosts](../architecture/security.md#outbound-hosts)).
+([outbound hosts](../architecture/security.md#outbound-hosts)). Once a source's spec is
+approved, its hosts are listed for the live calls of its org without the allowlist, so
+turning `enforce` on later keeps it serving
+([approved live hosts](../architecture/security.md#approved-live-hosts)).
 
 ## Prepare the user on the target
 
@@ -284,9 +287,11 @@ with `reason` `spec_invalid` and `findings`, each naming a field path such as
 stores nothing. The answer lists the operations approval would add, change and remove, and
 in `changes` the fields that differ with their approved and new values, the audience
 first; `widens_audience` marks a changed operation that may admit someone the approved one
-did not. A newer spec replaces a pending one. The approved spec sent again reads `state:
-unchanged` and withdraws a pending one; where its golden check does not stand, after a
-move to another target, it reads `state: pending` and waits for approval there.
+did not. `hosts_added` lists the source's hosts that the outbound host allowlist does
+not hold and approving the digest lets the org's live calls reach. A newer spec replaces a
+pending one. The approved spec sent again reads `state: unchanged` and withdraws a pending
+one; where its golden check does not stand, after a move to another target, it reads
+`state: pending` and waits for approval there.
 
 ```bash
 loom call live.source.approve --namespace analytics \
