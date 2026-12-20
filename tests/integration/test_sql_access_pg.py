@@ -315,33 +315,34 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    ("privilege", "held", "to_itself"),
+    ("privilege", "held", "to"),
     [
-        ("USAGE ON SCHEMA loom", "loom USAGE WITH GRANT OPTION", False),
+        ("USAGE ON SCHEMA loom", "loom USAGE WITH GRANT OPTION", "another role"),
         (
             "SELECT ON loom.sql_surface_scope",
             "loom.sql_surface_scope SELECT WITH GRANT OPTION",
-            False,
+            "another role",
         ),
         # A grant the role made to itself is its own, not another grantor's.
         (
             "SELECT ON loom.sql_access",
             "loom.sql_access SELECT, loom.sql_access SELECT WITH GRANT OPTION",
-            True,
+            "itself",
         ),
     ],
 )
 async def test_migrate_takes_a_grant_the_role_made_through_the_owners_option(
-    ch: Any, privilege: str, held: str, to_itself: bool
+    ch: Any, privilege: str, held: str, to: str
 ) -> None:
     """A grant the role made through a grant option the owner gave it depends on that
     option, so the setup's revokes cascade to it: the doctor names `loom migrate`, which
     opens the surface and leaves no grant the role made."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role = surface_pg.role_name(await pg_profile.deployment_id())
-    grantee = role if to_itself else f"loom_test_grantee_{uuid.uuid4().hex[:12]}"
+    created = f"loom_test_grantee_{uuid.uuid4().hex[:12]}"
+    grantee = {"another role": created, "itself": role}[to]
     async with pg.dedicated() as conn:
-        if not to_itself:
+        if grantee == created:
             await conn.execute(f"CREATE ROLE {grantee} NOLOGIN")
         await conn.execute(f"GRANT {privilege} TO {role} WITH GRANT OPTION")
         async with conn.transaction():
@@ -357,7 +358,7 @@ async def test_migrate_takes_a_grant_the_role_made_through_the_owners_option(
     finally:
         async with pg.dedicated() as conn:
             await conn.execute(f"REVOKE GRANT OPTION FOR {privilege} FROM {role} CASCADE")
-            if not to_itself:
+            if grantee == created:
                 await conn.execute(f"DROP ROLE {grantee}")
     text = (await sql_surface_pg.doctor_checks(ch))[0][2]
     assert "the Postgres role" not in text

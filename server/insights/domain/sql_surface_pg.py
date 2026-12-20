@@ -195,8 +195,9 @@ class RoleState:
     member_of: tuple[str, ...] = ()
     attributes: tuple[str, ...] = ()
     # `(privilege, grantor)` for each of `privileges` that neither the role itself nor the
-    # owner of its relation, schema or database granted. A revoke with CASCADE of the option
-    # the role used takes a grant it made to itself, which `made` lists when on a column.
+    # owner of its relation, schema or database granted. A grant the role made to itself is
+    # left out: the setup's cascading revoke of the owner's option takes one on schema loom
+    # or a relation, and `made` lists one on a column, which the owner's step takes.
     granted_by_others: tuple[tuple[str, str], ...] = ()
     # `<column privilege> to <grantee or PUBLIC>`, the privilege spelled as in `privileges`,
     # for each grant it made on a column.
