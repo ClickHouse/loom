@@ -5,7 +5,6 @@ after; the list merges the seed under the namespace's entries."""
 
 from __future__ import annotations
 
-import asyncio
 import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -371,21 +370,18 @@ async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
 ) -> None:
     """The read answers its own caller, and the next read sees the registration."""
     read = store.read_snapshot
-    held, release = asyncio.Event(), asyncio.Event()
+    registered = False
 
-    async def first_held(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    async def register_after_first(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal registered
         rows = await read(*args, **kwargs)
-        if not held.is_set():
-            held.set()
-            await release.wait()
+        if not registered:
+            registered = True  # the register's own snapshot read comes back through here
+            await _register(name="works_at", cardinality="one")
         return rows
 
-    monkeypatch.setattr(store, "read_snapshot", first_held)
-    reading = asyncio.create_task(onto.load_relation_cardinality("acme", "eng"))
-    await held.wait()
-    await _register(name="works_at", cardinality="one")
-    release.set()
-    assert await reading == {}
+    monkeypatch.setattr(store, "read_snapshot", register_after_first)
+    assert await onto.load_relation_cardinality("acme", "eng") == {}
     assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
 
 
