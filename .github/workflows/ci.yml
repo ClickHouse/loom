@@ -446,7 +446,7 @@ jobs:
 
   local-model:
     needs: validate-ref
-    name: document windows under the local models' tokenizers
+    name: local models (document windows under their tokenizers, no cache directory)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The local_model cases skip where the local embedder's libraries or a local model's
@@ -477,7 +477,7 @@ jobs:
       - name: pytest the local_model cases
         env:
           LOOM_TEST_REQUIRE_LOCAL_MODEL: "1"
-        run: pytest tests/unit/test_windows_fit_embedder.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
+        run: pytest tests/unit/test_windows_fit_embedder.py tests/unit/test_local_models.py -m local_model -q -p randomly --randomly-seed="${GITHUB_RUN_ID}${GITHUB_RUN_ATTEMPT}"
 
   schema-check:
     name: schema.sql in sync with migrations

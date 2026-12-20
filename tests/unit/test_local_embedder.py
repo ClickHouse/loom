@@ -194,14 +194,20 @@ class _StubTextEmbedding:
 
     instantiated_with: list[str] = []
     loaded_from: list[str] = []
+    cached_in: list[str] = []
     calls: list[list[str]] = []
     batch_sizes: list[int] = []
 
     def __init__(
-        self, model_name: str, specific_model_path: str, threads: int | None = None
+        self,
+        model_name: str,
+        specific_model_path: str,
+        cache_dir: str,
+        threads: int | None = None,
     ) -> None:
         type(self).instantiated_with.append(model_name)
         type(self).loaded_from.append(specific_model_path)
+        type(self).cached_in.append(cache_dir)
         self.model_name, self.threads = model_name, threads
 
     def embed(self, texts, *, batch_size):
@@ -247,6 +253,7 @@ def _stub_fastembed(monkeypatch: pytest.MonkeyPatch, tmp_path):
 
     _StubTextEmbedding.instantiated_with = []
     _StubTextEmbedding.loaded_from = []
+    _StubTextEmbedding.cached_in = []
     _StubTextEmbedding.calls = []
     _StubTextEmbedding.batch_sizes = []
     _StubTokenizer.loaded = []
@@ -286,6 +293,8 @@ async def test_local_embed_returns_unit_norm_vector_offline(
     # The stub loaded the right HF model id, and exactly once (lazy load).
     assert _StubTextEmbedding.instantiated_with == ["BAAI/bge-small-en-v1.5"]
     assert _StubTextEmbedding.loaded_from[0].endswith("bge-small")
+    # The library's cache directory is the model's own: it makes none of its choosing.
+    assert _StubTextEmbedding.cached_in == _StubTextEmbedding.loaded_from
 
 
 @pytest.mark.asyncio
