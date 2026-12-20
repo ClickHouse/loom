@@ -2855,7 +2855,7 @@ async def _scrub_beside(
         return f"{WOULD}, {_VALUE_KEPT}"
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
-    removed = await _key_caches_deleted(run, org, target.memory_key)
+    removed = await _key_caches(run, org, target.memory_key)
     if held["applied"] and not (quotes or terms or records) and not removed:
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
@@ -2879,17 +2879,15 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
     tables after the memory tables can hold an answer cached or a precedent recorded from
     the version, which the store's redaction deleted with the key's others: those of the
     entry's memory key are deleted, on every apply, as `_scrub_beside` deletes them. The
-    dry run counts no cache, so it lists the entry as it would issue it."""
-    if not run.apply:
-        return f"{WOULD}, {_CACHES_ONLY}"
-    if not await _key_caches_deleted(run, str(e["org"]), str(e["memory_key"])):
+    dry run counts them."""
+    if not await _key_caches(run, str(e["org"]), str(e["memory_key"]), apply=run.apply):
         return _NOT_HELD
-    return f"{ISSUED}, {_CACHES_ONLY}"
+    return f"{ISSUED if run.apply else WOULD}, {_CACHES_ONLY}"
 
 
-async def _key_caches_deleted(run: _Apply, org: str, memory_key: str) -> bool:
+async def _key_caches(run: _Apply, org: str, memory_key: str, *, apply: bool = True) -> bool:
     """The cached answers and precedents of `memory_key` deleted, as `memory.redact`
-    deletes them: whether any were."""
+    deletes them, or without `apply` counted: whether there were any."""
     import server.memory.store as memory_repo
 
     deletes = (
@@ -2897,8 +2895,8 @@ async def _key_caches_deleted(run: _Apply, org: str, memory_key: str) -> bool:
         memory_repo.delete_code_answers_by_key,
         memory_repo.delete_ask_precedents_by_key,
     )
-    removed = [await delete(org, memory_key, ch=run.ch) for delete in deletes]
-    return any(removed)
+    found = [await delete(org, memory_key, apply=apply, ch=run.ch) for delete in deletes]
+    return any(found)
 
 
 def _target_key(org: str, target: HistoryTarget) -> IdentityKey:

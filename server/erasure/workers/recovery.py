@@ -180,8 +180,8 @@ async def _resume_one(
     result: RecoveryResult,
 ) -> None:
     """Resume one Saga. A saga error is caught here and counted; an error in
-    the abandonment write (checkpoint, audit) propagates to the pass loop,
-    which records it and moves on to the next saga."""
+    the abandonment (the latest row's read, the checkpoint, the audit row)
+    propagates to the pass loop, which records it and moves on to the next saga."""
     from server.erasure.app.saga import (
         RECOVERY_WORKER_ACTOR,
         audit_namespace,
@@ -318,7 +318,7 @@ def _ledger_verify(row: LedgerRow) -> VerifyColumns:
 
 
 def _note_abandon_failure(row: ResumeRow, e: Exception, result: RecoveryResult) -> None:
-    log.exception("erasure_recovery: terminal write failed on id=%s", row.get("id"))
+    log.exception("erasure_recovery: abandonment failed on id=%s", row.get("id"))
     result.errors.append({"erasure_id": str(row.get("id")), "error": repr(e)[:512]})
     pass_context.note_failure(e, "erasure.abandon")
 

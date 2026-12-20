@@ -1279,12 +1279,12 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   and one that reads a completed row of the apply writes nothing; while the receipt cannot
   be written, the worker writes nothing, notes the failure on its pass and tries again on
   its next, for the 6 days it reads a session saga's rows. Nor does it abandon the saga at
-  its attempts budget, from a listing behind the checkpoint or after a read of it failed:
-  it reads the saga's latest row first and writes no failed row over the apply's. A saga still without a receipt
-  then leaves the ledger, and a later export refuses on its start. A restore of a backup
-  taken before the apply replaces the checkpoint: the saga's runs there count the session
-  again and run the steps its census reopens. A delete of the session while the checkpoint
-  is open opens a saga of its own. A Lite copy of a stopped directory shows no checkpoint
+  its attempts budget after a stale listing or a failed read: it reads the saga's latest
+  row first and writes no failed row over the apply's. A saga still without a receipt then
+  leaves the ledger, and a later export refuses on its start. A restore of a backup taken
+  before the apply replaces the checkpoint: the saga's runs there count the session again
+  and run the steps its census reopens. A delete of the session while the checkpoint is
+  open opens a saga of its own. A Lite copy of a stopped directory shows no checkpoint
   after the point. One an apply of the file completed is not counted. The dry run does not
   run the erasures, so it lists an entry a carried erasure removes as it would issue it;
   the apply runs the erasures first and skips it. The apply refuses a file of another
@@ -1329,13 +1329,13 @@ as its history row keeps it, so a restore of the same backup again clears them a
 a later write replaced the head. A head the copy holds without its history row gets one,
 as the head holds it once cleared. A record a pin copied forward with the store's head is
 the head's, which the store keeps. Of a redacted version the copy does not hold, only the
-cached answers and precedents of its key go, on every apply: a backup that copied the
-cache tables after the memory tables can hold one quoting the version, and the dry run
-lists such an entry as it would issue it. A redaction may have stopped when its call ended after
-the backup started, by the store's audit row of the version or of the version on its key
-whose call gave it the same mark, else by its time; or when a failed apply's call marked
-it. The apply also writes each refusal fingerprint the copy does not hold for the identity
-that recorded it, adds a pattern the copy does not hold under its own id and author, and
+cached answers and precedents of its key are deleted, on every apply, and the dry run
+counts them: a backup that copied the cache tables after the memory tables can hold one
+quoting the version. A redaction may have stopped when its call ended after the backup
+started, by the store's audit row of the version or of the version on its key whose call
+gave it the same mark, else by its time; or when a failed apply's call marked it. The
+apply also writes each refusal fingerprint the copy does not hold for the identity that
+recorded it, adds a pattern the copy does not hold under its own id and author, and
 revokes a grant the copy holds live, skipping one an earlier entry's revoke of the same
 account took, which the dry run lists as it would issue it. The erasure runs past the
 steps the copy's ledger shows done more than the clocks' skew before the point, with the

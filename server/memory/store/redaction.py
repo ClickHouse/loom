@@ -271,43 +271,49 @@ async def run_scrubs(
 
 
 async def delete_by_key(
-    table: str, where: str, params: dict[str, Any], *, ch: _CHClient | None = None
+    table: str,
+    where: str,
+    params: dict[str, Any],
+    *,
+    apply: bool = True,
+    ch: _CHClient | None = None,
 ) -> int:
     """Delete `table`'s rows matching `where`; the number deleted (none: no
-    mutation is issued)."""
+    mutation is issued). Without `apply`, the number it would delete."""
     counts = await run_scrubs(
-        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params)], apply=True, ch=ch
+        [Scrub(table, f"ALTER TABLE {table} DELETE", where, params)], apply=apply, ch=ch
     )
     return counts[table]
 
 
 async def delete_llm_response_cache_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, apply: bool = True, ch: _CHClient | None = None
 ) -> int:
     """`memory.redact`: every cached answer whose window held the redacted
-    key leaves with the value it quoted."""
+    key leaves with the value it quoted (without `apply`, counted)."""
     return await delete_by_key(
         "loom.llm_response_cache",
         "org = {org:String} AND has(window_keys, {key:String})",
         {"org": org, "key": memory_key},
+        apply=apply,
         ch=ch,
     )
 
 
 async def delete_code_answers_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, apply: bool = True, ch: _CHClient | None = None
 ) -> int:
     """`memory.redact`: every cached code.ask answer whose memory excerpts held the
-    redacted key, its tombstone versions included. The count that decides whether to
-    delete reads sequentially, so it sees an answer another replica just stored. A
-    lightweight delete, gone from every replica's reads when this returns: the table
-    carries a vector column a mutation would rewrite."""
+    redacted key, its tombstone versions included (without `apply`, counted). The count
+    that decides whether to delete reads sequentially, so it sees an answer another
+    replica just stored. A lightweight delete, gone from every replica's reads when this
+    returns: the table carries a vector column a mutation would rewrite."""
     where = "org = {org:String} AND has(memory_keys, {key:String})"
     scrub = Scrub(
         "loom.code_answers", "DELETE FROM loom.code_answers", where, {"org": org, "key": memory_key}
     )
     with sequential_reads():
-        counts = await run_scrubs([scrub], apply=True, ch=ch)
+        counts = await run_scrubs([scrub], apply=apply, ch=ch)
     return counts["loom.code_answers"]
 
 
@@ -341,14 +347,15 @@ async def keys_redacted(
 
 
 async def delete_ask_precedents_by_key(
-    org: str, memory_key: str, *, ch: _CHClient | None = None
+    org: str, memory_key: str, *, apply: bool = True, ch: _CHClient | None = None
 ) -> int:
     """`memory.redact`: every precedent whose window or citations held the
-    redacted key."""
+    redacted key (without `apply`, counted)."""
     return await delete_by_key(
         "loom.memory_ask_precedents",
         "org = {org:String} AND has(arrayConcat(window_keys, cited_keys), {key:String})",
         {"org": org, "key": memory_key},
+        apply=apply,
         ch=ch,
     )
 

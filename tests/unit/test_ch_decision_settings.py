@@ -486,8 +486,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # When the resume of a failed session saga may start (`loom erasure-re-verify`).
     "session resume start": lambda c: hygiene._session_resume_from(c, _FAILED_SESSION),
 }
-# The two decisions of a session saga that read rows another replica may have written.
-_ACROSS_REPLICAS = ("open session sagas", "session resume start")
+# The decisions of a session saga that read rows another replica may have written.
+_ACROSS_REPLICAS = ("erasure recovery carried head", "open session sagas", "session resume start")
 
 
 @pytest.mark.claim_cap  # the grant cache reads through its own statement here
@@ -509,9 +509,10 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
 async def test_a_session_saga_s_decisions_read_with_sequential_consistency(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A delete of a session must see a saga another replica just registered, and a
-    resume the failed run's `erasure.failed` row another replica just wrote: a resume
-    that misses it starts before its receipt can close that run."""
+    """A resumed run must see the apply's latest row of its saga, a delete of a session a
+    saga another replica just registered, and a resume the failed run's `erasure.failed`
+    row another replica just wrote: a resume that misses it starts before its receipt can
+    close that run."""
     client = _SettingsRecorder()
     monkeypatch.setattr("server.core.ch.get_client", lambda: client)
     await FUNNELS[funnel](client)

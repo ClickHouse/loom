@@ -2522,11 +2522,9 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     dry = capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
-    # The dry run says what the apply does, but for what only the apply reads again: the
-    # caches of the key of a version the copy lacks, which this copy holds none of.
+    # The dry run says what the apply does, but for what only the apply reads again.
     if not held:
-        would = "would issue, only its key's cached answers and precedents: the copy does "
-        would += "not hold the version"
+        would = "skipped: the copy does not hold the version"
     elif held[0]["redacted_at"]:
         would = "skipped: redacted in the copy"
     elif head and keeps:
@@ -2564,8 +2562,8 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_cache
     """A backup that copied the cache tables after the memory tables holds an answer cached
     from a version written in between, which the copy does not hold: the store's
     redaction of the version deleted the cached answers and precedents of its key. The
-    apply deletes those of the entry's memory key and writes no audit row; the next apply
-    finds none and skips the entry."""
+    dry run counts those of the entry's memory key, the apply deletes them and writes no
+    audit row, and the next apply finds none and skips the entry, as the dry run does."""
     import server.memory.store as memory_repo
 
     held = {
@@ -2576,9 +2574,11 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_cache
     asked: list[tuple[str, str, str]] = []
 
     def deleting(name: str) -> Any:
-        async def delete(org: str, memory_key: str, **_: Any) -> int:
+        async def delete(org: str, memory_key: str, *, apply: bool, **_: Any) -> int:
             asked.append((name, org, memory_key))
-            n, held[name] = held[name], 0
+            n = held[name]
+            if apply:
+                held[name] = 0
             return n
 
         return delete
@@ -2589,13 +2589,15 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_cache
     path = _record(tmp_path, _redaction(AFTER))
     line = f"v4 at {_iso(AFTER)}: "
     only = "only its key's cached answers and precedents: the copy does not hold the version"
+    each = [(name, "o", "k") for name in held]
     assert _run(path, apply=False, ch=copy.ch) == 0
-    assert f"{line}would issue, {only}\n" in capsys.readouterr().out and asked == []
+    assert f"{line}would issue, {only}\n" in capsys.readouterr().out and asked == each
     assert _run(path, apply=True, ch=copy.ch) == 0
-    assert f"{line}issued, {only}\n" in capsys.readouterr().out
-    assert asked == [(name, "o", "k") for name in held]
-    assert _run(path, apply=True, ch=copy.ch) == 0
-    assert f"{line}skipped: the copy does not hold the version\n" in capsys.readouterr().out
+    assert f"{line}issued, {only}\n" in capsys.readouterr().out and asked == each * 2
+    skipped = f"{line}skipped: the copy does not hold the version\n"
+    for apply in (True, False):
+        assert _run(path, apply=apply, ch=copy.ch) == 0
+        assert skipped in capsys.readouterr().out
     assert copy.audits == [] and copy.issued == []
 
 
