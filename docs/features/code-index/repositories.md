@@ -986,6 +986,7 @@ much of that as the value holds. It names no reference for a value with no ident
 path on the machine and an `@` in a part past the three shown included; and it names
 no reference that holds a `?` or a `#`, or any of the three percent-encoded, wherever
 in the value it stands.
+
 A reference of more than 1,024 characters is refused, and so is one that may still hold
 user info as read, with a scheme at its start or without one. The second refusal reads
 `a repository reference holds user info only right after the scheme of a URL, such as ssh://login@host/path; otherwise use repo:<id>, owner/name or a code namespace`,
