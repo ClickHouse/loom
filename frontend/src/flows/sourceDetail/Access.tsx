@@ -27,6 +27,7 @@ import {
   type AccessRuleWords,
   type KnowledgeSourceDetail,
   type KnowledgeSourceExclusion,
+  type SourceCaller,
 } from "../../lib/knowledgeSources";
 import { cascadeLine } from "../../lib/deletedDocuments";
 import { waitingDeletions } from "../../lib/legalHolds";
@@ -34,6 +35,7 @@ import { documentRulesNewestFirst, documentRuleWhen, rulesInOrder } from "../../
 import { useStore } from "../../lib/state";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
+import { ExplainAccess } from "./ExplainAccess";
 import { Retirements } from "./Retirements";
 
 /** A served source's retention, read-only: what keeps or deletes its copies, the deletions
@@ -67,10 +69,13 @@ function PrivacySummary({ detail, onEdit }: { detail: KnowledgeSourceDetail; onE
  * retention with the way to change it, and the one list of what it excludes, with each
  * exclusion rule and the opt-out reaction a Slack source has, then how its documents were
  * retired when the server answers it. Where the source keeps an exclusion list, an
- * excluded document is let back in through `letInButton`.
+ * excluded document is let back in through `letInButton`. The place's administrator, and a
+ * platform administrator, ask there why a person can or cannot read an item (`ExplainAccess`).
  */
 export function Access({
+  org,
   namespace,
+  caller,
   detail,
   exclusions,
   rule,
@@ -82,7 +87,9 @@ export function Access({
   onOpenRule,
   onOpenOptout,
 }: {
+  org: string;
   namespace: string;
+  caller: SourceCaller;
   detail: KnowledgeSourceDetail;
   /** The source's exclusion list; undefined where it keeps none (a mirrored source, a
    *  source worker's registration) or the server answers none. */
@@ -153,6 +160,7 @@ export function Access({
           ))}
         </MetaRow>
       </MetaList>
+      <ExplainAccess place={{ org, namespace }} caller={caller} />
       {takesControls(detail) ? (
         <PrivacySummary detail={detail} onEdit={onEditPrivacy} />
       ) : (
