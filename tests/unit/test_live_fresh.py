@@ -52,6 +52,7 @@ from server.observability import metrics
 from server.operations.base import Role
 from server.settings import settings
 from tests.fixtures.live.registrations import reach
+from tests.unit.connected_account_fake import connect
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack
 from tests.unit.upstream_budget_fake import FakeBudgets
 
@@ -823,22 +824,6 @@ async def test_a_namespace_the_caller_may_not_read_says_nothing(
     assert upstream.calls == 0
 
 
-class _Authority:
-    """A connected account checked out for its owner."""
-
-    def __init__(self, src: KnowledgeSource) -> None:
-        self.source = src
-
-    async def run(self, call: Any) -> Any:
-        async def valid() -> None:
-            return None
-
-        access = CheckedAccess(
-            "token-acme", kind="gdrive", deadline=time.monotonic() + 60, validate=valid
-        )
-        return await call(access)
-
-
 @pytest.fixture
 def connected(
     monkeypatch: pytest.MonkeyPatch, registry: dict[str, KnowledgeSource], upstream: _Upstream
@@ -863,9 +848,6 @@ def connected(
             raise AuthInsufficientError("a personal signed-in identity is required")
         return auth.org, auth.subject
 
-    async def resolve(org: str, namespace: str, name: str, **kw: Any) -> _Authority:
-        return _Authority(src)
-
     async def resolve_reader(org: str, subject: str) -> ReaderIdentity | None:
         return ReaderIdentity(subject, frozenset(), frozenset())
 
@@ -873,7 +855,7 @@ def connected(
         return subject
 
     monkeypatch.setattr(connected_accounts, "own_subject", own_subject)
-    monkeypatch.setattr(connected_accounts, "resolve", resolve)
+    connect(monkeypatch, src)
     monkeypatch.setattr(source_access, "resolve_reader", resolve_reader)
     monkeypatch.setattr(source_access, "canonical_subject", canonical_subject)
     return src

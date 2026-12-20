@@ -3493,6 +3493,11 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
+  # source's or namespace's hit score by; a namespace's archived_down_rank_factor
+  # overrides it for its hits. [live]
+  # search_archived_down_rank_factor: 0.5
+
   # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal
   # filters scan merged parts (false). Applied by `loom migrate`; set it the same on
   # every process. [restart]
@@ -4004,6 +4009,11 @@ settings:
   # request started that wrote and retired nothing keeps a change notification from
   # starting the source's next turn for this long. [restart]
   # knowledge_source_sync_interval_seconds: 900
+
+  # A source is behind once its last sync is older than its sync interval times this
+  # factor: a read's coverage, the catalogue card's state and its content clock all read
+  # that one bound. [live]
+  # knowledge_source_age_objective_factor: 3.0
 
   # Seconds between passes that found no source to sync; one idle sleep plus one pass
   # stays under three intervals, so the worker never reads as stalled. [restart]
@@ -6824,8 +6834,9 @@ settings:
   # http_client_max_keepalive_connections: 20
 
   # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
-  # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are
-  # listed too. [live]
+  # .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are
+  # listed too, and an approved live source's hosts are listed for its org's live calls,
+  # even once removed here. [live]
   # outbound_hosts_allowlist: ""
 
   # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is

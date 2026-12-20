@@ -10,7 +10,9 @@ be below the oldest history Slack returns, whose copy the sync keeps. A copy who
 upstream id is no id its client could ask about reads `unknown` too: there is no evidence
 either way. The text is read after the state, in a call of its own: an error its client
 answers there, a text past the size bound included, drops the text and keeps the state
-read.
+read. A connected account whose standing fails during that call, or whose checkout
+expires, is no client error: it leaves the reader, and `read_item.read_once` fails the
+read as `credential` or `deadline`.
 """
 
 from __future__ import annotations

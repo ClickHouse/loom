@@ -4,7 +4,9 @@ or past their check's age) in a gauge.
 
 A re-check starts only while the pass has `RECHECK_NEEDS_S` left before its deadline, and
 holds a per-registration claim sized from the checklist's bound, so a slow target ends its
-own re-check, never the pass; the registrations left over lead the next pass.
+own re-check, never the pass; the registrations left over lead the next pass. Under
+`enforce` a pass checks nothing while the process has not read the approved live hosts,
+as `sources.recheck` refuses then.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from __future__ import annotations
 from typing import Final
 
 from server.core import leases, org_registry
-from server.live.app import engines
+from server.live.app import egress_hosts, engines
 from server.live.app import sources as sources_app
 from server.live.store import sources
 from server.observability import metrics
@@ -28,6 +30,8 @@ _DUE_MAX: Final = 500
 
 async def run_pass() -> dict[str, int]:
     result = {"checked": 0, "refused": 0}
+    if egress_hosts.unread():
+        return result
     refused_orgs = await org_registry.work_refused()
     if refused_orgs is None:  # a shut cell gate: nothing may be taken
         return result

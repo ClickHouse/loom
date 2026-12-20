@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import shlex
 import stat
 import time
@@ -52,6 +53,7 @@ from server.identity.api.models import (
     _MineEntry,
     _NamespaceEntry,
 )
+from server.identity.api.models_collections import CollectionSettingsSetInput
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -1682,3 +1684,137 @@ def test_the_help_names_the_settings_and_the_two_forms_of_tune(
         assert name in helps["set"], name
     for said in ("--from", "--only", "--out", "namespace.tune_apply"):
         assert said in helps["tune"], said
+
+
+ANA = '["Ana Ruiz <ana@example.com>"]'
+PREVIEW_SHA = "a" * 64
+PREVIEW = {
+    "meeting_maps": 3,
+    "held": 1,
+    "mirrored": True,
+    "added": 1,
+    "removed": 0,
+    "preview_sha256": PREVIEW_SHA,
+}
+
+
+def _previewing(server: _Server) -> None:
+    server.registered = {"registered": False, "updated_at": READ_AT, "attribution_preview": PREVIEW}
+
+
+def test_an_opt_out_change_sends_its_dry_run_and_prints_the_line_that_applies_it(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without --apply the command sends the previewed field alone, as a dry run, prints
+    the counts, and a run of its apply line confirms the change with the other settings
+    given."""
+    _previewing(server)
+    code, out, err = _run(
+        capsys, "set", "support", f"attribution_opt_out_add:={ANA}", "retention_days=30"
+    )
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[:4] == [
+        "dry run of namespace.register for support:",
+        "3 stored meeting maps name these people; nothing was written.",
+        "1 held by a legal hold is rewritten when it is released.",
+        "Maps in mirrored copies are rewritten too, not counted.",
+    ]
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    added = {"attribution_opt_out_add": ["Ana Ruiz <ana@example.com>"]}
+    assert server.calls == [
+        (GET, SUPPORT),
+        (REGISTER, {**SUPPORT, **owner, **added, "dry_run": True}),
+    ]
+    apply = lines[4].removeprefix("apply: ")
+    assert lines[4].startswith("apply: loom namespace set support --org acme ") and lines[5:] == [
+        ""
+    ]
+    assert f"preview_sha256={PREVIEW_SHA}" in apply and apply.endswith(" --apply")
+
+    server.registered["attribution_preview"] = {**PREVIEW, "preview_sha256": ""}
+    assert cli.main(shlex.split(apply)[1:]) == 0
+    out = capsys.readouterr().out.split("\n")
+    assert out[0] == "sent namespace.register for support:"
+    assert out[-2] == "3 stored meeting maps are rewritten."
+    confirm = {"preview_sha256": PREVIEW_SHA, "dry_run": False}
+    sent = {**SUPPORT, **owner, "retention_days": 30, **added, **confirm}
+    assert server.calls[-1] == (REGISTER, sent)
+
+
+def test_an_opt_out_dry_run_with_json_prints_the_answer_and_the_apply_line_apart(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _previewing(server)
+    code, out, err = _run(
+        capsys, "set", "support", "attribution_opt_out_remove=ana@example.com", "--json"
+    )
+    assert code == 0 and json.loads(out) == server.answers[-1]
+    assert err.startswith("apply: loom namespace set support --org acme ") and err.endswith(
+        " --apply\n"
+    )
+
+
+def test_an_opt_out_change_is_not_sent_without_its_preview(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _refused(
+        capsys, "set", cli_namespace._NEEDS_PREVIEW, f"attribution_opt_out_add:={ANA}", "--apply"
+    )
+    _refused(capsys, "set", cli_namespace._CONFIRMS_NOTHING, f"preview_sha256={PREVIEW_SHA}")
+    assert server.calls == []
+
+
+def test_a_namespace_that_changed_since_the_dry_run_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said = "The namespace changed since the dry run; run it again and confirm the new counts."
+    server.refusals[REGISTER] = (
+        409,
+        {"code": "PRECONDITION_FAILED", "reason": "preview_changed", "message": said},
+    )
+    tokens = (f"attribution_opt_out_add:={ANA}", f"preview_sha256={PREVIEW_SHA}", "--apply")
+    code, out, err = _run(capsys, "set", "support", *tokens)
+    assert (code, out) == (1, "") and said in err
+
+
+def test_a_server_that_answers_no_preview_changed_nothing_and_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = _run(capsys, "set", "support", f"attribution_opt_out_add:={ANA}")
+    assert (code, out) == (1, "")
+    assert err == f"loom namespace set: {cli_namespace._NO_PREVIEW}\n"
+
+
+def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:
+    """The commands the MCP refusal of an opt-out list names run as written: the CLI
+    reads their tokens as the op's fields."""
+    from server.transport import mcp_op
+
+    commands = re.findall(r"`(loom [^`]+)`", mcp_op._ATTRIBUTION_OPT_OUT)
+    filled = {"<ns>": "support", "<org>": "acme", "<collection>": "col-plans"}
+    for hole, value in filled.items():
+        commands = [command.replace(hole, value) for command in commands]
+    set_line, call_line = commands
+    named = cli_commands.parsed(set_line)
+    assert (named.action, named.namespace, named.org) == ("set", "support", "acme")
+    assert named.token_fields == {"attribution_opt_out_add": ["Name <email>"]}
+    called = cli_commands.parsed(call_line)
+    assert called.target == "collection.settings_set"
+    assert CollectionSettingsSetInput.model_validate(called.body).dry_run
+    assert called.body == {
+        "org": "acme",
+        "namespace": "col-plans",
+        "attribution_opt_out_add": ["Name <email>"],
+        "dry_run": True,
+    }
+
+
+def test_the_set_help_names_the_two_steps_of_an_opt_out_change(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["namespace", "set", "--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    for said in ("attribution_opt_out_add", "attribution_opt_out_remove", "preview_sha256"):
+        assert said in shown, said

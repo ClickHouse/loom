@@ -1068,6 +1068,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # content. Every step also purges the mirrors; this one writes them `deleted`.
     "knowledge_mirrors.forget": ("loom.knowledge_mirrors",),
     "collections.forget_owner": ("loom.collections", "loom.namespaces"),
+    # The admin who added each entry of a namespace's attribution opt-out list; the
+    # entries, hashes and masked hints of the people who opted out, stay. No content.
+    "namespaces.forget_optout_adder": ("loom.namespaces",),
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),

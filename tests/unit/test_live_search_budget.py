@@ -6,6 +6,7 @@ leaves the upstream unasked."""
 from __future__ import annotations
 
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -13,14 +14,14 @@ import httpx
 import pytest
 
 from server.clients import upstream_draw
-from server.clients._checked_access import CheckedAccess
 from server.core import gcra
-from server.core.upstream_budget import BudgetKey
+from server.core.upstream_budget import BudgetKey, Declared
 from server.knowledge.app import live_provider_search, live_search, source_draw
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.live.app import broker
 from server.live.domain.model import LegResult
 from tests.fixtures.live.registrations import reach
+from tests.unit.connected_account_fake import Account, connect
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 PAGE = "12345678-1234-1234-1234-123456789abc"
@@ -49,19 +50,7 @@ class Sent:
     credential_id: str
     upstream: str
     principal: str
-
-
-class _Authority:
-    source = SOURCE
-
-    async def run(self, call: Any) -> Any:
-        async def validate() -> None:
-            return None
-
-        access = CheckedAccess(
-            "checked-token", kind="notion", deadline=time.monotonic() + 60, validate=validate
-        )
-        return await call(access)
+    declared: Mapping[str, Declared]
 
 
 @pytest.fixture
@@ -78,7 +67,15 @@ def seen(monkeypatch: pytest.MonkeyPatch, drops: list[httpx.TransportError]) -> 
         s = upstream_draw.current()
         assert s is not None, "an upstream request outside a draw scope"
         sent.append(
-            Sent(request.url.path, s.cls, s.deadline, s.credential_id, s.upstream, s.principal)
+            Sent(
+                request.url.path,
+                s.cls,
+                s.deadline,
+                s.credential_id,
+                s.upstream,
+                s.principal,
+                s.declared,
+            )
         )
         if drops:
             raise drops.pop(0)
@@ -86,17 +83,15 @@ def seen(monkeypatch: pytest.MonkeyPatch, drops: list[httpx.TransportError]) -> 
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     monkeypatch.setattr(live_provider_search, "get_client", lambda: client)
-
-    async def resolve(*_a: Any, **_kw: Any) -> _Authority:
-        return _Authority()
-
-    monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
+    connect(monkeypatch, SOURCE)
     return sent
 
 
-async def _search(deadline: float) -> tuple[LegResult, dict[str, live_search.Contribution]]:
+async def _search(
+    deadline: float, source: KnowledgeSource = SOURCE
+) -> tuple[LegResult, dict[str, live_search.Contribution]]:
     parts: dict[str, live_search.Contribution] = {}
-    ask = live_search._Ask(SOURCE, 3)
+    ask = live_search._Ask(source, 3)
     runner = live_search._connected_runner("acme", ask, deadline, parts)
     [result] = await broker.run([live_search._leg(ask, "plan", runner)], deadline, reach())
     return result, parts
@@ -156,7 +151,7 @@ async def test_the_renewal_of_a_hit_draws_on_its_legs_budget(seen: list[Sent]) -
     hit = live_provider_search.LiveProviderHit(
         PAGE, "Plan", "https://notion.example.com/plan", "notion"
     )
-    authority: Any = _Authority()
+    authority: Any = Account(SOURCE)
     part = live_search.Contribution(authority, (hit,), None, "live:ns/docs", principal="p-renewal")
     deadline = time.monotonic() + 30
     result = live_search.LiveResult((part,), deadline)
@@ -166,3 +161,40 @@ async def test_the_renewal_of_a_hit_draws_on_its_legs_budget(seen: list[Sent]) -
     assert sent.path == f"/v1/pages/{PAGE}"
     assert (sent.cls, sent.principal, sent.deadline) == ("live", "p-renewal", deadline)
     assert (sent.credential_id, sent.upstream) == source_draw.key_parts(SOURCE)
+
+
+async def test_an_upstream_rate_limit_answer_reads_rate_limited(
+    seen: list[Sent], monkeypatch: pytest.MonkeyPatch, upstream_budgets: FakeBudgets
+) -> None:
+    """A 429 reads as the leg's rate limit, never as a search with no hits, and pauses
+    the budget the leg drew on."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers={"Retry-After": "30"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(live_provider_search, "get_client", lambda: client)
+    result, parts = await _search(time.monotonic() + 5)
+    assert result.state == "rate_limited" and parts == {}
+    assert upstream_budgets.paused(KEY) == pytest.approx(30, abs=1)
+
+
+async def test_a_leg_and_its_renewal_draw_at_the_rate_the_admin_declared(
+    seen: list[Sent], upstream_budgets: FakeBudgets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live leg carries its source's declared rate into its scope, so the budget keeps
+    that rate rather than the client's documented one, and so does the renewal of its
+    hits."""
+    declared = replace(SOURCE, rate_budget={"declared_rps": 0.5})
+    connect(monkeypatch, declared)
+    result, _parts = await _search(time.monotonic() + 30, declared)
+    assert result.state == "searched"
+    assert upstream_budgets.state(KEY).declared_rps == 0.5
+    hit = live_provider_search.LiveProviderHit(
+        PAGE, "Plan", "https://notion.example.com/plan", "notion"
+    )
+    authority: Any = Account(declared)
+    part = live_search.Contribution(authority, (hit,), None, "live:ns/docs", principal="p")
+    await live_search.LiveResult((part,), time.monotonic() + 30)._renew(part)
+    assert [s.declared for s in seen] == [{"default": Declared(0.5)}] * 2
+    assert upstream_budgets.state(KEY).declared_rps == 0.5

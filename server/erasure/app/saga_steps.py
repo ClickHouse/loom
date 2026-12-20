@@ -10,14 +10,16 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.auth import namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, pg, pg_groups
-from server.core.ch import sequential_reads
+from server.core.ch import own_write_reads, sequential_reads
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
@@ -56,6 +58,8 @@ from server.erasure.store.mutations import (
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
+from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
+from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
@@ -607,6 +611,48 @@ async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
 async def _step_forget_pg_knowledge_mirrors_by_ns(org: str, namespace: _NS) -> int:
     named = [ns for ns in namespaces_of(namespace) if not is_mirror_name(ns)]
     return await pg_steps.forget_pg_knowledge_mirrors_by_namespace(org, named)
+
+
+async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
+    """The user as the admin who added people to a namespace's attribution opt-out list,
+    under every spelling the directory ties to them: each such entry's `added_by` is
+    blanked under the namespace's directory claim, the whole row carried. The entries
+    stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
+    list this build does not read (a newer build's) stops no other: the step blanks every
+    list it reads, then fails, so a later run reaches the rest."""
+    forms = frozenset(ledger_steps.requester_forms(await folded_spellings(org, user_id)))
+    with own_write_reads():
+        listed = await principal_steps.opt_out_lists(org)
+
+    def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
+        return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms)[0]}
+
+    blanked, unread = 0, 0
+    for namespace in sorted(listed):
+        try:
+            if not forget_adder(listed[namespace], forms)[1]:
+                continue
+        except ValueError:
+            unread += 1
+            continue
+        async with account_change(org, namespace):
+            with own_write_reads():
+                row = await principal_steps.namespace_row(org, namespace)
+            try:
+                stored, n = forget_adder((row or {}).get(OPT_OUT), forms)
+            except ValueError:
+                unread += 1
+                continue
+            if row is None or n == 0:
+                continue
+            stamp = max(naive_utc_now_seconds(), row["updated_at"] + timedelta(seconds=1))
+            await namespace_rows.write(
+                org, [{**row, OPT_OUT: stored, "updated_at": stamp}], edit=edit
+            )
+            blanked += n
+    if unread:
+        raise ValueError(f"{unread} attribution opt-out lists did not read")
+    return blanked
 
 
 async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
@@ -1321,6 +1367,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("pg_collections.forget_owner", _step_forget_pg_collection_owner_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),
+    # An entry added after the step can name the user again: the step finds it when a
+    # resumed saga runs it again.
+    ("namespaces.forget_optout_adder", _step_forget_optout_adder_by_user),
     # Last of the counted steps, after the scrub: a refresh of the table that
     # read the ledger before the scrub landed has most likely finished by now.
     # That is a bound in time, not an order: one still running could write the

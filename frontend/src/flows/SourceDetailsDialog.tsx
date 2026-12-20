@@ -32,6 +32,7 @@ import { Contract } from "./sourceDetail/Contract";
 import { Coverage } from "./sourceDetail/Coverage";
 import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
+import { SourceArchiveFields } from "./SourceArchiveFields";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
 import { detailView } from "./sourceDetail/view";
 
@@ -79,10 +80,13 @@ export function SourceDetailsDialog({
   onShowDocuments,
   onClose,
   focusChannels = false,
+  siblings = [],
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** The names of the place's other sources, offered as the source's replacements. */
+  siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
   focusChannels?: boolean;
   /** What the copy calls the place the source lives on. */
@@ -93,7 +97,7 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention or its recording links. */
+   *  retention, its recording links or its archive. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -277,6 +281,21 @@ export function SourceDetailsDialog({
                   view={view}
                   excludeButton={
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
+                  }
+                  archive={
+                    caller.admin ? (
+                      <SourceArchiveFields
+                        org={org}
+                        namespace={namespace}
+                        name={name}
+                        lifecycle={detail.card?.lifecycle}
+                        siblings={siblings}
+                        onSaved={(lifecycle) => {
+                          setDetail((d) => (d ? { ...d, card: { ...d.card, lifecycle } } : d));
+                          onChanged();
+                        }}
+                      />
+                    ) : undefined
                   }
                   onShowDocuments={
                     onShowDocuments

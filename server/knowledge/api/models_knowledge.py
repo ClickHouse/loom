@@ -23,7 +23,13 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage, CoverageNotes, CoverageView, SourceCoverage
+from server.core.read_envelope import (
+    Applied,
+    Coverage,
+    CoverageNotes,
+    CoverageView,
+    SourceCoverage,
+)
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -68,6 +74,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_KEY_CHARS_MAX,
     PROPERTY_VALUE_CHARS_MAX,
 )
+from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.write_outcome import (
@@ -660,6 +667,10 @@ class KnowledgeSearchInput(BaseModel):
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every source and namespace; default `summary`.
     coverage: CoverageView = "summary"
+    # How hits of archived sources and namespaces rank: `include` (the default) keeps
+    # their rank, `down_rank` multiplies their score by the namespace's factor,
+    # `exclude_archived` leaves them out and counts them in coverage.
+    lifecycle: LifecycleOption = "include"
     # Hidden text
     # Also return text the original file hid (white text, hidden runs, invisible PDF
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
@@ -804,6 +815,9 @@ class KnowledgeSearchOutput(BaseModel):
     code_note: str = ""
     # What the request's `glossary` did; absent when the request did not send it.
     glossary: GlossaryResult | None = None
+    # Each request option served otherwise than sent, such as the factor a `lifecycle:
+    # down_rank` used; absent when there is none.
+    applied: list[Applied] = Field(default_factory=list)
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
@@ -823,6 +837,9 @@ class KnowledgeSearchOutput(BaseModel):
     # slot, so an output that merges several searches' hits takes a new one
     # (`CoverageNotes.joined`).
     _coverage_notes: CoverageNotes = PrivateAttr(default_factory=CoverageNotes)
+    # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
+    # which the op's handler counts in `coverage.trimmed`.
+    _archived_trimmed: int = PrivateAttr(default=0)
 
     @property
     def query_vec(self) -> list[float]:
@@ -846,6 +863,8 @@ class KnowledgeSearchOutput(BaseModel):
             data.pop("coverage", None)
         if self.glossary is None:
             data.pop("glossary", None)
+        if not self.applied:
+            data.pop("applied", None)
         return data
 
 

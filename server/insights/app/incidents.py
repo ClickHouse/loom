@@ -409,7 +409,7 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentS
     )
     return OpsIncidentSources(
         failing=failing,
-        sample=[OpsFailingSource(**row) for row in sample],
+        sample=[OpsFailingSource.model_validate(row) for row in sample],
         notice_waiting=waiting,
         notice_waiting_sample=[OpsNoticeWaiting.model_validate(row) for row in waits],
         read="read",

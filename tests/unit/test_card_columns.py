@@ -6,6 +6,7 @@ here with a value in STORED."""
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 import pytest
@@ -26,6 +27,8 @@ STORED: dict[str, Any] = {
     "item_tags": {"channel:C1": ["team:oncall"]},
     "authority": "primary",
     "examples": '[{"query":"open incidents"}]',
+    "archived_on": date(2026, 1, 31),
+    "preferred_sources": ["new-wiki", "handbooks/handbook"],
 }
 
 

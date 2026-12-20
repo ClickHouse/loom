@@ -125,13 +125,15 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
 
 
 def role_access_sql(role: str, version_num: int) -> list[str]:
-    """The role's bounds and its SELECT on the three views alone."""
+    """The role's bounds and its SELECT on the three views, with every other privilege on a
+    relation in schema loom revoked."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
         f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'",
         f"ALTER ROLE {role} SET {bound} = '{bound_s}s'",
         f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role}",
+        f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA loom FROM {role}",
         f"GRANT USAGE ON SCHEMA loom TO {role}",
         f"GRANT SELECT ON {views} TO {role}",
     ]
@@ -196,9 +198,19 @@ def bounds_problem(statement_timeout: str, transaction_bound: str) -> str:
 
 
 def role_problem(state: RoleState, limit: int, version_num: int) -> str:
-    """What the role holds or lacks that the surface refuses, or ''."""
+    """What the role holds or lacks that the surface refuses, or ''. What `loom migrate`
+    leaves in place is named first, so the doctor names the problem that needs an admin."""
     if not state.exists:
         return "it does not exist"
+    if state.member_of:
+        return f"it is a member of {', '.join(state.member_of)}"
+    if state.attributes:
+        return f"it holds {', '.join(state.attributes)}"
+    wanted = {f"loom.{view} SELECT" for view in PG_VIEWS}
+    if extra := sorted(set(state.privileges) - wanted):
+        return f"it holds {', '.join(extra)}, beyond SELECT on the three views"
+    if missing := sorted(wanted - set(state.privileges)):
+        return f"it lacks {', '.join(missing)}"
     if state.limit != limit:
         return f"its connection limit is {state.limit}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}"
     config = dict(item.split("=", 1) for item in state.config if "=" in item)
@@ -207,16 +219,14 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
         found = seconds(config.get(name, "0"))
         if not found or found > most:
             return f"it sets {name} to {config.get(name, 'nothing')}, not at most {most}s"
-    wanted = {f"loom.{view} SELECT" for view in PG_VIEWS}
-    if extra := sorted(set(state.privileges) - wanted):
-        return f"it holds {', '.join(extra)}, beyond SELECT on the three views"
-    if missing := sorted(wanted - set(state.privileges)):
-        return f"it lacks {', '.join(missing)}"
-    if state.member_of:
-        return f"it is a member of {', '.join(state.member_of)}"
-    if state.attributes:
-        return f"it holds {', '.join(state.attributes)}"
     return ""
+
+
+def holds_beyond_setup(state: RoleState) -> bool:
+    """Whether the role holds what `role_spec_sql` leaves in place: a membership, an
+    attribute or a privilege on a relation outside schema loom."""
+    outside = any(not p.startswith("loom.") for p in state.privileges)
+    return bool(state.member_of or state.attributes or outside)
 
 
 @dataclass(frozen=True)

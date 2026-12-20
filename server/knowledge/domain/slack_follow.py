@@ -153,24 +153,77 @@ def holds_copies(entry: Mapping[str, Any]) -> bool:
     return entry["follow"] in ("reading", "follow_capped") and bool(entry["confirmed_at"])
 
 
-def pending_summary(
-    entries: Mapping[str, Mapping[str, Any]],
-    confirmed: Mapping[str, Confirmation],
+def still_matches(entry: Mapping[str, Any], follow: FollowItem) -> bool:
+    """Whether the `follow` patterns match a followed channel's entry by its name; one
+    whose name no listing gave yet is matched until a resolution names it."""
+    name = str(entry.get("name") or "")
+    return not name or matches(name, follow)
+
+
+def waits(
+    entry: Mapping[str, Any],
+    confirmation: Confirmation | None,
+    follow: FollowItem,
     notice_sha256: str,
-) -> tuple[int, dict[str, str]]:
-    """The count of channels waiting for their notice that no confirmation of the current
-    notice (`notice_sha256`) started, and the one waiting longest as {id, name, since}
-    ({} when none waits)."""
-    waiting = [
+) -> bool:
+    """The one rule every reader of the waiting channels applies; a channel the patterns
+    no longer match waits for nothing, and a resolution that lists it drops it."""
+    return (
+        entry.get("follow") == "pending_notice"
+        and still_matches(entry, follow)
+        and starting(entry, confirmation, notice_sha256) is None
+    )
+
+
+def _waits_of(
+    entries: Mapping[str, Any],
+    confirmed: Mapping[str, Confirmation],
+    follow: FollowItem,
+    notice_sha256: str,
+) -> list[tuple[str, str, str]]:
+    """The channels of `entries` that wait for their notice (`waits`), each (since, id,
+    name), in no order."""
+    return [
         (str(e.get("pending_since") or ""), cid, str(e.get("name") or ""))
         for cid, e in entries.items()
-        if e.get("follow") == "pending_notice"
-        and starting(e, confirmed.get(cid), notice_sha256) is None
+        if isinstance(e, Mapping) and waits(e, confirmed.get(cid), follow, notice_sha256)
     ]
-    if not waiting:
+
+
+def pending_summary(
+    entries: Mapping[str, Any],
+    confirmed: Mapping[str, Confirmation],
+    follow: FollowItem,
+    notice_sha256: str,
+) -> tuple[int, dict[str, str]]:
+    """The count of channels waiting for their notice (`waits`), and the one waiting
+    longest as {id, name, since} ({} when none waits)."""
+    found = _waits_of(entries, confirmed, follow, notice_sha256)
+    if not found:
         return 0, {}
-    since, cid, name = min(waiting)
-    return len(waiting), {"id": cid, "name": name, "since": since}
+    since, cid, name = min(found)
+    return len(found), {"id": cid, "name": name, "since": since}
+
+
+def cleared_state() -> dict[str, Any]:
+    """A sync state's follow keys as a source that holds no follow item keeps them, built
+    new on each call so a caller may change them in place."""
+    return {
+        "follow_confirmed": {},
+        "follow_resolved_at": "",
+        "follow_read": "",
+        "follow_skipped": [],
+        "follow_skipped_count": 0,
+        "follow_pending_count": 0,
+        "follow_pending_oldest": {},
+        "follow_lookup_cursor": "",
+    }
+
+
+def clear_follow_state(detail: dict[str, Any]) -> None:
+    """Clear the follow keys `detail` holds: a turn that resolved the follow item before its
+    removal and ended after it writes them back, and no later turn writes them."""
+    detail.update((key, value) for key, value in cleared_state().items() if key in detail)
 
 
 def confirmed_waiting(detail: Mapping[str, Any]) -> bool:
@@ -190,24 +243,12 @@ def confirmed_waiting(detail: Mapping[str, Any]) -> bool:
 def waiting(
     detail: Mapping[str, Any], follow: FollowItem, notice_sha256: str
 ) -> list[tuple[str, str, str]]:
-    """The followed channels of a sync state's `detail` waiting for their notice that no
-    confirmation of the current notice (`notice_sha256`, '' when it was not built) started,
-    each (since, id, name), in no order: the lister orders them. One confirmed for a notice
-    that changed since still waits, as `pending_summary` counts it, and the next resolution
-    sets it waiting from then. A named channel the source's `follow` patterns no longer
-    match is left out at once, as the next resolution drops it."""
+    """The channels of a sync state's `detail` waiting for their notice (`waits`), each
+    (since, id, name), in no order: the lister orders them."""
     stored = detail.get("slack_channels")
+    entries = stored if isinstance(stored, dict) else {}
     confirmed = confirmations(detail.get("follow_confirmed"))
-    found = []
-    for cid, raw in (stored if isinstance(stored, dict) else {}).items():
-        if not isinstance(raw, dict) or raw.get("follow") != "pending_notice":
-            continue
-        entry = channel_entry(raw)
-        if entry["name"] and not matches(entry["name"], follow):
-            continue
-        if starting(entry, confirmed.get(cid), notice_sha256) is None:
-            found.append((entry["pending_since"], cid, entry["name"]))
-    return found
+    return _waits_of(entries, confirmed, follow, notice_sha256)
 
 
 def resolve(
@@ -517,6 +558,8 @@ __all__ = [
     "pending_summary",
     "resolve",
     "starting",
+    "still_matches",
     "still_read",
     "waiting",
+    "waits",
 ]

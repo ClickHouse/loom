@@ -537,8 +537,20 @@ _READ_ONLY_CONNECTION = (
 )
 
 
+_ATTRIBUTION_OPT_OUT = (
+    "A namespace or collection admin changes the attribution opt-out list, previewed and "
+    "confirmed, with the SDK CLI: `loom namespace set <ns> --org <org> "
+    "attribution_opt_out_add:='[\"Name <email>\"]'` prints how many stored meeting maps the "
+    "change rewrites and the command that confirms it with its preview_sha256; for a "
+    "collection, `loom call collection.settings_set org=<org> namespace=<collection> "
+    "attribution_opt_out_add:='[\"Name <email>\"]' dry_run:=true`, then the same call with "
+    "`preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user which people to add "
+    f"or remove. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
+    "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
     "confirm_channels": (
         "A person confirms a channel's notice: in the dashboard (Document sources → the "
         "source → Channels waiting for their notice) or with `loom knowledge source update "
