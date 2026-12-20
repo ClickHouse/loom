@@ -11,9 +11,11 @@ transport and the file system.
 
 Export is read-only: `memory.list` pages every live row of the namespace
 (all agents), `memory.bulk_get` fetches full values in batches, and the
-planned files are written under `--out` (existing concept files are
-overwritten; nothing else in the directory is touched). Commit the result
-to a repo the team already reviews — memory changes become a diff.
+planned files are written under `--out`. A complete export also removes the
+files an earlier export wrote there whose rows have left, so a directory
+exported into again (a git checkout) stays the namespace; files without Loom's
+frontmatter are left alone. Commit the result to a repo the team already
+reviews — memory changes, deletes included, become a diff.
 
 Typed edges travel: export pages the namespace's live
 `operator_edges` through `memory.export_evidence kind=edges` and writes them
@@ -42,9 +44,12 @@ import json
 import math
 import sys
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from server.cli._client import (
     add_client_options,
@@ -579,7 +584,32 @@ def _plan_export(
     return files, orphans, len(entries) - len(kept)
 
 
-def _write_bundle(out_dir: Path, files: dict[str, str]) -> tuple[int, int]:
+def _stale_files(out_dir: Path, files: dict[str, str], *, evidence: bool) -> list[str]:
+    """The files under `out_dir` an earlier export wrote that this one does not: concepts
+    that carry `loom.memory_key`, and raw chunks and digests when this export carries
+    them. Left there, a deleted row's file would break the corpus digest (so `--prune`
+    refuses) and an import would write the row again."""
+    stale = []
+    for rel, text in okf_lint.read_bundle(out_dir).items():
+        if rel in files:
+            continue
+        try:
+            if okf_ev.is_evidence_path(rel):
+                if evidence and okf_ev.parse_file(rel, text) is not None:
+                    stale.append(rel)
+            elif okf.is_concept_path(rel) and okf.parse_concept(rel, text).loom.get("memory_key"):
+                stale.append(rel)
+        except yaml.YAMLError:
+            continue  # not frontmatter Loom wrote
+    return stale
+
+
+def _write_bundle(
+    out_dir: Path, files: dict[str, str], stale: Sequence[str] = ()
+) -> tuple[int, int]:
+    # Removed first: on a case-insensitive file system a stale name can be a planned one.
+    for rel in stale:
+        (out_dir / rel).unlink(missing_ok=True)
     created = updated = 0
     for rel, text in files.items():
         p = out_dir / rel
@@ -591,6 +621,15 @@ def _write_bundle(out_dir: Path, files: dict[str, str]) -> tuple[int, int]:
         else:
             created += 1
         p.write_text(text, encoding="utf-8")
+    # A directory the removals emptied goes too, with the index an earlier export wrote in it.
+    emptied = {d for rel in stale for d in (out_dir / rel).parents if out_dir in d.parents}
+    for d in sorted(emptied, key=lambda d: len(d.parts), reverse=True):
+        index = d / "index.md"
+        if [c.name for c in d.iterdir()] == ["index.md"]:
+            if index.relative_to(out_dir).as_posix() not in files:
+                index.unlink()
+        if not any(d.iterdir()):
+            d.rmdir()
     return created, updated
 
 
@@ -627,6 +666,8 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             held.update(unreadable)  # left out, so their evidence is too
             chunks, digests, held_here = okf_ev.without_high(chunks, digests, held)
             held_evidence += held_here
+        # A bundle that keeps deleted rows says nothing about which keys left the source.
+        complete = not why and not capped and not args.include_tombstoned
         files, orphans, skipped_high = _plan_export(
             entries,
             edges,
@@ -636,9 +677,10 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             title=args.title,
             include_high=bool(args.include_high),
             server_url=args.server_url,
-            # A bundle that keeps deleted rows says nothing about which keys left the source.
-            complete=not why and not capped and not args.include_tombstoned,
+            complete=complete,
         )
+        # Only an export that read every row knows a missing file's row has left.
+        stale = _stale_files(out_dir, files, evidence=not args.no_evidence) if complete else []
         n_concepts = len(entries) - skipped_high
         evidence_note = (
             f", {len(chunks)} raw chunks, {len(digests)} session digests"
@@ -653,12 +695,14 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             )
             for rel in sorted(files):
                 print(f"  {rel}")
+            for rel in stale:
+                print(f"  remove {rel}")
         else:
-            created, updated = _write_bundle(out_dir, files)
+            created, updated = _write_bundle(out_dir, files, stale)
             print(
                 f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
                 f"({created} new files, {updated} changed, "
-                f"{len(files) - created - updated} unchanged)"
+                f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
             )
         if skipped_high:
             print(

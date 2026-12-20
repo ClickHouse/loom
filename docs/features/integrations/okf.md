@@ -32,8 +32,12 @@ them. Every flag is in the [CLI reference](../../reference/cli.md).
 
 `loom export-okf` is read-only. It pages every live row of the namespace (all agents)
 through `memory.list`, fetches full values with `memory.bulk_get`, and writes the planned
-files under `--out`. Existing concept files are overwritten; nothing else in the directory
-is touched. The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit
+files under `--out`, overwriting a file whose text changed. An export that read every row
+(one the root index marks `loom.complete: true`) also removes the files an earlier export
+wrote there for rows that have left: concept files that carry `loom.memory_key`, and raw
+chunks and session digests when it carries evidence. So a directory exported into again,
+such as a git checkout, holds the namespace and nothing it no longer holds. Files without
+Loom's frontmatter stay, and `--dry-run` lists what it would remove. The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit
 tested); `server/cli/okf.py` is the transport and the file system.
 
 | Memory                             | Concept                                                                                                                                                                                                                                                                                                                                                        |
@@ -166,9 +170,8 @@ one statement after the listing was listed, and every listed row came back from
 keeps deleted rows in the bundle), or from an older release. Each delete goes through
 `memory.delete_version` with the version the import's listing saw with an `okf:` trace,
 under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept,
-and a target too old to know the op deletes nothing. Export into an empty directory for a
-prune: export overwrites concept files but never removes the file of a key that left the
-namespace, so a reused `--out` directory no longer matches its digest. [Copying a
+and a target too old to know the op deletes nothing. A bundle written over an older one
+without removing its files no longer matches its digest; `loom export-okf` removes them. [Copying a
 namespace to another Loom](../../operations/okf-sync.md) runs export and import on a
 schedule.
 
@@ -214,10 +217,9 @@ to rehearse recovery of a deployment.
 ## Review memory in pull requests
 
 Export the namespace into a directory in the repository that should review it. The
-export is read-only. A later export overwrites concept files whose text changed and
-leaves an unchanged file alone, so the pull request diff is the memory that changed.
-It does not remove the file of a key that left the namespace. Delete that file in the
-branch when the review should show the deletion. See [Import](#import).
+export is read-only. A later export overwrites concept files whose text changed, leaves
+an unchanged file alone and removes the file of a key that left the namespace, so the
+pull request diff is the memory that changed, deletions included. See [Import](#import).
 
 ```console
 $ loom export-okf --namespace local --out memory-bundle
@@ -250,6 +252,32 @@ read, stays in the database. The export names the count:
 
 `--include-high` puts those rows in the bundle. Leave it off for a repository more
 people can read than the namespace's grants.
+
+## Carry memory to another machine
+
+A private git repository can carry one namespace from the machine that writes it to
+others, such as from a laptop's Loom Lite to a devbox's. On the writing machine, export
+into a clone of the repository and push:
+
+```bash
+loom export-okf --namespace <ns> --no-evidence --out ~/loom-memory
+git -C ~/loom-memory add -A
+git -C ~/loom-memory commit -m "Export <ns>" && git -C ~/loom-memory push
+```
+
+On each other machine, pull and import with `--prune`, so a row deleted on the writing
+machine is deleted there too:
+
+```bash
+git -C ~/loom-memory pull
+loom import-okf ~/loom-memory --namespace <ns> --agent from-laptop --prune --no-evidence
+```
+
+The copy goes one way. Rows written on the other machines stay there: an export from
+one of them would carry the imported rows back. Git keeps every exported version, and
+an erasure in Loom does not reach the repository's history. A row with `sensitivity`
+`high` stays home, as in any export. Several machines that write to one memory connect
+to one Loom server.
 
 ## CI gate
 

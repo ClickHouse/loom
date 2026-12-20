@@ -697,9 +697,70 @@ def test_a_concept_stored_as_a_proposal_is_counted_apart_and_named(
 
 def test_prune_refuses_an_export_into_a_reused_directory(tmp_path: Path, loom: _FakeLoom):
     root = _bundle(tmp_path / "b", [_entry("a"), _entry("gone")])
-    _bundle(root, [_entry("a")])  # the file of `gone` stays behind
+    _bundle(root, [_entry("a")])  # written over the older bundle: the file of `gone` stays
     assert _run(root, "--prune", "--no-lint") == 2
     assert loom.calls == []
+
+
+def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # One machine exports into a git checkout, another imports it with --prune.
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    src, dst = _FakeLoom(), _FakeLoom()
+    use = lambda fake: monkeypatch.setattr(cli_okf, "_Client", lambda *_a: fake)  # noqa: E731
+    use(src)
+    seed = [_entry("a"), _entry("gone"), _entry("moved", memory_type="procedural")]
+    assert _run(_bundle(tmp_path / "seed", seed), agent="writer-a") == 0
+    repo = tmp_path / "repo"
+    _export(repo)
+    use(dst)
+    assert _run(repo, "--prune") == 0
+    assert sorted(k for _a, _s, k in dst.rows) == ["a", "gone", "moved"]
+
+    use(src)
+    del src.rows[("writer-a", "-", "gone")]
+    src.rows[("writer-a", "-", "moved")]["memory_type"] = "preference"
+    capsys.readouterr()
+    _export(repo, "--dry-run")
+    assert "  remove procedural/moved.md\n  remove semantic/gone.md\n" in capsys.readouterr().out
+    assert (repo / "semantic" / "gone.md").exists()
+    pointer = _export(repo)
+    assert "2 removed" in capsys.readouterr().out
+    assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
+    assert not (repo / "semantic" / "gone.md").exists()
+    assert not (repo / "procedural").exists()  # emptied, with the index it held
+    assert (repo / "preference" / "moved.md").exists()
+
+    use(dst)
+    assert _run(repo, "--prune") == 0
+    assert {k: r["memory_type"] for (_a, _s, k), r in dst.rows.items()} == {
+        "a": "semantic",
+        "moved": "preference",
+    }
+
+
+def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    assert _run(_bundle(tmp_path / "seed", [_entry("a"), _entry("b"), _entry("c")])) == 0
+    repo = tmp_path / "repo"
+    _export(repo)
+    del loom.rows[("okf-sync", "-", "b")]
+    mine = {
+        "notes.md": "plain notes\n",
+        "semantic/broken.md": "---\nloom: [unclosed\n---\nbody\n",
+        "semantic/other.md": "---\ntype: Fact\ntitle: Other\n---\nbody\n",
+    }
+    for rel, text in mine.items():
+        (repo / rel).write_text(text)
+    # Short of every row, a missing file says nothing about its row.
+    assert "complete" not in _export(repo, "--limit", "1")
+    assert (repo / "semantic" / "b.md").exists()
+    _export(repo)
+    assert not (repo / "semantic" / "b.md").exists()
+    assert all((repo / rel).read_text() == text for rel, text in mine.items())
 
 
 def test_prune_needs_an_explicit_agent(tmp_path: Path, loom: _FakeLoom) -> None:
