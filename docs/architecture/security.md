@@ -3484,10 +3484,13 @@ process logs it and writes a row to `loom.agent_events`: org and namespace `''`,
 names no tenant and holds no content, and no per-org read reaches it. A call made under
 [private work](live-broker.md#private-work) or while a mirror-marked request's HTTP owner
 is bound counts, logs and writes nothing, since none of the three may depend on what a
-mirror holds, so Health does not list a host that only such calls reach. The reads across
-orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's
-`usage`) leave kind `egress` out; an older release serving beside this one during a
-rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule 491). The row
+mirror holds, so Health does not list a host that only such calls reach. That holds for
+the document bucket's calls too, whose own threads run each one with its caller's
+context (`object_store._submit`), and for a Vertex AI credential refresh, which
+`asyncio.to_thread` runs the same way. The reads across orgs that count ledger rows
+(`fleet.cost`, the deploy delta, the analytics export's `usage`) leave kind `egress` out;
+an older release serving beside this one during a rolling upgrade counts them
+([rolling upgrades](rolling-upgrades.md), rule 491). The row
 is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0.
 `/v1/health` reads the last hour's rows across replicas: the `egress_refused` problem
 counts the hosts, is `warn` when a call was refused and `info` when every one was only

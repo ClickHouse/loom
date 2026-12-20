@@ -409,6 +409,105 @@ async def test_a_query_embedding_for_a_restricted_namespace_is_held_from_an_inse
     assert plain_http_wire == []
 
 
+@pytest.mark.parametrize("marked", [False, True])
+async def test_a_search_query_section_held_from_an_insecure_embedder_is_reported_unavailable(
+    monkeypatch: pytest.MonkeyPatch, plain_http_wire: list[httpx.Request], marked: bool
+) -> None:
+    """A search.query of restricted `secret` whose memory section embeds its query to a
+    keyless plain-HTTP embedder: that section alone fails, its leg `unavailable` with the
+    hold's code and named in `degraded`, while the profile section serves. Marked, every
+    section runs under private work (`search_sections`)."""
+    from server.core.read_envelope import LegCoverage
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.app.loom_search import fanout, sections
+    from tests.unit._search_plan import NO_DEADLINE
+    from tests.unit.test_search_sections import _plan
+
+    class _Embeds:
+        name = "memory"
+
+        def applies(self, plan: sections.SearchPlan) -> LegCoverage | None:
+            return None
+
+        async def run(self, plan: sections.SearchPlan) -> sections.SectionResult:
+            await _WireEmbedder().embed(plan.query)
+            # Served as skipped: only whether the call was held is read.
+            return sections.SectionResult(
+                "memory", {}, LegCoverage(leg="memory", state="skipped", reason="filtered_out")
+            )
+
+    class _Serves:
+        name = "profile"
+
+        def applies(self, plan: sections.SearchPlan) -> LegCoverage | None:
+            return None
+
+        async def run(self, plan: sections.SearchPlan) -> sections.SectionResult:
+            return sections.SectionResult(
+                "profile", {"results": []}, LegCoverage(leg="profile", state="searched")
+            )
+
+    monkeypatch.setattr(sections, "_SECTIONS", {})
+    sections.register_section(_Embeds())
+    sections.register_section(_Serves())
+    genai.set_identity(org=ORG, namespace="secret", operation="search.query")
+    plan = _plan("memory", "profile")
+    plan = dataclasses.replace(
+        plan,
+        input=plan.input.model_copy(update={"namespace": "secret"}),
+        namespace="secret",
+        namespaces=("secret",),
+        knowledge=("knowledge", ReadPlan(ORG, marked=marked)),
+    )
+    with degradations.scoped() as notes:
+        _, coverage = await fanout.search_sections(plan, NO_DEADLINE)
+    legs = {leg.leg: (leg.state, leg.reason) for leg in coverage.legs}
+    assert legs["memory"] == ("unavailable", "MODEL_ENDPOINT_INSECURE")
+    assert legs["profile"][0] == "searched"
+    assert [n.split(" (")[0] for n in notes] == ["loom_search: memory_leg_dropped"]
+    assert plain_http_wire == []
+
+
+@pytest.mark.parametrize("marked", [False, True])
+async def test_a_context_pack_section_held_from_an_insecure_embedder_is_left_out(
+    monkeypatch: pytest.MonkeyPatch, plain_http_wire: list[httpx.Request], marked: bool
+) -> None:
+    """A context.pack of restricted `secret` whose knowledge section embeds its query to a
+    keyless plain-HTTP embedder: the pack leaves that section out, with the hold's code in
+    `failed` and the section named in `degraded`, and answers the others. Marked, the
+    sections run under private work (`run_checked_pack`)."""
+    from server.knowledge.app import knowledge_search, source_access
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app import context_pack as cp
+
+    served: list[str] = []
+
+    async def knowledge() -> None:
+        await _WireEmbedder().embed("deploy day")
+
+    async def profile() -> None:
+        served.append("profile")
+
+    request = SimpleNamespace(namespaces=("secret",))
+    plan = source_access.ReadPlan(ORG, marked=marked)
+    monkeypatch.setattr(knowledge_search, "resolve_search", AsyncMock(return_value=request))
+    monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
+    monkeypatch.setattr(
+        cp, "_section_work", lambda *_: {"knowledge": knowledge(), "profile": profile()}
+    )
+    genai.set_identity(org=ORG, namespace="secret", user_id="ada", operation="context.pack")
+    pack = ContextPackInput(
+        org=ORG, namespace="secret", agent="a", query="deploy day", include_knowledge=True
+    )
+    with degradations.scoped() as notes:
+        checked = await cp.run_checked_pack(pack)
+    assert checked.marked is marked
+    assert checked._prefix.failed == {"knowledge": "MODEL_ENDPOINT_INSECURE"}
+    assert [n.split(" (")[0] for n in notes] == ["context.pack: knowledge_dropped"]
+    assert served == ["profile"]
+    assert plain_http_wire == []
+
+
 @pytest.fixture
 def plain_http_chat(
     sent: list[httpx.Request],  # noqa: F811

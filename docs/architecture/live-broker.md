@@ -258,12 +258,19 @@ mirror](document-sources.md#the-mirror)). This is all of it
 (`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
 source's sync turn and backfill, the retirement pass and `loom rechunk` over a mirror):
 
-- a read of a namespace that holds an active mirrored source, or whose registrations
-  cannot be read, whose plan source access marks: `knowledge.search`, `get`, `outline`,
-  `list`, `download`, `synthesize`, `knowledge.inspect`, `knowledge.catalog` and
-  `knowledge.source.inspect`, the `search.query` sections and the response built from
-  them, the whole `memory.ask` answer, `memory.stack`, `context.pack` and the repository
-  docs, with source access's own reads of the mirrors and their publication checks;
+- a read whose plan source access marks, because a namespace it reads holds an active
+  mirrored source or its registrations cannot be read, runs whole: `knowledge.search`,
+  `list`, `synthesize`, `knowledge.inspect` and `knowledge.source.inspect`, the
+  `search.query` sections and the response built from them, the whole `memory.ask`
+  answer, `memory.stack`, `context.pack` and the repository docs, with source access's
+  own reads of the mirrors and their publication checks;
+- a read that reaches a mirror's copy or counts runs that part alone: `knowledge.get`,
+  `outline` and `download` look up and admit a mirror's copy when the namespace holds no
+  document at the address (a download then serves the copy's bytes there too), and the
+  rest of the read, the namespace's own document and the marks, discussion, drafts and
+  holds it serves included, runs outside it; in `knowledge.catalog` that part is the read
+  of a mirror's item counts, before which it marks the request itself when its plan was
+  not marked and the caller administers the source's items;
 - a mirrored source's private sync pass and its turn backfill, and `loom rechunk` over a
   mirror's documents;
 - the source retirement pass (`knowledge_source_retire`), an assigned source's copy-age

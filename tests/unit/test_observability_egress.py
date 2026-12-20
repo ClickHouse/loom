@@ -130,6 +130,56 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
     assert len(counter.ticks) == 1
 
 
+@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+async def test_a_bucket_call_while_diagnostics_are_not_public_is_not_observed_on_its_thread(
+    world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The document bucket's calls run on its own threads, where botocore's `before-send`
+    runs the egress check: such a call made where diagnostics are not public (a mirror
+    copy's download, a private sync turn's write) ticks nothing there either, and the same
+    call under an ordinary request does."""
+    import boto3
+    from botocore.awsrequest import AWSResponse
+    from botocore.config import Config
+
+    import server.wiring  # noqa: F401 — registers the observer
+    from server.core import object_store
+
+    counter, _ = world
+    monkeypatch.setattr(settings, "outbound_hosts_allowlist", "")
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
+    hosts._allow_cache.clear()
+    sent_from: list[str] = []
+
+    class _Raw:
+        def stream(self, **_: Any) -> Iterator[bytes]:
+            yield b"<DeleteResult/>"
+
+    def answer(request: Any, **_: Any) -> AWSResponse:
+        sent_from.append(threading.current_thread().name)
+        return AWSResponse(request.url, 200, {}, _Raw())
+
+    session = boto3.session.Session(
+        aws_access_key_id="k", aws_secret_access_key="s", region_name="us-east-1"
+    )
+    client = hosts.guard_boto_client(
+        session.client(
+            "s3",
+            endpoint_url="http://bucket.example",
+            config=Config(s3={"addressing_style": "path"}),
+        )
+    )
+    client.meta.events.register("before-send", answer)  # after the guard: nothing leaves
+    monkeypatch.setattr(object_store, "_client", lambda: client)
+    with _not_public(kind):
+        await object_store.delete("docs", ["k"])
+    await object_store.delete("docs", ["k"])
+    hosts._allow_cache.clear()
+    assert len(sent_from) == 2
+    assert all(name.startswith("loom-object-store") for name in sent_from)
+    assert [t["host"] for t in counter.ticks] == ["bucket.example"]
+
+
 def test_metric_hosts_past_the_bound_are_other(
     world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch
 ) -> None:
