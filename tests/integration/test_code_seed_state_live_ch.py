@@ -44,7 +44,10 @@ async def _keeper() -> AsyncIterator[None]:
 @contextlib.asynccontextmanager
 async def _postgres(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     from server.core import pg
+    from server.core.ch import get_client
 
+    # the content, and the KeeperMap the erasure reads, stay in ClickHouse
+    await get_client().connect()
     async with own_database() as dsn:
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
