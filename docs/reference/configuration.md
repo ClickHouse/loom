@@ -1127,6 +1127,12 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_QUERY_HISTORY_MAX_SOURCES` | `int` | `100` | live | Sources one pass reads, at most; each turn is separately time bounded. |
 | `LOOM_KNOWLEDGE_QUERY_HISTORY_MAX_BREAKERS` | `int` | `1000` |  | Query-history circuit states kept per process, at most; the source read least recently goes first. |
 
+### Knowledge reports
+
+| Variable | Type | Default | Live | Meaning |
+| --- | --- | --- | --- | --- |
+| `LOOM_KNOWLEDGE_REPORTS_SCAN_CAP` | `int` | `20000` | live | Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all. |
+
 ### Chunking
 
 | Variable | Type | Default | Live | Meaning |
