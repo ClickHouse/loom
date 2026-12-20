@@ -383,6 +383,36 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason="drops versions below a newer row of the same key, which serves in their place",
     ),
+    # Under Postgres a keyed record's head is its open version: the write replaces it, a
+    # retirement deletes it once its writer's row is gone, and a supersede once it is
+    # superseded.
+    "record.write": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "a record write replaces its key's head (its writer's own, for a requirement, "
+            "hypothesis or experiment) with the new version, which serves in its place"
+        ),
+    ),
+    "record.retire": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.records"}),
+        "worker",
+        reason=(
+            "closes the record heads whose writer's row a recorded delete removed, publishing "
+            "each one's closed version in its place, run by the publication of the delete"
+        ),
+    ),
+    "record.supersede": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "closes the record heads of the decisions a `decision.record` supersedes, "
+            "publishing each one's closed version in its place; the new decision serves"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(
