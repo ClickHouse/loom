@@ -1090,20 +1090,12 @@ def select_projects_for_delta(
 def members_listing(
     tree: _Tree, checkout: Path, projects: list[str], changed_paths: list[str]
 ) -> list[str]:
-    """The members whose compiler file list at HEAD holds a changed source that
-    lies in no member's directory: `select_projects_for_delta` looks only at
+    """The members that own a changed source as the merge keeps its document
+    (`ownership_of`), wherever the file lies: `select_projects_for_delta` looks only at
     directories, and a config may list a file from anywhere."""
-    outside = {
-        path
-        for path in map(posix_path, changed_paths)
-        if is_typescript_path(path) and not any(project_owns(p, path) for p in projects)
-    }
-    listed = []
-    for project in projects:
-        entry = tree.entry(_member_config(project, checkout))
-        if entry is not None and not outside.isdisjoint(entry["fileNames"]):
-            listed.append(project)
-    return listed
+    owner_of = ownership_of(tree, checkout, projects)
+    owners = {owner_of.get(posix_path(path)) for path in changed_paths if is_typescript_path(path)}
+    return [project for project in projects if project_identity(project, checkout) in owners]
 
 
 # ---------------------------------------------------------------------------

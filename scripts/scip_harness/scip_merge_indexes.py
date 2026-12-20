@@ -89,11 +89,14 @@ def _preferred_owner(projects: list[str], relpath: str) -> str | None:
     return tied[0] if tied else None
 
 
-def _member_id(project: str) -> str:
+def _member_id(project: str, known_projects: list[str]) -> str:
     """A member as --known-project names it: the harness indexes a directory
-    without a tsconfig through a generated dir/tsconfig.scip.json."""
+    without a tsconfig through a generated dir/tsconfig.scip.json, which no
+    --known-project names; a tracked one is a member of its own."""
     path = posix_path(project).rstrip("/")
-    if path == "tsconfig.scip.json" or path.endswith("/tsconfig.scip.json"):
+    if (path == "tsconfig.scip.json" or path.endswith("/tsconfig.scip.json")) and path not in map(
+        posix_path, known_projects
+    ):
         return str(project_scope(path))
     return path or "."
 
@@ -112,15 +115,17 @@ def owned_by(
     that indexed a file stands in for one that failed; the rest of the failed
     sibling's files stay failed. `owner_of` adds the project whose compiler file list
     holds the path (`ownership_of`), as the merge keeps its document wherever it lies."""
-    failed = {_member_id(member) for member in members}
+    failed = {_member_id(member, known_projects) for member in members}
     out = []
     for path in paths:
         if path.encode("utf-8", "surrogateescape") in kept:
             continue
-        owners = list(_preferred_owners(known_projects, path))
+        owners = [
+            _member_id(owner, known_projects) for owner in _preferred_owners(known_projects, path)
+        ]
         if owner_of and path in owner_of:
             owners.append(owner_of[path])
-        if any(_member_id(owner) in failed for owner in owners):
+        if any(owner in failed for owner in owners):
             out.append(path)
     return out
 

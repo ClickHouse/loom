@@ -155,6 +155,52 @@ def test_a_file_outside_every_directory_is_kept_by_its_owner_and_reindexed_when_
     assert only_a == {"a/a.ts": "a", "shared/x.ts": "a"}
 
 
+def _delta_members(repo: Path, members: list[str], changed: list[str], tmp: Path) -> list[str]:
+    """The members a delta over the changed files indexes again."""
+    tmp.mkdir()
+    changed_list = tmp / "changed"
+    changed_list.write_bytes("".join(f"{path}\0" for path in changed).encode())
+    proc = subprocess.run(
+        [sys.executable, str(_HARNESS / "scip_ts_projects.py"), "filter"]
+        + ["--changed-file-list", str(changed_list), "--checkout", str(repo), "--", *members],
+        env={**os.environ},
+        check=True,
+        capture_output=True,
+    )
+    return [member for member in proc.stdout.decode().split("\0") if member]
+
+
+@pytest.mark.usefixtures("ts_compiler")
+@pytest.mark.parametrize("by", ["include", "references"])
+def test_a_delta_indexes_the_member_a_full_pass_keeps_a_file_from(tmp_path: Path, by: str) -> None:
+    """The merge keeps a file from the project that owns it, wherever the file lies, and a
+    delta indexes that project again: `app` compiles `shared/x.ts` outside every member
+    directory and `lib/x.ts` inside `lib`'s, beside a root that lists neither."""
+    root = (
+        {"files": [], "include": ["app/a.ts", "lib/b.ts"]}
+        if by == "include"
+        else {"files": [], "references": [{"path": "app"}, {"path": "lib"}]}
+    )
+    repo = tmp_path / "repo"
+    _repo(
+        repo,
+        {
+            "tsconfig.json": root,
+            "app/tsconfig.json": {"files": ["a.ts", "../shared/x.ts", "../lib/x.ts"]},
+            "app/a.ts": "export const a = 1;\n",
+            "lib/tsconfig.json": {"files": ["b.ts"]},
+            "lib/b.ts": "export const b = 1;\n",
+            "lib/x.ts": "export const lx = 1;\n",
+            "shared/x.ts": "export const x = 1;\n",
+        },
+    )
+    members = _discover(repo)
+    full = _merge_runs(repo, members, members, tmp_path / "full")
+    for n, changed in enumerate(["shared/x.ts", "lib/x.ts"]):
+        assert full[changed] == "app"
+        assert "app" in _delta_members(repo, members, [changed], tmp_path / f"delta{n}")
+
+
 @pytest.mark.usefixtures("ts_compiler")
 def test_two_configs_of_one_directory_are_two_projects(tmp_path: Path) -> None:
     """A tracked `tsconfig.scip.json` beside a `tsconfig.json` keeps its own files."""
@@ -203,6 +249,44 @@ def test_a_failed_project_keeps_the_rows_of_its_files_outside_its_directory(
     assert _MERGE.owned_by(paths, ["a"], ["a", "b"], {b"b/b.ts"}, owner_of) == [
         "a/a.ts",
         "shared/x.ts",
+    ]
+
+
+@pytest.mark.usefixtures("ts_compiler")
+def test_a_failed_config_skips_only_its_own_files_beside_a_config_of_its_directory(
+    tmp_path: Path,
+) -> None:
+    """`app/tsconfig.json` and a tracked `app/tsconfig.scip.json` are two projects, each
+    compiling a file outside the directory: the failure of one skips its files, not the
+    other's."""
+    repo = tmp_path / "repo"
+    _repo(
+        repo,
+        {
+            "tsconfig.json": {
+                "files": [],
+                "references": [{"path": "app"}, {"path": "app/tsconfig.scip.json"}],
+            },
+            "app/tsconfig.json": {"files": ["a.ts", "../shared/x.ts"]},
+            "app/a.ts": "export const a = 1;\n",
+            "app/tsconfig.scip.json": {"files": ["b.ts", "../shared/y.ts"]},
+            "app/b.ts": "export const b = 1;\n",
+            "shared/x.ts": "export const x = 1;\n",
+            "shared/y.ts": "export const y = 1;\n",
+        },
+    )
+    known = ["app", "app/tsconfig.scip.json"]
+    owner_of = _PROJECTS.ownership_of(_PROJECTS.load_tree(repo), repo, known)
+    paths = ["app/a.ts", "app/b.ts", "shared/x.ts", "shared/y.ts"]
+    scip = "app/tsconfig.scip.json"
+    # the failed one's sibling indexed its directory's files, and none of the others
+    assert _MERGE.owned_by(paths, ["app"], known, {b"app/b.ts"}, owner_of) == [
+        "app/a.ts",
+        "shared/x.ts",
+    ]
+    assert _MERGE.owned_by(paths, [scip], known, {b"app/a.ts"}, owner_of) == [
+        "app/b.ts",
+        "shared/y.ts",
     ]
 
 
