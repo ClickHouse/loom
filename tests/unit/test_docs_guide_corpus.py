@@ -33,10 +33,6 @@ NAMED = {
     "knowledge.source.exclude",
     "knowledge.source.sync_now",
 }
-# The first segment of every registered operation. A code span of an operation's form
-# that starts with one names an operation; any other span of that form is a table or a
-# field path, such as `sync.absent_held`.
-GROUPS = {name.split(".", 1)[0] for name in OPERATIONS_BY_NAME}
 # A fenced block at any indent: a list item's block is indented.
 _FENCE = re.compile(r"^[ \t]*```.*?^[ \t]*```", re.MULTILINE | re.DOTALL)
 # An operation named as a JSON value: the `op` of a `loom_op` call.
@@ -44,11 +40,10 @@ _OP_VALUE = re.compile(r'"op":\s*"([^"]+)"')
 
 
 def named_operations(page: Path) -> list[str]:
-    """The operations a page names: its code spans of an operation's form under a
-    registered group, and the `op` of each JSON body."""
+    """The operations a page names: its code spans of an operation's form outside code
+    blocks, and the `op` of each JSON body."""
     text = page.read_text(encoding="utf-8")
-    spans = [op for op in ops_in(_FENCE.sub("", text)) if op.split(".", 1)[0] in GROUPS]
-    return spans + _OP_VALUE.findall(text)
+    return ops_in(_FENCE.sub("", text)) + _OP_VALUE.findall(text)
 
 
 def faults(page: Path) -> list[str]:
@@ -77,6 +72,7 @@ def test_every_op_and_command_the_guide_names_exists() -> None:
     "page",
     [
         "`knowledge.bulk_ad` loads the batch.",
+        "`knowlege.search` finds it.",
         '```json\n{"op": "knowledge.serch", "arguments": {}}\n```\n',
         "- A list item:\n\n  ```bash\n  loom call knowledge.serch query=x\n  ```\n",
         "`loom knowledge source asign --name notes`",

@@ -13,14 +13,15 @@ namespace `team-docs`. Each task is shown as its operation, its `loom` command o
 
 ## Choose the path for each source
 
-| The source                                      | Path                                                           | What keeps it current                                               |
-| ----------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------- |
-| A table or a view the team already fills        | A `table` source of the document worker                        | The worker's turns, and a sync request after each run that fills it |
-| A public documentation site                     | A `sitemap` source of the document worker                      | A full listing a day, and a sync request from the deploy job        |
-| Issues on a code host                           | The tracker feed's `documents` view, read by a `table` source  | `loom tracker-feed sync`, then a sync request                       |
-| Markdown files in a repository                  | `code.repo.set_documents`                                      | The code ingest pass                                                |
-| Named public channels of a chat workspace       | A [chat source](slack-channels.md)                             | The source sync worker                                              |
-| Anything else, and history that will not change | The team's own script over `knowledge.bulk_add` with `replace` | The script's next run                                               |
+| The source                                                                                                   | Path                                                                       | What keeps it current                                               |
+| ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| A table or a view the team already fills                                                                     | A `table` source of the document worker                                    | The worker's turns, and a sync request after each run that fills it |
+| A public documentation site                                                                                  | A `sitemap` source of the document worker                                  | A full listing a day, and a sync request from the deploy job        |
+| Issues on a code host                                                                                        | The tracker feed's `documents` view, read by a `table` source              | `loom tracker-feed sync`, then a sync request                       |
+| Markdown files in a repository                                                                               | `code.repo.set_documents`                                                  | The code ingest pass                                                |
+| Named public channels of a chat workspace                                                                    | A [chat source](slack-channels.md)                                         | The source sync worker                                              |
+| A shared folder of files, pages of a page store, a project tracker's documents, a meeting store's recordings | A [document source](../features/knowledge.md#document-sources) of its kind | The source sync worker                                              |
+| Anything else, and history that will not change                                                              | The team's own script over `knowledge.bulk_add` with `replace`             | The script's next run                                               |
 
 **A table or a site.** The document worker runs as a service with a service account's
 token ([a document worker as a service](document-worker-as-a-service.md)). Write one
@@ -83,13 +84,17 @@ selected file of an indexed repository, with its link and the date of the commit
 last changed it
 ([Markdown files as documents](../features/code-index/repositories.md#markdown-files-as-documents)).
 From a terminal, `loom docs enable --repo <remote>` turns it on for an admin of the
-repository. The operation takes the globs on the repository's trunk code namespace, and
-its `link_template` gives each document its link to the code host or the documentation
-site:
+repository. On the dashboard, **Repositories** → a repository → **Markdown files as
+documents** holds the switch, the paths and the link template. The operation takes the
+globs on the repository's trunk code namespace, and its `link_template` gives each
+document its link to the code host or the documentation site. Every call stores
+`link_template` as sent, and a call without it writes the documents with no link, so
+send it each time:
 
 ```bash
 loom call code.repo.set_documents --org acme --namespace code-widgets enabled:=true \
-  paths:='["docs/**/*.md","README.md"]'
+  paths:='["docs/**/*.md","README.md"]' \
+  link_template='https://code.example.com/acme/widgets/blob/{commit}/{path}'
 ```
 
 **Anything else.** A source with no reader, and history that will not change, is loaded
@@ -316,7 +321,7 @@ and `loom knowledge source list` prints the count on standard error, with the co
 that accepts the loss:
 
 ```text
-HELD handbook: 500 of 1000 documents are no longer listed and were not retired. Check the source, then accept the loss: loom knowledge source sync-now --namespace team-docs --name handbook --accept-absent
+HELD widgets-issues: 500 of 1000 documents are no longer listed and were not retired. Check the source, then accept the loss: loom knowledge source sync-now --namespace team-docs --name widgets-issues --accept-absent
 ```
 
 Check the source first. When its listing recovers, the next full turn clears the count
@@ -345,7 +350,8 @@ from the job that fills the table or deploys the site, after each run; the dashb
 control is the source's **Sync now**:
 
 ```bash
-loom call knowledge.source.sync_now --org acme --namespace team-docs name=widgets-issues
+loom call knowledge.source.sync_now --org acme --namespace team-docs name=widgets-issues \
+  | jq -c .
 ```
 
 ```text
@@ -358,7 +364,12 @@ Keep a fixed list of questions, each with the documents the other system ranked 
 and replay it against Loom. `loom parity run` reads a recording of those questions and
 an id map that gives each of the other system's documents its Loom address, sends
 `knowledge.get` and `knowledge.search` under a viewer token, writes nothing and calls no
-model ([parity replay](../benchmarks/running.md#parity-replay)):
+model ([parity replay](../benchmarks/running.md#parity-replay)).
+
+Each question is read at its `recorded_at`, so a document Loom stored after that time is
+not found. Record the questions once the corpus is loaded, or pass `--as-of` with a time
+after the load. Run the replay with a viewer service account's token in `LOOM_API_KEY`: a
+token that holds any other role is refused before the first query.
 
 ```bash
 loom parity run --recording recording.jsonl --map idmap.csv \
