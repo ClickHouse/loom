@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import posixpath
 import subprocess
 import sys
 import urllib.parse
@@ -876,6 +877,33 @@ def test_a_go_window_that_changes_a_module_file_a_workspace_uses_from_outside_bu
     assert not (out / ".json").exists(), w.output
     delta = json.loads((out / "w%2Fa.json").read_text())
     assert [f["path"] for f in delta["files"]] == ["w/a/x.go"], w.output
+
+
+@pytest.mark.parametrize("linked", ["a/go.mod", "go.work"])
+def test_a_go_window_builds_whole_a_module_that_reads_a_linked_module_file(
+    tmp_path: Path, linked: str
+) -> None:
+    """`a/go.mod` is a link to `a/module.txt`, or the root `go.work` one to `work.txt`, and
+    the window changes only the file it leads to: the `replace` the go command reads for
+    `a` moves, though no diff of the module's manifests shows a change. A module that reads
+    a module or workspace file the checkout tracks as a link builds whole, its delta
+    holding every document."""
+    w = _Window(tmp_path, "go")
+    (w.repo / "a").mkdir()
+    (w.repo / "a" / "x.go").write_text("package x\n")
+    target = "a/module.txt" if linked == "a/go.mod" else "work.txt"
+    text = "module example.com/a\n" if linked == "a/go.mod" else "go 1.22\n\nuse ./a\n"
+    if linked == "go.work":
+        (w.repo / "a" / "go.mod").write_text("module example.com/a\n")
+    (w.repo / target).write_text(text)
+    (w.repo / linked).symlink_to(posixpath.basename(target))
+    w.base = _commit(w.repo, f"link {linked}")
+    (w.repo / target).write_text(text + "\nreplace example.com/dep => ../v2\n")
+    head = _commit(w.repo, f"change {target}")
+    w.env["MODULES"] = "a"
+    w.run(head, ["x.go"])
+    delta = json.loads((tmp_path / "out" / "a.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
 
 
 def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:

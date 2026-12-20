@@ -20,7 +20,8 @@
 #                  go.mod or go.sum it changed, or a go.work or go.work.sum in
 #                  the module's directory or above it, or, for a module below
 #                  a go.work the checkout holds, any go.mod or go.sum of the
-#                  checkout; a module with none is skipped)
+#                  checkout, or of a module that reads one of those the checkout
+#                  tracks as a link; a module with none is skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
@@ -69,6 +70,27 @@ command -v "$SCIP_GO" >/dev/null || {
 # a window's base must be a commit here, or every module's window reads empty
 if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   require_base "$BASE" "$CHECKOUT"
+fi
+
+# A go.mod or go.sum the checkout tracks as a link (`go.mod` to `module.txt`) changes
+# when the file it leads to does, with no change of its own path, so no diff of a module's
+# manifests shows it: a module below a go.work, which reads every one, builds whole
+# (`run_module`). Read as none, a failed listing would leave such a module's files as the
+# base built them.
+LINKED_MODULE_FILES=0
+if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
+  (cd "$CHECKOUT" && git ls-files -s -z -- go.mod '**/go.mod' go.sum '**/go.sum') \
+    >"$WORK/module_files.txt" || {
+    echo "git ls-files of the checkout's module files failed" >&2
+    exit 1
+  }
+  # `<mode> <object> <stage>`, then the path; a link's mode is 120000
+  while IFS= read -r -d '' record; do
+    if [[ "$record" == "120000 "* ]]; then
+      LINKED_MODULE_FILES=1
+      break
+    fi
+  done <"$WORK/module_files.txt"
 fi
 
 # A module directory is a path: it may end in a newline, and `$(dirname ...)` would
@@ -275,13 +297,22 @@ run_module() {
     # module outside its directory (`use ../b`), so below a go.work the checkout holds there
     # a go.mod or go.sum anywhere can move them too: no go.work is read, as the server's
     # marks read none. The worker runs the module for each: the module builds and its delta
-    # holds every document.
+    # holds every document. Where one of those it reads is a link, which changes when the
+    # file it leads to does, with no change of its own path, the module builds whole.
     local manifests=("${prefix:+$spec/}go.mod" "${prefix:+$spec/}go.sum") up=$prefix up_spec
+    local linked=0 f
+    for f in go.mod go.sum; do
+      if [[ -L "$CHECKOUT/${prefix:+$prefix/}$f" ]]; then linked=1; fi
+    done
     while :; do
       literal_pathspec up_spec "$up"
       manifests+=("${up:+$up_spec/}go.work" "${up:+$up_spec/}go.work.sum")
+      for f in go.work go.work.sum; do
+        if [[ -L "$CHECKOUT/${up:+$up/}$f" ]]; then linked=1; fi
+      done
       if [[ -f "$CHECKOUT/${up:+$up/}go.work" ]]; then
         manifests+=(go.mod go.sum '*/go.mod' '*/go.sum')
+        if ((LINKED_MODULE_FILES)); then linked=1; fi
       fi
       [[ -n "$up" ]] || break
       case $up in
@@ -289,9 +320,9 @@ run_module() {
         *) up="" ;;
       esac
     done
-    git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
+    ((linked)) || git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
       "${manifests[@]}" || rc=$?
-    if ((rc == 1)); then
+    if ((linked || rc == 1)); then
       every=1
     elif ((rc != 0)); then
       echo "$(dir_token "$dir"): git diff of its module files failed (exit $rc)" >&2
@@ -360,7 +391,7 @@ fi
 
 export -f run_module dir_token literal_pathspec output_name nothing_to_build module_failed \
   handed_on git_paths path_count window_files convert_delta
-export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED
+export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED LINKED_MODULE_FILES
 # no module: printf would hand xargs one empty name, which runs the checkout as the root
 ((${#DIRS[@]})) || exit 0
 printf '%s\0' "${DIRS[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'run_module "$@"' _ {}

@@ -8,8 +8,9 @@ the LOCAL bare clone code_ingest already advanced — never the network),
 works out which Go modules the window touched (the nearest `go.mod` above
 every changed `.go` / `go.mod` / `go.sum`, and each module in the directory of a
 changed `go.work` or `go.work.sum` or below it, or of any `go.work` where a `go.mod` or
-`go.sum` changed, as a workspace can use a module outside its directory; the first run
-with no watermark is every module),
+`go.sum` changed, as a workspace can use a module outside its directory, a module or
+workspace file that is a link counting as changed where the window changed what it reads,
+`_linked_module_files`; the first run with no watermark is every module),
 runs `run_go_monorepo_delta.sh` in DELTA_OUT_DIR mode over those modules only
 (scip-go per module, repository-relative paths, generated documents dropped) and
 applies each module's JSON delta in-process through the same validated apply path the
@@ -366,6 +367,70 @@ async def _tracked_dirs(checkout: Path, name: str) -> list[str]:
     return sorted(dirs)
 
 
+async def _linked_module_files(
+    checkout: Path, changed: Collection[str], dirs: list[str]
+) -> list[str]:
+    """The module and workspace files the builds of the checkout's modules `dirs` read
+    (each module's `go.mod` and `go.sum`, and each `go.work` and `go.work.sum` in its
+    directory or above it) that are links `changed` leaves out and whose read reaches a
+    path it holds, a link on the way or the file it ends at (`_link_reads`): `a/go.mod`
+    linking to `a/module.txt` changes with an edit of `module.txt` alone, which git reports
+    as a change of that file only, and so does the build that reads it. One whose read
+    leaves the checkout, loops or ends at no file counts too, as no diff of the checkout
+    shows what it reads. Each costs a look at the checkout, in a thread."""
+    if not changed:
+        return []
+    asked = set(changed)
+
+    def linked() -> list[str]:
+        read = {posixpath.join(m, name) for m in dirs for name in _MODULE_FILES}
+        read |= {
+            posixpath.join(d, name) for m in dirs for d in _dirs_up(m) for name in _WORKSPACE_FILES
+        }
+        return [
+            p
+            for p in sorted(read - asked)
+            if os.path.islink(checkout / p)
+            and ((reads := _link_reads(checkout, p)) is None or not reads.isdisjoint(asked))
+        ]
+
+    return await asyncio.to_thread(linked)
+
+
+def _link_reads(checkout: Path, path: str) -> set[str] | None:
+    """The checkout-relative names a read of `path` passes: each link on the way and the
+    file it ends at, walked a name at a time as the kernel walks them, a link's target
+    read from the directory that holds the link. None where the walk leaves the checkout
+    (an absolute target, a `..` past its root), passes more links than the kernel follows
+    or ends at no file."""
+    rest = path.split("/")
+    at: list[str] = []  # the names walked so far, none of them a link
+    names: set[str] = set()
+    hops = 0
+    while rest:
+        name = rest.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            if not at:
+                return None
+            at.pop()
+            continue
+        step = "/".join([*at, name])
+        if os.path.islink(checkout / step):
+            names.add(step)
+            target = os.readlink(checkout / step)
+            if os.path.isabs(target) or (hops := hops + 1) > 40:  # the kernel's ELOOP
+                return None
+            rest = [*target.split("/"), *rest]
+            continue
+        at.append(name)
+    end = "/".join(at)
+    if not os.path.isfile(checkout / end):
+        return None
+    return names | {end}
+
+
 async def _tracked_files(checkout: Path, modules: set[str]) -> list[str]:
     """The files the checkout tracks under the directories `modules` ('.' for the root),
     each read as written. A git failure raises: an empty answer would mark nothing."""
@@ -414,12 +479,14 @@ async def _answered(
     repo: CodeRepo, cfg: RepoConfig, checkout: Path, base: str, target: str, dirs: list[str]
 ) -> set[str]:
     """The paths a run from `base` to `target` answers for, over the target's modules
-    `dirs`: in a window, each it changed and each a module it removed handed on
-    (`_handed_on`); in a full run (`base` ""), each the tier holds a compiler row for, a
+    `dirs`: in a window, each it changed, each module or workspace file that is a link
+    whose read reaches one of those (`_linked_module_files`), and each a module it removed
+    handed on (`_handed_on`); in a full run (`base` ""), each the tier holds a compiler row for, a
     symbol or an edge alone (`live_scip_rowed_paths`)."""
     if not base:
         return await repo.live_scip_rowed_paths(cfg.org, cfg.namespace)
     changed = await _changed_paths(checkout, base, target)
+    changed += await _linked_module_files(checkout, changed, dirs)
     return {*changed, *await _handed_on(checkout, changed, dirs)}
 
 
@@ -926,6 +993,7 @@ async def _runs(
     if target != scip_commit:
         async with _owing(repo, cfg, owing, scip_commit):
             changed = await _changed_paths(Path(cfg.git_dir), scip_commit, target)
+            changed += await _linked_module_files(checkout, changed, dirs)
             handed = await _handed_on(checkout, changed, dirs)
             answers[scip_commit] = reached = {*changed, *handed}
             retry = await _rebuilt_whole(repo, cfg, checkout, dirs, window, retry, handed, answers)

@@ -956,6 +956,10 @@ _GO_MANIFESTS = ("go.mod", "go.work")
 """The files of a Go build that choose the versions of its dependencies, of a module and
 of a workspace, which the fast tier indexes (`lang_detect`); it keeps no `go.sum`, which
 chooses none."""
+_GO_BUILD_FILES = (*_GO_MANIFESTS, "go.sum", "go.work.sum")
+"""Those and their checksum files, which the native pass and the harness rebuild a module
+whole for as they do for the others (`scip_go_delta._module_file_changed`), as a build
+that failed for a missing checksum builds with it: a read of the window takes them all."""
 
 
 async def _mark_unbuilt_modules(
@@ -969,16 +973,18 @@ async def _mark_unbuilt_modules(
     held_to: datetime | None,
 ) -> None:
     """Mark stale, at the batch's commit, each Go file with compiler rows that the batch
-    does not list (`listed`), of a module whose `go.mod` changed, or in the directory of a
-    `go.work` that did or below it, or in a workspace, the directory of a `go.work` of the
-    namespace or below it, where any `go.mod` changed, as a `go.work` can use a module
-    outside its directory (`_GO_MANIFESTS`, `_reaching`):
+    does not list (`listed`), of a module whose `go.mod` or `go.sum` changed, or in the
+    directory of a `go.work` or `go.work.sum` that did or below it, or in a workspace, the
+    directory of a `go.work` of the batch's commit or below it, where any `go.mod` or
+    `go.sum` changed, as a `go.work` can use a module outside its directory
+    (`_GO_BUILD_FILES`, `_reaching`):
     the change can move a callee every file of the module resolves in a dependency, their
     bytes kept, and this batch, another module's, did not build them, as with a module the
     producer could not build. The changed manifests are those the fast tier wrote again past
     the watermark's stamp (`module_files_written_after`), read as `_mark_unlisted` reads its
     rows, and, in the first of its two calls, those of the window from the watermark's
-    commit to the batch's, by the entry's mirror (`window_files_named`): a row the fast tier
+    commit to the batch's, by the entry's mirror (`window_files_named`), their checksum files
+    included, of which the fast tier keeps no row: a row the fast tier
     wrote before the previous move is older than the stamp, and one an earlier batch's move
     did not read, as its mirror lacked its commit and the fast tier had not written it, is
     in no later window. A change both reads miss stays unmarked: one in a window no mirror
@@ -990,12 +996,15 @@ async def _mark_unbuilt_modules(
     newest build read each changed manifest that reaches it as the batch's commit holds it,
     as another module's batch of that commit does (`_built_at`). A mark in force stands, but
     a `REVISION_MARK`, which a later move ends once the file's row ties to its commit
-    (`end_tied_marks`), takes the mark at the batch's commit. The namespace's `go.work`
-    files are read only where a `go.mod` changed, and one past their read's cap is taken at
-    the root. Each file costs its depth, in a thread. The marks are written `MARKS_PAGE` at
-    a time."""
+    (`end_tied_marks`), takes the mark at the batch's commit. The module layout is the tree
+    of the batch's commit where a mirror here holds it, a module or workspace the fast
+    tier's scope leaves out included, else the fast tier's live files (`go_named_dirs`).
+    The `go.work` files are read only where a `go.mod` or `go.sum` changed, and one past
+    their read's cap is taken at the root. Each file costs its depth, in a thread. The
+    marks are written `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import go_named_dirs, window_files_named
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
+    from server.code.workers.scip_go_delta import _MODULE_FILES
     from server.core.ch import own_write_reads
     from server.core.ch_params import chunks
 
@@ -1020,18 +1029,18 @@ async def _mark_unbuilt_modules(
         with own_write_reads():
             entry = await repo.get_state_entry(org, ns, watermark_key_for("go")) or {}
         held = sha_text(entry.get("value"))
-        window = await window_files_named(org, ns, held, delta.commit, _GO_MANIFESTS) or []
+        window = await window_files_named(org, ns, held, delta.commit, _GO_BUILD_FILES) or []
     if not (changed or window):
         return
     with own_write_reads():
         rowed = await repo.live_scip_rowed_paths(org, ns)
     every = [*changed, *window]
     named = [p.rpartition("/") for p in every]
-    modules, cut = await go_named_dirs(repo, org, ns, "go.mod")
+    modules, cut = await go_named_dirs(repo, org, ns, "go.mod", delta.commit)
     modules |= {d for d, _, name in named if name == "go.mod"}
     workspaces: set[str] = set()
-    if any(name == "go.mod" for _, _, name in named):
-        found, works_cut = await go_named_dirs(repo, org, ns, "go.work")
+    if any(name in _MODULE_FILES for _, _, name in named):
+        found, works_cut = await go_named_dirs(repo, org, ns, "go.work", delta.commit)
         workspaces = {""} if works_cut else found
     # a file's directories, not the manifests times the files, off the loop
     reach = await asyncio.to_thread(
@@ -1077,25 +1086,31 @@ def _reaching(
 ) -> dict[str, frozenset[str]]:
     """Each Go file among `paths` that a change of one of `manifests` reaches, with those
     that reach it, by its module, the nearest of `modules` (every `go.mod` directory, ''
-    for the root) above the file (`scip_go_delta._nearest`): the module's own `go.mod`; a
-    `go.work` in the module's directory or above it, as the go command reads the first
-    `go.work` it finds from a module's directory up; and, below a workspace, one of
-    `workspaces` (the directories of the namespace's `go.work` files) or of a changed
-    `go.work`, any `go.mod`, as the go command runs MVS over the requirements of every
-    module the `go.work` uses and applies their `replace` directives workspace-wide, and a
-    `go.work` can use a module outside its directory (`use ../b`), which no `go.work` read
-    here tells from one it does not use. Where `cut`, the read of `modules` stopped at its cap
-    (`go_named_dirs`), and for a file no module holds, which module holds a file is not
-    known, and the file's own directories stand for its module's. A file costs its depth,
-    whatever the number of manifests, and the files of a module share one set of those
-    that reach them: a caller with a namespace's files calls it in a thread; pure."""
+    for the root) above the file (`scip_go_delta._nearest`): the module's own `go.mod` or
+    `go.sum`; a `go.work` or `go.work.sum` in the module's directory or above it, as the go
+    command reads the first `go.work` it finds from a module's directory up; and, below a
+    workspace, one of `workspaces` (the directories of the namespace's `go.work` files) or
+    of a changed `go.work`, any `go.mod` or `go.sum`, as the go command runs MVS over the
+    requirements of every module the `go.work` uses and applies their `replace` directives
+    workspace-wide, and a `go.work` can use a module outside its directory (`use ../b`),
+    which no `go.work` read here tells from one it does not use. Where `cut`, the read of
+    `modules` stopped at its cap (`go_named_dirs`), and for a file no module holds, which
+    module holds a file is not known, and the file's own directories stand for its module's.
+    A file costs its depth, whatever the number of manifests, and the files of a module
+    share one set of those that reach them: a caller with a namespace's files calls it in a
+    thread; pure."""
     from server.code.domain.index.compiler_tiers import owns_path
-    from server.code.workers.scip_go_delta import _dirs_up, _nearest
+    from server.code.workers.scip_go_delta import (
+        _MODULE_FILES,
+        _WORKSPACE_FILES,
+        _dirs_up,
+        _nearest,
+    )
 
     changed = set(manifests)
     named = [p.rpartition("/") for p in changed]
     works = {*workspaces, *(d for d, _, name in named if name == "go.work")}
-    used = {p for p in changed if p.rpartition("/")[2] == "go.mod"}
+    used = {p for p in changed if p.rpartition("/")[2] in _MODULE_FILES}
     out: dict[str, frozenset[str]] = {}
     # (module, the directory the walk starts at) -> the manifests that reach its files
     found_hits: dict[tuple[str | None, str], frozenset[str]] = {}
@@ -1107,11 +1122,10 @@ def _reaching(
         start = posixpath.dirname(path) if cut or module is None else module
         if (hits := found_hits.get((module, start))) is None:
             got: set[str] = set()
-            if module is not None and (own := posixpath.join(module, "go.mod")) in changed:
-                got.add(own)
+            if module is not None:
+                got |= changed.intersection(posixpath.join(module, n) for n in _MODULE_FILES)
             for d in _dirs_up(start):
-                if (work := posixpath.join(d, "go.work")) in changed:
-                    got.add(work)
+                got |= changed.intersection(posixpath.join(d, n) for n in _WORKSPACE_FILES)
                 if d in works:
                     got |= used
             hits = found_hits[(module, start)] = frozenset(got)

@@ -2729,7 +2729,11 @@ it the same way: in a workspace, Go runs version selection over the requirements
 every module the `go.work` uses, which can lie outside its directory (`use ../b`), and
 applies their `replace` directives to all of them, so one module's bump can move
 another's edges. Loom reads no `go.work`, so it counts every module as one the workspace
-uses. A changed Go file with compiler rows
+uses. A `go.mod`, `go.sum`, `go.work` or `go.work.sum` the checkout tracks as a link
+counts as changed where the window changes a path its read passes, a link on the way or
+the file it leads to (`a/go.mod` to `a/module.txt`), or where its read leaves the checkout,
+and the harness builds a module that reads such a link whole, as no diff of the link's
+own path shows a change of what it reads. A changed Go file with compiler rows
 that its module's build leaves out of the module's index (a build constraint excludes it
 from this host's build, as one for another platform or behind a build tag, or the entry
 drops it as generated), each such file of a module whose own `go.mod` or `go.sum`, or a
@@ -2895,14 +2899,16 @@ below it, as a `go.work` can use a module outside its directory (every file belo
 directory where the namespace holds more `go.mod` files than the 4,000 the read of its
 layout takes), and every file of the
 tier for any other such change, as a manifest's `exports` or a tsconfig another project extends can
-retarget an import anywhere. For TypeScript, a window that adds or deletes any path
+retarget an import anywhere. For TypeScript, a window that adds or deletes any path, or
+changes a link in place (retargets it, or turns a file into a link or a link into a file),
 reaches every file too, where the tree at the window's head holds a `package.json`, a
 link so named included: a package's export resolves to the first file of the forms its target
 can have (`src/index.ts` before `src/index/index.ts` for `./dist/index.js`, `src/api.ts`
 before `api.ts` for `./dist/api.js`), through a link on the way to it, and a pattern
 export to each entry of its source root, a file of any name or a directory, and the
 server reads no manifest to tell which paths an export can resolve through. An edit of a
-file does not. After a late move back,
+file that is a link at neither end does not. The Go layout these reach over is the tree at
+the window's head, read in the entry's mirror, whatever the fast tier's scope leaves out. After a late move back,
 a file the late batch wrote at the watermark's commit counts every change since that
 commit, and any other file only a change since the kept commit; where the kept commit's
 build ran from the watermark's commit (`past_base`), the late batch's rows hold at both
@@ -3040,15 +3046,19 @@ holds compiler rows and is not in the batch, if the fast tier wrote the file's r
 the time the watermark holds to (it changed, or the fast tier indexed it again): a file
 of a module the producer could not build, or of one whose batch has not applied yet.
 Such a file already reads stale, and the mark keeps it so after the batch moves the
-watermark. It also marks each file it does not list of a module whose `go.mod` changed,
-or of a module in the directory of a `go.work` that did or below it, or in that of one
-of the namespace's `go.work` files, where any `go.mod` changed, as a `go.work` can use a
-module outside its directory, whose bytes a
-manifest change leaves as they were (where the namespace holds more than 4,000 `go.mod`
-files, which the read of its layout stops at, every file below the `go.work`): the
-changed manifests are those whose row the fast tier wrote after the time the watermark
+watermark. It also marks each file it does not list of a module whose `go.mod` or
+`go.sum` changed, or of a module in the directory of a `go.work` or `go.work.sum` that did
+or below it, or in that of one of the `go.work` files of the batch's commit, where any
+`go.mod` or `go.sum` changed, as a `go.work` can use a module outside its directory, whose
+bytes a manifest change leaves as they were (where the namespace holds more than 4,000
+`go.mod` files, which the read of its layout stops at, every file below the `go.work`):
+the changed manifests are those whose row the fast tier wrote after the time the watermark
 holds to, and those the window from the watermark's commit to the batch's changes, read
-in the entry's mirror where it holds both commits. A nested module whose own `go.mod`
+in the entry's mirror where it holds both commits, the checksum files included, of which
+the fast tier keeps no row. The layout of modules and workspaces is the tree of the
+batch's commit where the entry's mirror here holds it, so a `go.mod` or `go.work` the
+fast tier's scope (`path_prefixes`, the denylist) leaves out still counts; without such a
+mirror it is the fast tier's live files. A nested module whose own `go.mod`
 stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
 mark. Nor is a file whose newest build read each changed manifest that reaches it as the
 batch's commit holds it: of the commits of the file's compiler rows, the one that

@@ -179,6 +179,46 @@ async def test_a_module_file_change_in_a_workspace_selects_every_module_below_th
     assert await w._sibling_workspaces(co, {"a/x.go", "go.work"}) == set()
 
 
+@pytest.mark.asyncio
+async def test_a_window_that_changes_what_a_linked_module_file_reads_selects_its_module(
+    tmp_path: Path,
+) -> None:
+    """`a/go.mod` is a link to `a/module.txt`: an edit of `module.txt` alone, which git
+    reports as a change of that file, changes the `replace` the go command reads for `a`,
+    so the module file counts as changed (`_linked_module_files`) and the window selects
+    `a`. `d/go.mod` reads `lib/go.mod` through the link `d/conf`, and counts for a change of
+    either, and the root `go.work`, a link to `work.txt`, for a change of that file. One
+    whose file the window left as it was adds nothing, nor does one the window changed
+    itself, which the window holds already; one that leads out of the checkout counts
+    whatever the window changed, as no diff shows what it reads."""
+    co = tmp_path / "co"
+    for d in ("a", "b", "c", "d", "lib"):
+        (co / d).mkdir(parents=True)
+    (co / "a" / "module.txt").write_text("module example.com/a\n\nreplace dep => ../v1\n")
+    (co / "a" / "go.mod").symlink_to("module.txt")
+    (co / "b" / "go.mod").write_text("module example.com/b\n")
+    (co / "c" / "go.mod").symlink_to(tmp_path / "outside.mod")
+    (co / "lib" / "go.mod").write_text("module example.com/d\n")
+    (co / "d" / "conf").symlink_to("../lib")
+    (co / "d" / "go.mod").symlink_to("conf/go.mod")
+    (co / "work.txt").write_text("go 1.22\n\nuse ./b\n")
+    (co / "go.work").symlink_to("work.txt")
+    dirs = ["a", "b", "c", "d"]
+
+    async def linked(changed: list[str]) -> list[str]:
+        return await w._linked_module_files(co, changed, dirs)
+
+    assert await linked(["a/module.txt"]) == ["a/go.mod", "c/go.mod"]
+    assert await linked(["b/x.go"]) == ["c/go.mod"]
+    assert await linked(["a/go.mod", "c/go.mod"]) == []
+    assert await linked(["lib/go.mod"]) == ["c/go.mod", "d/go.mod"]
+    assert await linked(["d/conf"]) == ["c/go.mod", "d/go.mod"]
+    assert await linked(["work.txt"]) == ["c/go.mod", "go.work"]
+    assert await linked([]) == []
+    changed = ["a/module.txt", *await linked(["a/module.txt"])]
+    assert w.modules_for_window(changed, dirs) == ["a", "c"]
+
+
 def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
     mods = ["", "svc", "svc/internal/tool", "lib"]
     paths = [
@@ -1313,6 +1353,7 @@ async def _retiring_pass(
     edges_only: frozenset[str] = frozenset(),
     changed_from: dict[str, list[str]] | None = None,
     at_target: tuple[str, ...] = (),
+    links: dict[str, str] | None = None,
 ) -> tuple[
     AsyncMock, list[tuple[str, list[str], list[str], list[str]]], list[tuple[str, list[str]]]
 ]:
@@ -1323,7 +1364,8 @@ async def _retiring_pass(
     is false) and the tier holding compiler rows for `rows`, of them edges alone for
     `edges_only` (which the symbols' own read, `live_scip_paths`, lacks), its marks in
     `state`, the checkout holding the files `at_target` names, and tracking its `go.work`
-    files among them (`_workspace_dirs`).
+    files among them (`_workspace_dirs`), and the links `links` names, by path and
+    target.
     The harness writes each module's output as `outputs` names it, under (base, module)
     for a run from that base ("--full" for a full run) or else under the module: a delta (`files`,
     `skipped`, `deleted`; an unnamed module's holds nothing), `"skip"` for nothing to
@@ -1412,6 +1454,9 @@ async def _retiring_pass(
             for path in at_target:
                 (cwd / path).parent.mkdir(parents=True, exist_ok=True)
                 (cwd / path).write_text("")
+            for path, target in (links or {}).items():
+                (cwd / path).parent.mkdir(parents=True, exist_ok=True)
+                (cwd / path).symlink_to(target)
 
     monkeypatch.setattr(w, "git", checked_out)
     monkeypatch.setattr(w, "_run_harness", fake_harness)
@@ -1660,6 +1705,33 @@ async def test_a_go_mod_change_a_workspace_uses_from_outside_builds_each_module_
         assert unbuilt == set()
     else:
         assert unbuilt == {"scip_stale:go:w/a/x.go", "scip_stale:go:w/a/z.go"}
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
+async def test_a_window_that_changes_only_the_file_a_linked_go_mod_leads_to_builds_it_whole(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """`a/go.mod` is a link to `a/module.txt`, and the window changes only `module.txt`,
+    the `replace` the go command reads for `a`: the pass runs `a`, which builds whole, and
+    applies each of its files, and not `b`. Before, no module held the change and the pass
+    ran nothing."""
+    b, c = "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b}
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["a", "b"],
+        changed=["a/module.txt"],
+        tracked=["a/go.mod", "a/module.txt", "a/x.go", "a/z.go", "b/go.mod", "b/y.go"],
+        rows={"a/x.go", "a/z.go", "b/y.go"},
+        outputs={"a": {"files": ["a/x.go", "a/z.go"]}},
+        at_target=("a/module.txt",),
+        links={"a/go.mod": "module.txt"},
+    )
+    assert calls == [(b, ["a"])]
+    assert applies == [(c, ["a/x.go", "a/z.go"], [], [])]
     assert state["scip_commit_go"] == c
 
 

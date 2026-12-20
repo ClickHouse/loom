@@ -11,8 +11,8 @@ above it is the nearest one to at either end of the window, a `package.json` lin
 changing when the file it names does (`manifest_links`). A change to a shared config
 or lockfile, to an umbrella config the members are read from, or, where the workspace
 `paths` rewrite runs, to a package's name or export targets (`exports_moved`) or to the
-files its exports resolve to, by adding or deleting one (`sources_moved`), falls
-back to the full member set, and so does a TypeScript path that no
+files its exports resolve to, by adding or deleting one or changing a link
+(`sources_moved`), falls back to the full member set, and so does a TypeScript path that no
 member owns when the window also selects a member or changes a manifest, a
 lockfile, a tsconfig or a jsconfig. A window whose only changes are such paths
 selects none: the merge keeps a document only from a member that owns it.
@@ -1583,11 +1583,16 @@ def sources_moved(
     nor a `package.json` (`_stubbed`), which owns its generated config then: such a
     member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
     changed path the window's diff lists as added is an added one, and without `base`
-    each changed path is. An edit adds or deletes nothing, and a file no resolution
-    reaches, or one it reaches after the file it takes, moves no alias."""
+    each changed path is. A changed path that is a link at either end of the window
+    (`_relinked_at`), a link retargeted or a file turned into a link or back, moves an
+    alias wherever the rewrite takes one: the files the base resolved through it are not
+    read here. Any other edit adds or deletes nothing, and a file no resolution reaches,
+    or one it reaches after the file it takes, moves no alias."""
     deleted = frozenset(map(posix_path, deleted))
-    added = _added_at(checkout, base, frozenset(map(posix_path, changed)))
-    if not added and not deleted:
+    changed = frozenset(map(posix_path, changed))
+    added = _added_at(checkout, base, changed)
+    relinked = _relinked_at(checkout, base, changed - added)
+    if not added and not deleted and not relinked:
         return False
     if str(_HERE) not in sys.path:
         sys.path.insert(0, str(_HERE))
@@ -1606,6 +1611,8 @@ def sources_moved(
         for pkg in rewrite.received(config, seen)
         if pkg[1] in real  # a stub exports nothing
     }
+    if relinked and aliased:
+        return True
     at_base = _FilesAtBase(root, added, deleted)
     return any(
         rewrite.package_sources(name, pkg_dir, data)
@@ -1622,6 +1629,29 @@ def _stubbed(member: Path) -> bool:
     return member.is_dir() and not any(
         (member / name).is_file() for name in ("tsconfig.json", "package.json")
     )
+
+
+def _relinked_at(checkout: Path, base: str | None, changed: frozenset[str]) -> frozenset[str]:
+    """The paths of `changed` that `git diff --raw` from `base` to the checkout's commit, the
+    window's head, reports as a link at either end, by the modes of its records: a link
+    retargeted in place, a file turned into a link or a link into a file, which git reports
+    as changed, not added or deleted. None without a base, where each changed path is an
+    added one (`_added_at`)."""
+    if not base or not changed:
+        return frozenset()
+    listed = _git_out(
+        checkout,
+        *("diff", "--raw", "-z", "--no-renames", "--diff-filter=MT"),
+        *("--end-of-options", base, "HEAD"),
+    )
+    fields = listed.split(b"\0")
+    # `:<old mode> <new mode> <old id> <new id> <status>`, then the path
+    linked = {
+        posix_path(os.fsdecode(name))
+        for meta, name in zip(fields[0:-1:2], fields[1::2], strict=True)
+        if b"120000" in meta.removeprefix(b":").split(b" ")[:2]
+    }
+    return changed & linked
 
 
 def _added_at(checkout: Path, base: str | None, changed: frozenset[str]) -> frozenset[str]:
@@ -1857,14 +1887,15 @@ def main(argv: list[str] | None = None) -> int:
         "umbrella config there keeps the full set too (`hubs_at`); with --workspace-paths, "
         "each changed manifest's name and export targets are compared with theirs there "
         "(`exports_moved`), and a changed path the diff from it lists as added is an "
-        "added one (`sources_moved`)",
+        "added one, and one it lists as a link at either end a changed link "
+        "(`sources_moved`)",
     )
     filt.add_argument(
         "--workspace-paths",
         action="store_true",
         help="the pass writes the workspace's `paths` aliases into the members' configs "
         "(scip_ts_paths.py): a window that moves one, by a manifest or by a file it adds or "
-        "deletes, keeps the full set (`exports_moved`, `sources_moved`)",
+        "deletes or a link it changes, keeps the full set (`exports_moved`, `sources_moved`)",
     )
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
@@ -1905,20 +1936,20 @@ def main(argv: list[str] | None = None) -> int:
         help="exit 0 if the window contains a package manifest, lockfile, tsconfig or "
         "jsconfig, a discovered member's own config, or a config one of them, or a "
         "project, extends or references, or, with --workspace-paths, adds or deletes a "
-        "file that moves an alias the paths rewrite writes",
+        "file or changes a link that moves an alias the paths rewrite writes",
     )
     config.add_argument("--checkout", type=Path)
     config.add_argument(
         "--base",
         help="the window's base commit: a changed path the diff from it lists as added is an "
-        "added one",
+        "added one, and one it lists as a link at either end a changed link",
     )
     config.add_argument(
         "--workspace-paths",
         action="store_true",
         help="the pass writes the workspace's `paths` aliases into the configs "
-        "(scip_ts_paths.py): a window whose added or deleted files move one counts "
-        "(`sources_moved`)",
+        "(scip_ts_paths.py): a window whose added or deleted files or changed links move "
+        "one counts (`sources_moved`)",
     )
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)

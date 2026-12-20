@@ -20,7 +20,7 @@ import signal
 import struct
 import tempfile
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import batched
 from pathlib import Path
@@ -1010,24 +1010,48 @@ async def diff_name_only(
     *,
     limit: int = 2000,
     timeout_s: float | None = None,
-    added_or_deleted: bool = False,
 ) -> list[str]:
-    """Paths the range changes (added, modified, deleted; renames as D+A), or with
-    `added_or_deleted` only those it adds or deletes. `timeout_s` defaults to
-    `code_git_timeout_s`."""
+    """Paths the range changes (added, modified, deleted; renames as D+A). `timeout_s`
+    defaults to `code_git_timeout_s`."""
     out = await _git(
         git_dir,
         "diff",
         "--name-only",
         "-z",
         "--no-renames",
-        *(["--diff-filter=AD"] if added_or_deleted else []),
         "--end-of-options",
         _rev(base_sha),
         _rev(head_sha),
         timeout_s=timeout_s,
     )
     return nul_fields(out)[:limit]
+
+
+async def diff_moved(git_dir: str, base_sha: str, head_sha: str) -> list[str]:
+    """Paths the range adds or deletes (renames as D+A), and those it changes where a
+    symbolic link lies at either end, which git reports as `M` or `T`: a link retargeted
+    in place, a file turned into a link or a link into a file. Each can move what a path
+    through it resolves to, as adding or deleting one can. One `diff --raw`, by the modes
+    of its records, no blob read."""
+    out = await _git(
+        git_dir,
+        "diff",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--diff-filter=ADMT",
+        "--end-of-options",
+        _rev(base_sha),
+        _rev(head_sha),
+    )
+    fields = out.split("\0")
+    moved: list[str] = []
+    # `:<old mode> <new mode> <old id> <new id> <status>`, then the path
+    for meta, path in zip(fields[0:-1:2], fields[1::2], strict=True):
+        old_mode, new_mode, *_, status = meta.removeprefix(":").split(" ")
+        if status in ("A", "D") or LINK_MODE in (old_mode, new_mode):
+            moved.append(path)
+    return moved
 
 
 async def missing_commits(
@@ -1885,28 +1909,39 @@ async def blob_ids_at(
     git_dir: str, shas: Sequence[str], paths: set[str]
 ) -> dict[str, dict[str, str]]:
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
-    of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
-    holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name (`_batch_paths`)."""
-    wanted = _batch_paths(paths)
-    revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
-    pairs = [(revision, path) for revision in revisions for path in wanted]
-    found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
-    if not pairs:
-        return found
-    payload = "".join(f"{revision}:{path}\n" for revision, path in pairs).encode()
-    out = await _git(
-        git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
-    )
-    # A name git cannot resolve answers `<name> missing`, path included: split on the
-    # newline alone, which no name holds.
-    lines = out.split("\n")[:-1]
-    if len(lines) != len(pairs):
-        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(pairs)} names")
-    for (revision, path), line in zip(pairs, lines, strict=True):
-        kind, _, oid = line.partition(" ")
-        if kind == "blob" and oid:
-            found[revision][path] = oid
+    of `shas` (`blob_ids_of`, every pair)."""
+    return await blob_ids_of(git_dir, dict.fromkeys(shas, paths))
+
+
+# The `<revision>:<path>` names one `cat-file --batch-check` of `blob_ids_of` asks for at
+# most: a caller's pairs are read in parts, not in one payload and answer of them all.
+_BLOB_NAMES = 10_000
+
+
+async def blob_ids_of(
+    git_dir: str, wanted: Mapping[str, Collection[str]]
+) -> dict[str, dict[str, str]]:
+    """Revision -> {path: blob id} for the exact paths `wanted` names at each revision that
+    hold a blob there: only those pairs, `_BLOB_NAMES` of them per `cat-file
+    --batch-check`, no blob read. A path that holds none at a revision (absent, a
+    directory, a submodule) is left out of its map, as is one the batch input cannot name
+    (`_batch_paths`)."""
+    found: dict[str, dict[str, str]] = {_rev(sha): {} for sha in wanted}
+    pairs = ((sha, path) for sha, paths in wanted.items() for path in _batch_paths(paths))
+    for part in batched(pairs, _BLOB_NAMES):
+        payload = "".join(f"{revision}:{path}\n" for revision, path in part).encode()
+        out = await _git(
+            git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
+        )
+        # A name git cannot resolve answers `<name> missing`, path included: split on the
+        # newline alone, which no name holds.
+        lines = out.split("\n")[:-1]
+        if len(lines) != len(part):
+            raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(part)} names")
+        for (revision, path), line in zip(part, lines, strict=True):
+            kind, _, oid = line.partition(" ")
+            if kind == "blob" and oid:
+                found[revision][path] = oid
     return found
 
 

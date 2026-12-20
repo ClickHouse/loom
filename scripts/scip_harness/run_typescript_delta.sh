@@ -498,8 +498,8 @@ cd "$CHECKOUT"
 CONVERT_ARGS=(--index "$WORK/index.scip" --commit "$HEAD_SHA")
 # has_config: whether the window changes a config `scip_ts_projects.py has-config`
 # counts, the configs every member reads included, or, with the paths rewrite, adds or
-# deletes a file that moves an alias it writes; a check that fails, rather than answering
-# no, fails the run.
+# deletes a file or changes a link that moves an alias it writes; a check that fails,
+# rather than answering no, fails the run.
 has_config() {
   local rc=0 projects=() rewrite=()
   ((${#ALL_PROJECTS[@]} == 0)) || projects=(-- "${ALL_PROJECTS[@]}")
@@ -542,14 +542,14 @@ if [[ "$BASE" != "--full" ]]; then
     # file, so a window that changes one, a config a reference or a named project reads,
     # or a config one of them extends, converts the whole index (deleting a config one
     # still extends fails the indexer), and so does one that adds or deletes a file the
-    # paths rewrite resolves an export to.
+    # paths rewrite resolves an export to, or changes a link on the way to one.
     if has_config; then
       CONFIG_ONLY_REBUILD=1
     fi
   else
     # `--base`: a change to a config that was a hub at the base keeps every member too, as
     # does a window that moves an alias the paths rewrite writes into every member's config,
-    # by a manifest or by a file it adds or deletes
+    # by a manifest, by a file it adds or deletes or by a link it changes
     rewrite=()
     [[ "$SCIP_TS_PATHS" == "1" ]] && rewrite=(--workspace-paths)
     "$PYTHON" "$HARNESS_DIR/scip_ts_projects.py" filter --checkout "$CHECKOUT" "${UMBRELLA[@]}" \

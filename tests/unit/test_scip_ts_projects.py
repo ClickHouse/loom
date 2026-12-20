@@ -3063,6 +3063,36 @@ def test_sources_moved_reads_a_linked_source_as_the_file_it_leads_to(tmp_path: P
     assert _MOD.sources_moved(tmp_path, base, [], ["shared/index.ts"]) is True
 
 
+def test_sources_moved_counts_a_link_the_window_changes_in_place(tmp_path: Path) -> None:
+    """`./dist/api.js` takes `src/api.ts` before `api.ts`, and `src` is a link to `v1`,
+    which holds `api.ts`: retargeting the link to `v2`, which holds only `other.ts`, moves
+    the export to `api.ts`, though git lists the link as changed, not added or deleted.
+    A window that changes a link in place, or turns a file into a link, moves an alias
+    wherever the rewrite takes one, and the config check counts it; an edit of a file that
+    is a link at neither end moves none."""
+    lib = tmp_path / "packages/lib"
+    _consumer(tmp_path)
+    data = {"name": "@x/lib", "exports": {".": "./dist/api.js"}}
+    _write(lib, "package.json", json.dumps(data))
+    for name in ("api.ts", "v1/api.ts", "v2/other.ts"):
+        _write(lib, name, "export const b = 1;\n")
+    (lib / "src").symlink_to("v1")
+    base = _commit(tmp_path, "base")
+    (lib / "src").unlink()
+    (lib / "src").symlink_to("v2")
+    head = _commit(tmp_path, "retarget")
+    assert _MOD.sources_moved(tmp_path, base, ["packages/lib/src"], []) is True
+    _write(lib, "v2/other.ts", "export const b = 2;\n")
+    base, head = head, _commit(tmp_path, "edit")
+    assert _MOD.sources_moved(tmp_path, base, ["packages/lib/v2/other.ts"], []) is False
+    (lib / "v2/other.ts").unlink()
+    (lib / "v2/other.ts").symlink_to("../api.ts")
+    base, head = head, _commit(tmp_path, "file to link")
+    assert _MOD.sources_moved(tmp_path, base, ["packages/lib/v2/other.ts"], []) is True
+    rewrite = ("--workspace-paths", "--base", base)
+    assert _run("has-config", tmp_path, "packages/lib/v2/other.ts", *rewrite).returncode == 0
+
+
 def test_sources_moved_reads_a_pattern_export_through_a_linked_source_root(
     tmp_path: Path,
 ) -> None:

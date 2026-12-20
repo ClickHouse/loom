@@ -394,14 +394,14 @@ def _mirror(
             probes.append(tip)
         return {s for s in shas if s not in _contained(tip)}
 
-    async def blobs(git_dir: str, shas: Any, paths: set[str]) -> dict[str, dict[str, str]]:
-        new = {s for s in shas if s == FORK or CHANGED in _contained(s)}
-        return {s: {p: "new" if s in new else "old" for p in paths} for s in shas}
+    async def blobs(git_dir: str, wanted: dict[str, set[str]]) -> dict[str, dict[str, str]]:
+        new = {s for s in wanted if s == FORK or CHANGED in _contained(s)}
+        return {s: {p: "new" if s in new else "old" for p in ps} for s, ps in wanted.items()}
 
     monkeypatch.setattr(scip_delta, "_mirror_for", mirror)
     monkeypatch.setattr(gitrepo, "missing_commits", missing)
     monkeypatch.setattr(gitrepo, "not_contained", not_contained)
-    monkeypatch.setattr(gitrepo, "blob_ids_at", blobs)
+    monkeypatch.setattr(gitrepo, "blob_ids_of", blobs)
 
 
 @pytest.mark.asyncio
@@ -483,6 +483,72 @@ async def test_a_go_batch_reads_the_newest_build_of_each_file_once_per_commit_of
     assert not (await _run(monkeypatch, repo)).errors
     assert sorted(probes) == sorted({E, CHANGED, C, FORK})
     assert repo.writes == [("marks", {"scip_stale:go:a/five.go": C}), ("scip_commit_go", C)]
+
+
+def _manifest_reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, set[str]]]:
+    """A mirror that holds every commit, none of which contains another, and whose blob of
+    each path is the same at every commit; the revisions and paths each blob read asks for."""
+    from server.code.app.index import gitrepo
+
+    reads: list[dict[str, set[str]]] = []
+
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        return "mirror.git"
+
+    async def missing(git_dir: str, shas: list[str], **kw: object) -> list[str]:
+        return []
+
+    async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
+        return set(shas) - {tip}
+
+    async def blobs(git_dir: str, wanted: dict[str, set[str]]) -> dict[str, dict[str, str]]:
+        reads.append({s: set(ps) for s, ps in wanted.items()})
+        return {s: dict.fromkeys(ps, "same") for s, ps in wanted.items()}
+
+    monkeypatch.setattr(scip_delta, "_mirror_for", mirror)
+    monkeypatch.setattr(gitrepo, "missing_commits", missing)
+    monkeypatch.setattr(gitrepo, "not_contained", not_contained)
+    monkeypatch.setattr(gitrepo, "blob_ids_of", blobs)
+    return reads
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_check_reads_each_newest_build_for_the_files_beside_its_own_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """4,000 modules each hold one file, whose newest build is a commit of its own, and the
+    window changed every `go.mod`: the check reads each module's `go.mod` at its build and
+    every one at the batch's commit, 8,000 names, not every build times every `go.mod`
+    (16,004,000)."""
+    reads = _manifest_reads(monkeypatch)
+    builds = [f"{i + 1:040x}" for i in range(4000)]
+    reach = {f"m{i}/f.go": frozenset({f"m{i}/go.mod"}) for i in range(4000)}
+    rows = {f"m{i}/f.go": {builds[i]} for i in range(4000)}
+    built = await scip_delta.built_against("o", "n", C, rows, reach)
+    assert built == set(reach)
+    (read,) = reads
+    assert read[C] == {f"m{i}/go.mod" for i in range(4000)}
+    assert all(read[builds[i]] == {f"m{i}/go.mod"} for i in range(4000))
+    assert sum(map(len, read.values())) == 8000
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_check_past_its_bound_leaves_the_files_of_the_builds_it_did_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Below one workspace each of 10 modules' files is reached by the 10 `go.mod` files
+    the window changed, and each file's newest build is a commit of its own. With room for
+    25 names, the check reads the 10 at the batch's commit and those of the first build,
+    and not the rest: only that build's file is one it can show read them as the batch's
+    commit holds them, and every other file is marked."""
+    reads = _manifest_reads(monkeypatch)
+    monkeypatch.setattr(scip_delta, "_BUILT_NAMES", 25)
+    manifests = frozenset(f"m{i}/go.mod" for i in range(10))
+    builds = [f"{i + 1:040x}" for i in range(10)]
+    reach = {f"m{i}/f.go": manifests for i in range(10)}
+    rows = {f"m{i}/f.go": {builds[i]} for i in range(10)}
+    assert await scip_delta.built_against("o", "n", C, rows, reach) == {"m0/f.go"}
+    assert reads == [{C: set(manifests), builds[0]: set(manifests)}]
 
 
 def test_a_workspace_file_reaches_the_files_of_the_modules_in_its_directory_or_below() -> None:

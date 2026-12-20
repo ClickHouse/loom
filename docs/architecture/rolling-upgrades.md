@@ -11762,11 +11762,14 @@ in ClickHouse as before.
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
      `scip_commit_go`, and each file the batch does not hold, changed or not, of a module
-     whose `go.mod` changed, or in the directory of a `go.work` that did or below it, or in
-     that of one of the namespace's `go.work` files where any `go.mod` changed (a
-     manifest row the fast tier wrote past the watermark's time, or one the window from the
-     watermark's commit to the batch's changes in the entry's mirror; with more `go.mod`
-     files than the 4,000 the read of the layout takes, every file below the `go.work`),
+     whose `go.mod` or `go.sum` changed, or in the directory of a `go.work` or
+     `go.work.sum` that did or below it, or in that of one of the `go.work` files of the
+     batch's commit where any `go.mod` or `go.sum` changed (a manifest row the fast tier
+     wrote past the watermark's time, or one the window from the watermark's commit to the
+     batch's changes in the entry's mirror, the only read of a checksum file; the layout
+     the mirror's tree at the batch's commit where it holds it, else the fast tier's live
+     files; with more `go.mod` files than the 4,000 the read of the layout takes, every
+     file below the `go.work`),
      but one whose newest build, by the
      entry's mirror, read each such manifest as the batch's commit holds it, unless the
      manifest's row holds bytes that commit lacks. It takes and gives up the namespace's
@@ -11794,11 +11797,13 @@ in ClickHouse as before.
      moves, as does the commit of a native watermark whose window base the clone lacks,
      before the full run that clears it. N-1 neither writes nor reads the key, so a full
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
-     harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
-     every file its index holds, and N runs and builds so each module in the directory of a
-     `go.work` or `go.work.sum` the window changed or below it, and each one below a
-     `go.work` there whose window changed any `go.mod` or `go.sum`, wherever it is, as a
-     `go.work` can use a module outside its directory; N-1's skips the
+     harness builds a module whose own `go.mod` or `go.sum` a window changed, or that
+     reads a module or workspace file the checkout tracks as a link, and applies every
+     file its index holds, the native pass counting such a link as changed where the
+     window changed a path its read passes, and N runs and builds so each module in the
+     directory of a `go.work` or `go.work.sum` the window changed or below it, and each
+     one below a `go.work` there whose window changed any `go.mod` or `go.sum`, wherever
+     it is, as a `go.work` can use a module outside its directory; N-1's skips the
      module when no Go file changed, and N-1 runs no module for a workspace file or for
      another module's `go.mod`, so its files keep the edges of the module's last build, as
      they do on N-1 alone. N's pass also marks a
@@ -11821,10 +11826,11 @@ in ClickHouse as before.
      file. A window N-1 runs writes none of these: it leaves those rows unmarked, reading as
      current on both builds, as they do on N-1 alone, until N's next full run or a window N
      runs that changes the file again. N's TypeScript harness likewise lists as deleted, in
-     a window whose config change, or added or deleted file that moves the source the
-     workspace `paths` rewrite maps an export to, rebuilds projects, each tracked file
-     that no project left out of the rebuild owns and that the rebuilt index holds no
-     document for, in any other window that runs the indexer each such file it changed
+     a window whose config change, or added or deleted file or changed link that moves the
+     source the workspace `paths` rewrite maps an export to, rebuilds projects, each
+     tracked file that no project left out of the rebuild owns and that the rebuilt index
+     holds no document for, in any other window that runs the indexer each such file it
+     changed
      (under an umbrella root, one no member owns only beside a changed file a member
      owns), and rebuilds every member for a
      change to an umbrella tsconfig the member list is read from, a nested one included, or
@@ -11977,8 +11983,8 @@ in ClickHouse as before.
      late. Of the files such an N batch writes that no later build wrote, it marks stale at
      its commit each one whose bytes the window from its commit to the later one changed,
      and with `window:` and that window each other one a change of a `build_input` file in
-     it, or for TypeScript any path it added or deleted where the later commit holds a
-     `package.json`, can reach, where N-1 marks
+     it, or for TypeScript any path it added or deleted or link it changed where the later
+     commit holds a `package.json`, can reach, where N-1 marks
      none. N records in the move's detail the base the batch's build ran from (`base`),
      but for a build that skipped a file or a Go batch, and, on a late move, the base the replaced detail recorded for the later commit's
      build (`past_base`); N-1 reads neither key and writes neither, nor does an N native
@@ -11997,7 +12003,8 @@ in ClickHouse as before.
      differ between the two and that it does not list, and for TypeScript each file of a
      name an added or deleted one of them has beside it; where that window changes a file
      the tier's build reads beside its sources (`build_input`), or for TypeScript adds or
-     deletes any path where the base holds a `package.json`, it marks each file of its tier
+     deletes any path or changes a link where the base holds a `package.json`, it marks each
+     file of its tier
      it does not list that the
      change can reach with `window:` and the window, and the
      batch of exactly that window ends each such mark of a file it does not name (a window

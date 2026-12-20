@@ -168,3 +168,76 @@ def test_the_listings_ask_for_verbatim_nul_records_and_end_options_before_revs(
     assert "-z" in args
     end = args.index("--end-of-options")
     assert args[end + 1 :] == args[-rev_args:]
+
+
+def test_diff_moved_lists_the_added_the_deleted_and_the_relinked_paths(tmp_path: Path) -> None:
+    """A rename is a deletion and an addition, and a link retargeted in place, a file
+    turned into a link and a link turned into a file are changes git lists as `M` or `T`,
+    each of which can move what a path through it resolves to: `diff_moved` lists them, a
+    name with a tab included, and leaves out an edit of a file that is a link at neither
+    end."""
+    wt = tmp_path / "m"
+    wt.mkdir()
+    _git(wt, "init", "-q", "-b", "main")
+    for name in ("a.ts", "edit.ts", "f2l.ts", "gone.ts", "old.ts"):
+        (wt / name).write_text(f"// {name}\n")
+    (wt / "l2f").symlink_to("a.ts")
+    (wt / "lnk").symlink_to("a.ts")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    base = _git(wt, "rev-parse", "HEAD")
+    (wt / "edit.ts").write_text("// edited\n")
+    (wt / "f2l.ts").unlink()
+    (wt / "f2l.ts").symlink_to("a.ts")
+    (wt / "l2f").unlink()
+    (wt / "l2f").write_text("// a file now\n")
+    (wt / "lnk").unlink()
+    (wt / "lnk").symlink_to("edit.ts")
+    (wt / "gone.ts").unlink()
+    (wt / "old.ts").rename(wt / "new\tx.ts")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "head")
+    head = _git(wt, "rev-parse", "HEAD")
+    moved = asyncio.run(gitrepo.diff_moved(str(wt / ".git"), base, head))
+    assert sorted(moved) == sorted(["f2l.ts", "gone.ts", "l2f", "lnk", "new\tx.ts", "old.ts"])
+    assert asyncio.run(gitrepo.diff_moved(str(wt / ".git"), head, head)) == []
+
+
+def test_blob_ids_of_reads_only_the_pairs_asked_and_in_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each revision is read for its own paths alone, `_BLOB_NAMES` names per `cat-file`,
+    and a path that holds no blob at a revision is left out of its map."""
+    wt = tmp_path / "b"
+    wt.mkdir()
+    _git(wt, "init", "-q", "-b", "main")
+    (wt / "a.txt").write_text("a\n")
+    (wt / "b.txt").write_text("b\n")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+    one = _git(wt, "rev-parse", "HEAD")
+    (wt / "b.txt").write_text("b2\n")
+    (wt / "c.txt").write_text("c\n")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "two")
+    two = _git(wt, "rev-parse", "HEAD")
+    payloads: list[bytes] = []
+    real = gitrepo._git
+
+    async def counted(git_dir: str, *args: str, **kw: Any) -> str:
+        if args[:1] == ("cat-file",):
+            payloads.append(kw["stdin"])
+        return await real(git_dir, *args, **kw)
+
+    monkeypatch.setattr(gitrepo, "_git", counted)
+    monkeypatch.setattr(gitrepo, "_BLOB_NAMES", 2)
+    wanted = {one: {"a.txt"}, two: {"b.txt", "c.txt", "gone.txt"}}
+    found = asyncio.run(gitrepo.blob_ids_of(str(wt / ".git"), wanted))
+    assert found == {
+        one: {"a.txt": _git(wt, "rev-parse", f"{one}:a.txt")},
+        two: {p: _git(wt, "rev-parse", f"{two}:{p}") for p in ("b.txt", "c.txt")},
+    }
+    names = [line for p in payloads for line in p.decode().splitlines()]
+    assert len(payloads) == 2 and sorted(names) == sorted(
+        [f"{one}:a.txt", *(f"{two}:{p}" for p in ("b.txt", "c.txt", "gone.txt"))]
+    )
