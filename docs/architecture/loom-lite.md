@@ -184,15 +184,19 @@ can stop both when it receives Ctrl-C.
   up to 30 seconds for both children to exit, then kills any that remain.
   - Once the supervisor starts its children, a Ctrl-C or a termination signal is
     recorded and interrupts nothing. The supervisor stops at its next look, within a
-    quarter second while it serves. Before that, between two looks it waits on its
-    requests to the server: up to three health requests of 2 seconds each as the
-    server starts, and behind the banner two settings requests of 5 seconds each and
-    one of 2 seconds to a local model server.
+    quarter second while it serves.
+  - So a child that was starting as the signal came is stopped with the other, and
+    two signals at once make one stop.
+  - Before it serves, between two looks the supervisor waits on its requests: up to
+    three health requests as the server starts, and behind the banner two settings
+    requests and one to a local model server. An ephemeral start with `--port` makes
+    one health request to that port before its first look. A health request and the
+    one to the model server wait 2 seconds for the connection and for each read of
+    the answer, a settings request 5, so a peer that keeps sending holds the
+    supervisor for as long as it does.
   - A write of the supervisor's own output is one more wait. While its standard
     output is a pipe that is full and that nobody reads, the write does not return,
     and the stop begins when the pipe is read.
-  - So a child that was starting as the signal came is stopped with the other, and
-    two signals at once make one stop.
   - A signal that comes while the children stop kills them at once, so no child is
     left running.
   - A Ctrl-C or a hangup the process started out ignoring (a script's background job,

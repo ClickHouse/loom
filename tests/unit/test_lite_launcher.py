@@ -60,6 +60,12 @@ class _Proc:
         self.killed, self.polls = True, 0
 
 
+def _short_sleep(seconds: float) -> None:
+    """Stands in for `time.sleep`: a longer sleep is a wait in which a recorded stop
+    signal goes unseen."""
+    assert seconds <= lite._HEALTH_POLL_S
+
+
 def _lite(
     monkeypatch: pytest.MonkeyPatch,
     data: Path,
@@ -99,12 +105,7 @@ def _lite(
     monkeypatch.setattr(lite, "_running", running)
     monkeypatch.setattr(lite, "_readiness", readiness)
     monkeypatch.setattr(lite, "_fetch_model", lambda settings, env, service_stop: True)
-
-    def sleep(seconds: float) -> None:
-        # A longer sleep is a wait in which a recorded stop signal goes unseen.
-        assert seconds <= lite._HEALTH_POLL_S
-
-    monkeypatch.setattr(lite.time, "sleep", sleep)
+    monkeypatch.setattr(lite.time, "sleep", _short_sleep)
     monkeypatch.setattr(
         lite, "print_connect", lambda **kw: shown.append((data / "lite.json").read_text())
     )
@@ -430,35 +431,6 @@ def test_a_stop_signal_is_recorded_and_its_handler_raises_nothing() -> None:
             lite._check_stop(Path("no-such-directory"))
     finally:
         lite._STOPPING.clear()
-
-
-def test_a_pause_ends_at_a_stop_signal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A sleep goes on after a handler that raises nothing, so the supervisor sleeps in
-    short steps and looks between them."""
-    slept: list[float] = []
-
-    def sleep(seconds: float) -> None:
-        slept.append(seconds)
-        if len(slept) == 2:
-            lite._record_stop(signal.SIGTERM, None)
-
-    monkeypatch.setattr(lite.time, "sleep", sleep)
-    try:
-        lite._pause(1.0)
-        assert slept == [lite._HEALTH_POLL_S] * 2
-        lite._STOPPING.clear()
-        lite._pause(1.0)
-        assert sum(slept[2:]) == 1.0
-    finally:
-        lite._STOPPING.clear()
-
-
-def test_the_serving_loop_waits_in_pauses(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Never in one sleep, which a stop signal would not end."""
-    pauses: list[float] = []
-    monkeypatch.setattr(lite, "_pause", pauses.append)
-    _, _, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP])
-    assert code == 0 and pauses and set(pauses) == {1.0}
 
 
 @pytest.mark.parametrize("child", ["loom_extractor", "server.cli"])
@@ -865,7 +837,7 @@ def test_a_ctrl_c_during_the_model_fetch_exits_cleanly_and_frees_the_directory(
 class _Download:
     """A model fetch that has ended with 0, as `subprocess.Popen` gives it."""
 
-    returncode = 0
+    returncode: int | None = 0
 
     def __enter__(self) -> _Download:
         return self
@@ -881,26 +853,43 @@ class _Download:
 
 
 @pytest.mark.parametrize("came", ["a stop signal", "Ctrl-C"])
-def test_a_stop_request_during_the_model_fetch_kills_the_download(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, came: str
+@pytest.mark.parametrize(
+    "then", ["the download goes on", "the download ends too", "a second Ctrl-C"]
+)
+def test_a_stop_request_during_the_model_fetch_ends_the_download_and_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, came: str, then: str
 ) -> None:
     """An ephemeral start has its handlers in, which raise nothing, so the fetch looks
-    for the signal as it waits. A start that keeps its data has Python's own Ctrl-C."""
+    for the signal as it waits, and once more when the download has ended: a terminal's
+    Ctrl-C reaches both. A start that keeps its data has Python's own Ctrl-C. The
+    download gets a moment to remove its unfinished file and is then killed, whatever
+    ends that moment."""
 
     class Download(_Download):
+        returncode = None
         looks, killed = 0, False
 
         def __init__(self, argv: list[str], **kwargs: Any) -> None:
-            pass
+            self.waited: list[float] = []
 
         def poll(self) -> int | None:
             self.looks += 1
-            if self.looks == 3 and came == "Ctrl-C":
-                raise KeyboardInterrupt
             if self.looks == 3:
+                if then == "the download ends too":
+                    self.returncode = -signal.SIGINT
+                if came == "Ctrl-C":
+                    raise KeyboardInterrupt
                 lite._record_stop(signal.SIGTERM, None)
             assert self.looks < 10, "the request was lost"
-            return None
+            return self.returncode
+
+        def wait(self, timeout: float) -> int:
+            self.waited.append(timeout)
+            if then == "a second Ctrl-C":
+                raise KeyboardInterrupt
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired("fetch", timeout)
+            return self.returncode
 
         def kill(self) -> None:
             self.killed = True
@@ -909,7 +898,7 @@ def test_a_stop_request_during_the_model_fetch_kills_the_download(
     monkeypatch.setattr(
         lite.subprocess, "Popen", lambda argv, **kw: made.append(Download(argv)) or made[-1]
     )
-    monkeypatch.setattr(lite.time, "sleep", lambda s: None)
+    monkeypatch.setattr(lite.time, "sleep", _short_sleep)
     settings = Settings(
         _env_file=None,  # type: ignore[call-arg]
         storage="chdb",
@@ -921,7 +910,7 @@ def test_a_stop_request_during_the_model_fetch_kills_the_download(
             lite._fetch_model(settings, {})
     finally:
         lite._STOPPING.clear()
-    assert [d.killed for d in made] == [True]
+    assert [(d.killed, d.waited) for d in made] == [(True, [lite._HEALTH_POLL_S])]
 
 
 def test_the_local_model_is_fetched_before_the_server_only_when_missing(
@@ -1208,7 +1197,7 @@ def test_a_windows_start_waits_for_the_interpreter_and_drains_by_pipe(
     replies = iter([{"instance": "host:501"}, {"instance": "host:502"}, None])
     monkeypatch.setattr(lite, "_running", lambda url: next(replies))
     monkeypatch.setattr(lite, "_readiness", lambda url: (True, []))
-    monkeypatch.setattr(lite.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(lite.time, "sleep", _short_sleep)
     assert lite._wait_until_serving(server, "http://localhost", tmp_path) == {
         "instance": "host:502"
     }

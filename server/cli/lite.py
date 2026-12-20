@@ -247,8 +247,16 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
             while proc.poll() is None:
                 _check_signalled()  # an ephemeral start has its handlers in by now
                 time.sleep(_HEALTH_POLL_S)
+            _check_signalled()  # a signal that ended the download too ends the start
         except BaseException:
-            proc.kill()  # a stop request or a Ctrl-C ends the download with the start
+            # A stop request or a Ctrl-C ends the download with the start. A terminal's
+            # Ctrl-C reached the download too: it gets a moment to remove its unfinished
+            # file, and is killed even when a second Ctrl-C ends that wait.
+            try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(_HEALTH_POLL_S)
+            finally:
+                proc.kill()
             raise
     return proc.returncode == 0
 
@@ -408,15 +416,6 @@ def _record_stop(signum: int, frame: object) -> None:
 def _check_signalled() -> None:
     if _STOPPING:
         raise KeyboardInterrupt
-
-
-def _pause(seconds: float) -> None:
-    """Sleep `seconds`, or until a stop signal comes: a sleep goes on after a handler
-    that raises nothing."""
-    for _ in range(round(seconds / _HEALTH_POLL_S)):
-        if _STOPPING:
-            return
-        time.sleep(_HEALTH_POLL_S)
 
 
 def _stop_signals() -> list[int]:
@@ -904,7 +903,8 @@ def _until_exit(
         _check_stop(data, service_stop, stop_on_stdin_close)
         if extractor is not None:
             extractor.keep_up()
-        _pause(1.0)
+        # No longer: a sleep goes on after a stop signal, whose handler raises nothing.
+        time.sleep(_HEALTH_POLL_S)
     return server.returncode
 
 
