@@ -12,6 +12,7 @@ import {
   letInConfirm,
   letInLabel,
   SIGN_IN_TO_EXCLUDE,
+  waitingChannels,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
@@ -101,7 +102,8 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
-  // Bumped when Privacy and retention… changed the source: the details are read again.
+  // Bumped when Privacy and retention… changed the source, or channels were confirmed: the
+  // details are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
@@ -150,12 +152,17 @@ export function SourceDetailsDialog({
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
-  // The channels as the list answers them now: one list call, in place.
+  // The channels as the list answers them now: one list call, in place. The list leaves out
+  // the channels waiting for their notice, which neither change touches: the details keep
+  // theirs.
   const reloadChannels = async (focus: string | null) => {
     try {
       const listed = await listKnowledgeSources({ org, namespace });
       const fresh = listed.sources.find((src) => src.name === name);
-      if (fresh) setDetail((d) => (d ? { ...d, channels: fresh.channels, items: fresh.items ?? d.items } : d));
+      if (fresh)
+        setDetail((d) =>
+          d ? { ...d, channels: [...(fresh.channels ?? []), ...waitingChannels(d)], items: fresh.items ?? d.items } : d,
+        );
     } catch (e) {
       setError(e);
       return;
@@ -283,9 +290,15 @@ export function SourceDetailsDialog({
               )}
               {section === "coverage" && (
                 <Coverage
+                  org={org}
+                  namespace={namespace}
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
+                  onWaitingChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                   channels={{
                     busy: removing,
                     expired,

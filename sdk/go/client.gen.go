@@ -4106,6 +4106,9 @@ type OpsIncidentsInput = wire.OpsIncidentsInput
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput = wire.OpsIncidentsOutput
 
+// OpsNoticeWaiting is a model used by Loom operations.
+type OpsNoticeWaiting = wire.OpsNoticeWaiting
+
 // OpsObjective is a model used by Loom operations.
 type OpsObjective = wire.OpsObjective
 

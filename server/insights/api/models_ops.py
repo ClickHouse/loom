@@ -267,20 +267,43 @@ class OpsFailingSource(BaseModel):
     status: str
 
 
-class OpsIncidentSources(BaseModel):
-    """The org's own document sources whose last sync turn failed.
+class OpsNoticeWaiting(BaseModel):
+    """A Slack source whose oldest followed channel waits past the bound for its notice."""
 
-    Those every reader of their namespace sees, never a mirrored one, in the namespaces
-    and the collections the caller reads. A source's failure is its own (its
-    `sync.status` in `knowledge.source.list`), so it never makes `status` `degraded` by
-    itself: a revoked credential is its org's to fix, not a Loom outage. The Knowledge
-    page, under "Source failures and the worker's health", says when the sync worker
-    itself is listed."""
+    # The namespace the source's documents live in.
+    namespace: str
+    # The Slack source's name, as `knowledge.source.list` lists it.
+    name: str
+    # Its followed channel that has waited longest for its notice: the id and name.
+    channel_id: str
+    channel_name: str
+    # Since when that channel waits, ISO UTC.
+    waiting_since: str
+    status: Literal["source_notice_waiting"] = "source_notice_waiting"
+
+
+class OpsIncidentSources(BaseModel):
+    """The org's own document sources that need its attention.
+
+    Those whose last sync turn failed, and its Slack sources with a followed channel that
+    waits too long for its notice. Those every reader of their namespace sees, never a
+    mirrored one, in the namespaces and the collections the caller reads. A source's
+    failure is its own (its `sync.status` in `knowledge.source.list`), so it never makes
+    `status` `degraded` by itself: a revoked credential is its org's to fix, not a Loom
+    outage. A channel waiting for its notice is its org's work too. The Knowledge page,
+    under "Source failures and the worker's health", says when the sync worker itself is
+    listed."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0
     # At most 5 of them, the latest failure first.
     sample: list[OpsFailingSource] = Field(default_factory=list)
+    # Slack sources with a followed channel that has waited for its notice longer than
+    # knowledge_source_pending_notice_incident_days; 0 unless `read` is `read`. A namespace
+    # admin settles one in the namespace's work list (`channel_pending_notice`).
+    notice_waiting: int = 0
+    # At most 5 of them, the longest waiting first.
+    notice_waiting_sample: list[OpsNoticeWaiting] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
     # the restricted set, a restricted namespace's grant, the repository registry or the
@@ -320,7 +343,8 @@ class OpsIncidentsOutput(BaseModel):
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
     answer. Nothing here names another org."""
 
-    # `degraded` when an incident is listed, else `ok`; failing `sources` are no incident.
+    # `degraded` when an incident is listed, else `ok`; `sources`, failing or waiting for a
+    # notice, are no incident.
     status: Literal["ok", "degraded"]
     # Errors first, at most 20.
     incidents: list[OpsIncident] = Field(default_factory=list)
@@ -333,8 +357,10 @@ class OpsIncidentsOutput(BaseModel):
     # restricted namespace's grant or the repository registry could not be read, or a
     # platform admin's tenancy check refused.
     requests: OrgRead
-    # The org's document sources whose last sync failed, for its admin to fix; by
-    # default none, unread (`{failing: 0, sample: [], read: "unread"}`).
+    # The org's document sources whose last sync failed and its Slack sources with a
+    # channel waiting too long for its notice, for its admins to settle; by default none,
+    # unread (`{failing: 0, sample: [], notice_waiting: 0, notice_waiting_sample: [],
+    # read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)
     # The org's request objectives when `requests` is `read` on a ClickHouse-only
     # deployment: `server_faults` once the org has calls in the last 6 hours, then `latency`

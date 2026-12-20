@@ -17876,6 +17876,8 @@ export interface OpsIncident {
 export interface OpsIncidentSources {
   failing?: number;
   sample?: OpsFailingSource[];
+  notice_waiting?: number;
+  notice_waiting_sample?: OpsNoticeWaiting[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -17883,6 +17885,15 @@ export interface OpsFailingSource {
   namespace: string;
   name: string;
   status: string;
+}
+
+export interface OpsNoticeWaiting {
+  namespace: string;
+  name: string;
+  channel_id: string;
+  channel_name: string;
+  waiting_since: string;
+  status?: "source_notice_waiting";
 }
 
 export interface OpsObjective {

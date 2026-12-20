@@ -86643,6 +86643,25 @@ pub struct OpsFailingSource {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum OpsNoticeWaitingStatus {
+    #[serde(rename = "source_notice_waiting")]
+    SourceNoticeWaiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OpsNoticeWaiting {
+    pub namespace: String,
+    pub name: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub waiting_since: String,
+    #[serde(default = "default_ops_notice_waiting_status")]
+    pub status: OpsNoticeWaitingStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum OpsIncidentSourcesRead {
     #[serde(rename = "read")]
     Read,
@@ -86659,6 +86678,10 @@ pub struct OpsIncidentSources {
     pub failing: Integer,
     #[serde(default = "default_ops_incident_sources_sample")]
     pub sample: Vec<OpsFailingSource>,
+    #[serde(default = "default_ops_incident_sources_notice_waiting")]
+    pub notice_waiting: Integer,
+    #[serde(default = "default_ops_incident_sources_notice_waiting_sample")]
+    pub notice_waiting_sample: Vec<OpsNoticeWaiting>,
     #[serde(default = "default_ops_incident_sources_read")]
     pub read: OpsIncidentSourcesRead,
 }
@@ -120331,12 +120354,20 @@ fn default_ops_incident_sources_failing() -> Integer {
 fn default_ops_incident_sources_sample() -> Vec<OpsFailingSource> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_ops_incident_sources_notice_waiting() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_ops_notice_waiting_status() -> OpsNoticeWaitingStatus {
+    serde_json::from_str("\"source_notice_waiting\"").expect("schema default")
+}
+fn default_ops_incident_sources_notice_waiting_sample() -> Vec<OpsNoticeWaiting> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_ops_incident_sources_read() -> OpsIncidentSourcesRead {
     serde_json::from_str("\"unread\"").expect("schema default")
 }
 fn default_ops_incidents_output_sources() -> OpsIncidentSources {
-    serde_json::from_str("{\"failing\":0,\"sample\":[],\"read\":\"unread\"}")
-        .expect("schema default")
+    serde_json::from_str("{\"failing\":0,\"sample\":[],\"notice_waiting\":0,\"notice_waiting_sample\":[],\"read\":\"unread\"}").expect("schema default")
 }
 fn default_ops_incidents_output_objectives() -> Option<Vec<OpsObjective>> {
     serde_json::from_str("null").expect("schema default")
