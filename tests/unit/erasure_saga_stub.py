@@ -70,6 +70,8 @@ class _TraceCH:
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
+            return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
