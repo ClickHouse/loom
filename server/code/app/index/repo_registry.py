@@ -38,6 +38,7 @@ from server.code.domain.index.repos import (
 )
 from server.code.domain.index.repos import reset_for_tests as reset_snapshot_for_tests
 from server.core import governance_journal, pg, readiness
+from server.core.listed_names import quoted_name
 from server.core.secrets_at_rest import seal, unseal
 from server.observability import degradations
 from server.settings import settings
@@ -640,6 +641,20 @@ def parse_ls_remote(text: str) -> dict[str, Any]:
     return {"default_branch": default, "branches": branches}
 
 
+def _path_unread(repo: str, remote: str, returncode: int, said: str) -> ValueError:
+    """A failed read of the repository at a path on this host. git's words name the path,
+    which the operator configured and the caller did not name, so they go to the server
+    log, the operator's, and the sentence says whom to ask. No token and no proxy
+    password reaches the read of a path, so the words hold neither."""
+    logger.warning(
+        "git ls-remote of %s at %s exited %s: %s", repo, remote, returncode, said.strip()[-600:]
+    )
+    return ValueError(
+        f"could not read the repository {quoted_name(repo)} at its path (the server log "
+        "has git's reason); ask the operator who configured it"
+    )
+
+
 async def _ls_remote(
     repo: str,
     token: str,
@@ -655,7 +670,9 @@ async def _ls_remote(
     `proxy_identity` names the repository to an operator's git proxy: no row holds it yet.
     A remote that is a path on this host (an operator entry's) is named as the clone and
     the fetch name it (`job_remote`, `upload_pack_args`), so the three read one
-    repository: the path absolute and mounted read-only, with no network."""
+    repository. Inside the sandbox the path is mounted read-only and the job has no
+    network. On a host without it, where LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED admits
+    the op, the read is a plain process, as the entry's clone and fetches are there."""
     from server.code.app.index.git_proxy import GitProxyRefused, refused_by_proxy
     from server.code.app.index.gitrepo import (
         auth_env,
@@ -668,9 +685,8 @@ async def _ls_remote(
 
     remote = job_remote(git_remote or remote_for(repo))
     local = is_local_remote(remote)
-    # A path has no provider to name. Any other remote is parsed before a job starts,
-    # which refuses an entry's URL that holds a credential: the row and the answer of
-    # an add would carry it.
+    # A path has no provider to name. Any other remote is parsed before a job starts, as
+    # an add parses the one it stores: a remote it would refuse takes no branch.
     provider = "git" if local else parse_remote(remote).provider
     try:
         done = await run_job(
@@ -687,15 +703,14 @@ async def _ls_remote(
     out, err = done.stdout, done.stderr
     if done.returncode != 0:
         said = err.decode(errors="replace")
+        if local:
+            raise _path_unread(repo, remote, done.returncode, said)
         # An add's first contact with the remote: the operator's git proxy is named when
         # it is what refused.
         if refused := refused_by_proxy(said):
             raise ValueError(f"git ls-remote failed for {repo}: {refused}")
         text = said.lower()
         if "not found" in text or "authentication" in text or "could not read" in text:
-            if local:
-                # No token reads a path, and the caller named the entry, not its path.
-                raise ValueError(f"could not read the repository {repo} at its path")
             raise ValueError(
                 f"{provider} remote refused {repo}: the repository does not exist, "
                 "or it is private "

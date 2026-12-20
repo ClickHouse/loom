@@ -791,15 +791,25 @@ from, and an operator entry's remote can be a path on the server. The caller nam
 branch and no path: the path is the one the operator configured, and the registered row
 holds it. Before the row is written the op reads the repository at that path with
 `git ls-remote`, as a repository job: inside the sandbox the path is mounted read-only
-and the job has no network. The row is a registry entry with a local remote, and its
-clone and fetches follow the rule for such an entry
+and the job has no network. A host without the sandbox refuses the op, unless
+`LOOM_CODE_SELF_SERVICE_GIT_UNSANDBOXED` admits it, which leaves the op to platform
+admins: the read is then a plain process on the server, as the entry's own clone and
+fetches are there, on the repository the operator configured. The row is a registry
+entry with a local remote, and its clone and fetches follow the rule for such an entry
 ([repository-job sandbox](../operations/code-index-operations.md#repository-job-sandbox)):
 inside the sandbox where the host runs it, as plain processes with no build-based tier
-where it does not, and not at all there under `LOOM_CODE_SANDBOX_REQUIRED`. The answer
-gives the path as `remote` to the admin who added the branch, as it gives the URL of a
-network remote, and a refusal names the entry and not the path. An operator entry whose
-remote is a URL that holds a credential takes no branch: the call answers
-`REMOTE_REFUSED` before any job, since the row and the answer would hold the URL.
+where it does not, and not at all there under `LOOM_CODE_SANDBOX_REQUIRED`.
+
+The path is shown where the URL of a network remote is. The admin who added the branch
+reads it as the answer's `remote`. Every viewer of the branch's namespace reads it as
+the `repo_remote` state that `code.index_status` returns, and in the detail of the
+`cloning` stage that `code.index_status` and `code.repos` return. Viewers of the
+operator entry's namespace read the same path for the entry, so a branch shows it in no
+other place, to the viewers of one more namespace. A refusal names the repository and
+not the path: git's words for a read that failed, which name the path, go to the server
+log. An operator entry whose remote is a URL that holds a credential takes no branch:
+the call answers `REMOTE_REFUSED` before any job, in a sentence that names the entry and
+shows nothing of the URL, since the row and the answer would hold it.
 
 The tracker source writes name no namespace either (`tracker.source.add`,
 `tracker.source.set_mapping`, `tracker.source.rotate`, `tracker.source.remove`) and ask

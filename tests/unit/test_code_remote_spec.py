@@ -11,6 +11,7 @@ from server.code.app import repo_scope
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     PUBLIC_HOST,
+    holds_credential,
     host_owner_name,
     identity_parts,
     parse_remote,
@@ -100,6 +101,36 @@ def test_parse_remote(value: str, repo: str, url: str, provider: str) -> None:
 def test_parse_remote_refuses_unsafe_or_local_values(value: str) -> None:
     with pytest.raises(ValueError):
         parse_remote(value)
+
+
+@pytest.mark.parametrize(
+    ("remote", "held"),
+    [
+        ("https://x-access-token:ghp_secret@github.com/acme/widget.git", True),
+        ("https://ghp_secret@github.com/acme/widget.git", True),
+        ("https://user:@git.example.com/team/widget", True),
+        ("http://ghp_secret@git.example.com/team/widget", True),
+        ("ssh://git:secret@git.example.com/team/widget", True),
+        # the login name of ssh is no credential
+        ("ssh://git@git.example.com:2222/team/widget", False),
+        ("git@github.com:acme/widget.git", False),
+        ("https://github.com/acme/widget.git", False),
+        ("acme/widget", False),
+        ("/srv/mirrors/widget.git", False),
+        ("mirrors/user:secret@widget", False),
+        ("file:///srv/mirrors/widget.git", False),
+        ("https://[::1/acme/widget", False),  # cannot be split: the parse refuses it
+        ("", False),
+    ],
+)
+def test_holds_credential_reads_the_user_info_of_a_url(remote: str, held: bool) -> None:
+    """A credential in a URL's user info, told apart from what else `parse_remote`
+    refuses: a caller that names an entry, not a URL, is told which it is. Every remote
+    that holds one is a remote the parse refuses."""
+    assert holds_credential(remote) is held
+    if held:
+        with pytest.raises(ValueError):
+            parse_remote(remote)
 
 
 def test_an_absolute_scp_path_is_kept_as_given() -> None:

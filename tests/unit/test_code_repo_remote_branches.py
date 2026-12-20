@@ -7,6 +7,7 @@ the ones registered."""
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -513,31 +514,54 @@ _NO_REPOSITORY = (
 )
 
 
+_PATH_UNREAD = (
+    "could not read the repository 'acme/widgets' at its path (the server log has git's "
+    "reason); ask the operator who configured it"
+)
+
+
 @pytest.mark.asyncio
 async def test_a_path_remote_that_cannot_be_read_is_not_blamed_on_a_token(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """git's words for a path with no repository are its words for a private remote. For
-    a path the sentence names the entry and says where it failed; it holds no path (the
-    operator's, which the caller did not name) and no advice about a token."""
+    a path the sentence names the entry and says whom to ask; it holds no path (the
+    operator's, which the caller did not name) and no advice about a token. git's words,
+    which name the path, are in the server log, where the operator reads them."""
     from server.code.app.index import sandbox
 
+    def _logged() -> list[str]:
+        said = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        caplog.clear()
+        return said
+
+    caplog.set_level(logging.WARNING, logger="loom.code_index.repo_registry")
     path = "/srv/mirrors/widgets.git"
     _jobs(monkeypatch, sandbox.JobResult(128, b"", _NO_REPOSITORY))
     with pytest.raises(ValueError) as local:
         await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
-    assert str(local.value) == "could not read the repository acme/widgets at its path"
+    assert str(local.value) == _PATH_UNREAD
+    assert _logged() == [
+        f"git ls-remote of acme/widgets at {path} exited 128: " + _NO_REPOSITORY.decode().strip()
+    ]
+    # a remote over the network keeps its sentence, and its words are not logged: they
+    # can hold what the remote sent
     with pytest.raises(ValueError) as network:
         await reg.remote_has_branch("acme/widgets", "main", "")
     assert str(network.value) == (
         "github remote refused acme/widgets: the repository does not exist, or it is "
         "private and the token has no access to it"
     )
-    # any other failure of a path, and a read that ran out of time, read as a remote's
+    assert _logged() == []
+    # any other failure of a path reads the same, with its own words in the log
     _jobs(monkeypatch, sandbox.JobResult(1, b"", b"fatal: unable to read tree\n"))
     with pytest.raises(ValueError) as other:
         await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)
-    assert str(other.value) == "git ls-remote failed for acme/widgets"
+    assert str(other.value) == _PATH_UNREAD
+    assert _logged() == [
+        f"git ls-remote of acme/widgets at {path} exited 1: fatal: unable to read tree"
+    ]
+    # a read that ran out of time reads as a remote's
     _jobs(monkeypatch, TimeoutError())
     with pytest.raises(ValueError) as slow:
         await reg.remote_has_branch("acme/widgets", "main", "", git_remote=path)

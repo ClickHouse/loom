@@ -110,6 +110,21 @@ def parse_remote(value: str) -> RemoteSpec:
     return RemoteSpec(repo, url, provider, host)
 
 
+def holds_credential(remote: str) -> bool:
+    """Whether a remote is a URL whose authority carries a credential, read as
+    `parse_remote` reads one: a password, or any user info under a scheme other than
+    ssh, where it is the login name. An operator entry's remote can hold one, which no
+    registry row and no answer may carry. False for a path, for `login@host:path` and
+    for a URL that cannot be split, which `parse_remote` refuses."""
+    try:
+        parsed = urlsplit((remote or "").strip())
+    except ValueError:
+        return False
+    if not parsed.scheme or not parsed.netloc:
+        return False
+    return bool(parsed.password or (parsed.username and parsed.scheme != "ssh"))
+
+
 # Hosts that serve one host's repositories under another name, and the hosts that take
 # any port for their own. Used by `repo_key` and `public_provider`.
 _HOST_ALIASES = {
@@ -199,13 +214,6 @@ def stated_repo_key(value: str) -> str:
         if "." not in first or not rest:
             return ""
     return repo_key(raw, "")
-
-
-def provider_for(remote: str) -> str:
-    try:
-        return parse_remote(remote).provider
-    except ValueError:
-        return "git"
 
 
 def _forgejo_repo_url(remote: str) -> tuple[str, str, str]:

@@ -915,7 +915,7 @@ async def test_tier_jobs_run_in_a_checkout_sharing_the_mirrors_packs(
 
 
 async def test_the_read_before_an_add_lists_the_branches_of_a_repository_at_a_path(
-    tmp_path: Path,
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     """An operator entry's remote can be a path on the server, and a branch of it is
     added after `git ls-remote` read that path: inside the sandbox, the path mounted
@@ -952,10 +952,19 @@ async def test_the_read_before_an_add_lists_the_branches_of_a_repository_at_a_pa
     # no default, so the release-shaped branch leads
     assert detached == {"default_branch": "", "branches": branches[::-1]}
 
-    # a path that holds no repository is the entry's fault to name, not a token's
+    # a path that holds no repository is the entry's fault to name, not a token's: the
+    # sentence sends its reader to the operator, whose log has git's words and the path
+    missing = str(tmp_path / "none")
+    caplog.set_level("WARNING", logger="loom.code_index.repo_registry")
     with pytest.raises(ValueError) as unread:
-        await repo_registry.remote_branches("acme/widgets", "", git_remote=str(tmp_path / "none"))
-    assert str(unread.value) == "could not read the repository acme/widgets at its path"
+        await repo_registry.remote_branches("acme/widgets", "", git_remote=missing)
+    assert str(unread.value) == (
+        "could not read the repository 'acme/widgets' at its path (the server log has "
+        "git's reason); ask the operator who configured it"
+    )
+    (logged,) = [r.getMessage() for r in caplog.records if r.name.endswith("repo_registry")]
+    assert logged.startswith(f"git ls-remote of acme/widgets at {missing} exited ")
+    assert "does not appear to be a git repository" in logged
 
 
 _SCIP_HARNESS = Path(__file__).resolve().parents[2] / "scripts" / "scip_harness"
