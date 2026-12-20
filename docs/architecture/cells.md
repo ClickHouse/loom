@@ -709,14 +709,23 @@ in the token's org, read in the store that holds the links and the accounts
 (ClickHouse, or Postgres under the Postgres authority). The compare is in whole seconds,
 and a token issued inside a link's margin is refused
 (`scim_people.link_margin_seconds`). The margin is one second for
-the whole-second compare, the clock skew of a cutoff (`revocation.CLOCK_SKEW_S`), and
-the longer of `grant_cache_ttl_seconds` and the decision's deadline: a process that did
-not write the link answers that long from a decision it read before the link, kept or in
-flight, and a refresh answered from that decision mints a token. At the defaults the
-margin is 36 seconds. An unlinked row, a row of an address its account no longer
-names, a passwordless account's row and a row of another owner, an inactive account or
-another org do not count. A principal with no issue time is refused by every org but its
-own, and the token's own org reads no link time. An address is decided by the same rule
+the whole-second compare; the clock skew of a cutoff (`revocation.CLOCK_SKEW_S`),
+between two servers and, under the Postgres authority, between a server and Postgres,
+whose clock stamps a link; the bound within which a link's write lands after its stamp
+(`grant_claims.LANDS_WITHIN_S`, 30 seconds: a link is stamped inside an account
+claim, which cuts the change off at 20 seconds and each statement at 10); and the
+longer of `grant_cache_ttl_seconds` and the decision's deadline: a process that did not
+write the link answers that long from a decision it read before the link landed, kept
+or in flight, and a refresh answered from that decision mints a token. At the defaults
+the margin is 66 seconds. The margin a process applies is computed from its own
+`LOOM_GRANT_CACHE_TTL_SECONDS` and `LOOM_CH_TIMEOUT_READ_S`, and it holds while every
+server process runs the same values: after lowering either, it holds again once the last
+process on the higher value has restarted. A link counts by the match that verifies its
+account: its address is the one the account names, as both are stored. An unlinked row,
+a row of an address its account no longer names, a passwordless account's row and a row
+of another owner, an inactive account or another org do not count. A name on a token
+with no issue time is refused by every org but the token's own, and the token's own org
+reads no link time. An address is decided by the same rule
 in every org, with the account and the SCIM users of the org asked, and a personal
 service-account row is read in the token's org. A token of no one org (`*`), which only
 the host mints, names no account, so each org decides it by the name.

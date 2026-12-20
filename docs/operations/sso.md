@@ -332,11 +332,16 @@ org decides them by the address the account now holds, and `loom revoke-token --
 ends them. Another org admits the person only on a token issued after the newest link of
 their password account and that link's margin: a token issued before the link, or inside
 the margin after it, acts in no other org, so a platform admin signs in again once the
-margin is past. The margin is one second for the whole-second compare, five seconds of
-clock skew, and the longer of `LOOM_GRANT_CACHE_TTL_SECONDS` and the deadline of a
+margin is past. The margin is one second for the whole-second compare; five seconds of
+clock skew, between two servers and, under the Postgres authority, between a server and
+Postgres, whose clock stamps a link; 30 seconds, within which a link's write lands after
+its stamp; and the longer of `LOOM_GRANT_CACHE_TTL_SECONDS` and the deadline of a
 provisioning decision (30 seconds, or a smaller positive `LOOM_CH_TIMEOUT_READ_S`), which
 is how long a server process that did not write the link may still answer from a decision
-it read before it: 36 seconds by default. A session signed in under an address its
+it read before the link landed: 66 seconds by default. Run every server process with the
+same two values: the margin a process applies is computed from its own, and after
+lowering either it holds again once the last process on the higher value has restarted.
+A session signed in under an address its
 account no longer names ends at its next refresh. A person whose accounts in two orgs
 share a name and no verified email signs in to each org on its own. A platform admin
 whose subject is their email is decided by that email in every org, provisioned for that

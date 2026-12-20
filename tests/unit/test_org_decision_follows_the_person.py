@@ -33,6 +33,7 @@ from fastapi import HTTPException
 
 from server.auth import (
     authz,
+    grant_claims,
     identity_index,
     jit,
     login,
@@ -264,7 +265,6 @@ class Directory(People):
                 row = self.rows.get((org, name), {})
                 if (
                     org == p["org"]
-                    and email in p["addresses"]
                     and row.get("active")
                     and row.get("password_hash")
                     and row.get("contact_email") == email
@@ -592,12 +592,13 @@ async def test_the_earlier_session_is_refused_at_its_refresh_after_a_link_to_ano
     await _refresh_refused(second)
 
 
-def _linked_by_another_process(world: Directory, email: str) -> None:
-    """The rows a link of `acme/pat` to `email` leaves, written by another process: no
-    identity write runs here, so this process keeps the decisions it holds."""
+def _linked_by_another_process(world: Directory, email: str, *, ago: int = 0) -> None:
+    """The rows a link of `acme/pat` to `email` leaves, written by another process and
+    stamped `ago` seconds before they land: no identity write runs here, so this process
+    keeps the decisions it holds."""
     del world.links[(world.rows[("acme", "pat")]["contact_email"], "acme", "pat")]
     world.account("acme", "pat", email, password=True)
-    world.link(email, "acme", "pat")
+    world.link(email, "acme", "pat", ago=ago)
 
 
 async def test_a_refresh_answered_from_a_decision_kept_across_a_link_is_inside_its_margin(
@@ -622,6 +623,39 @@ async def test_a_refresh_answered_from_a_decision_kept_across_a_link_is_inside_i
     assert await scim.refuses_auth(minted, org="globex")
 
     clock.advance(scim_people.link_margin_seconds() - kept)
+    assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
+    await _refresh_refused(str(answer["refresh_token"]))
+
+
+@pytest.mark.parametrize("ttl", [10.0, 45.0], ids=["the default memo", "a longer memo"])
+async def test_a_token_minted_from_a_decision_read_as_a_link_lands_is_inside_the_links_margin(
+    stored: Directory,
+    sessions: MemoryOAuthStore,
+    clock: ManualClock,
+    monkeypatch: pytest.MonkeyPatch,
+    ttl: float,
+) -> None:
+    """A link is stamped when its write starts and lands inside the bound of the account
+    claim it is written under (`grant_claims.LANDS_WITHIN_S`). A process that reads a
+    session's decision as the link lands keeps it for `grant_cache_ttl_seconds`: `globex`
+    refuses the token of a refresh answered in the kept decision's last second, and
+    admits a token issued once the link is past its margin."""
+    monkeypatch.setattr(settings, "grant_cache_ttl_seconds", ttl)
+    _linked_account(stored)
+    written = int(grant_claims.LANDS_WITHIN_S)
+    clock.advance(written)  # the link was stamped here, `written` seconds ago
+    refresh = await _session(_PAT)  # this process keeps the session's decision from here
+    _linked_by_another_process(stored, _SECOND, ago=written)
+    _globex_holds(stored, _SECOND)
+
+    kept = int(ttl) - 1
+    clock.advance(kept)
+    answer = await _refresh(refresh)
+    minted = verify_token(answer["access_token"])
+    assert minted.issued_at == int(clock.time())
+    assert await scim.refuses_auth(minted, org="globex")
+
+    clock.advance(scim_people.link_margin_seconds() - written - kept)
     assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
     await _refresh_refused(str(answer["refresh_token"]))
 
@@ -661,12 +695,30 @@ async def test_tokens_kept_by_an_adopt_act_in_their_own_org_only(
     assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
 
 
-async def test_the_sign_in_that_links_an_account_is_refused_by_another_org_until_its_refresh(
+async def test_a_link_counts_in_the_letter_case_its_account_names_the_address_in(
+    stored: Directory, clock: ManualClock
+) -> None:
+    """A link counts by the match that verifies its account: its address is the one the
+    account names, letter for letter. `acme/pat` names its address with a capital and is
+    linked to that spelling, and `globex` holds the address: `globex` refuses the token
+    issued before the link and admits one issued once the link is past its margin."""
+    spelled = _PAT.capitalize()
+    stored.account("acme", "pat", spelled, password=True)
+    stored.link(spelled, "acme", "pat")
+    stored.account("globex", "second", _PAT)
+    stored.provision(_PAT)
+    await _in_acme_only(_password_login(ago=600))
+    clock.advance(scim_people.link_margin_seconds())
+    assert not await scim.refuses_auth(_password_login(ago=0), org="globex")
+
+
+async def test_a_link_written_as_a_session_starts_refuses_its_first_token_in_another_org(
     stored: Directory, sessions: MemoryOAuthStore, clock: ManualClock
 ) -> None:
-    """A link written during a sign-in is inside its margin for the first token of that
-    session, so `globex` refuses it. The session refreshes, and `globex` admits a token
-    it is issued once the link is past its margin."""
+    """A link written as a session starts, here on the stand-in of the links, is inside
+    its margin for the first token of that session, so `globex` refuses it. The session
+    refreshes, and `globex` admits a token it is issued once the link is past its
+    margin."""
     stored.account("acme", "pat", _PAT, password=True)
     stored.account("globex", "second", _PAT)
     stored.provision(_PAT)
@@ -690,12 +742,13 @@ async def test_the_sign_in_that_links_an_account_is_refused_by_another_org_until
     assert not await scim.refuses_auth(refreshed, org="globex")
 
 
-async def test_a_released_accounts_session_is_refused_at_its_refresh(
+async def test_the_session_of_an_account_gone_inactive_with_its_link_is_refused_at_its_refresh(
     stored: Directory, sessions: MemoryOAuthStore
 ) -> None:
-    """A claim release clears the account and forgets its links, and its owner keeps
-    another namespace. The session signed in under the account's address is refused at
-    its next refresh: no active account of the owner names that address."""
+    """The account is inactive and its link gone, the rows a claim release leaves, written
+    here by hand, and its owner keeps another namespace. The session signed in under the
+    account's address is refused at its next refresh: no active account of the owner
+    names that address."""
     _linked_account(stored)
     stored.account("acme", "notes", "", owner="pat")
     refresh = await _session(_PAT)

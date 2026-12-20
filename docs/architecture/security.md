@@ -1723,10 +1723,11 @@ as the account the token's org holds under it, and admits it only through an acc
 its own that holds, verified, an address that account holds verified
 ([cells](cells.md#scim-and-sign-in-across-cells)). It admits the name only on a token
 issued after the newest link of the person's password accounts in the token's org and
-that link's margin, and refuses a principal with no issue time. The margin is one
-second, the clock skew of a cutoff and the longer of `grant_cache_ttl_seconds` and the
-decision's deadline, 36 seconds by default: a process that did not write the link
-answers that long from a decision it read before it. A
+that link's margin, and refuses a name on a token with no issue time. The margin is one
+second, the clock skew of a cutoff, the 30 seconds within which a link's write lands and
+the longer of `grant_cache_ttl_seconds` and the decision's deadline, 66 seconds by
+default: a process that did not write the link answers that long from a decision it read
+before the link landed. A
 platform-admin read that names no org
 (`/v1/admin/audit.summary`, `budget.violations`, `consumers`, `events.tail`, and
 `fleet.cost`, which takes none) reads the rows of every org, so it decides again in each

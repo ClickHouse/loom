@@ -492,8 +492,9 @@ async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_l
     seconds of the link's time, from the end of its margin on
     (`scim_people.link_margin_seconds`), read by one statement on the registry's and the
     links' heads for the token's org, and by none in ClickHouse. A link of an account
-    stored under another letter case of its owner counts, and so does one the server
-    writes. A row unlinked, a live row of an address its account does not name, a
+    stored under another letter case of its owner counts, and so do one whose account
+    names its address with a capital and one the server writes. A row unlinked, a live
+    row of an address its account does not name, a
     passwordless account's row, another owner's, an inactive account's and another org's
     refuse no token. The token's own org reads no link time, and an org asked before the
     links' copy has passed admits no one."""
@@ -577,18 +578,29 @@ async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_l
     for after in (margin, margin + 300):
         assert not await refused(asked, after), after
         assert newer == [(home, handle, 0)], after
+    # A later link whose account names its address with a capital, linked to that spelling.
+    relinked = 2000
+    spelled = f"Spelled-{u}@example.com"
+    capital = await password_account(home, handle, spelled)
+    await link(spelled, home, capital, newest + timedelta(seconds=relinked))
+    await _create(spelled.lower())
+    for after in (margin + 300, relinked + margin - 1):
+        assert await refused(asked, after), after
+        assert newer == [(home, handle, 1)], after
+    assert not await refused(asked, relinked + margin)
+    assert newer == [(home, handle, 0)]
     # A link the server writes is stamped by the links' store: the token admitted above
     # was issued before it.
     await sso_links.link(address, [(home, account)], "test")
-    assert await refused(asked, margin + 300)
+    assert await refused(asked, relinked + margin)
     assert newer == [(home, handle, 1)]
-    assert not await refused(home, margin + 300)
+    assert not await refused(home, relinked + margin)
     assert strayed == []
     # A read of the links before their copy has passed fails, and the org admits no one.
     monkeypatch.setattr(mode_steps, "_passed", set())
     await admin.execute("DELETE FROM loom.mode_step_passes WHERE step = $1", sso_links.STEP)
     with pytest.raises(login.SignInUnavailable) as unread:
-        await refused(asked, margin + 300)
+        await refused(asked, relinked + margin)
     assert isinstance(unread.value.__cause__, mode_steps.StepOpen)
     assert newer == [] and strayed == []
 

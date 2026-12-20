@@ -337,11 +337,11 @@ async def test_another_org_reads_the_newest_link_of_the_persons_password_account
     live link of an active password account of the person in the token's org: whole
     seconds of the link's time, from the end of its margin on
     (`scim_people.link_margin_seconds`). The link counts whoever wrote it (`by`), and so
-    does one of an account stored under another letter case of its owner. A row
-    unlinked at its newest version, a live row of an address its account no longer
-    names, a passwordless account's row, another owner's, the row of an account inactive
-    at its newest version and another org's row refuse no token. The token's own org
-    reads no link time."""
+    do one of an account stored under another letter case of its owner and one whose
+    account names its address with a capital. A row unlinked at its newest version, a
+    live row of an address its account no longer names, a passwordless account's row,
+    another owner's, the row of an account inactive at its newest version and another
+    org's row refuse no token. The token's own org reads no link time."""
     home, asked, third = people.org, unique_org("scim-asked"), unique_org("scim-third")
     address, old, more = people.email("linked"), people.email("old"), people.email("more")
     margin = scim_people.link_margin_seconds()
@@ -388,6 +388,19 @@ async def test_another_org_reads_the_newest_link_of_the_persons_password_account
     for after in (margin, margin + 300):
         assert not await refused(asked, after), after
         assert link_times() == [None], after
+
+    # A later link whose account names its address with a capital, linked to that spelling.
+    relinked = 2000
+    lower = people.email("spelled")
+    spelled = lower.capitalize()
+    capital = await people.account("pat", spelled, password=True)
+    await people.link(spelled, capital, newest + timedelta(seconds=relinked), by=by)
+    await people.provision(lower)
+    for after in (margin + 300, relinked + margin - 1):
+        assert await refused(asked, after), after
+        assert link_times() == [{"newer": 1}], after
+    assert not await refused(asked, relinked + margin)
+    assert link_times() == [None]
 
 
 async def test_another_inactive_user_holds_the_subject_its_email_reaches(people: People) -> None:

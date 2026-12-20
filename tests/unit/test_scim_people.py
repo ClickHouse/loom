@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ import pytest
 
 from server.auth import (
     authz,
+    grant_claims,
     login,
     machines,
     org_scim_tokens,
@@ -23,6 +25,7 @@ from server.auth import (
     scim_people,
 )
 from server.core import cell, ch, mode_steps, pg
+from server.core.paths import REPO_ROOT
 from server.settings import settings
 
 _DEACTIVATED = scim.deactivated
@@ -173,7 +176,7 @@ class People:
                 }
             ]
         if sql == pg_sso_links._LINKED_SINCE:
-            names = ("org", "owner", "addresses", "issued", "margin")
+            names = ("org", "owner", "issued", "margin")
             row = await self.query_one(sql, dict(zip(names, args, strict=True)))
             return [row] if row else []
         if "unnest(work_addresses)" in sql:
@@ -1041,8 +1044,7 @@ async def test_each_account_read_of_another_orgs_decision_names_the_org_it_reads
     ]
     # The owner read of the org asked is bounded by the bytes the person's account left.
     assert people.reads[2]["bytes"] == scim_people.MAX_BYTES - len("pat") - len(_PAT)
-    link_time = people.reads[3]
-    assert (link_time["addresses"], link_time["issued"]) == ([_PAT], _ISSUED)
+    assert people.reads[3]["issued"] == _ISSUED
     heads = [
         scim_people._PG_OWNER,
         scim_people._PG_CONTACTS,
@@ -1211,8 +1213,13 @@ async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_l
     assert not await scim.refuses_auth(token, org="acme")
     assert await scim.refuses_auth(token, org="globex") is refused
     (read,) = _link_time_reads(people)
-    assert (read["org"], read["owner"], read["addresses"]) == ("acme", "pat", [_PAT])
-    assert (read["issued"], read["margin"]) == (issued, scim_people.link_margin_seconds())
+    # The read names the owner in the token's org and no address: every link counts.
+    assert read == {
+        "org": "acme",
+        "owner": "pat",
+        "issued": issued,
+        "margin": scim_people.link_margin_seconds(),
+    }
     assert (pg_sso_links._LINKED_SINCE in people.heads) is (arm == "postgres")
 
 
@@ -1224,15 +1231,75 @@ async def test_another_org_admits_only_a_token_issued_after_the_persons_newest_l
 def test_the_margin_of_a_link_covers_a_decision_another_process_still_answers(
     monkeypatch, ttl, read_timeout, kept
 ):
-    """The margin is the second of the whole-second compare, the clock skew of a cutoff
-    and the longer of the two lives a decision read before the link has on a process
-    that did not write it: the memo's (`grant_cache_ttl_seconds`) and a read in flight's
-    (the decision's deadline, 30 seconds or a shorter positive `ch_timeout_read_s`),
-    rounded up to a whole second."""
+    """The margin is the second of the whole-second compare, the clock skew of a cutoff,
+    the bound within which a link's write lands (the change of an account claim, 20
+    seconds, and a statement sent as it is cut off, 10) and the longer of the two lives
+    a decision read before then has on a process that did not write the link: the
+    memo's (`grant_cache_ttl_seconds`) and a read in flight's (the decision's deadline,
+    30 seconds or a shorter positive `ch_timeout_read_s`), rounded up to a whole
+    second. At the defaults it is 66 seconds."""
     assert (settings.grant_cache_ttl_seconds, settings.ch_timeout_read_s) == (10.0, 30.0)
+    assert scim_people.link_margin_seconds() == 66
+    assert grant_claims.LANDS_WITHIN_S == grant_claims.CHANGE_S + grant_claims._STATEMENT_S == 30
     monkeypatch.setattr(settings, "grant_cache_ttl_seconds", ttl)
     monkeypatch.setattr(settings, "ch_timeout_read_s", read_timeout)
-    assert scim_people.link_margin_seconds() == 1 + revocation.CLOCK_SKEW_S + kept
+    assert scim_people.link_margin_seconds() == 1 + revocation.CLOCK_SKEW_S + 30 + kept
+
+
+def _functions_calling(path: str, called: str, **keyword: int) -> dict[str, ast.AST]:
+    """The functions of `path` that call `called` (a name or an attribute), with the
+    keyword `keyword` when one is given: each by its name."""
+    found: dict[str, ast.AST] = {}
+    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for call in ast.walk(function):
+            if not isinstance(call, ast.Call):
+                continue
+            name = getattr(call.func, "attr", None) or getattr(call.func, "id", None)
+            given = {k.arg: getattr(k.value, "value", None) for k in call.keywords}
+            if name == called and all(given.get(k) == v for k, v in keyword.items()):
+                found[function.name] = function
+    return found
+
+
+def test_every_live_link_is_stamped_inside_an_account_claim() -> None:
+    """The margin holds the bound within which a link's write lands, which is the bound
+    of the account claim it is stamped under (`grant_claims.account_change`). Fails when
+    a function stamps a live link outside one: `sso_links.link` is the one writer that
+    holds no claim itself, and each function that calls it does."""
+    links = "server/auth/sso_links.py"
+    writers = _functions_calling(links, "_write", linked=1)
+    assert set(writers) == {"link", "attest_domain"}
+    callers = {
+        f"{path}::{name}": function
+        for path in (
+            links,
+            "server/identity/app/account_admin.py",
+            "server/identity/app/password_link.py",
+        )
+        for name, function in _functions_calling(path, "link").items()
+    }
+    assert set(callers) == {
+        f"{links}::link_live",
+        "server/identity/app/account_admin.py::link_account",
+        "server/identity/app/password_link.py::set_password",
+    }
+    claimed = {**callers, f"{links}::attest_domain": writers["attest_domain"]}
+    for name, function in claimed.items():
+        held = [n for n in ast.walk(function) if getattr(n, "id", None) == "account_change"]
+        assert held, f"{name} writes a live link outside an account claim"
+    # No other module calls the writer that holds no claim.
+    others = [
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in sorted((REPO_ROOT / "server").rglob("*.py"))
+        if "sso_links.link(" in path.read_text(encoding="utf-8")
+    ]
+    assert others == [
+        "server/identity/app/account_admin.py",
+        "server/identity/app/password_link.py",
+    ]
 
 
 @pytest.mark.parametrize("ttl", [float("inf"), float("nan")], ids=["inf", "nan"])
@@ -1272,9 +1339,9 @@ async def test_a_name_behind_a_token_is_decided_by_the_tokens_issue_time(people,
     assert await scim.refuses_auth(token, org="globex") is not past
 
 
-async def test_another_org_refuses_a_principal_with_no_issue_time(people, arm):
-    """A principal with no issue time is refused by every org but its own, with no read
-    of a link time."""
+async def test_another_org_refuses_a_name_on_a_token_with_no_issue_time(people, arm):
+    """A name on a token with no issue time is refused by every org but the token's own,
+    with no read of a link time."""
     _shared_address(people)
     token = _person(issued_at=None)
     assert not await scim.refuses_auth(token, org="acme")

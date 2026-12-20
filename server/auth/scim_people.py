@@ -19,7 +19,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.auth import org_scim_tokens, pg_machines, pg_scim, pg_sso_links, revocation
+from server.auth import (
+    grant_claims,
+    org_scim_tokens,
+    pg_machines,
+    pg_scim,
+    pg_sso_links,
+    revocation,
+)
 from server.core import cell, ch, pg, pg_grants, pg_registry
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
@@ -75,15 +82,20 @@ def link_margin_seconds() -> int:
     """Seconds from a link's second during which a token counts as issued before it.
 
     One second, since a link's time and an issue time are compared in whole seconds.
-    `revocation.CLOCK_SKEW_S`, since another replica's clock stamps the issue time. Then
-    the longest a decision read before the link still answers on a process that did not
-    write it, which mints a token from that answer: `grant_cache_ttl_seconds` for an
-    answer the process keeps, or the decision's own deadline for a read in flight that
-    straddles the link. A life that is not finite keeps an answer for good: refused."""
+    `revocation.CLOCK_SKEW_S`, for the skew between the clock that stamps an issue time
+    and the one that stamps a link: two servers', and under the Postgres authority a
+    server's and Postgres's, whose clock stamps a link. `grant_claims.LANDS_WITHIN_S`,
+    since a link is stamped when its write starts and another process reads it once the
+    write has landed, inside the bound of the account claim it is stamped under. Then
+    the longest a decision read before that still answers on a process that did not
+    write the link, which mints a token from that answer: `grant_cache_ttl_seconds` for
+    an answer the process keeps, or the decision's own deadline for a read in flight. A
+    life that is not finite keeps an answer for good: refused."""
     kept = max(float(settings.grant_cache_ttl_seconds), _decision_seconds())
     if not math.isfinite(kept):
         raise _Refused
-    return 1 + revocation.CLOCK_SKEW_S + math.ceil(kept)
+    landed = math.ceil(grant_claims.LANDS_WITHIN_S)
+    return 1 + revocation.CLOCK_SKEW_S + landed + math.ceil(kept)
 
 
 def requires_provisioning() -> bool:
@@ -112,7 +124,7 @@ async def refuses_subject(
     `issued_at` is the issue time of that token. An org other than `home` admits a name
     only on a token issued after the newest link of the password accounts of the name's
     person in `home` and that link's margin (`_Decision.linked_since`), and refuses a
-    token with no issue time.
+    name on a token with no issue time.
 
     `verified_email` is the address a sign-in, a token issue or a refresh verified for
     `subject`. Where `org` holds an account under `subject`, an active account of its
@@ -456,7 +468,7 @@ class _Decision:
         holder = await self.holder(sorted(verified))
         if holder is None:
             return
-        if self.issued_at is None or await self.linked_since(owner, sorted(verified)):
+        if self.issued_at is None or await self.linked_since(owner):
             return
         mandatory.update(own)
         if "@" in holder:
@@ -487,31 +499,28 @@ class _Decision:
             )
         return self._sole_owner(rows)
 
-    async def linked_since(self, owner: str, addresses: list[str]) -> bool:
+    async def linked_since(self, owner: str) -> bool:
         """Whether the token was issued before the newest live link of an active
         password account of `owner` in the token's org, or inside that link's margin
         (`link_margin_seconds`).
 
         A link changes the address an account holds verified, and a token carries no
         address, so another org admits the person only on a token issued after every
-        such link. A passwordless account is verified without a link and its rows do
-        not count. `addresses` are the verified addresses of `owner`'s accounts in the
-        token's org, so every link that counts is of one of them."""
+        such link. A link counts by the match that verifies its account: its address is
+        the one the account names, as both are stored. A passwordless account is
+        verified without a link and its rows do not count."""
         params: dict[str, Any] = {
             "org": self.home,
             "owner": owner,
-            "addresses": addresses,
             "issued": self.issued_at,
             "margin": link_margin_seconds(),
         }
         if pg.enabled():
             self.bounded(params)
             return await pg_sso_links.linked_since(**params)
-        # `email IN` and the inner `org` change no answer: they narrow
-        # `loom.sso_links` and `loom.namespaces` by their keys.
         row = await self.query(
             """SELECT 1 AS newer FROM loom.sso_links FINAL
-            WHERE org = {org:String} AND linked = 1 AND email IN {addresses:Array(String)}
+            WHERE org = {org:String} AND linked = 1
               AND toUnixTimestamp(linked_at) + {margin:UInt32} > {issued:Int64}
               AND (org, namespace, email) IN (
                   SELECT org, namespace, contact_email FROM loom.namespaces FINAL
