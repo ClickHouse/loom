@@ -255,26 +255,28 @@ raises, makes every leg read `unavailable: reach_unverified`, and no upstream is
 Work that reads a mirrored or connected source, or a person's own account, runs as
 private work, which keeps what it read out of logs, spans and metrics ([the
 mirror](document-sources.md#the-mirror)). This is all of it
-(`server.core.diagnostics.private_work`, and `private_sync.scope` for the sync pass):
+(`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs the sync
+pass, the retirement pass, the turn backfill and `loom rechunk`):
 
-- a read of a namespace that holds an active mirrored source, whose plan source access
-  marks: `knowledge.search`, `get`, `outline`, `list`, `download`, `synthesize`,
-  `knowledge.inspect`, `knowledge.catalog` and `knowledge.source.inspect`, the
-  `search.query` sections, `memory.ask`'s source context, `memory.stack`, `context.pack`
-  and the repository docs, with source access's own reads of the mirrors and their
-  publication checks;
-- a mirrored source's private sync pass, its retirement and its turn backfill, and
-  `loom rechunk` over a mirror's documents;
+- a read of a namespace that holds an active mirrored source, or whose registrations
+  cannot be read, whose plan source access marks: `knowledge.search`, `get`, `outline`,
+  `list`, `download`, `synthesize`, `knowledge.inspect`, `knowledge.catalog` and
+  `knowledge.source.inspect`, the `search.query` sections, `memory.ask`'s source context,
+  `memory.stack`, `context.pack` and the repository docs, with source access's own reads
+  of the mirrors and their publication checks;
+- a mirrored source's private sync pass and its turn backfill, and `loom rechunk` over a
+  mirror's documents;
+- the source retirement pass (`knowledge_source_retire`), an assigned source's copy-age
+  scan and retirement included;
 - a connected source: adding, checking and updating it, every native search of it, and a
   fresh re-read of a mirrored copy or of a connected account;
 - connecting an account: the OAuth callback and the source worker's finish step;
 - the [MCP source worker](mcp-source-worker.md)'s enrollment, setup, credential,
   authorization, approval and read operations;
 - a crawl source's operations;
-- the owner and access checks the `knowledge.source` ops make of a mirrored or connected
-  source;
-- the native assistant's answer whose token reads mirrored sources, and its admission
-  check;
+- the owner and access checks the `knowledge.source` ops make;
+- the native assistant's answer on a namespace that holds an active mirrored source, and
+  its admission check;
 - the commit of a marked request's own event row.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
