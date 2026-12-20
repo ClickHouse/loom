@@ -1455,6 +1455,10 @@ async def _a_pass_of_the_worker(monkeypatch: pytest.MonkeyPatch, cfg: Any) -> No
 
 _END_STOPS = {
     "before the first index is finished": ("server.code.app.index.bootstrap", "_finish"),
+    "before the stage of the first index is written": (
+        "server.code.app.index.bootstrap",
+        "_write_embed_stage",
+    ),
     "after the first index is finished": ("server.code.app.index.seed_state", "complete"),
 }
 
@@ -1499,6 +1503,10 @@ async def test_a_build_stopped_at_its_end_follows_a_commit_that_deletes_a_file(
             break
 
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == deleted
+    assert await repo.get_state(seeded.org, seeded.namespace, "bootstrap_stage") in (
+        "ready",
+        "embedding",
+    )
     assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE
     assert await _rows(get_client(), "code_files", seeded, "path", "AND path = 'src/c.py'") == []
     await _assert_same_as_full(repo, seeded, full, commits=False)

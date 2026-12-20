@@ -39,6 +39,7 @@ from server.code.app.index.pass_budget import (
 from server.code.app.index.pass_fetch import _publish_clone_head, fetch_entry, prefetch_mirrors
 from server.code.app.index.pass_stream import ingest_round_robin
 from server.code.domain.index.repo_documents import STATE_KEY as REPO_DOCUMENTS_KEY
+from server.code.domain.index.state import STAGE_KEY
 from server.code.store.index.repair_evidence import RetiredRow, capture_repair
 from server.core import governance_journal, leases, org_registry, pg, pg_registry
 from server.core.errors import caller_text
@@ -610,11 +611,8 @@ async def _run_repo(
     await _publish_clone_head(repo, org, ns, head, cfg.git_branch)
     # Each watermark is counted against the tip just fetched, and again in `_post_steps`.
     await tier_lags.publish(repo, cfg, head)
-    state = await repo.get_states(org, ns, ["git_head", REPO_DOCUMENTS_KEY])
+    state = await repo.get_states(org, ns, ["git_head", REPO_DOCUMENTS_KEY, STAGE_KEY])
     watermark = state.get("git_head", "")
-    if seeded.get("phase") in seed_state.RUNNING and watermark == seeded.get("head"):
-        # A build from a base stopped between the end of its first index and its own end.
-        await seed_state.complete(org, ns, built_from=str(seeded.get("base") or ""))
     result.head = head
     plan = RepoPass(
         cfg,
@@ -625,6 +623,14 @@ async def _run_repo(
         walk=bool(watermark),
         documents=bool(state.get(REPO_DOCUMENTS_KEY)),
     )
+    if seeded.get("phase") in seed_state.RUNNING and watermark == seeded.get("head"):
+        # A build from a base stopped after the watermark of its first index. Its end follows
+        # the end of that index, which the stage says: until then the bootstrap leg finishes
+        # it again (`seed.build_step`), before any commit of the branch.
+        if state.get(STAGE_KEY) not in ("ready", "embedding"):
+            plan.bootstrap = True
+            return plan
+        await seed_state.complete(org, ns, built_from=str(seeded.get("base") or ""))
     if not watermark:
         if self_service:
             # The first index is built a slice per pass, with a
