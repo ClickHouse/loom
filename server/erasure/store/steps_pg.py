@@ -2458,8 +2458,9 @@ _SESSION_RESIDUE = (
     "AND j.session_id = $3 AND j.kind = 'extraction'"
 )
 _SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
-# A thread head's `updated_at` is its write's time floored to the second: the write may be
-# up to a second later.
+# A thread head's `updated_at` is its write's second or later (`pg_threads._NEXT_S`), so a
+# count of the heads written after a point may take in one from before it but never misses
+# one after it.
 _THREAD_WRITTEN = "updated_at + interval '1 second'"
 # What each session step deletes that was written after $4 (`pg_session_written_after`).
 _SESSION_WRITES = {
@@ -3185,6 +3186,12 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "lengthened, and who set it, no memory content; copied once from the ClickHouse "
         "table at the first boot."
     ),
+    "loom.instances": (
+        "one heartbeat row per Loom process: build, schema version, fingerprints and host, "
+        "no tenant data; copied once from the ClickHouse KeeperMap at the first boot, and "
+        "the leader deletes a row an hour past its last beat but the newest of each schema "
+        "version."
+    ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
     ),
@@ -3827,12 +3834,19 @@ _STEP_ONLY = {
 }
 # The rows each user access step changes, dated by their last write, and what `$2` binds:
 # the user as a principal, or the name of their personal collection. A grant's, a group's
-# or a tree row's version is its writer's clock in nanoseconds. A registry row's
-# `updated_at` is cut to whole seconds, so one written in the second `$3` names counts.
+# or a tree row's version is its writer's clock in nanoseconds. An invitation has no
+# version: `created_at` is its only time, which a rewrite keeps, so the count is of the
+# invitations the user made since. A registry row's `updated_at` is cut to whole seconds,
+# so one written in the second `$3` names counts.
 _ACCESS_WRITES = {
     "pg_grants.revoke": (
         "SELECT count(*) FROM loom.namespace_grants WHERE org = $1"
         " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3",
+        "principal",
+    ),
+    "pg_invites.forget_maker": (
+        "SELECT count(*) FROM loom.namespace_invites WHERE org = $1 AND created_by = $2"
+        " AND created_at > $3",
         "principal",
     ),
     "pg_groups.remove_member": (
@@ -3876,11 +3890,11 @@ async def pg_written_after(
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too, and a user's access steps change the grant, group, registry and tree
-    rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a table
-    the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps run
-    and the journal, the only dated record of a memory write, dropped a row committed after
-    `after`: in one of the namespaces, or in any namespace of the org for a user."""
+    since count too, and a user's access steps change the grant, invitation, group, registry
+    and tree rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
+    table the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps
+    run and the journal, the only dated record of a memory write, dropped a row committed
+    after `after`: in one of the namespaces, or in any namespace of the org for a user."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)

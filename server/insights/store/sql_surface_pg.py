@@ -22,15 +22,25 @@ SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
              aclexplode(c.relacl) a
         WHERE a.grantee = r.oid ORDER BY 1) AS privileges,
+  ARRAY(SELECT ARRAY[n.nspname || '.' || c.relname || ' ' || a.privilege_type,
+                     pg_get_userbyid(a.grantor)::text]
+        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
+             aclexplode(c.relacl) a
+        WHERE a.grantee = r.oid AND a.grantor <> c.relowner ORDER BY 1) AS granted_by_others,
   ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
         WHERE m.member = r.oid ORDER BY 1) AS member_of,
   array_remove(ARRAY[
     CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
     CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
     CASE WHEN r.rolreplication THEN 'REPLICATION' END,
-    CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes
+    CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes,
+  pg_has_role(current_user, r.oid, 'USAGE WITH ADMIN OPTION') AS admin_option
 FROM pg_roles r WHERE r.rolname = $1
 """
+_LOOM_ROLE = (
+    "SELECT quote_ident(current_user) AS name, rolsuper, rolcreaterole FROM pg_roles "
+    "WHERE rolname = current_user"
+)
 
 
 def _db() -> str:
@@ -38,9 +48,10 @@ def _db() -> str:
 
 
 async def read_surface(ch: Any) -> surface_pg.Surface:
-    """The source views' bodies and the tables' engines, in one catalog read."""
+    """The source views' bodies and the tables' engines and comments, in one catalog
+    read."""
     rows = await ch.query_all(
-        "SELECT name, engine_full, as_select FROM system.tables "
+        "SELECT name, engine_full, as_select, comment FROM system.tables "
         "WHERE database = {db:String} AND name IN {names:Array(String)}",
         params={
             "db": database(),
@@ -53,7 +64,8 @@ async def read_surface(ch: Any) -> surface_pg.Surface:
         return str(found[name]["as_select"]) if name in found else ""
 
     tables = {t: str(found[t]["engine_full"]) for t in surface_pg.TABLES if t in found}
-    return surface_pg.Surface(body(surface_pg.SCOPE), body(surface_pg.RESTRICTED), tables)
+    comments = {t: str(found[t]["comment"]) for t in surface_pg.TABLES if t in found}
+    return surface_pg.Surface(body(surface_pg.SCOPE), body(surface_pg.RESTRICTED), tables, comments)
 
 
 async def replicas(ch: Any) -> tuple[bool, dict[str, str]]:
@@ -81,9 +93,15 @@ async def run(ch: Any, statements: list[str]) -> None:
     await sql_access.run(statements, ch=ch)
 
 
-async def make_tables(ch: Any, name: str, *, replace: bool) -> None:
+async def make_tables(ch: Any, name: str, *, replace: bool, split: surface_pg.Split) -> None:
+    """The three tables, each recording the replica count and the limit its pool was split
+    for."""
     await run(
-        ch, [surface_pg.table_sql(_db(), t, name, replace=replace) for t in surface_pg.TABLES]
+        ch,
+        [
+            surface_pg.table_sql(_db(), t, name, replace=replace, split=split)
+            for t in surface_pg.TABLES
+        ],
     )
 
 
@@ -174,10 +192,11 @@ async def locked(*, wait: bool) -> AsyncIterator[Any | None]:
         yield conn
 
 
-async def creates_roles(conn: Any) -> bool:
-    return bool(
-        await conn.fetchval("SELECT rolcreaterole FROM pg_roles WHERE rolname = current_user")
-    )
+async def loom_role(conn: Any) -> tuple[str, bool, bool]:
+    """Loom's own Postgres role: its name as SQL spells it, whether it is a superuser, and
+    whether it holds CREATEROLE."""
+    row = await conn.fetchrow(_LOOM_ROLE)
+    return str(row["name"]), bool(row["rolsuper"]), bool(row["rolcreaterole"])
 
 
 async def version_num(conn: Any) -> int:
@@ -195,6 +214,8 @@ async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
         tuple(row["privileges"]),
         tuple(row["member_of"]),
         tuple(row["attributes"]),
+        tuple((str(p), str(g)) for p, g in row["granted_by_others"]),
+        bool(row["admin_option"]),
     )
 
 

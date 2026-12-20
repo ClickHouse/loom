@@ -74,7 +74,7 @@ async def test_an_add_s_probes_draw_on_the_budget_of_the_source_it_adds(
     one_at_a_time = Declared(1.0, burst=1)
     with (
         source_draw.adding_scope(
-            ORG, NS, SRC.name, SRC.kind, source_id=SRC.source_id, dry_run=False
+            ORG, NS, SRC.name, SRC.kind, source_id=SRC.source_id, dry_run=False, budget={}
         ),
         upstream_draw.step(batch=5),
     ):
@@ -87,11 +87,31 @@ async def test_an_add_s_probes_draw_on_the_budget_of_the_source_it_adds(
     assert budget_waits == [pytest.approx(5)]
 
 
+async def test_an_add_s_probes_draw_at_the_rate_it_declares(
+    upstream_budgets: FakeBudgets,
+) -> None:
+    """The probes run at the declared rate the add stores, so the budget its turns draw
+    on holds that rate from the first call, never the documented one."""
+    with source_draw.adding_scope(
+        ORG,
+        NS,
+        SRC.name,
+        SRC.kind,
+        source_id=SRC.source_id,
+        dry_run=False,
+        budget={"declared_rps": 0.5},
+    ):
+        await upstream_draw.draw(documented=Declared(3.0))
+    assert upstream_budgets.state(KEY).declared_rps == 0.5
+
+
 async def test_the_dry_runs_of_one_name_share_one_budget_no_source_draws_on(
     upstream_budgets: FakeBudgets,
 ) -> None:
     for source_id, name in (("s-2", "wiki"), ("s-3", "wiki"), ("s-4", "team-wiki")):
-        with source_draw.adding_scope(ORG, NS, name, "notion", source_id=source_id, dry_run=True):
+        with source_draw.adding_scope(
+            ORG, NS, name, "notion", source_id=source_id, dry_run=True, budget={}
+        ):
             await upstream_draw.draw()
     credentials = [k.credential_id for k in upstream_budgets.rows]
     assert len(credentials) == 2 and all(c.startswith("checking:") for c in credentials)

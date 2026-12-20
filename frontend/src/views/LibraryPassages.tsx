@@ -45,6 +45,7 @@ import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
 import { TipTarget } from "../components/ui/TipTarget";
+import { Tip } from "../components/ui/Tooltip";
 import { ReportMissingButton, ReportProblemButton } from "../flows/ReportProblemButton";
 import { citedLink } from "../lib/discussion";
 import { displayLink } from "../lib/displayLink";
@@ -60,6 +61,7 @@ import {
 import { citation } from "../lib/locator";
 import { isCollectionName } from "../lib/namespace";
 import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
+import { ARCHIVED, archivedLine } from "../lib/sourceArchive";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
@@ -572,6 +574,9 @@ export function LibraryPassages({
             const dated = parseChTime(h.source_modified_at) ? h.source_modified_at : null;
             // A key the citation already names is not named again.
             const matched = (h.keys_matched ?? []).filter((k) => k !== h.locator?.key_path);
+            // A passage of an archived source or place: its date and its replacements.
+            const lifecycle = h.use_guidance?.lifecycle;
+            const archived = lifecycle?.status === "archived" ? archivedLine(lifecycle) : "";
             const excerptId = `${PASSAGES_PANEL_ID}-excerpt-${i}`;
             return (
               <li key={hitKey(h)}>
@@ -592,6 +597,7 @@ export function LibraryPassages({
                       matched.length ? `matched ${matched.join(", ")}` : "",
                       h.since === "changed" ? SINCE.changed.text : "",
                       h.restored_since ? MAYBE_DELETED : "",
+                      archived,
                     ]
                       .filter(Boolean)
                       .join(", ")}
@@ -611,6 +617,15 @@ export function LibraryPassages({
                         <Badge size="sm" state={SINCE.changed.state} text={SINCE.changed.text} />
                       )}
                       {h.restored_since && <Badge size="sm" state="warning" text={MAYBE_DELETED} />}
+                      {/* Inside the open button: no tab stop; the tooltip opens on hover and
+                          the button's name carries its text. */}
+                      {archived && (
+                        <Tip content={archived} describes={false}>
+                          <span className="inline-flex shrink-0 list-row-control">
+                            <Badge size="sm" state="warning" text={ARCHIVED} aria-hidden="true" />
+                          </span>
+                        </Tip>
+                      )}
                       {matched.map((k) => (
                         <Badge key={k} size="sm" state="neutral" text={k} />
                       ))}

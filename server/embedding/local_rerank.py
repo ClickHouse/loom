@@ -57,11 +57,17 @@ _RECHECK_S = 0.25
 # sixteen they score 5 to 7% and 10 to 13% faster than one pair at a time, for about 80 MB
 # more at the peak on dense text, and one dense passage slows only the three pairs beside it.
 ONE_PAIR_MAX_THREADS = 6
-MANY_THREADS_BATCH = 4
+MANY_THREADS_BATCH = 4  # not a setting: measured with the thread bound above it
 # not a setting: the characters a pair's fixed cost in an inference is worth, counted per
 # pair in the rate (`_Turns.rate`), so one short inference's rate does not price a longer
 # search's pairs too high and leave out pairs that would fit
 PAIR_CHARS = 100
+# not a setting: how long before its deadline an inference's head is fitted to end and its
+# run stops (`_Turns.fits`, `score`). Its scores reach the waiting search over four loop
+# turns (the executor's future, the inference's task, the shield, the caller's task), and
+# the deadline's timer firing first throws every score away. It also covers a caller whose
+# own cut falls that much before the deadline the rerank reads (code.search's stage).
+HANDOFF_S = 0.05
 
 
 class _CrossEncoder(Protocol):
@@ -98,19 +104,24 @@ def _clock() -> float:
 def score(
     model: _CrossEncoder, query: str, passages: list[str], batch: int, until: float | None = None
 ) -> list[float]:
-    """The scores of the first passages, in input order, `batch` pairs per ONNX run: of
-    every passage, or with `until`, a `_clock` time, of those before the first batch that
-    would end past it were it as long as the longest batch so far, the first batch always.
-    Raises ValueError when the model answers another count for the passages it scored."""
+    """The scores of the first passages, in input order, `batch` pairs per ONNX run. With
+    `until`, a `_clock` time, it stops before a batch that would end past it, were it as
+    long as the longest batch so far or as long as this run's seconds per character take
+    for its text, whichever is longer; the first batch always runs. Raises ValueError when
+    the model answers another count for the passages it scored."""
+    sizes = [len(query) + len(p) + PAIR_CHARS for p in passages]
     scores: list[float] = []
-    longest, mark = 0.0, _clock()
+    started = mark = _clock()
+    longest = 0.0
     # fastembed runs a batch as its first score is read, so the inference stops between two
     for s in model.rerank(query, passages, batch_size=batch):
         scores.append(float(s))
-        if until is not None and len(scores) % batch == 0 and len(scores) < len(passages):
+        done = len(scores)
+        if until is not None and done % batch == 0 and done < len(passages):
             now = _clock()
             longest, mark = max(longest, now - mark), now
-            if now + longest > until:
+            per_char = (now - started) / sum(sizes[:done])
+            if now + max(longest, per_char * sum(sizes[done : done + batch])) > until:
                 return scores
     if len(scores) != len(passages):
         raise ValueError(f"{len(scores)} scores for {len(passages)} passages")
@@ -188,13 +199,14 @@ class _Turns:
         self, alias: str, deadline: float, sizes: list[int], starts: float | None = None
     ) -> int:
         """How many of the first pairs, of `sizes` characters each (as `rate` counts them),
-        started now, or at `starts` if later, end by `deadline`, in loop time, at the rate of
-        `alias`'s last finished inference here: all of them while there is none."""
+        started now, or at `starts` if later, end HANDOFF_S before `deadline`, in loop time,
+        at the rate of `alias`'s last finished inference here: all of them while there is
+        none."""
         rate = self.rate.get(alias)
         if rate is None:
             return len(sizes)
         now = asyncio.get_running_loop().time()
-        left = deadline - (now if starts is None else max(now, starts))
+        left = deadline - HANDOFF_S - (now if starts is None else max(now, starts))
         total = 0
         for n, size in enumerate(sizes):
             total += size
@@ -207,22 +219,24 @@ class _Turns:
         loop time, and return how many of the first pairs, of `sizes` characters each, it
         scores: those that fit the time left then (`fits`), and at least one for a search
         that found the slot free, so a model slower than the budget fails as such and the
-        estimate stays current. The slot is held on return. Raises Busy, holding nothing:
-        while another search waits for the slot, unless that one is of the org whose
-        inference runs and `org` is not, when this search takes its seat and that one's wait
-        ends as Busy; when the slot is free but the caller's cut is due; when `deadline` or
-        the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again every _RECHECK_S)
-        passes during the wait; or when a search that finds the slot taken could not start
-        in time. Before the wait that is a search with no time left to wait, with `deadline`
-        before the running inference should end (`ends`), or for another org than the
-        holder's with its wait's end before then; or one that fits no pair in what is left
-        after `ends`. Those are bets: another org's inference does not move the caller's cut,
-        but the caller's own provider waits meanwhile can (`BudgetDeadline`), and the rate is
-        the one before the running inference's, which is not known until it ends. So a
-        search whose cut would have moved out, or that the running inference's rate would
-        have let start, can still be refused: seated on that chance, it would keep other
-        searches from the seat, the holder's org's next one included, which cannot take it.
-        After the wait it is a search that fits no pair in what is left."""
+        estimate stays current. The slot is held on return.
+
+        Raises Busy, holding nothing:
+        - the slot is free but the caller's cut is due;
+        - another search holds the seat and this one may not take it (`_Turns`);
+        - before the wait: no time is left to wait; `deadline` comes before the running
+          inference should end (`ends`); `org` is not the holder's and its wait ends before
+          `ends`; or no pair fits what is left after `ends` (`fits`);
+        - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S
+          (`cut_deadline`, read again every _RECHECK_S) passes, or another search takes
+          the seat;
+        - after the wait: no pair fits what is left (`fits`).
+
+        The checks before the wait are bets: another org's inference does not move the
+        caller's cut, but the caller's own provider waits meanwhile can (`BudgetDeadline`),
+        and the rate is the one before the running inference's, not known until it ends. A
+        search they refuse might have run; seated on that chance, it would keep other
+        searches from the seat, the holder's org's next one included, which cannot take it."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -253,7 +267,8 @@ class _Turns:
         ):
             raise Busy(alias)
         if (seated := self.seat) is not None:
-            # From a release until the waiter it woke runs, the slot is that waiter's.
+            # Kept from a release until the waiter it woke runs (no holder), when held by
+            # another org than the holder's, and from the holder's org.
             if self.holder is None or seated.org != self.holder or org == self.holder:
                 raise Busy(alias)
             seated.displaced = True
@@ -361,15 +376,9 @@ class LocalReranker:
         # Nothing suspends from here until `_done` is attached, which alone releases the slot,
         # so no cancellation can leave it held.
         started = loop.time()
-        # The head fits the last inference's seconds per character, which varies with the
-        # text more than twofold (the deployment page's figures: dense excerpts against
-        # prose and tables) and with the CPUs' other load. Started on a denser head, an
-        # inference would end past the deadline, losing every score and holding the slot
-        # from the next search, so it stops between batches short of the deadline and keeps
-        # the scores it has: a rate that runs over costs the tail. A margin on the fit would
-        # give up part of every tight budget and cover that spread only in part, and a count
-        # of tokens would still miss the CPUs' load.
-        until = _clock() + (deadline - started)
+        # The head fits the last inference's rate, which denser text or a busier CPU can
+        # outrun: the inference then stops short of the deadline, keeping the scores it has.
+        until = _clock() + (deadline - started) - HANDOFF_S
         work = asyncio.ensure_future(asyncio.to_thread(score, model, query, head, batch, until))
         waiter = asyncio.shield(work)
 

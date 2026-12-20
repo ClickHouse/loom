@@ -210,6 +210,59 @@ async def test_a_registry_entry_whose_remote_holds_an_at_sign_keeps_its_id_and_i
 
 
 @pytest.mark.asyncio
+async def test_a_registry_entry_whose_owner_holds_an_at_sign_is_resolved_by_its_owner_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry of the registry whose owner part holds an `@` is not resolved
+    by the owner/name the registry lists it under, a text the reduction of a reference
+    reads as a login and a host: the id and the name are the registry's own, whichever
+    form names the repository. The registry here is the real resolver over one entry."""
+    api = code_registry_fake.entry(
+        "code-api", "git.example/acme@corp/api", "https://git.example/acme@corp/api.git", org="o"
+    )
+    code_registry_fake.configure(monkeypatch, api)
+    rid = code_registry_fake.repo_id(api)
+
+    async def readable_repo_namespace(org: str, code_namespace: str) -> str:
+        return code_namespace
+
+    monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
+    assert parse("acme@corp/api") == RepoRef("", "corp/api")
+    for ref in (
+        f"repo:{rid}",
+        "https://git.example/acme@corp/api.git",
+        "git.example/acme@corp/api",
+        "acme@corp/api",
+        "code-api",
+    ):
+        assert await repo_ref_app.resolve("o", ref) == RepoRef(rid, "acme@corp/api"), ref
+
+
+@pytest.mark.asyncio
+async def test_a_registry_entry_whose_name_holds_a_colon_is_resolved_by_its_id_remote_or_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry of the registry whose name part holds a `:` is not resolved
+    by its id, by the remote it is configured by or by its code namespace, or when the
+    owner/name the registry lists it under resolves it: a `:` in a reference of two
+    parts separates two parts, so that text names another reference."""
+    remote = "git@git.example:acme/api:v2"
+    api = code_registry_fake.entry("code-api", remote, remote, org="o")
+    code_registry_fake.configure(monkeypatch, api)
+    rid = code_registry_fake.repo_id(api)
+
+    async def readable_repo_namespace(org: str, code_namespace: str) -> str:
+        return code_namespace
+
+    monkeypatch.setattr(repo_ref_app, "readable_repo_namespace", readable_repo_namespace)
+    for ref in (f"repo:{rid}", remote, "code-api"):
+        assert await repo_ref_app.resolve("o", ref) == RepoRef(rid, "acme/api:v2"), ref
+    listed = parse("acme/api:v2")
+    assert listed.repo_id != rid and listed.name == "api/v2"
+    assert await repo_ref_app.resolve("o", "acme/api:v2") == listed
+
+
+@pytest.mark.asyncio
 async def test_a_reference_that_names_no_id_is_resolved_by_the_registrys_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

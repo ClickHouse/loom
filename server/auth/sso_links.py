@@ -361,6 +361,8 @@ async def _write(
     orgs = sorted({org for org, _ in accounts})
     if pg.enabled():
         address = email.strip().lower()
+        # Before governed_write records a narrowing that never commits.
+        pg_sso_links.refuse(address, accounts, by, hosted_domain=hosted_domain, issuer=issuer)
         written = [
             {
                 "email": address,
