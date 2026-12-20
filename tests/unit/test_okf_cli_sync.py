@@ -222,7 +222,7 @@ class _Deployment:
     namespace the token holds no role on (`unheld`): a member's claimed one (`jwt`), or
     for a token scoped per namespace or delegated, one its subject holds."""
 
-    def __init__(self, *, caller: str = "admin", listing_fails: bool = False) -> None:
+    def __init__(self, *, caller: str = "admin", listing_fails: str = "") -> None:
         self.by_namespace: dict[str, _FakeLoom] = {}
         self.caller = caller
         self.listing_fails = listing_fails
@@ -233,8 +233,10 @@ class _Deployment:
     async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         rows = [{"namespace": ns, "kind": "memory"} for ns in sorted(self.by_namespace)]
         if op == "namespace.list":
-            if self.listing_fails:
+            if self.listing_fails == "refused":
                 raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
+            if self.listing_fails == "degraded":  # the restricted set could not be read
+                return {"rows": [], "degraded": ["identity:restricted_unread"]}
             code = {
                 "member": "AUTH_INSUFFICIENT",
                 "delegated": "AUTH_INSUFFICIENT",  # _check_creator refuses first
@@ -481,6 +483,19 @@ def test_live_rows_are_read_past_one_page(
     offsets = [b["offset"] for op, b in loom.calls if op == "memory.list"]
     assert offsets == [0, 2, 4]
     assert [len(b["memory_keys"]) for op, b in loom.calls if op == "memory.bulk_get"] == [2, 2, 1]
+
+
+def test_an_import_without_an_agent_reads_in_full_only_the_rows_it_may_write(
+    tmp_path: Path, loom: _FakeLoom
+) -> None:
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    assert _run(root, agent=None) == 0
+    for i in range(3):  # other writers' rows the listing returns
+        loom.put("other", "x", session_id=f"s{i}")
+    loom.calls.clear()
+    assert _run(root, agent=None) == 0
+    full = [b for op, b in loom.calls if op == "memory.bulk_get"]
+    assert [b["memory_keys"] for b in full if b["fields"] == cli_okf._BULK_FIELDS] == [["a"]]
 
 
 def test_prune_deletes_only_rows_the_import_wrote(tmp_path: Path, loom: _FakeLoom) -> None:
@@ -985,10 +1000,11 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert follow["work"].rows == {}
 
 
+@pytest.mark.parametrize("fails", ["refused", "degraded"])
 def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
 ) -> None:
-    broken = _Deployment(listing_fails=True)
+    broken = _Deployment(listing_fails=fails)
     broken["work"].put("claude", "deploy")
     monkeypatch.setattr(cli_okf, "_Client", lambda *_a: broken)
     parser = argparse.ArgumentParser()
@@ -1009,6 +1025,12 @@ def test_a_bundle_without_its_root_index_is_one_bundle_not_one_per_type_folder(
     (repo / "index.md").unlink()
     assert (repo / "semantic" / "index.md").is_file()
     assert cli_okf._bundles(repo, "dst") == [("dst", repo)]
+
+    # A hand-written root index above the namespace folders does not make one bundle.
+    folder = tmp_path / "every"
+    _bundle(folder / "work", [_entry("a")])
+    (folder / "index.md").write_text("# Our memory\n")
+    assert cli_okf._bundles(folder, None) == [("work", folder / "work")]
 
 
 def test_a_bundle_coming_home_writes_only_what_was_edited(

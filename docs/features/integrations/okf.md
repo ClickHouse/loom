@@ -144,8 +144,8 @@ those three flags need `--agent`. The actor is always
 the token's subject. Afterwards it re-creates `relates_to` edges with `memory.link`
 (`--no-links` skips this).
 
-A folder that holds no `index.md` of its own, but folders that do, is read as one bundle
-per folder: `loom import DIR` writes each into the namespace the folder is named for, and
+A folder whose own `index.md`, if any, declares no `okf_version`, but whose folders have
+an `index.md` that does, is read as one bundle per folder: `loom import DIR` writes each into the namespace the folder is named for, and
 `--namespace NS` imports only `DIR/NS`. With `--prune`, an empty namespace folder is
 pruned like any other: its name is one the export listed, so it is a namespace with no
 rows left. That is the layout `loom export` without

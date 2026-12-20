@@ -829,6 +829,8 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
                 page = await client.post(
                     "namespace.list", {"org": org, "limit": 2000, "cursor": cursor}
                 )
+                if page.get("degraded") and not page.get("rows"):
+                    raise RuntimeError(f"namespace.list listed none: {page['degraded']}")
                 names |= {r["namespace"] for r in page.get("rows") or [] if _memory_kind(r)}
                 cursor = page.get("next_cursor")
                 if not cursor:
@@ -1083,11 +1085,12 @@ def _row_of(payload: dict[str, Any]) -> Row:
 
 
 async def _live_rows(
-    client: _Client, org: str, args: argparse.Namespace
+    client: _Client, org: str, args: argparse.Namespace, planned: set[Row]
 ) -> dict[Row, dict[str, Any]]:
     """The live rows the import may write in the target namespace, by (agent, user_id,
-    session_id, memory_key), with every field memory.set writes that a read returns: under
-    `--agent`, that agent's; without it, every writer's."""
+    session_id, memory_key): under `--agent`, that agent's; without it, every writer's.
+    A `planned` row also carries every field memory.set writes that a read returns; the
+    rest only what the listing returns, which is all prune reads."""
     agent = args.agent or "*"
     user_id = (args.user_id or SENTINEL) if args.agent else "*"
     sessions = "*" if args.keep_sessions or not args.agent else (args.session_id or SENTINEL)
@@ -1129,7 +1132,7 @@ async def _live_rows(
         offset += len(entries)
 
     by_writer: dict[tuple[str, str, str], list[str]] = {}
-    for a, u, sid, key in rows:
+    for a, u, sid, key in sorted(rows.keys() & planned):
         by_writer.setdefault((a, u, sid), []).append(key)
     for (a, u, sid), keys in by_writer.items():
         for i in range(0, len(keys), _BULK):
@@ -1579,18 +1582,20 @@ def _bundles(root: Path, namespace: str | None) -> list[tuple[str | None, Path]]
     """The bundles in `root`: each folder of it whose `index.md` declares `okf_version`
     (a type folder's index has no frontmatter), named for its namespace, as `loom export`
     of every namespace writes them (only `namespace`'s when one is named); `root` itself
-    when it holds an `index.md` or no such folder."""
+    when its own `index.md` declares it or it holds no such folder."""
     found = [
         (d.name, d)
         for d in sorted(root.iterdir())
-        if d.is_dir()
-        and not d.name.startswith(".")
-        and (d / "index.md").is_file()
-        and "okf_version" in _frontmatter((d / "index.md").read_text(errors="replace"))[0]
+        if d.is_dir() and not d.name.startswith(".") and _bundle_root(d)
     ]
-    if (root / "index.md").is_file() or not found:
+    if _bundle_root(root) or not found:
         return [(namespace, root)]
     return [b for b in found if namespace in (None, b[0])]
+
+
+def _bundle_root(d: Path) -> bool:
+    index = d / "index.md"
+    return index.is_file() and "okf_version" in _frontmatter(index.read_text(errors="replace"))[0]
 
 
 @run_notes()
@@ -1647,10 +1652,11 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = Fa
     prune_skipped = bool(args.prune) and not _marked_complete(files)
     if prune_skipped:
         print(_PRUNE_SKIPPED, file=sys.stderr)
+    prunes = bool(args.prune) and not prune_skipped
     token = _resolve_token(args)
     org = _resolve_org(args, token)
     ev_chunks, ev_digests = ([], []) if args.no_evidence else _walk_evidence(root)
-    if not concepts and not ev_chunks and not ev_digests and not (args.prune and not prune_skipped):
+    if not concepts and not ev_chunks and not ev_digests and not prunes:
         print("no concepts found")
         return 0
 
@@ -1662,14 +1668,14 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = Fa
         async with _Client(args.server_url, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                live = await _live_rows(client, org, args)
+                live = await _live_rows(client, org, args, {_row_of(p) for _, p in planned})
                 if links and not args.no_links:
                     edges = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}
             except RuntimeError as e:
                 print(f"cannot read {_import_destination(args)}: {e}", file=sys.stderr)
                 return 1
-            if args.prune and not prune_skipped:
+            if prunes:
                 # Before the writes: a key renamed in the source would otherwise merge into
                 # its stale row, which prune then deletes.
                 keep = {_row_of(p) for _, p in planned}
@@ -1756,8 +1762,9 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_exp.add_argument(
         "--out",
         required=True,
-        help="Bundle directory (created if missing). A complete export also removes the "
-        "files an earlier export wrote there that this one no longer writes",
+        help="Bundle directory (created if missing); without --namespace, the folder of one "
+        "per namespace. A complete export also removes the files an earlier export wrote "
+        "there that this one no longer writes; a namespace no longer listed keeps its folder",
     )
     p_exp.add_argument(
         "--title", default=None, help="Root index title (default: the namespace); needs --namespace"
@@ -1805,7 +1812,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
 
     p_imp = sub.add_parser(
         "import",
-        help="Write the memories in a folder from `loom export` into a namespace.",
+        help="Write the memories in a folder from `loom export` into a namespace, or each "
+        "namespace's folder into its namespace.",
     )
     p_imp.add_argument(
         "path", help="Bundle directory (contains index.md), or a folder of them, one per namespace"
