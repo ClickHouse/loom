@@ -149,7 +149,9 @@ class _Fleet:
             except client.RateLimited as e:
                 await asyncio.sleep(e.retry_after_s or 1)
         pacer = sync.Pacer(now=self.clock, sleep=asyncio.sleep, rand=random.Random(n))
-        turn = sync._Turn(loom, None, claimed, sync.SyncLimits(), self.clock, pacer)
+        turn = sync._Turn(
+            loom, None, claimed, sync.SyncLimits(), self.clock, pacer, wall=self.clock
+        )
         holder, scope, seq = self.turns[claimed["claim"]].holder, turn._scope(), 0
         page_at = self.clock.t
         try:

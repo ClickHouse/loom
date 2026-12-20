@@ -1215,8 +1215,10 @@ nothing was written." and exits 2.
   `changed_since` on a mirrored source, which lists every document each turn. Until every
   process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
   (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
-  No source worker release sends a list yet, so such a source stores no copy until one
-  does.
+  The source worker reads a list through its mapping's access paths and sends it only on
+  a mirrored turn of a server that stores lists; a document that carries a list is not
+  uploaded to any other server, and the turn counts it `withheld_n1`
+  ([the engine's access lists](../architecture/source-mapping.md#access-lists)).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).

@@ -11878,7 +11878,8 @@ in ClickHouse as before.
      `reason: rollout_incomplete`, retry after 30 s, its claim offers no mirrored source
      and names no `access_lists` in `server_features`, and `ops.capabilities` answers
      `access_lists: pending`. A claim names `access_lists` so a worker can tell a server
-     that stores lists; no source worker release sends one yet. N-1 names `access` on a
+     that stores lists: a source worker sends a list only to a server whose claim names
+     it, and uploads to no other server a document that carries one. N-1 names `access` on a
      put, a `bulk_add` entry and an assignment in `ignored_args`; N refuses a list on a
      `bulk_add` entry and on a namespace source's put, so a client sends one only while
      `ops.capabilities` answers `enforced`. Under the Postgres authority, Postgres

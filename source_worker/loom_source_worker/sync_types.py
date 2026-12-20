@@ -62,10 +62,23 @@ class Page:
 
 
 @dataclass(frozen=True, repr=False)
+class SyncAccess:
+    """Who may read a document upstream, as the upstream listed it at `checked_at`
+    (ISO 8601 with an offset)."""
+
+    emails: tuple[str, ...] = ()
+    groups: tuple[str, ...] = ()
+    domains: tuple[str, ...] = ()
+    anyone: bool = False
+    checked_at: str = ""
+
+
+@dataclass(frozen=True, repr=False)
 class SyncDocument:
     """One fetched document. `tags` are the reader's own, stored after the tags that
     mark the copy as its source's; `mime_type` says what `text` is, `text/plain` or
-    `text/markdown`."""
+    `text/markdown`. `access` is the upstream's list of who may read it, from a reader
+    that reads one; None when the document carries none."""
 
     id: str
     title: str
@@ -75,6 +88,7 @@ class SyncDocument:
     modified_at: str
     tags: tuple[str, ...] = ()
     mime_type: str = "text/plain"
+    access: SyncAccess | None = None
 
 
 @dataclass(frozen=True)

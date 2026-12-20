@@ -73,7 +73,9 @@ mapping and no tool channel.
 
 `load` parses version 1 and refuses a key the format does not name. `digest` is the
 SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key written as
-`null` do not change it. A fetch without `tags_path` is hashed without that key.
+`null` do not change it. A fetch without `tags_path` or an `access_*_path` is hashed
+without that key, so a mapping that names none keeps the digest its sources are approved
+on.
 
 | Key            | Value                                                                                   |
 | -------------- | --------------------------------------------------------------------------------------- |
@@ -87,15 +89,16 @@ SHA-256 of the mapping's canonical JSON, so key order, whitespace and a key writ
 
 `fetch` and `list` both carry `tool`, `definition_sha256`, `arguments` and `result`.
 
-| `fetch` key                                | Meaning                                                              |
-| ------------------------------------------ | -------------------------------------------------------------------- |
-| `id_path`, `text_path`                     | Required for a JSON result; the id must equal the requested one      |
-| `title_path`, `link_path`, `revision_path` | Optional paths into a JSON result                                    |
-| `tags_path`                                | Optional path to the list of the document's tags in a JSON result    |
-| `text_frame` (`start`, `end`)              | In a `text` result, the document is the text between the two markers |
-| `title_regex`                              | In a `text` result, a pattern with one group for the title           |
-| `link_template`                            | A link with `{id}` once, used when no other link is known            |
-| `truncated_marker`                         | Text that marks a result the server cut short                        |
+| `fetch` key                                                                             | Meaning                                                              |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `id_path`, `text_path`                                                                  | Required for a JSON result; the id must equal the requested one      |
+| `title_path`, `link_path`, `revision_path`                                              | Optional paths into a JSON result                                    |
+| `tags_path`                                                                             | Optional path to the list of the document's tags in a JSON result    |
+| `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` | Optional paths to the document's access list in a JSON result        |
+| `text_frame` (`start`, `end`)                                                           | In a `text` result, the document is the text between the two markers |
+| `title_regex`                                                                           | In a `text` result, a pattern with one group for the title           |
+| `link_template`                                                                         | A link with `{id}` once, used when no other link is known            |
+| `truncated_marker`                                                                      | Text that marks a result the server cut short                        |
 
 `truncated_marker` is searched in the result's text block as the server wrote it. In a
 `structured` result it is searched in the canonical JSON of the structured content:
@@ -186,13 +189,14 @@ and restarts a filtered listing that was pending.
 In a JSON result the id is read at `id_path` and must equal the requested id. In a
 `text` result the id is the requested one. The other values fall back in order:
 
-| Value    | Order                                                                        |
-| -------- | ---------------------------------------------------------------------------- |
-| Title    | `title_path`, or `title_regex` on the first 4,096 bytes; the listing; the id |
-| Link     | `link_path`; the listing; `link_template`                                    |
-| Revision | `revision_path`; the listing; the SHA-256 of the text                        |
-| Modified | The listing                                                                  |
-| Tags     | `tags_path`                                                                  |
+| Value    | Order                                                                                   |
+| -------- | --------------------------------------------------------------------------------------- |
+| Title    | `title_path`, or `title_regex` on the first 4,096 bytes; the listing; the id            |
+| Link     | `link_path`; the listing; `link_template`                                               |
+| Revision | `revision_path`; the listing; the SHA-256 of the text                                   |
+| Modified | The listing                                                                             |
+| Tags     | `tags_path`                                                                             |
+| Access   | `access_emails_path`, `access_groups_path`, `access_domains_path`, `access_anyone_path` |
 
 A link that is not `https`, or whose origin is not in `link_origins`, is dropped: the
 document has an empty link.
@@ -203,6 +207,32 @@ that is not a list of strings, give the document no tags and refuse nothing. The
 does not filter the list: [`put`](document-sources.md#a-worker-subjects-turn) refuses
 the document for more than 32 tags, a tag that is empty or over 64 characters, and a
 tag that starts with `source:`, `source-id:` or `source-kind:`.
+
+The four access paths read who may open the document upstream: the addresses, the
+upstream's group names and the mail domains, each a list of strings, and a boolean for
+every signed-in reader. A mapping that names one of them gives each document an access
+list, with the time of the fetch that read it as its `checked_at`; a path it leaves out
+reads as an empty list, or as `false` for `access_anyone_path`. Unlike `tags_path`, a
+named path is required: a value that is absent at any depth, `null`, or of another type
+fails the document with `protocol`, so no document is read without its list. The reader
+cuts no list: `put` answers `access_missing` with `reason: too_many_entries` for one
+past the server's bound. A `text` result names no access path.
+
+```json
+"fetch": {
+  "tool": "get-page",
+  "definition_sha256": "<sha256>",
+  "arguments": { "id": { "$value": "document_id" } },
+  "result": "structured",
+  "id_path": ["id"],
+  "text_path": ["body"],
+  "access_emails_path": ["sharing", "people"],
+  "access_groups_path": ["sharing", "teams"],
+  "access_anyone_path": ["sharing", "public"]
+}
+```
+
+What the engine does with the list is in [access lists](#access-lists).
 
 ## Removal
 
@@ -471,6 +501,8 @@ one source and answers a `TurnReport`. It uses the four turn ops:
   `ReaderError` for any other failure of the channel.
 - `backend` is a `SyncBackend`: it holds the connection and gives the engine a reader.
 - `now` reads the clock the readers' deadlines are measured on.
+- `wall` reads the time of day, `time.time` by default, which the age of a stored
+  access list is measured on.
 
 A turn, in order:
 
@@ -481,9 +513,10 @@ A turn, in order:
 2. **Bind.** `backend.bind` is given a `SyncBinding` built from the claimed source. A
    refusal is committed as the turn's `error` with `done`, and nothing is read.
 3. **Stored.** The engine reads every page of `stored`: per document id, the copy's
-   revision and whether it is searchable.
+   revision, whether it is searchable and when its access list was read.
 4. **List.** `list_since` is given the claim's checkpoint and `full`. A listed document
-   whose copy is searchable and has the listed revision is skipped. Any other is
+   whose copy is searchable and has the listed revision is skipped, unless a mirrored
+   source's list is due again ([access lists](#access-lists)). Any other is
    fetched, and uploaded with `put` unless its copy is searchable and has the fetched
    revision. A document the reader fetched under another id, a page that redirected, is
    compared with the copy at that id and never with the listed id's; once the source
@@ -567,6 +600,8 @@ What is counted and what ends the turn:
 | A fetch fails with `too_large`, `put` answers `too_large`, or the `put` is over `SyncLimits.max_put_bytes`     | `too_large` counts the document and the turn goes on; a `put` over the bound is not sent         |
 | `put` answers `over_cap`                                                                                       | `over_cap` counts it and each later document with no copy, which is not fetched and gets no put  |
 | `put` answers `over_budget`                                                                                    | `over_budget` counts it and each later document that needs an upload; no `put` is sent           |
+| `put` answers `access_missing`                                                                                 | `access_missing` counts it and the turn goes on                                                  |
+| A fetched document carries an access list and the claim answer does not list `access_lists`                    | `withheld_n1` counts it and no `put` is sent                                                     |
 | `bind`, the listing or a fetch fails with any other code that a commit's `error` can name                      | The turn ends with that `error` and `listing: partial`                                           |
 | `bind` or the listing fails with `too_large` or `denied`                                                       | The turn ends with `protocol`                                                                    |
 | An op answers what the engine does not know, or is refused with another code                                   | The turn ends with `internal`                                                                    |
@@ -591,6 +626,39 @@ as the JSON of the op's arguments; a backend with no cap leaves it unset.
 The engine keeps nothing between turns. A turn that stops anywhere, a killed process
 included, is resumed by the next claim from the last committed checkpoint. A document
 uploaded before the stop is skipped from `stored`, or its `put` answers `unchanged`.
+
+### Access lists
+
+A reader may fetch a document with its upstream's access list (`SyncDocument.access`):
+the mapped reader does when its mapping names an access path. Where the list goes
+depends on two words of the claim: `access_lists` among the claim answer's
+`server_features`, which a server lists once it stores the list a `put` carries, and
+the turn's `access`
+([access lists on worker uploads](access-lists.md)).
+
+| `server_features` | Turn's `access` | A document with a list          | A document without        |
+| ----------------- | --------------- | ------------------------------- | ------------------------- |
+| no `access_lists` | any             | not sent, counted `withheld_n1` | uploaded                  |
+| `access_lists`    | `namespace`     | uploaded without its list       | uploaded                  |
+| `access_lists`    | `mirrored`      | uploaded with its list          | answered `access_missing` |
+
+A server that stores no list would keep the copy for every reader of the namespace, so
+the engine never sends it a document that carries one: the document is counted once a
+turn and nothing is stored. The engine reads the word from the claim answer's one list
+and from nothing else; an answer without the list, from an older server, lists nothing.
+A namespace source's readers are the namespace's, as its namespace admin chose, so its
+uploads carry no list. A `put` of a mirrored source carries every field of the list,
+and the list counts toward `SyncLimits.max_put_bytes`.
+
+A mirrored source's copy is trusted only while its list is younger than the turn's
+`permission_lag_bound_s`, and every mirrored turn lists every document. A copy whose
+list was read more than half the bound ago, by the `wall` clock, or that `stored`
+answers with no `access_checked_at`, is not skipped at the listed revision: the
+document is fetched and sent again, and the server writes the new list to the copy
+alone and answers `unchanged`. On a mirrored turn such an answer spends none of
+`documents_per_turn`, so refreshing the lists of a large source is bounded by the turn's
+time and not by its upload count. A namespace turn skips a copy at the listed revision
+whatever its list's age.
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
