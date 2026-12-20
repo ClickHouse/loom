@@ -23,7 +23,7 @@ from server.memory.app.loom_search.fanout import (
     search_sections,
 )
 from server.memory.app.loom_search.plan import build_plan
-from server.memory.app.loom_search.sections import BudgetDeadline, plan_filters
+from server.memory.app.loom_search.sections import BudgetDeadline, SearchPlan
 from server.memory.app.search import date_window
 from server.observability import degradations, metrics
 
@@ -107,7 +107,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     plan = await build_plan(input)
     payload, cov = await search_sections(plan, BudgetDeadline())
     with private_work() if mirror_marked() else nullcontext():
-        _record_gap_miss(input, payload, cov, plan.repo_namespace)
+        _record_gap_miss(plan, payload, cov)
         served = payload.pop(SERVED_MEMORY_HITS, [])  # none from a stand-in fan-out
         live_legs = payload.pop(SERVED_LIVE_LEGS, ())
         empty = not any(leg.hits for leg in cov.legs)
@@ -125,20 +125,19 @@ async def handle_search(input: SearchInput) -> SearchOutput:
 _ANSWER_LED = frozenset({"home_fact_leads", "tracker_verdict_leads"})
 
 
-def _record_gap_miss(
-    input: SearchInput, payload: dict[str, Any], cov: Coverage, repo_namespace: str
-) -> None:
-    """A knowledge-gap miss: the memory section missed as `memory.search` does or had
-    every hit fall below the precision floor, every other section came back empty, and
-    nothing failed, led, narrowed the search or left archived hits out (`cov`, the
-    answer's legs and trims)."""
+def _record_gap_miss(plan: SearchPlan, payload: dict[str, Any], cov: Coverage) -> None:
+    """A knowledge-gap miss of `plan`'s request: the memory section missed as
+    `memory.search` does or had every hit fall below the precision floor, every other
+    section came back empty, and nothing failed, led, narrowed the search or left archived
+    hits out (`cov`, the answer's legs and trims)."""
     from server.knowledge.app.gaps import reads_whole_namespace, record_miss
     from server.knowledge.domain.gaps import memory_missed, unsettled
     from server.settings import settings
 
     if not settings.knowledge_gaps_enabled:
         return
-    if input.reviewed_only or date_window.asked(input) or plan_filters(input):
+    input, repo_namespace = plan.input, plan.repo_namespace
+    if input.reviewed_only or date_window.asked(input) or plan.filters:
         return  # a filtered search that finds nothing is no gap in the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution

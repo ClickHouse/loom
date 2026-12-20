@@ -297,7 +297,10 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                     "query": {"type": "string"},
                     "contains": {
                         "type": "string",
-                        "description": "Exact text every hit must hold (an error string, a flag).",
+                        "description": (
+                            "Exact text every hit must hold (an error string, a flag); "
+                            "sections that cannot match text are skipped."
+                        ),
                     },
                     "top_k": {
                         "anyOf": [{"type": "integer"}, {"type": "string"}],

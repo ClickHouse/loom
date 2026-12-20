@@ -44,6 +44,7 @@ from server.observability import degradations
 from server.observability.budgets import request_time_left_s
 
 if TYPE_CHECKING:
+    from server.knowledge.api.models_docset import LiteralOutcome
     from server.knowledge.app.repo_docs import RepoSearchRequest
     from server.knowledge.app.source_access import ReadPlan
     from server.live.domain.model import LegResult
@@ -197,9 +198,9 @@ class SectionResult:
     notes: CoverageNotes = field(default_factory=CoverageNotes)
     # The request options the section served otherwise than sent; the answer's `applied`.
     applied: list[Applied] = field(default_factory=list)
-    # What the section's literal passes did (`knowledge_search.LiteralOutcome`), which its
-    # leg names once the answer-first rules trimmed the answer; None for no literal.
-    literal: str | None = None
+    # What the section's literal passes did, which its leg names once the answer-first
+    # rules trimmed the answer; None for no literal.
+    literal: LiteralOutcome | None = None
 
 
 class Section(Protocol):

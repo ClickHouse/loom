@@ -81,7 +81,7 @@ _TECH_FILE_RE = re.compile(
 _TECH_QUOTE_RE = re.compile(r"[\"“'‘]([^\"”'’\n]{8,120})[\"”'’]")
 _TECH_SNAKE_RE = re.compile(r"\b([a-z][a-z0-9]*(?:_[a-z0-9]+){1,})\b")
 # Product and prose words that match the shapes above but name nothing.
-PRODUCT_WORDS = frozenset(
+IDENTIFIER_STOP_WORDS = frozenset(
     {
         "clickhouse",
         "github",
@@ -105,14 +105,14 @@ def technical_identifiers(text: str) -> list[str]:
     planner's UUID/hex/mixed tokens both miss: PascalCase and
     camelCase symbols, bare file names, snake_case names and quoted phrases
     (an error string is the identifier of its bug). First-seen order, deduped
-    case-insensitively, product words dropped. Pure."""
+    case-insensitively, stop words dropped. Pure."""
     t = text or ""
     out: list[str] = []
     seen: set[str] = set()
 
     def _add(tok: str) -> None:
         k = tok.strip().lower()
-        if len(k) < 5 or k in seen or k in PRODUCT_WORDS:
+        if len(k) < 5 or k in seen or k in IDENTIFIER_STOP_WORDS:
             return
         seen.add(k)
         out.append(tok.strip())

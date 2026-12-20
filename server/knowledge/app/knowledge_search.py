@@ -12,7 +12,7 @@ import functools
 import heapq
 import logging
 from contextlib import nullcontext, suppress
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from server.auth import sharing
 from server.auth.fanout import namespaces_to_search
@@ -34,6 +34,7 @@ from server.embedding.bound import bounded_embed
 from server.embedding.documents import fit_inputs
 from server.identity.app import namespace_visibility
 from server.identity.app.namespace_lifecycle import reach_of
+from server.knowledge.api.models_docset import LiteralOutcome
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -295,7 +296,6 @@ def knowledge_leg(
     *,
     sources_unread: bool,
     hits: int | None = None,
-    literal: str | None = None,
 ) -> LegCoverage:
     """The documents leg of an answer, once its every read ended: partly searched when
     the namespace limit left the readable `unread` names out (`fanout_limit`, which
@@ -303,24 +303,18 @@ def knowledge_leg(
     `lexical_capped`) or when its source states could not be read (`sources_unread`),
     the first that holds; else searched. It names how the keyword ranking scored
     (`lexical`, of the searches merged into the answer the one that read least:
-    `lexical_leg.first_path`) and what its literal passes did (`literal`, from
-    `literal_coverage`)."""
+    `lexical_leg.first_path`); its caller names what the literal passes did once the
+    answer is final (`literal_coverage`)."""
     leg = fanout_leg("knowledge", unread, hits=hits)
     if leg.state == "searched" and lexical == "capped":
         leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", hits=hits)
     elif leg.state == "searched" and sources_unread:
         leg = LegCoverage(leg="knowledge", state="partial", reason="sources_unread", hits=hits)
-    leg.lexical, leg.literal = lexical, literal
+    leg.lexical = lexical
     return leg
 
 
-# What a search's literal passes did (`KnowledgeSearchOutput._literal`): `filter` when the
-# request's `contains` is its literal, `ran` when the literal leg ran, `dropped` when it
-# failed and the search went on without it.
-LiteralOutcome = Literal["filter", "ran", "dropped"]
-
-
-def literal_coverage(outcome: str | None, first_matched_by: Sequence[str]) -> str | None:
+def literal_coverage(outcome: LiteralOutcome | None, first_matched_by: Sequence[str]) -> str | None:
     """The documents leg's `literal`, from what the passes did and how the first hit
     served matched: `filter` (every hit holds the request's `contains`), `first` (the
     passes ran and a literal match leads), `none` (they ran and none leads), `dropped`
@@ -371,9 +365,9 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         output.namespaces_skipped,
         sources_unread=output._sources_unread,
         hits=len(output.results),
-        literal=literal_coverage(
-            output._literal, output.results[0].matched_by if output.results else ()
-        ),
+    )
+    leg.literal = literal_coverage(
+        output._literal, output.results[0].matched_by if output.results else ()
     )
     live = output.live.results if output.live is not None else []
     return present_coverage(

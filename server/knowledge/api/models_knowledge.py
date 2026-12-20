@@ -57,6 +57,7 @@ from server.knowledge.api.models_anchors import (
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
 from server.knowledge.api.models_docset import (
     URI_PREFIXES_MAX,
+    LiteralOutcome,
     LiteralPass,
     LiteralText,
     WholeIdentifier,
@@ -824,9 +825,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
     # when none ranked), which the coverage's documents leg names.
     _lexical: str | None = PrivateAttr(default=None)
-    # Not on the wire: what the literal passes did (`knowledge_search.LiteralOutcome`; None
-    # when no literal applied), which the coverage's documents leg names.
-    _literal: str | None = PrivateAttr(default=None)
+    # Not on the wire: what the literal passes did (None when no literal applied), which
+    # the coverage's documents leg names.
+    _literal: LiteralOutcome | None = PrivateAttr(default=None)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
     # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
     # notes of every producer on one render reach the answer. `model_copy` shares the

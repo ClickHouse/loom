@@ -32,7 +32,7 @@ from server.settings import settings
 from server.transport import mcp_op
 from server.transport.arg_check import ignored_block
 from tests.fixtures.read_surface import WHOLE_ID_NEEDLE
-from tests.unit._search_plan import NO_DEADLINE, search_plan, turns_found
+from tests.unit._search_plan import NO_DEADLINE, plan_of, search_plan, turns_found
 
 HOME = "team"
 # The sections a request with each literal filter serves; every other one is skipped.
@@ -329,7 +329,7 @@ def test_a_filtered_search_that_finds_nothing_records_no_gap(
 
     def record(**extra: Any) -> None:
         q = SearchInput(org="o", namespace="ns", query="what is arr", **extra)
-        handler._record_gap_miss(q, empty, Coverage(complete=True, summary=""), "")
+        handler._record_gap_miss(plan_of(q), empty, Coverage(complete=True, summary=""))
 
     for fields, _ in FILTERS:
         record(**fields)

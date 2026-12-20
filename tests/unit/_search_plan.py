@@ -84,21 +84,20 @@ async def search_plan(
         return await plan.build_plan(input)
 
 
-def knowledge_plan(agent: str = "a", **fields: Any) -> SearchPlan:
-    """A plan built by hand for the knowledge section's helpers: the caller `agent`, a
-    `SearchInput` of `fields` in `acme`/`home`, and the default similarity floor."""
-    input = SearchInput(org="acme", namespace="home", agent=agent, query="cache", **fields)
+def plan_of(input: SearchInput, repo_namespace: str = "") -> SearchPlan:
+    """A plan of `input` built by hand: its namespace alone, the code scope's repository
+    namespace `repo_namespace`, no section prepared and the default similarity floor."""
     return SearchPlan(
         input=input,
         org=input.org,
         namespace=input.namespace,
-        agent=agent,
+        agent=input.agent,
         query=input.query,
         top_k=input.top_k,
         namespace_scope="this",
         namespaces=(input.namespace,),
         namespaces_skipped=(),
-        repo_namespace="",
+        repo_namespace=repo_namespace,
         tracker=None,
         sections=frozenset(),
         narrowed=False,
@@ -107,6 +106,12 @@ def knowledge_plan(agent: str = "a", **fields: Any) -> SearchPlan:
         min_similarity=0.3,
         filters=plan_filters(input),
     )
+
+
+def knowledge_plan(agent: str = "a", **fields: Any) -> SearchPlan:
+    """A plan built by hand for the knowledge section's helpers: the caller `agent`, a
+    `SearchInput` of `fields` in `acme`/`home`, and the default similarity floor."""
+    return plan_of(SearchInput(org="acme", namespace="home", agent=agent, query="cache", **fields))
 
 
 def turns_found(hits: Sequence[Any] = ()) -> ConversationSearchOutput:

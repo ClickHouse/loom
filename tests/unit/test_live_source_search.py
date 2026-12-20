@@ -23,7 +23,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
 from server.observability import degradations
-from tests.unit._search_plan import turns_found
+from tests.unit._search_plan import plan_of, turns_found
 from tests.unit.principals import acting_as, principal
 
 
@@ -387,7 +387,7 @@ async def test_delivered_live_answer_prevents_an_otherwise_recorded_gap(
     monkeypatch.setattr(gaps, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(gaps, "record_miss", lambda **kwargs: misses.append(kwargs))
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
-    indexed._record_gap_miss(request, _indexed(), Coverage(complete=True, summary=""), "")
+    indexed._record_gap_miss(plan_of(request), _indexed(), Coverage(complete=True, summary=""))
     assert len(misses) == 1
     async with _request(native.auth):
         output = await indexed.handle_search(request)

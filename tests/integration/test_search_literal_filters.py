@@ -1,10 +1,10 @@
 """`search.query`'s literal filters against a running server and its ClickHouse: its
-knowledge section serves what `knowledge.search` serves under the same filters, the
-sections that cannot apply a filter are skipped and the answer stays complete, a literal
-match is served under any similarity floor, `literal: "auto"` ranks the document that
-holds the query's identifier first, its conversations under `contains` are the turns
-`conversation.search` finds by the same phrase, `phrase` is named in `ignored_args`, and
-another organization's documents are never returned.
+knowledge section serves the hits `knowledge.search` serves under the same filters, in the
+same order, the sections that cannot apply a filter are skipped and the answer stays
+complete, a literal match is served under any similarity floor, `literal: "auto"` ranks
+the document that holds the query's identifier first, its conversations under `contains`
+are the turns `conversation.search` finds by the same phrase, `phrase` is named in
+`ignored_args`, and another organization's documents are never returned or counted.
 
 Each test writes its documents fresh, so they sit in a part that still has its text
 index, and the index prunes that part by what the statement asks of it."""
@@ -66,17 +66,27 @@ def _uris(section: dict[str, Any]) -> list[str]:
     return [hit["source_uri"] for hit in section["results"]]
 
 
+def _refs(section: dict[str, Any]) -> list[str]:
+    return [hit["ref"] for hit in section["results"]]
+
+
 def _legs(answer: dict[str, Any]) -> dict[str, tuple[str, str | None]]:
     return {leg["leg"]: (leg["state"], leg.get("reason")) for leg in answer["coverage"]["legs"]}
+
+
+def _knowledge_leg(answer: dict[str, Any]) -> dict[str, Any]:
+    (leg,) = [leg for leg in answer["coverage"]["legs"] if leg["leg"] == "knowledge"]
+    return dict(leg)
 
 
 @pytest.mark.asyncio
 async def test_the_knowledge_section_serves_what_knowledge_search_serves(
     control_plane_url: str,
 ) -> None:
-    """Fails when the knowledge section under a literal filter serves other documents than
-    `knowledge.search` with the same fields, a document lacking the literal, or when a
-    section that cannot apply the filter runs or leaves the answer incomplete."""
+    """Fails when the knowledge section under a literal filter serves other hits than
+    `knowledge.search` with the same fields or in another order, a document lacking the
+    literal, or when a section that cannot apply the filter runs or leaves the answer
+    incomplete."""
     org = unique_org("search-literal")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         await _corpus(c, org)
@@ -90,13 +100,13 @@ async def test_the_knowledge_section_serves_what_knowledge_search_serves(
             direct = await _post(
                 c, "knowledge.search", org, query=QUERY, top_k=20, namespace_scope="this", **fields
             )
-            assert sorted(_uris(answer["knowledge"])) == sorted(_uris(direct)), fields
+            assert _refs(answer["knowledge"]) == _refs(direct), fields
             expected = MATCH | DECOY if fields == {"contains": WHOLE_ID_NEEDLE} else MATCH
             assert set(_uris(answer["knowledge"])) == expected, fields
             legs = _legs(answer)
             assert legs["knowledge"][0] == "searched", fields
             assert legs["conversations"] == conversations, fields
-            for name in ("memory", "profile"):
+            for name in ("memory", "profile", "tracker"):
                 assert legs[name] == ("skipped", "filtered_out"), (fields, name)
             assert answer["coverage"]["complete"] is True, fields
 
@@ -207,16 +217,28 @@ async def test_phrase_is_named_in_ignored_args(control_plane_url: str) -> None:
 
 @pytest.mark.asyncio
 async def test_a_literal_in_another_organization_is_not_returned(control_plane_url: str) -> None:
-    """The literal filters only narrow the scope the request reads: fails when they find
-    or name a document outside the caller's organization."""
+    """The literal filters only narrow the scope the request reads: fails when they find,
+    name or count a document outside the caller's organization."""
     mine, theirs = unique_org("search-literal-mine"), unique_org("search-literal-theirs")
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
         await _corpus(c, theirs)
         await _write(c, mine, {"mine": "ref no identifier here"})
         named = {"query": f"where is {WHOLE_ID_NEEDLE}", "literal": "auto"}
-        for fields in ({"contains": WHOLE_ID_NEEDLE}, WHOLE, named):
+        for fields, literal in (
+            ({"contains": WHOLE_ID_NEEDLE}, "filter"),
+            (WHOLE, "filter"),
+            (named, "none"),
+        ):
+            # No floor: a hit the search read is served or counted, never dropped unsaid.
             answer = await _search(c, mine, min_similarity=0, **fields)
+            served = answer["knowledge"]["results"]
             assert set(_uris(answer["knowledge"])) <= {"mine"}, fields
             assert not any(uri in str(answer) for uri in MATCH | DECOY), fields
+            cov, leg = answer["coverage"], _knowledge_leg(answer)
+            assert not any(cov.get("trimmed", {}).values()), (fields, cov)
+            assert not any(cov.get("withheld", {}).values()), (fields, cov)
+            assert (leg["hits"], leg.get("held_back")) == (len(served), None), (fields, leg)
+            assert leg["literal"] == literal, (fields, leg)
         theirs_answer = await _search(c, theirs, **WHOLE)
         assert set(_uris(theirs_answer["knowledge"])) == MATCH
+        assert _knowledge_leg(theirs_answer)["hits"] == len(MATCH)

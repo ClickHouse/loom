@@ -22,6 +22,10 @@ WholeIdentifier = Annotated[
 ]
 # Whether the query's identifiers also run as whole-identifier passes (the literal leg).
 LiteralPass = Literal["auto", "off"]
+# What a search's literal passes did: `filter` when the request's `contains` is its
+# literal, `ran` when the literal leg ran, `dropped` when it failed and the search went on
+# without it.
+LiteralOutcome = Literal["filter", "ran", "dropped"]
 # The most `uri_prefix` entries a search takes, and the longest one.
 URI_PREFIXES_MAX = 8  # not a setting: one OR arm each in every leg's statement
 _URI_PREFIX_MAX_CHARS = 1024  # not a setting: a stored address is no longer

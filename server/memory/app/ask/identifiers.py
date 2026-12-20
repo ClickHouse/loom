@@ -17,7 +17,7 @@ from server.memory.app.ask.question_shapes import (
     is_mention_time_question,
 )
 from server.memory.app.ask.result import _is_chunk_hit
-from server.memory.domain.query_planner import PRODUCT_WORDS, technical_identifiers
+from server.memory.domain.query_planner import IDENTIFIER_STOP_WORDS, technical_identifiers
 from server.memory.domain.search_types import row_identity
 from server.memory.domain.sensitivity import HELD_MARGIN, without_high
 from server.observability import degradations
@@ -210,9 +210,9 @@ def _injectable_identifiers(query_text: str) -> list[str]:
     ):
         for m in pat.finditer(query_text or ""):
             t = m.group(1)
-            # A product word is not an identifier: OR-ed into the exact fetch
+            # A stop word is not an identifier: OR-ed into the exact fetch
             # it would crowd the numbered rows out.
-            if len(t) >= 5 and t.lower() not in seen and t.lower() not in PRODUCT_WORDS:
+            if len(t) >= 5 and t.lower() not in seen and t.lower() not in IDENTIFIER_STOP_WORDS:
                 seen.add(t.lower())
                 out.append(t)
     for marker in ordinal_line_markers(query_text):
@@ -221,7 +221,7 @@ def _injectable_identifiers(query_text: str) -> list[str]:
             out.append(marker)
     for m in _INJECT_ACCOUNT_RE.finditer(query_text or ""):
         t = m.group(1)
-        if len(t) >= 5 and t.lower() not in seen and t.lower() not in PRODUCT_WORDS:
+        if len(t) >= 5 and t.lower() not in seen and t.lower() not in IDENTIFIER_STOP_WORDS:
             seen.add(t.lower())
             out.append(t)
     # The planner's identifier shapes — UUIDs, hash-like hex

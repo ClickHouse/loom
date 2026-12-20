@@ -44,7 +44,7 @@ from server.core.read_envelope import (
     fanout_leg,
 )
 from server.identity.app.request_scope import request_scope
-from server.knowledge.api.models_docset import LiteralPass
+from server.knowledge.api.models_docset import LiteralOutcome, LiteralPass
 from server.knowledge.app import (
     coverage_sources,
     coverage_tally,
@@ -312,7 +312,7 @@ class _Knowledge(NamedTuple):
     notes: CoverageNotes
     applied: tuple[Applied, ...] = ()
     archived: int = 0
-    literal: str | None = None
+    literal: LiteralOutcome | None = None
 
 
 async def _filtered_knowledge(

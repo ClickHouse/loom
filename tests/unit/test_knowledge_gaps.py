@@ -31,6 +31,7 @@ from server.llm import customer
 from server.llm.identity import IdentityUnread
 from server.settings import settings
 from server.workers.status import get_registry
+from tests.unit._search_plan import plan_of
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 T0 = datetime(2026, 1, 1, 12, 0, 0)
@@ -681,7 +682,7 @@ def test_loom_search_records_a_miss_only_when_every_section_missed(
     q = SearchInput(org="o", namespace="ns", query="what is arr", **extra)
     payload = dict(payload)
     cov = Coverage(complete=True, legs=payload.pop(_LEGS, []), summary="")
-    handler._record_gap_miss(q, payload, cov, repo_namespace)
+    handler._record_gap_miss(plan_of(q, repo_namespace), payload, cov)
     assert [c["op"] for c in misses] == (["search.query"] if recorded else [])
 
 
@@ -695,9 +696,9 @@ def test_loom_search_records_no_miss_when_exclude_archived_left_the_hits_out(
 
     q = SearchInput(org="o", namespace="ns", query="what is arr", lifecycle="exclude_archived")
     left_out = Coverage(complete=True, trimmed={"archived": 2}, summary="")
-    handler._record_gap_miss(q, dict(_EMPTY), left_out, "")
+    handler._record_gap_miss(plan_of(q), dict(_EMPTY), left_out)
     assert misses == []
-    handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")  # nothing archived: a gap
+    handler._record_gap_miss(plan_of(q), dict(_EMPTY), _SEARCHED)  # nothing archived: a gap
     assert [c["op"] for c in misses] == ["search.query"]
 
 
@@ -709,10 +710,10 @@ def test_loom_search_records_no_miss_under_a_narrowed_token_or_while_disabled(
 
     q = SearchInput(org="o", namespace="ns", query="what is arr")
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: False)
-    handler._record_gap_miss(q, _EMPTY, _SEARCHED, "")
+    handler._record_gap_miss(plan_of(q), _EMPTY, _SEARCHED)
     monkeypatch.setattr(gaps_app, "reads_whole_namespace", lambda: True)
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
-    handler._record_gap_miss(q, _EMPTY, _SEARCHED, "")
+    handler._record_gap_miss(plan_of(q), _EMPTY, _SEARCHED)
     assert misses == []
 
 
@@ -728,9 +729,9 @@ def test_a_loom_search_that_joined_a_mirror_records_no_miss(
     with request_work.bind(request_work.RequestWork()):
         assert request_work.mark_mirrored()
         with private_work():
-            handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")
+            handler._record_gap_miss(plan_of(q), dict(_EMPTY), _SEARCHED)
     assert scheduled == []
-    handler._record_gap_miss(q, dict(_EMPTY), _SEARCHED, "")
+    handler._record_gap_miss(plan_of(q), dict(_EMPTY), _SEARCHED)
     assert [r["normalized"] for r in scheduled] == ["what is arr"]
 
 
