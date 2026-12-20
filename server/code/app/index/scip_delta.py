@@ -945,10 +945,12 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         reach_held, reach_kept = moved_held | relinked_held, moved_kept | relinked_kept
         if (reach_held or reach_kept) and not await _holds_package(git_dir, base):
             reach_held, reach_kept = set(), set()  # no export to move: `_reach`
-        if tier == "go" and changed:
-            changed |= await _changed_links(git_dir, held, base)
-        if tier == "go" and since_kept:
-            since_kept |= await _changed_links(git_dir, kept, base)
+        if tier == "go" and (changed or since_kept):
+            links = await _go_links(git_dir, base)
+            if changed:
+                changed |= await _changed_links(git_dir, held, base, links)
+            if since_kept:
+                since_kept |= await _changed_links(git_dir, kept, base, links)
         own_held, own_kept = await _own_window(
             git_dir, (held, kept, base), delta.commit, links=tier == "go"
         )
@@ -995,11 +997,13 @@ async def _own_window(
     that is a link counts by what it reads (`_changed_links`), as the windows count it."""
     from server.code.app.index import gitrepo
 
+    held, kept, base = commits
+    at_commit = await _go_links(git_dir, commit) if links and base != commit else set()
+
     async def changes(since: str) -> set[str]:
         found = set(await gitrepo.diff_name_only(git_dir, since, commit, limit=sys.maxsize))
-        return found | (await _changed_links(git_dir, since, commit) if links else set())
+        return found | await _changed_links(git_dir, since, commit, at_commit)
 
-    held, kept, base = commits
     if not (own := await changes(base)):
         return set(), set()
     held_own = own - await changes(held)
@@ -1109,7 +1113,8 @@ async def _late_unbuilt(
                 if moved and not await _holds_package(git_dir, later):
                     moved = []  # no export to move: `_reach`
             if tier == "go" and changed:
-                changed |= await _changed_links(git_dir, commit, later)
+                links = await _go_links(git_dir, later)
+                changed |= await _changed_links(git_dir, commit, later, links)
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the window {commit[:12]}..{later[:12]}: {caller_text(e)}"
@@ -1140,11 +1145,13 @@ async def go_named_dirs(
     module above it, and a workspace the read lacks can hold a module whose sibling's
     `go.mod` changed. Where a mirror here holds `commit`, they are those of its tree
     (`_tree_named`), as the tier's build reads the checkout, a file the fast tier's scope
-    leaves out included; `OrderUnread` where its read fails, and the batch waits. Else they
-    are those of the live files the fast tier holds (`live_paths_named`), but for an entry
-    whose scope leaves part of the tree out (`path_prefixes`, `exclude`), where no file is
-    known and the read counts as cut."""
-    from server.code.domain.index.repos import WHOLE_TREE, repo_for_namespace
+    leaves out included; `OrderUnread` where its read fails, and the batch waits. Else, for
+    an entry the deployment configures, whose fast tier reads the tree at its scope and
+    through its denylist (`path_prefixes`, `exclude`, the built-in rules, the ignore file,
+    `.gitattributes`), any of which can leave a `go.mod` or `go.work` out, no file is known
+    and the read counts as cut; for a namespace only uploads feed, they are those of the
+    live files the fast tier holds (`live_paths_named`)."""
+    from server.code.domain.index.repos import repo_for_namespace
 
     found: list[str] | None = None
     try:
@@ -1153,8 +1160,7 @@ async def go_named_dirs(
     except _unread_mirror() as e:
         raise OrderUnread(f"no read of the {name} files at {commit[:12]}: {caller_text(e)}") from e
     if found is None:
-        cfg = repo_for_namespace(org, ns)
-        if cfg is not None and (tuple(cfg.path_prefixes) != WHOLE_TREE or cfg.exclude):
+        if repo_for_namespace(org, ns) is not None:
             return set(), True
         with own_write_reads():
             found = await repo.live_paths_named(org, ns, name, limit=_GO_MODULES_READ + 1)
@@ -1178,23 +1184,30 @@ async def _tree_named(git_dir: str, commit: str, name: str, limit: int) -> list[
 _GO_BUILD_FILES = ("go.mod", "go.sum", *_GO_WORKSPACE_FILES)
 
 
-async def _changed_links(git_dir: str, since: str, commit: str) -> set[str]:
-    """The `go.mod`, `go.sum`, `go.work` and `go.work.sum` files at `commit` that are links
-    and whose read, the file each leads to in the tree, holds other bytes at `since` than
-    at `commit`, or leads out of the tree, to nothing or round in a loop at either: each
-    changes with what it leads to, with no change of its own path, as the native pass and
-    the harness read it (`scip_go_delta._linked_module_files`). The links are found by the
-    modes of a diff from the empty tree over their pathspecs, and read through
-    (`blob_ids_of` with `follow`) at both commits in one more read."""
+async def _go_links(git_dir: str, commit: str) -> set[str]:
+    """The `go.mod`, `go.sum`, `go.work` and `go.work.sum` files at `commit` that are
+    links, by the modes of a diff from the empty tree over their pathspecs: each changes
+    with what it leads to, with no change of its own path (`_changed_links`)."""
     from server.code.app.index import gitrepo
 
     specs = (spec for name in _GO_BUILD_FILES for spec in (name, f"*/{name}"))
     records = await gitrepo.diff_raw(git_dir, _EMPTY_TREE, commit, *specs)
-    links = {
+    return {
         path
         for _, mode, _, path in records
         if mode == gitrepo.LINK_MODE and path.rpartition("/")[2] in _GO_BUILD_FILES
     }
+
+
+async def _changed_links(git_dir: str, since: str, commit: str, links: set[str]) -> set[str]:
+    """Of `links`, the Go module and workspace files at `commit` that are links
+    (`_go_links`), those whose read, the file each leads to in the tree, holds other bytes
+    at `since` than at `commit`, or leads out of the tree, to nothing or round in a loop at
+    either: the go command reads what such a link leads to, as the native pass and the
+    harness read it (`scip_go_delta._linked_module_files`). One read of both commits
+    through the links (`blob_ids_of` with `follow`); none for a window of no commits."""
+    from server.code.app.index import gitrepo
+
     if not links or since == commit:
         return set()
     read = await gitrepo.blob_ids_of(git_dir, dict.fromkeys((since, commit), links), follow=True)
@@ -1211,7 +1224,7 @@ async def go_links_changed(org: str, ns: str, since: str, commit: str) -> set[st
         if (git_dir := await _mirror_here(org, ns, commit)) and not await gitrepo.missing_commits(
             git_dir, [since]
         ):
-            return await _changed_links(git_dir, since, commit)
+            return await _changed_links(git_dir, since, commit, await _go_links(git_dir, commit))
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the Go links of {since[:12]}..{commit[:12]}: {caller_text(e)}"
@@ -1440,16 +1453,17 @@ async def built_against(
     module's `go.mod`), those whose newest build read each of them as `commit` holds it, by
     the entry's mirror: the commit among those of the file's compiler rows (`rows`,
     `scip_row_commits`) that contains every other one holds the same blob of each, read
-    through a link to the file it leads to, or the same absence, as `commit`. A build that
-    applies a file writes one of its rows at its commit, unchanged or not (`_apply_file`),
-    so the file's rows are that build's. No file is among them where no mirror here holds
-    `commit` or a read of it fails (logged), nor one whose rows hold a commit the mirror
-    lacks, or none that contains the others, nor one with no such file beside it or one
-    whose name a batch read cannot carry. Files that share their set of files beside them
-    (`scip_apply._reaching` gives a module's files one) are compared once per newest commit.
-    Each newest commit is read for the files beside its own files alone, and `commit` for
-    those of them all; past `_BUILT_NAMES` names, the newest commits left are not read, and
-    no file of theirs is among them."""
+    through a link to the file it leads to, or the same absence, as `commit`; a link that
+    leads out of the tree or to nothing at `commit` tells no bytes, and agrees with none. A
+    build that applies a file writes one of its rows at its commit, unchanged or not
+    (`_apply_file`), so the file's rows are that build's. No file is among them where no
+    mirror here holds `commit` or a read of it fails (logged), nor one whose rows hold a
+    commit the mirror lacks, or none that contains the others, nor one with no such file
+    beside it or one whose name a batch read cannot carry. Files that share their set of
+    files beside them (`scip_apply._reaching` gives a module's files one) are compared once
+    per newest commit. Each newest commit is read for the files beside its own files alone,
+    and `commit` for those of them all; past `_BUILT_NAMES` names, the newest commits left
+    are not read, and no file of theirs is among them."""
     from server.code.app.index import gitrepo
 
     if not reach or not (git_dir := await _mirror_for(org, ns, commit)):
@@ -1496,7 +1510,7 @@ async def built_against(
                 bool(files)
                 and last in blobs
                 and not any("\n" in f or "\r" in f for f in files)
-                and all(blobs[last].get(f) == blobs[at].get(f) for f in files)
+                and all((b := blobs[at].get(f)) != "" and blobs[last].get(f) == b for f in files)
             )
         return same[last, files]
 

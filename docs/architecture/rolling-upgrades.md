@@ -11769,9 +11769,10 @@ in ClickHouse as before.
      batch's changes in the entry's mirror, the only read of a checksum file, each such
      file of the batch's commit that is a link counting as changed where the file it leads
      to changed in that window; the layout read from the mirror's tree at the batch's
-     commit where it holds it, the batch waiting where that read fails, else from the fast
-     tier's live files, or none known for an entry whose `path_prefixes` or `exclude`
-     leave part of the tree out; with more `go.mod` files than the 4,000 the read of the
+     commit where it holds it, the batch waiting where that read fails, else none known
+     for an entry the deployment configures, whose scope and denylist can leave a
+     `go.mod` or `go.work` out of the fast tier, and the fast tier's live files for a
+     namespace only uploads feed; with more `go.mod` files than the 4,000 the read of the
      layout takes, every file below the `go.work`),
      but one whose newest build, by the
      entry's mirror, read each such manifest as the batch's commit holds it, a link read

@@ -246,9 +246,10 @@ def test_blob_ids_of_reads_only_the_pairs_asked_and_in_parts(
 
 def test_blob_ids_of_reads_a_link_through_to_the_blob_it_leads_to(tmp_path: Path) -> None:
     """With `follow`, a link reads as the blob it leads to in the tree, through a link on
-    the way, and one that leads out of the tree, whose target here ends in a newline, or to
-    nothing is left out, as is a path the tree lacks; without it, a link reads as its own
-    blob."""
+    the way, and one that leads out of the tree, whose target here holds a non-ASCII name
+    or ends in a newline, or to nothing reads as '', which no blob id is; a path the tree
+    lacks is left out, and the answers after an outside target's stay in step, its size
+    counted in bytes. Without `follow`, a link reads as its own blob."""
     wt = tmp_path / "f"
     (wt / "a").mkdir(parents=True)
     _git(wt, "init", "-q", "-b", "main")
@@ -257,14 +258,20 @@ def test_blob_ids_of_reads_a_link_through_to_the_blob_it_leads_to(tmp_path: Path
     (wt / "conf").symlink_to("a")
     (wt / "via.mod").symlink_to("conf/go.mod")
     (wt / "out.mod").symlink_to("/outside\n")
+    (wt / "home.mod").symlink_to("/home/jürgen/設定/go.mod")
     (wt / "gone.mod").symlink_to("missing")
     _git(wt, "add", "-A")
     _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "links")
     head = _git(wt, "rev-parse", "HEAD")
-    names = {"a/go.mod", "via.mod", "out.mod", "gone.mod", "nope.mod"}
+    names = {"a/go.mod", "via.mod", "out.mod", "home.mod", "gone.mod", "nope.mod", "z.mod"}
+    (wt / "z.mod").symlink_to("a/module.txt")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "after")
+    head = _git(wt, "rev-parse", "HEAD")
     git_dir = str(wt / ".git")
     followed = asyncio.run(gitrepo.blob_ids_of(git_dir, {head: names}, follow=True))
     target = _git(wt, "rev-parse", f"{head}:a/module.txt")
-    assert followed == {head: {"a/go.mod": target, "via.mod": target}}
+    unread = dict.fromkeys(("out.mod", "home.mod", "gone.mod"), "")
+    assert followed == {head: {"a/go.mod": target, "via.mod": target, "z.mod": target, **unread}}
     own = asyncio.run(gitrepo.blob_ids_of(git_dir, {head: {"a/go.mod"}}))
     assert own == {head: {"a/go.mod": _git(wt, "rev-parse", f"{head}:a/go.mod")}}

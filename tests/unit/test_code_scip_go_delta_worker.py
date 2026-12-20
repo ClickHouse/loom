@@ -1709,29 +1709,39 @@ async def test_a_go_mod_change_a_workspace_uses_from_outside_builds_each_module_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("run", ["window", "retry"])
 async def test_a_window_that_changes_only_the_file_a_linked_go_mod_leads_to_builds_it_whole(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, run: str
 ) -> None:
     """`a/go.mod` is a link to `a/module.txt`, and the window changes only `module.txt`,
-    the `replace` the go command reads for `a`: the pass runs `a`, which builds whole, and
-    applies each of its files, and not `b`. Before, no module held the change and the pass
-    ran nothing."""
-    b, c = "b" * 40, "c" * 40
+    the `replace` the go command reads for `a`: the pass runs `a`, and not `b`, and answers
+    for every file of `a`, as for a change of its `go.mod`, so `a/z.go`, which the build's
+    index leaves out, keeps its rows as a skipped document. A retry of `a` from an older
+    base whose window changed `module.txt` reads it the same way (`_answered`). Before, no
+    module held the change, and the retry answered for no file of `a`."""
+    a, b, c = "a" * 40, "b" * 40, "c" * 40
     state = {"git_head": c, "scip_commit_go": b}
+    outputs: dict[Any, Any] = {"a": {"files": ["a/x.go"]}}
+    changed, changed_from = ["a/module.txt"], None
+    if run == "retry":
+        state["scip_commit_go_retry"] = json.dumps({"a": a})
+        changed, changed_from = [], {a: ["a/module.txt"]}
+        outputs = {(a, "a"): {"files": ["a/x.go"]}}
     _, applies, calls = await _retiring_pass(
         monkeypatch,
         tmp_path,
         state,
         dirs=["a", "b"],
-        changed=["a/module.txt"],
+        changed=changed,
+        changed_from=changed_from,
         tracked=["a/go.mod", "a/module.txt", "a/x.go", "a/z.go", "b/go.mod", "b/y.go"],
         rows={"a/x.go", "a/z.go", "b/y.go"},
-        outputs={"a": {"files": ["a/x.go", "a/z.go"]}},
+        outputs=outputs,
         at_target=("a/module.txt",),
         links={"a/go.mod": "module.txt"},
     )
-    assert calls == [(b, ["a"])]
-    assert applies == [(c, ["a/x.go", "a/z.go"], [], [])]
+    assert calls == [(a if run == "retry" else b, ["a"])]
+    assert applies == [(c, ["a/x.go"], [], ["a/z.go"])]
     assert state["scip_commit_go"] == c
 
 

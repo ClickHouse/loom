@@ -295,7 +295,32 @@ async def _git(
     proxy, the clone the one writable path, `token` for the remote's owner
     (`auth_env`), `proxy_identity` for an operator's git proxy (`remote_access`). A
     local command reads and writes `index_file` as its index when given. `timeout_s`
-    defaults to `code_git_timeout_s`."""
+    defaults to `code_git_timeout_s`. Its output as UTF-8 text (`_git_bytes`)."""
+    out = await _git_bytes(
+        git_dir,
+        *args,
+        timeout_s=timeout_s,
+        remote=remote,
+        token=token,
+        stdin=stdin,
+        index_file=index_file,
+        proxy_identity=proxy_identity,
+    )
+    return out.decode("utf-8", "replace")
+
+
+async def _git_bytes(
+    git_dir: str,
+    *args: str,
+    timeout_s: float | None = None,
+    remote: str = "",
+    token: str = "",
+    stdin: bytes | None = None,
+    index_file: str = "",
+    proxy_identity: str = "",
+) -> bytes:
+    """`_git`'s command and its output as git wrote it, for an answer whose sizes count
+    its bytes."""
     if timeout_s is None:
         timeout_s = settings.code_git_timeout_s
     if remote:
@@ -332,7 +357,7 @@ async def _git(
     if returncode != 0:
         stderr = _redact(err.decode("utf-8", "replace"), token)[:500]
         raise GitError(f"git {' '.join(args[:3])} rc={returncode}: {stderr}", returncode, stderr)
-    return (out or b"").decode("utf-8", "replace")
+    return out or b""
 
 
 async def _network_git(
@@ -1926,20 +1951,20 @@ async def blob_ids_at(
     return await blob_ids_of(git_dir, dict.fromkeys(shas, paths))
 
 
-def _followed_answers(out: str) -> list[str]:
-    """The one-line answers of a `cat-file --batch-check --follow-symlinks`: a link it
-    could not follow in the tree answers on two lines, `dangling`, `loop` or `notdir` with
-    the name asked, or `symlink` with the target outside the tree, of the size the header
-    gives, which reads here as ''."""
+def _followed_answers(out: bytes) -> list[str]:
+    """The one-line answers of a `cat-file --batch-check --follow-symlinks`, as git wrote
+    them: a link it could not follow in the tree answers on two lines, `dangling`, `loop`
+    or `notdir` with the name asked, or `symlink` with the target outside the tree, of the
+    size in bytes the header gives, each read here as ''."""
     answers: list[str] = []
     at = 0
     while at < len(out):
-        end = out.find("\n", at)
+        end = out.find(b"\n", at)
         end = len(out) if end < 0 else end
-        line, at = out[at:end], end + 1
+        line, at = out[at:end].decode("utf-8", "replace"), end + 1
         kind, _, size = line.partition(" ")
         if kind in ("dangling", "loop", "notdir"):
-            name_end = out.find("\n", at)  # the name asked, which holds no newline
+            name_end = out.find(b"\n", at)  # the name asked, which holds no newline
             at = len(out) if name_end < 0 else name_end + 1
             line = ""
         elif kind == "symlink" and size.isdigit():
@@ -1963,27 +1988,27 @@ async def blob_ids_of(
     directory, a submodule) is left out of its map, as is one the batch input cannot name
     (`_batch_paths`). With `follow`, a link is read through to the blob it leads to in the
     tree (`--follow-symlinks`), and one that leads out of it, to nothing or round in a loop
-    is left out."""
+    maps to '', which no blob id is."""
     found: dict[str, dict[str, str]] = {_rev(sha): {} for sha in wanted}
     pairs = ((sha, path) for sha, paths in wanted.items() for path in _batch_paths(paths))
     for part in batched(pairs, _BLOB_NAMES):
         payload = "".join(f"{revision}:{path}\n" for revision, path in part).encode()
-        out = await _git(
-            git_dir,
-            "cat-file",
-            "--batch-check=%(objecttype) %(objectname)",
-            *(["--follow-symlinks"] if follow else []),
-            stdin=payload,
-        )
-        # A name git cannot resolve answers `<name> missing`, path included: split on the
-        # newline alone, which no name holds.
-        lines = _followed_answers(out) if follow else out.split("\n")[:-1]
+        check = "--batch-check=%(objecttype) %(objectname)"
+        if follow:
+            raw = await _git_bytes(git_dir, "cat-file", check, "--follow-symlinks", stdin=payload)
+            lines = _followed_answers(raw)
+        else:
+            # A name git cannot resolve answers `<name> missing`, path included: split on
+            # the newline alone, which no name holds.
+            lines = (await _git(git_dir, "cat-file", check, stdin=payload)).split("\n")[:-1]
         if len(lines) != len(part):
             raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(part)} names")
         for (revision, path), line in zip(part, lines, strict=True):
             kind, _, oid = line.partition(" ")
             if kind == "blob" and oid:
                 found[revision][path] = oid
+            elif follow and kind == "":
+                found[revision][path] = ""  # a link that leads to no blob of the tree
     return found
 
 

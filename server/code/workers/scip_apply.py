@@ -954,8 +954,9 @@ async def _mark_unlisted(
 
 _GO_MANIFESTS = ("go.mod", "go.work")
 """The files of a Go build that choose the versions of its dependencies, of a module and
-of a workspace, which the fast tier indexes (`lang_detect`); it keeps no `go.sum`, which
-chooses none."""
+of a workspace, which the fast tier indexes (`lang_detect`), and whose rows' age a batch
+reads (`module_files_written_after`); it keeps no row of a `go.sum` or `go.work.sum`,
+whose changes only the read of the window finds (`_mark_unbuilt_modules`)."""
 
 
 async def _mark_unbuilt_modules(
@@ -997,8 +998,8 @@ async def _mark_unbuilt_modules(
     a `REVISION_MARK`, which a later move ends once the file's row ties to its commit
     (`end_tied_marks`), takes the mark at the batch's commit. The module layout is the tree
     of the batch's commit where a mirror here holds it, a module or workspace the fast
-    tier's scope leaves out included, else the fast tier's live files, or none known for an
-    entry whose scope leaves part of the tree out (`go_named_dirs`).
+    tier's scope leaves out included, else, for an entry the deployment configures, none
+    known, or the fast tier's live files for a namespace only uploads feed (`go_named_dirs`).
     The `go.work` files are read only where a `go.mod` or `go.sum` changed, and one past
     their read's cap is taken at the root. Each file costs its depth, in a thread. The
     marks are written `MARKS_PAGE` at a time."""

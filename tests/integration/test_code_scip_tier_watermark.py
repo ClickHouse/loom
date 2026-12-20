@@ -3344,26 +3344,30 @@ async def test_a_late_batch_reads_the_window_for_a_file_the_later_build_from_its
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("linked", [False, True], ids=["go-mod", "linked-go-mod"])
 async def test_a_late_go_batch_marks_a_file_of_its_module_a_later_go_mod_change_reaches(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, linked: bool
 ) -> None:
-    """`c` edits `m/x.go` in the module `m`, and `l` changes only `m/go.mod`. The batch of
-    the module `n` at `l`, built from `c`, applies first: a Go batch holds one module's
-    files, and a module the producer could not build is in no batch, so its move records no
-    base. The late batch of the module `m` at `c` then writes `m/x.go`, which no later build
-    wrote, and reads the window from `c` to `l` as for any later build: it changed the
-    module's `go.mod`, so the file reads stale, marked with that window."""
+    """`c` edits `m/x.go` in the module `m`, and `l` changes only `m/go.mod`, or, where
+    `m/go.mod` is a link to `m/module.txt`, only `module.txt`. The batch of the module `n`
+    at `l`, built from `c`, applies first: a Go batch holds one module's files, and a module
+    the producer could not build is in no batch, so its move records no base. The late
+    batch of the module `m` at `c` then writes `m/x.go`, which no later build wrote, and
+    reads the window from `c` to `l` as for any later build: it changed the module's
+    `go.mod`, read through the link, so the file reads stale, marked with that window."""
     x, y, mod = "m/x.go", "n/y.go", "m/go.mod"
+    first: dict[str, str] = {mod: "module m\n"}
+    bump = {mod: "module m\n\nrequire lib v1.0.0\n"}
+    if linked:
+        first = {"m/module.txt": "module m\n", mod: _Link("module.txt")}
+        bump = {"m/module.txt": "module m\n\nrequire lib v1.0.0\n"}
     root = tmp_path / "mirror"
     c = _commits(
         root,
         [
-            (
-                "base",
-                {mod: "module m\n", x: "package m\n", "n/go.mod": "module n\n", y: "package n\n"},
-            ),
+            ("base", {**first, x: "package m\n", "n/go.mod": "module n\n", y: "package n\n"}),
             ("c", {x: "package m\n\n// c\n"}),
-            ("l", {mod: "module m\n\nrequire lib v1.0.0\n"}),
+            ("l", bump),
         ],
     )
     org, ns = unique_org("scip-go-late-mod"), "code-go-late-mod"
@@ -3387,6 +3391,50 @@ async def test_a_late_go_batch_marks_a_file_of_its_module_a_later_go_mod_change_
     assert await repo.scip_stale_paths(org, ns, paths) == {x}
     window = f"window:{c['c']}..{c['l']}"
     assert await repo.scip_stale_marks(org, ns, "go", value=window) == {x}
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_after_a_late_move_back_reads_a_linked_go_mod_in_both_windows(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`m/go.mod` is a link to `m/module.txt`. `a` edits `m/x.go`, `b` edits `m/z.go`, `c`
+    edits only `module.txt` and `d` edits `m/y.go`. The batches of `b` and `a`, both built
+    from `base`, apply in that order: `a`'s, late, moves the watermark back to `a` and keeps
+    `b`. The batch of `d`, built from `c`, reads the window from the watermark's commit for
+    `m/x.go`, which the late batch wrote, and the one from the kept commit for `m/z.go`,
+    `b`'s build's: each holds the change of what the link leads to, so each file is marked
+    with its window."""
+    x, y, z, mod = "m/x.go", "m/y.go", "m/z.go", "m/go.mod"
+    root = tmp_path / "mirror"
+    first = {"m/module.txt": "module m\n", mod: _Link("module.txt")}
+    c = _commits(
+        root,
+        [
+            ("base", {**first, x: "package m\n", y: "package m\n", z: "package m\n"}),
+            ("a", {x: "package m\n// a\n"}),
+            ("b", {z: "package m\n// b\n"}),
+            ("c", {"m/module.txt": "module m\n\nrequire lib v1.0.0\n"}),
+            ("d", {y: "package m\n// d\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-go-kept-link"), "code-go-kept-link"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [x, y, z]
+    blobs = {p: _git(root, "rev-parse", f"{c['d']}:{p}") for p in paths}
+    _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["d"], blobs)
+
+    async def apply(delta: ScipDelta, ago: int) -> None:
+        await _stage(repo, org, ns, delta, producer="go")
+        await _apply_uploads(org, monkeypatch, _ago(ago))
+
+    await apply(ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths]), 170)
+    for name, base, path, ago in (("b", "base", z, 150), ("a", "base", x, 130), ("d", "c", y, 110)):
+        await apply(ScipDelta(commit=c[name], base=c[base], files=[_symbol_file(path, name)]), ago)
+    assert await repo.get_state(org, ns, "scip_commit_go") == c["d"]
+    held = await repo.scip_stale_marks(org, ns, "go", value=f"window:{c['a']}..{c['c']}")
+    kept = await repo.scip_stale_marks(org, ns, "go", value=f"window:{c['b']}..{c['c']}")
+    assert (held, kept) == ({x}, {z})
 
 
 @pytest.mark.asyncio

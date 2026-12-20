@@ -692,25 +692,34 @@ async def test_a_go_batch_marks_the_files_of_a_workspace_that_uses_a_module_outs
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("prefixes", "marked"),
-    [(("",), set()), (("w/a/", "b/", "lib/"), {"w/a/x.go", "lib/l.go"})],
-    ids=["whole-tree", "scoped"],
+    ("entry", "marked"),
+    [
+        (None, set()),
+        (("",), {"w/a/x.go", "lib/l.go"}),
+        (("w/a/", "b/", "lib/"), {"w/a/x.go", "lib/l.go"}),
+    ],
+    ids=["uploads-only", "configured-whole-tree", "configured-scoped"],
 )
-async def test_a_go_batch_with_no_mirror_takes_a_scoped_entry_s_layout_as_unknown(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prefixes: tuple[str, ...], marked: set[str]
+async def test_a_go_batch_with_no_mirror_takes_a_configured_entry_s_layout_as_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    entry: tuple[str, ...] | None,
+    marked: set[str],
 ) -> None:
     """`w/go.work` uses `./a` and `../b`, and the fast tier wrote `b/go.mod` again. No
-    mirror here holds the batch's commit, so the layout is the fast tier's live files:
-    where the entry indexes the whole tree, a `go.work` it holds no row of is none, and
-    `b`'s batch marks nothing past `b`; where its scope (`w/a/`, `b/`, `lib/`) leaves part
-    of the tree out, a `go.work` the read lacks can lie outside it, so the layout counts as
-    unknown, as a read past its cap does, and the batch marks every file it does not
-    list."""
+    mirror here holds the batch's commit. The fast tier reads a configured entry at its
+    scope and through its denylist, an ignore file or `.gitattributes` among them, so its
+    live files can lack a `go.work` the build reads: the layout counts as unknown, as a read
+    past its cap does, and `b`'s batch marks every file it does not list, whatever the
+    entry's `path_prefixes`. A namespace only uploads feed takes the fast tier's files,
+    which hold no `go.work`, and marks nothing past `b`."""
     from server.code.domain.index import repos
     from tests.unit.code_fixtures import repo_config
 
     no_mirror = str(tmp_path / "mirror.git")  # none here
-    cfg = repo_config(org="o", namespace="n", git_dir=no_mirror, path_prefixes=prefixes)
+    cfg = None
+    if entry is not None:
+        cfg = repo_config(org="o", namespace="n", git_dir=no_mirror, path_prefixes=entry)
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: cfg)
     rows = {"w/a/x.go", "lib/l.go", "b/y.go"}
     repo = _Uploads([_module_b()], rows=rows, written=[])
@@ -791,12 +800,17 @@ async def test_a_go_link_counts_as_changed_where_what_it_leads_to_changed(
     (wt / "a" / "x.go").write_text("package a\n")
     c6 = commit("c6")
     git_dir = str(wt / ".git")
-    changed = scip_delta._changed_links
-    assert await changed(git_dir, c1, c2) == {"a/go.mod"}
-    assert await changed(git_dir, c2, c3) == set()
-    assert await changed(git_dir, c3, c4) == set()
-    assert await changed(git_dir, c5, c6) == {"b/go.mod", "go.work"}
-    assert await changed(git_dir, c6, c6) == set()
+
+    async def changed(since: str, commit: str) -> set[str]:
+        links = await scip_delta._go_links(git_dir, commit)
+        return await scip_delta._changed_links(git_dir, since, commit, links)
+
+    assert await scip_delta._go_links(git_dir, c6) == {"a/go.mod", "b/go.mod", "go.work"}
+    assert await changed(c1, c2) == {"a/go.mod"}
+    assert await changed(c2, c3) == set()
+    assert await changed(c3, c4) == set()
+    assert await changed(c5, c6) == {"b/go.mod", "go.work"}
+    assert await changed(c6, c6) == set()
 
 
 @pytest.mark.asyncio

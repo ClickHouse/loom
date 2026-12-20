@@ -2895,7 +2895,7 @@ C++ a `CMakeLists.txt`, a `.cmake` file or a `compile_commands.json`), the batch
 each file of its tier with compiler rows that it does not list and that the change can
 reach: the files of a Go module for its `go.mod` or `go.sum`, those of the modules in a Go
 workspace's directory or below for its `go.work` or `go.work.sum`, and for any `go.mod` or
-`go.sum` those of the modules in each directory of the namespace's `go.work` files or
+`go.sum` those of the modules in each directory of the `go.work` files of the tree or
 below it, as a `go.work` can use a module outside its directory (every file below that
 directory where the namespace holds more `go.mod` files than the 4,000 the read of its
 layout takes), and every file of the
@@ -3063,10 +3063,12 @@ the fast tier keeps no row, and each such file of the batch's commit that is a l
 changes when what it leads to does with no change of its own path, where the file it
 leads to changed in that window, read through the link at both ends. The layout of modules and workspaces is the tree of the batch's commit
 where the entry's mirror here holds it, so a `go.mod` or `go.work` the fast tier's scope
-leaves out still counts, and the batch waits where that read fails; without such a mirror
-it is the fast tier's live files, but for an entry whose `path_prefixes` or `exclude`
-leave part of the tree out, where no layout is known and every file below the root counts
-as below a `go.work`. A nested module whose own `go.mod`
+leaves out still counts, and the batch waits where that read fails. Without such a mirror,
+no layout is known for an entry the deployment configures, whose fast tier reads the tree
+at its scope and through its denylist (`path_prefixes`, `exclude`, the built-in rules, the
+ignore file and `.gitattributes` can each leave a `go.mod` or `go.work` out), and every
+file below the root counts as below a `go.work`; for a namespace only uploads feed, the
+layout is the fast tier's live files. A nested module whose own `go.mod`
 stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
 mark. Nor is a file whose newest build read each changed manifest that reaches it as the
 batch's commit holds it: of the commits of the file's compiler rows, the one that
