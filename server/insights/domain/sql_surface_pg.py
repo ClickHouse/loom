@@ -129,10 +129,10 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
 
 def role_access_sql(role: str, version_num: int) -> list[str]:
     """The role's bounds, its USAGE on schema loom and its SELECT on the three views. The
-    revokes take back only what the owner of schema loom and of its relations granted, on a
-    relation's columns too: Postgres runs a revoke by the owner, a member of it or a
-    superuser as the owner's, and leaves every other grantor's grant. The setup refuses a
-    role left holding one."""
+    revokes take back only what the owner of schema loom and of its relations granted, grant
+    options and a relation's columns too: Postgres runs a revoke by the owner, a member of it
+    or a superuser as the owner's, and leaves every other grantor's grant. The setup refuses
+    a role left holding one."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
@@ -140,7 +140,7 @@ def role_access_sql(role: str, version_num: int) -> list[str]:
         f"ALTER ROLE {role} SET {bound} = '{bound_s}s'",
         f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role}",
         f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA loom FROM {role}",
-        f"REVOKE CREATE ON SCHEMA loom FROM {role}",
+        f"REVOKE ALL ON SCHEMA loom FROM {role}",
         f"GRANT USAGE ON SCHEMA loom TO {role}",
         f"GRANT SELECT ON {views} TO {role}",
     ]
@@ -179,7 +179,11 @@ class RoleState:
     limit: int = 0
     config: tuple[str, ...] = ()
     # Each privilege it holds in this database: `schema.table privilege` on a relation,
-    # `schema.table.column privilege` on a column, `schema privilege` on a schema.
+    # `schema.table.column privilege` on a column, `schema privilege` on a schema, followed
+    # by ` WITH GRANT OPTION` when grantable. Names are quoted as quote_ident quotes them,
+    # so only schema loom's privileges start with `loom.` or `loom `. Then `ownership of
+    # <object>` or `privileges on <object>` for every other object of the cluster it owns or
+    # whose ACL names it, CONNECT alone on this database aside.
     privileges: tuple[str, ...] = ()
     # The roles it is a member of, and its attributes beyond LOGIN.
     member_of: tuple[str, ...] = ()
@@ -250,9 +254,9 @@ def _granted(state: RoleState, privilege: str) -> str:
 
 def holds_beyond_setup(state: RoleState) -> bool:
     """Whether the role holds what `role_spec_sql` leaves in place: a membership, an
-    attribute, a privilege outside schema loom, or one in schema loom, beyond its USAGE and
-    the three SELECTs, that a role other than the owner granted."""
-    # quote_ident spells every name, so only schema loom's privileges start so.
+    attribute, a privilege outside schema loom or an object it owns, or a privilege in
+    schema loom, beyond its USAGE and the three SELECTs, that a role other than the owner
+    granted."""
     outside = any(not p.startswith(("loom.", "loom ")) for p in state.privileges)
     others = any(p not in _WANTED for p, _ in state.granted_by_others)
     return bool(state.member_of or state.attributes or outside or others)

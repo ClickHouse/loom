@@ -263,18 +263,21 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     (LOOM_SQL_SURFACE_PG_PASSWORD) and is never altered. A role Loom owns gets a new one, as
     its SCRAM verifier, and its limit, bounds and grants in schema loom set again. A role
     holding what that leaves in place, which the setup refuses, is refused before it is
-    altered: Postgres lets only a superuser alter a superuser."""
+    altered: Postgres lets only a superuser alter a superuser. The refusal names that and
+    what keeps Loom's role from setting the role up, as the doctor does."""
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
     state = await store.role_state(conn, role)
     why, steps = await _setup_problem(conn, role, state, limit, version)
-    if why:
-        raise Unprovisioned(f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {steps}")
+    found = ""
     if surface_pg.holds_beyond_setup(state):
         problem = surface_pg.role_problem(state, limit, version)
-        raise Unprovisioned(
-            f"the Postgres role {role}: {problem}: an admin fixes it, then run `loom migrate`"
-        )
+        found = f"the Postgres role {role}: {problem}: an admin fixes it"
+    if why:
+        lead = f"{found}; " if found else ""
+        raise Unprovisioned(f"{lead}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {steps}")
+    if found:
+        raise Unprovisioned(f"{found}, then run `loom migrate`")
     password = surface_pg.draw_password()
     verifier = surface_pg.scram_verifier(password)
     first = (

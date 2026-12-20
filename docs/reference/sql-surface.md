@@ -410,8 +410,9 @@ ClickHouse keeps no copy of a grant.
 ClickHouse reads Postgres as a role of the surface's own, `loom_sql_surface_<id>` (the first
 16 hex digits of the deployment id), through the named collection `<database>_sql_surface`
 and three PostgreSQL-engine tables over it. The role holds `USAGE` on schema `loom` and
-`SELECT` on three Postgres views and nothing else, each read is filtered on the caller's
-name, and its sessions are bounded: `statement_timeout` 30 s and `transaction_timeout` 60 s
+`SELECT` on three Postgres views, and owns or holds nothing else in any database of the
+cluster but `CONNECT` on Loom's database; each read is filtered on the caller's name, and
+its sessions are bounded: `statement_timeout` 30 s and `transaction_timeout` 60 s
 (`idle_in_transaction_session_timeout` on Postgres 16). Their number is the role's
 connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which the [connection
 budget](../operations/postgres.md#connection-budget) counts once for the cell. Each replica
@@ -448,10 +449,10 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   resets its limit, its bounds and the privileges in schema `loom` that the owner of the
   schema or of a relation granted: Postgres revokes no grant another role made, and the
   setup names that role. The setup refuses any other difference, or an admin's role that
-  differs, and closes the surface, leaving a role Loom owns unaltered. The doctor names
-  `loom migrate` only when that run would open the surface; otherwise it asks an admin to
-  fix the role first, and it does so for a sound role too once Loom's own role may no longer
-  set it up.
+  differs, and closes the surface, leaving a role Loom owns unaltered when it holds what the
+  setup cannot reset. The doctor names `loom migrate` only when that run would open the
+  surface; otherwise it asks an admin to fix the role first, and it does so for a sound role
+  too once Loom's own role may no longer set it up.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

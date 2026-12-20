@@ -16,9 +16,10 @@ from server.insights.store import sql_access
 from server.settings import settings
 
 _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
-# The role's privileges on every relation, column and schema of the database, spelled as
-# `RoleState.privileges` says, and the grantor of each one the object's owner did not
-# grant.
+# The role's privileges on every relation, column and schema of the database, then every
+# other object of the cluster it owns or whose ACL names it (pg_shdepend), CONNECT alone on
+# this database aside, spelled as `RoleState.privileges` says; and the grantor of each
+# privilege the object's owner did not grant.
 _ROLE = """
 WITH objects AS (
   SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS object,
@@ -33,11 +34,30 @@ WITH objects AS (
   UNION ALL
   SELECT quote_ident(n.nspname), n.nspowner, n.nspacl FROM pg_namespace n
 ), held AS (
-  SELECT o.object || ' ' || a.privilege_type AS privilege, a.grantor, a.grantee, o.owner
+  SELECT o.object || ' ' || a.privilege_type
+           || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END AS privilege,
+         a.grantor, a.grantee, o.owner
   FROM objects o, aclexplode(o.acl) a
+), here AS (
+  SELECT oid, datacl FROM pg_database WHERE datname = current_database()
+), elsewhere AS (
+  SELECT s.refobjid AS holder,
+    CASE s.deptype WHEN 'o' THEN 'ownership of ' ELSE 'privileges on ' END
+      || CASE WHEN s.dbid IN (0, d.oid) THEN pg_describe_object(s.classid, s.objid, s.objsubid)
+         ELSE 'an object in database '
+           || (SELECT quote_ident(datname) FROM pg_database WHERE oid = s.dbid) END AS privilege
+  FROM pg_shdepend s, here d
+  WHERE s.refclassid = 'pg_authid'::regclass AND s.deptype IN ('o', 'a')
+    AND NOT (s.deptype = 'a' AND s.dbid = d.oid
+             AND s.classid IN ('pg_class'::regclass, 'pg_namespace'::regclass))
+    AND NOT (s.deptype = 'a' AND s.classid = 'pg_database'::regclass AND s.objid = d.oid
+             AND NOT EXISTS (SELECT FROM aclexplode(d.datacl) a WHERE a.grantee = s.refobjid
+                             AND (a.privilege_type <> 'CONNECT' OR a.is_grantable)))
 )
 SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
-  ARRAY(SELECT h.privilege FROM held h WHERE h.grantee = r.oid ORDER BY 1) AS privileges,
+  ARRAY(SELECT h.privilege FROM held h WHERE h.grantee = r.oid
+        UNION ALL SELECT e.privilege FROM elsewhere e WHERE e.holder = r.oid
+        ORDER BY 1) AS privileges,
   ARRAY(SELECT ARRAY[h.privilege, pg_get_userbyid(h.grantor)::text] FROM held h
         WHERE h.grantee = r.oid AND h.grantor <> h.owner ORDER BY 1) AS granted_by_others,
   ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
