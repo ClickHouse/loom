@@ -6709,7 +6709,7 @@ export interface KnowledgeAccessExplainOutput {
   /** Whether the person can read the item now. */
   reads: boolean;
   /** Why, each code once, in the order the reference lists them. */
-  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "not_listed">;
+  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "not_listed" | "not_discoverable">;
 }
 
 export interface DerivedFromIn {
@@ -6842,6 +6842,8 @@ export interface AccessListIn {
   anyone?: boolean;
   /** When the list was read upstream, ISO 8601 with an offset. */
   checked_at: string; // date-time
+  /** How the upstream shares the document: `org` (everyone of a domain) and `link` (anyone with its link) leave it out of search and listing for a reader no entry na */
+  discoverability?: "owner" | "named" | "group" | "org" | "link" | "public" | null;
 }
 
 export interface KnowledgeBulkAddInput {
@@ -9943,6 +9945,8 @@ export interface KnowledgeSourceAddInput {
   preferred_sources?: string[] | null;
   /** Namespace admins only: the source's declared upstream rate; refused for a crawl source. Default none: each request runs at its documented rate. */
   rate_budget?: KnowledgeSourceRateBudget | null;
+  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
+  discover_org_wide?: boolean | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -10448,6 +10452,7 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  discover_org_wide?: boolean;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -10548,6 +10553,7 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  discover_org_wide?: boolean;
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -11046,6 +11052,8 @@ export interface KnowledgeSourceUpdateInput {
   secret_policy?: "" | "redact" | "hold" | "refuse" | null;
   /** Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pat */
   secret_allow_patterns?: string[] | null;
+  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
+  discover_org_wide?: boolean | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -11426,6 +11434,8 @@ export interface KnowledgeSourceWorkerAssignInput {
   access?: "namespace" | "mirrored" | null;
   /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. */
   permission_lag_bound_s?: number | null;
+  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
+  discover_org_wide?: boolean | null;
 }
 
 export interface KnowledgeSourceWorkerAssignOutput {
@@ -11466,6 +11476,8 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   access?: "namespace" | "mirrored" | null;
   /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. */
   permission_lag_bound_s?: number | null;
+  /** Namespace admins only, and on a crawl source one who also holds org_admin or platform_admin: true shows the source's org-wide and link-shared copies in search a */
+  discover_org_wide?: boolean | null;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
@@ -23344,7 +23356,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "exclude_tags": "", "include_hidden": "", "include_turns": "", "lifecycle": ""} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card"} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
@@ -23360,7 +23372,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -23368,8 +23380,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": ""} },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": ""} },
+  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": ""} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": "", "discover_org_wide": ""} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },

@@ -148,7 +148,9 @@ class _Selection:
         admitted = {}
         if not self.plan.failed and not self.plan.unread:
             try:
-                selected = await self.plan.check(batch)
+                # A copy search and listing leave out is never staged; a fetch by address
+                # still serves it.
+                selected = [p for p in await self.plan.check(batch) if self.plan.discoverable(p)]
                 wanted = {(row["namespace"], row["source_uri"]) for row in batch}
                 for proof in selected:
                     key = (proof.candidate["namespace"], proof.candidate["source_uri"])
@@ -259,7 +261,9 @@ async def renew(plan: ReadPlan, items: list[Admitted]) -> list[Admitted] | None:
             if now is None or not _same(item, now):
                 return None
             refreshed.append(now)
-    return refreshed if all(plan.current(item) for item in refreshed) else None
+    # As `take` stages them: current, and shown by search and listing.
+    shown = all(plan.current(item) and plan.discoverable(item) for item in refreshed)
+    return refreshed if shown else None
 
 
 async def finish(

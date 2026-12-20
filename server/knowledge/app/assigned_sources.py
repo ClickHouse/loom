@@ -11,7 +11,8 @@ The copies will live in the namespace itself, read by every reader of it, or wit
 access list admits, so the audience is fixed where the source is assigned, never by the
 worker subject itself. A mirrored assignment is written only once every live process
 stores access lists, and a source keeps the access it was assigned with: a call that
-leaves `access` out keeps it and its `permission_lag_bound_s` (`_kept`). The subject's
+leaves `access` out keeps it and its `permission_lag_bound_s` (`_kept`), and one that
+leaves `discover_org_wide` out keeps that switch. The subject's
 kind decides the place (`_require_place`). An agent's subject syncs only the agent's own
 namespace, and not while the agent has lent it to another agent (`grants.share_agent`
 refuses the other way round). Any other subject, a service account that runs a worker
@@ -19,7 +20,8 @@ for a team, syncs only a namespace no workload trust made for an agent and that 
 shared source: its readers are the audience, as for a source added to the namespace.
 Add and change are one op, since a host applies its wanted state repeatedly: a call
 that changes nothing writes nothing. `knowledge.source.update` pauses and resumes an
-assignment through `set_paused`, under the rule a re-sent assignment has.
+assignment through `set_paused`, and sets its `discover_org_wide` through
+`set_discovery`, under the rule a re-sent assignment has.
 
 knowledge.source.worker_assign_preview takes the assignment's input, makes the same
 checks through the same two functions (`_request`, `_planned`) and answers what the
@@ -57,6 +59,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import mirrors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.access_list import DISCOVERABILITY_MIGRATION
 from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_DOCUMENTS,
     MAX_ITEM_ID_BYTES,
@@ -67,6 +70,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     default_bound_s,
     encode_assigned_source,
+    with_discovery,
 )
 from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
@@ -234,6 +238,7 @@ def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
             update={"permission_lag_bound_s": was.permission_lag_bound_s}
         ),
         items=request.items,
+        discover_org_wide=sent.discover_org_wide,
     )
 
 
@@ -266,7 +271,7 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
         getattr(was, field) != getattr(now, field) for field in _FIXED
     ):
         raise replaced
-    if (was, was_items) == (now, now_items):
+    if (was, was_items, held.discover_org_wide) == (now, now_items, row.discover_org_wide):
         return None
     # The same registration: its id and creation carry on, so its copies stay its own.
     return dataclasses.replace(
@@ -278,8 +283,8 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
 class _Request:
     """An assignment as sent, checked before any read: the worker subject's trust, the
     source's name, the configuration, its items and the row it encodes to, and whether
-    the call sent `access` (a row of a call that did not reads `namespace` until
-    `_planned` reads the held source)."""
+    the call sent `access` and `discover_org_wide` (a row of a call that did not reads
+    `namespace` and off until `_planned` reads the held source)."""
 
     trust: str
     name: str
@@ -287,6 +292,7 @@ class _Request:
     items: tuple[AssignedItem, ...]
     row: KnowledgeSource
     access_sent: bool
+    discovery_sent: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -332,6 +338,7 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
             access=input.access or NAMESPACE_ACCESS,
             config=config,
             items=items,
+            discover_org_wide=bool(input.discover_org_wide),
         )
     except AssignedSourceRefused:
         raise BadConfigError(
@@ -344,6 +351,7 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
         items=items,
         row=row,
         access_sent=input.access is not None,
+        discovery_sent=input.discover_org_wide is not None,
     )
 
 
@@ -358,6 +366,8 @@ async def _planned(request: _Request) -> _Plan:
     assigned = held if held is not None and domain.is_assigned(held) else None
     if assigned is not None and not request.access_sent:
         row = _kept(request, assigned)
+    if assigned is not None and not request.discovery_sent:
+        row = with_discovery(row, assigned.discover_org_wide)
     # Before the fleet gate: a change the held source refuses, another access included, is
     # refused for good, never answered with a retry once the rollout is done.
     changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
@@ -368,6 +378,8 @@ async def _planned(request: _Request) -> _Plan:
                 "read each access list again"
             )
         await machines.require_fleet(ch.get_client(), domain.ACCESS_LISTS_MIGRATION)
+    if row.discover_org_wide and not (assigned is not None and assigned.discover_org_wide):
+        await machines.require_fleet(ch.get_client(), DISCOVERABILITY_MIGRATION)
     if assigned is not None:
         return _Plan(request.name, changed or assigned, created=False, changed=changed is not None)
     with sequential_reads():
@@ -474,6 +486,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             access=held.access,
             config=config.model_copy(update={"paused": paused}),
             items=items,
+            discover_org_wide=held.discover_org_wide,
         )
         changed = _change(held, row, registrant)
         if not paused:
@@ -502,6 +515,27 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
     )
 
 
+async def set_discovery(src: KnowledgeSource, on: bool) -> None:
+    """Set the assigned source `src`'s `discover_org_wide`, for `knowledge.source.update`:
+    the stored assignment with the switch changed, under the rule a re-sent assignment
+    has (`_change`), so only the subject that assigned it changes it and a value it
+    already holds writes nothing. The caller checks the role and, to turn it on, the
+    fleet."""
+    registrant, _org = current_caller()
+    async with source_ops.sources_lease(src.org, src.namespace):
+        with sequential_reads():
+            await _require_fleet()
+        held = await source_ops._fresh_under_lease(src, "knowledge.source.update")
+        try:
+            decode_assigned_source(held)
+        except AssignedSourceRefused:
+            # A worker row this build does not read as an assignment is not changed.
+            source_ops._require_native(held)
+            raise
+        if (changed := _change(held, with_discovery(held, on), registrant)) is not None:
+            await store.insert_assigned_source(changed)
+
+
 async def holds_assigned_source(org: str, namespace: str) -> bool:
     """Whether the namespace holds an active source assigned to a worker subject, read
     so that one written on another replica is found."""
@@ -513,12 +547,12 @@ def worker_assign_audit_subject(
     input: KnowledgeSourceWorkerAssignInput, response: Any
 ) -> dict[str, Any]:
     """Which source was assigned to whom and whether a row was written; the items and
-    the connection stay in the registry. `access` and `permission_lag_bound_s` are named
-    only when the call sent them: a call that leaves `access` out keeps the held source's
-    access and bound, which the registry holds."""
+    the connection stay in the registry. `access`, `permission_lag_bound_s` and
+    `discover_org_wide` are named only when the call sent them: a call that leaves one out
+    keeps the held source's value, which the registry holds."""
     sent = {
         field: value
-        for field in ("access", "permission_lag_bound_s")
+        for field in ("access", "permission_lag_bound_s", "discover_org_wide")
         if (value := getattr(input, field)) is not None
     }
     return {
@@ -538,6 +572,7 @@ __all__ = [
     "handle_knowledge_source_worker_assign",
     "handle_knowledge_source_worker_assign_preview",
     "holds_assigned_source",
+    "set_discovery",
     "set_paused",
     "worker_assign_audit_subject",
 ]

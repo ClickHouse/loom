@@ -191,6 +191,38 @@ def test_an_unchanged_upload_rewrites_only_a_changed_or_aging_list(
     )
 
 
+def test_a_lists_class_is_stored_once_every_process_reads_it(
+    world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any
+) -> None:
+    """Fails when a class reaches a stored list before every live process reads one, so an
+    older build reads the copy's list as unread, or is not stored after: the next upload
+    of the same document rewrites the list alone. The claim names `discoverability` only
+    then."""
+    from server.core import ttl_cache
+
+    src = _mirrored(world)
+    first = ops._claim()
+    claim = first.claim
+    assert "discoverability" not in first.server_features
+    uri = assigned_uri(src.source_id, "page-1") + mirror_uri_suffix(src.source_id)
+    classed = _list(discoverability="link")
+    assert ops._put(claim, ops._upload(access=classed)).status == "stored"
+    assert access_list.from_json(library.docs[uri]["access_json"]).discoverability == ""
+    writes = library.writes
+    world.fleet.add(access_list.DISCOVERABILITY_MIGRATION)
+    ttl_cache.clear_all()  # the fleet answer a process keeps
+    # The claim tells a worker the class is read: an older build refuses the key.
+    assert ops._claim().server_features == [
+        "budget_reservations",
+        "access_lists",
+        "discoverability",
+    ]
+    assert ops._put(claim, ops._upload(access=classed)).status == "unchanged"
+    assert library.writes == writes + 1
+    stored = access_list.from_json(library.docs[uri]["access_json"])
+    assert (stored.discoverability, stored.emails) == ("link", ("ann@example.com",))
+
+
 def test_stored_lists_the_mirror_copies_with_each_lists_time(
     world: ops._World, library: ops._Library, mirror: _Mirrors, claims: Any
 ) -> None:

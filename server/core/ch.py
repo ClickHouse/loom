@@ -2096,6 +2096,7 @@ class CHClient:
         *,
         settings: dict[str, Any] | None = None,
         external_data: ExternalData | None = None,
+        form_params: bool = False,
     ) -> None:
         """Execute a non-returning statement (INSERT, ALTER, DDL). The class
         deadline follows the leading keyword. A raw INSERT
@@ -2106,7 +2107,13 @@ class CHClient:
         INSERT starts only before the request's write deadline (`write_deadline`), and
         each attempt of any statement only once the block's check passes
         (`checked_attempts`). Inside `quorum_writes()`, a mutation's UNFINISHED that names
-        inactive replicas returns: every active replica applied it."""
+        inactive replicas returns: every active replica applied it.
+
+        The parameters ride the URL, which ClickHouse caps at `http_max_uri_size` (1 MiB)
+        percent-encoded, so a CJK character takes 9 bytes of it. For a statement under
+        128 KiB, `form_params` sends parameters past 4 KiB in all as form fields in the body
+        instead, each up to `http_max_field_value_size` (`ch_params.text` cuts a longer
+        string); the driver keeps a longer statement's parameters in the URL."""
         bound = driver_params(params)  # refused before the schema guard and the pool slot
         settings = await _guard_statement(sql, None, settings)
         from server.core import governance_journal
@@ -2130,6 +2137,19 @@ class CHClient:
             payload: dict[str, Any] = (
                 {"external_data": external_data} if external_data is not None else {}
             )
+            if form_params:
+                # `command` keeps every parameter in the URL; `raw_query` moves them to
+                # the body once they pass 4 KiB. It answers the body alone, with no
+                # summary, so the rows the statement read and wrote reach neither the
+                # request's work nor its `ch.*` span: accepted for the rare statement
+                # that needs form fields.
+                await self._statement_client().raw_query(
+                    sql,
+                    parameters=bound,
+                    settings=statement_settings(sql, extra, cls=cls),
+                    **payload,
+                )
+                return
             res = await self._statement_client().command(
                 sql,
                 parameters=bound,

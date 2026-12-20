@@ -66,6 +66,7 @@ _PG_TABLES = (
     "erased_documents",
     "erasure_ledger",
     "memory_refusals",
+    "corrections",
 )
 _SECRET = "the vault code is 4417"
 
@@ -690,14 +691,87 @@ async def test_every_head_copies_the_document_of_its_content_and_leaves_a_parked
         )
 
 
+async def _published(o: _Org, mint: Any, value: str) -> tuple[dict[str, Any], str]:
+    """A fact at k3 that a correction revised to `value`: the version the accept published,
+    as memory.get serves it, and the correction's id. Ana writes the fact, files a report
+    on it and opens and closes the correction; Rita, another person, accepts the plan."""
+    scope = {"namespace": o.ns, "agent": "a", "user_id": "-", "memory_key": "k3"}
+
+    def person(subject: str) -> dict[str, str]:
+        token = mint(
+            org=o.org,
+            namespaces=["*"],
+            roles=["writer", "admin"],
+            subject=subject,
+            is_service_account=False,
+        )
+        return {"Authorization": f"Bearer {token}"}
+
+    async def call(headers: dict[str, str], op: str, body: dict[str, Any]) -> dict[str, Any]:
+        async with httpx.AsyncClient(base_url=o.url, timeout=60) as c:
+            r = await c.post(f"/v1/{op}", json={"org": o.org, **body}, headers=headers)
+        assert r.status_code == 200, (op, r.text)
+        return dict(r.json())
+
+    ana, rita = person("ana"), person("rita")
+    await call(ana, "memory.set", {**scope, "memory_type": "semantic", "value": "gamma note"})
+    fact = await call(ana, "memory.get", scope)
+    filed = await call(
+        ana,
+        "knowledge.reports.submit",
+        {
+            "namespace": o.ns,
+            "agent": "a",
+            "kind": "incorrect",
+            "target_kind": "memory",
+            "target_key": "k3",
+            "problem": "The note is out of date.",
+        },
+    )
+    report = f"report:{filed['report_id']}"
+    opened = await call(
+        ana,
+        "knowledge.corrections.open",
+        {"namespace": o.ns, "agent": "a", "inputs": [f"memory:{fact['memory_id']}", report]},
+    )
+    cid = opened["correction"]["correction_id"]
+    target = {
+        "memory_id": fact["memory_id"],
+        "version": fact["version_text"],
+        "content_sha256": fact["content_sha256"],
+    }
+    item = {"item": "note", "action": "revise", "target": target, "value": value}
+    closed = await call(
+        ana,
+        "knowledge.corrections.close",
+        {
+            "namespace": o.ns,
+            "correction_id": cid,
+            "result": "awaiting_review",
+            "reason": "The note changed.",
+            "plan": [{**item, "supports": [report]}],
+        },
+    )
+    sha = closed["correction"]["plan_sha256"]
+    await call(
+        rita,
+        "knowledge.corrections.apply",
+        {"namespace": o.ns, "correction_id": cid, "approved_sha256": sha},
+    )
+    return await call(ana, "memory.get", scope), cid
+
+
 async def test_a_postgres_restore_is_reconciled(
     control_plane_url: str, mint_test_token: Any, stores: Any
 ) -> None:
     from server.core import pg
+    from server.knowledge.domain import correction_plan as plan_rules
+    from server.knowledge.store import pg_corrections
 
     o = _Org(control_plane_url, mint_test_token)
     await o.set("u1", "k1", f"alpha: {_SECRET}")
     leaked = await o.set("u2", "k2", f"beta note: {_SECRET}")
+    published, cid = await _published(o, mint_test_token, f"gamma note: {_SECRET}")
     await _settled(o.org)
     tag = await _copy_authority_rows(o.org)
     point = datetime.now(UTC)
@@ -705,10 +779,16 @@ async def test_a_postgres_restore_is_reconciled(
     # After the point: k2 rewritten and its leaked version redacted, u1 erased. The
     # restore loses the rewrite, so the redacted version is the restored copy's head.
     await o.set("u2", "k2", "beta note, the code removed")
-    await o.call(
-        "memory.redact",
-        {"memory_id": leaked["memory_id"], "version": str(leaked["version"]), "reason": "leak"},
-    )
+    await o.set("-", "k3", "gamma note, the code removed")
+    for version in (leaked, published):
+        await o.call(
+            "memory.redact",
+            {
+                "memory_id": version["memory_id"],
+                "version": str(version["version"]),
+                "reason": "leak",
+            },
+        )
     await o.call(
         "erasure.request",
         {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"},
@@ -719,13 +799,17 @@ async def test_a_postgres_restore_is_reconciled(
     # Each Postgres step is recorded in the ledger row in the transaction it committed
     # in, which the restore below undoes with the rest.
     marked = await pg.fetchval("SELECT pg_steps FROM loom.erasure_ledger WHERE org = $1", o.org)
-    assert {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"} <= set(marked)
+    steps = {"pg_memory.delete", "pg_knowledge.delete", "pg_reports.delete"}
+    assert {*steps, "pg_corrections.delete"} <= set(marked)
 
     await _put_back(o.org, tag)
     heads = await pg.fetchval(
         "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND user_id = 'u1'", o.org
     )
     assert heads == 1  # the erased memory is a live head again
+    # The restored correction's plan quotes the published version again.
+    restored = await pg_corrections.latest(o.org, o.ns, cid)
+    assert restored is not None and _SECRET in restored["plan"]
 
     rc = await reconciled_live("postgres", point, apply=True, ch=stores)
     assert rc == 0
@@ -741,6 +825,12 @@ async def test_a_postgres_restore_is_reconciled(
         {"namespace": o.ns, "agent": "a", "user_id": "u2", "memory_key": "k2"},
     )
     assert _SECRET not in str(got)
+    # The replay of the published version's redaction scrubbed the plan item of the
+    # correction that published it, which the restore brought back.
+    scrubbed = await pg_corrections.latest(o.org, o.ns, cid)
+    assert scrubbed is not None and _SECRET not in json.dumps(scrubbed, default=str)
+    note = plan_rules.item_named(scrubbed["plan"], "note")
+    assert note is not None and (note["value"], note["redacted"]) == (None, True)
     # The replay refused nothing the erased user wrote after the erasure: ClickHouse,
     # which was not restored, still holds it, and it can be written again.
     assert (await o.set("u1", "k4", later))["memory_id"]

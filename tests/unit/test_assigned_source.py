@@ -364,6 +364,8 @@ _INPUT_FIELDS = (_CONFIG_FIELDS - {"version"}) | {
     "items",
     # A closed choice of two words.
     "access",
+    # A bool: whether search shows org-wide and link-shared copies.
+    "discover_org_wide",
 }
 # What an endpoint, a tool call and a credential look like.
 _CARRIED = ["https://tools.example/mcp", "host.example:8443", "Bearer abc.def-ghi", "a b"]

@@ -88,6 +88,7 @@ from server.knowledge.domain.source_crawl import Options
 from server.knowledge.domain.source_exclusions import STATE_KEY_PREFIX as EXCLUSIONS_PREFIX
 from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
+    DISCOVER_ORG_WIDE,
     DOCUMENT_MAPS,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -98,6 +99,7 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     WorkerSourceHistory,
+    discovers_org_wide,
     id_list_config,
     is_worker_source,
     items_from_config,
@@ -316,14 +318,21 @@ async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
 
 
 def _crawl_options(row: dict[str, Any]) -> dict[str, Any]:
+    """A crawl row's selectors. `discover_org_wide` shares the column and is read apart
+    (`discovers_org_wide`), so it is left out here when true; any other value of it
+    makes the selectors unread."""
     if row.get("credential_mode") != "crawl":
         return {}
     raw = str(row.get("options_json") or "{}")
     try:
-        return Options.parse(json.loads(raw)).stored()
+        stored = json.loads(raw)
+        if isinstance(stored, dict) and stored.get(DISCOVER_ORG_WIDE) is True:
+            del stored[DISCOVER_ORG_WIDE]
+        return Options.parse(stored).stored()
     except (ValueError, RecursionError):
-        # A retired row holds none (this build's retirement writes {}, and an N-1 one the
-        # column's default); crawl authority refuses a source whose options do not parse.
+        # A retired row holds no selectors: this build's retirement keeps only the
+        # discovery switch, stripped above, and an N-1 one writes the column's default.
+        # Crawl authority refuses a source whose options do not parse.
         return {}
 
 
@@ -406,6 +415,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         repo=str(native.get("repo") or ""),
         kind_options=_kind_options(native),
         rate_budget=_rate_budget(row, native),
+        # Every mode keeps it in the same column, a worker row in its history bytes.
+        discover_org_wide=discovers_org_wide(str(row.get("options_json") or "")),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -856,7 +867,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             raise ValueError("only inactive worker source history may be written")
         return _history_columns(src, history)
     # A live crawl source's options are written strictly; retirement and restore write a
-    # retired one with none.
+    # retired one with no selectors, and the discovery switch below when on.
     retired_without = not src.active and not src.crawl_options
     stored = (
         Options.parse(src.crawl_options).stored()
@@ -872,6 +883,8 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({"kind_options": src.kind_options} if src.kind_options else {}),
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
         }
+    if src.discover_org_wide:
+        stored[DISCOVER_ORG_WIDE] = True
     return {
         "kind": src.kind if id_list_config(src) is not None else "",
         "source_kind": src.kind,

@@ -7829,6 +7829,44 @@ async def test_a_link_dropped_while_the_catch_up_rechecked_it_stays_dropped(monk
 
 
 @pytest.mark.asyncio
+async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) -> None:
+    """A full recheck (a force-push) covers every link it finds unchanged. A lost one keeps
+    its `checked_at`, which `store.lost` counts its search days from: restamped, every
+    link lost for a year would be searched for in other files again for 30 days."""
+    lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
+    missing, unresolved, fresh = links = [
+        _full(
+            {
+                "memory_id": mid,
+                "state": state,
+                "checked_commit": "h0",
+                "checked_at": lost_at,
+                "version": 5,
+            }
+        )
+        for mid, state in (("m", "missing"), ("u", "unresolved"), ("f", "fresh"))
+    ]
+    written: list[dict[str, Any]] = []
+
+    async def for_memories(org, ids):
+        return links
+
+    async def insert(rows):
+        written.extend(rows)
+
+    monkeypatch.setattr(code_links.store, "for_memories", for_memories)
+    monkeypatch.setattr(code_links.store, "insert", insert)
+    monkeypatch.setattr(code_link_recheck, "naive_utc_now", lambda: now)
+    await code_link_recheck._write_covered("o", links, "h1")  # type: ignore[arg-type]
+    covered = {"covered": 1, "version": 6}
+    assert written == [
+        missing | covered,
+        unresolved | covered,
+        fresh | covered | {"checked_commit": "h1", "checked_at": now},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_link_checked_past_the_head_is_rechecked_and_covered_at_it(monkeypatch) -> None:
     written: list[Any] = []
 

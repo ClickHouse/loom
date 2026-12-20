@@ -10,6 +10,7 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from typing import Any, Protocol, cast
 
 from server.code.app import memory_links as code
@@ -96,7 +97,8 @@ class AnchorSubject[R: FollowRow](Protocol):
         ...
 
     async def write_covered(self, org: str, cns: str, rows: Sequence[R], head: str) -> None:
-        """`rows`, found unchanged at `head`, written covered above the version read."""
+        """`rows`, found unchanged at `head`, written covered above the version read, each
+        with the `checked_at` time `check_time` gives."""
         ...
 
 
@@ -850,3 +852,9 @@ def checked_at(a: FollowRow, state: str, head: str) -> str:
     """The commit a link now in `state` is checked at: one not found keeps the commit it
     was last read at."""
     return a["checked_commit"] if state in LOST_STATES and a["checked_commit"] else head
+
+
+def check_time(state: str, stored: datetime, now: datetime) -> datetime:
+    """When a row found unchanged in `state` is checked: a lost one keeps the time it was
+    lost at (`stored`), which `AnchorSubject.lost` counts its days from."""
+    return stored if state in LOST_STATES else now

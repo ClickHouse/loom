@@ -218,6 +218,24 @@ async def test_as_of_and_typed_relations_mirror_traverse(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("labeled", [False, True])
+async def test_a_blank_relation_is_no_relation_to_the_path(
+    monkeypatch: pytest.MonkeyPatch, labeled: bool
+) -> None:
+    # Fails when a blank entry of `relations` makes the path typed with no relation to
+    # match (`relation IN []`), so the path is never found.
+    from server.memory.app import facts as facts_handlers
+
+    sent = []
+    for relations in ([], [" ", ""]):
+        ch = StubCH([])
+        monkeypatch.setattr(facts_handlers, "get_client", lambda ch=ch: ch)
+        await facts_handlers.handle_facts_path(_input(labeled=labeled, relations=relations))
+        sent.append(ch.calls[0])
+    assert sent[0] == sent[1]
+
+
+@pytest.mark.asyncio
 async def test_a_path_leaves_from_the_spelling_its_end_is_stored_in(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

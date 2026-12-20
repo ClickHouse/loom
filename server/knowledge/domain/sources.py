@@ -278,6 +278,11 @@ class KnowledgeSource:
     # none; stored only when set. A source assigned to a worker keeps its own in its sync
     # detail instead.
     rate_budget: dict[str, Any] = field(default_factory=dict)
+    # Whether search and listing show the source's org-wide and link-shared copies
+    # (`access_list.UNDISCOVERABLE_CLASSES`) to every reader their list admits, set by a
+    # namespace administrator; stored under DISCOVER_ORG_WIDE in the row's options only
+    # when on, by every kind and mode.
+    discover_org_wide: bool = False
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -1093,6 +1098,18 @@ def json_object(raw: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+# The key of a source's stored options (`options_json`) that turns `discover_org_wide`
+# on; written only as true, and only once every live process reads it
+# (`access_list.DISCOVERABILITY_MIGRATION`).
+DISCOVER_ORG_WIDE = "discover_org_wide"
+
+
+def discovers_org_wide(options_json: str) -> bool:
+    """Whether a row's stored options turn `discover_org_wide` on: true alone does, so a
+    row an older build rewrote, or one that does not read, hides what it would hide."""
+    return json_object(options_json).get(DISCOVER_ORG_WIDE) is True
+
+
 # Which bound cut a source's last turn short; '' means the turn ran to its end. A closed
 # set: nothing else is written or answered.
 CUT_DOCUMENTS = "documents"  # the pass's document bound was spent
@@ -1328,6 +1345,7 @@ __all__ = [
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DISCOVER_ORG_WIDE",
     "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
@@ -1385,6 +1403,7 @@ __all__ = [
     "channel_ids",
     "check_filters",
     "config_from_items",
+    "discovers_org_wide",
     "fits_id_list",
     "governed",
     "has_home",

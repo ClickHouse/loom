@@ -588,6 +588,25 @@
               "format": "date-time",
               "type": "string"
             },
+            "discoverability": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "owner",
+                    "named",
+                    "group",
+                    "org",
+                    "link",
+                    "public"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "domains": {
               "items": {
                 "maxLength": 253,

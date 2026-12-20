@@ -6603,6 +6603,7 @@ in ClickHouse as before.
      356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
      `heads_copied:knowledge_reports`, the knowledge reports' copy (rule 561),
+     `heads_copied:corrections`, the corrections' copy (rule 572),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
@@ -12228,18 +12229,36 @@ in ClickHouse as before.
      `tests/unit/test_code_draft_doc.py` and `tests/unit/test_repo_ref.py` check N's
      side; the mixed-version gate does not check this rule.
 
-572. **Corrections have a Postgres table under the Postgres authority** (`loom.corrections`,
-     Postgres migration `134_corrections.sql`): N holds the table and its erasure step
-     `pg_corrections.delete`, which deletes a namespace's corrections and those that rest on
-     a user, and clears the user's name and words from the corrections they only decided, a
-     page per transaction under the org's corrections lock. No correction write of N
-     commits a row there: under the Postgres authority a correction write inserts into
-     ClickHouse as N-1 does, and the step finds nothing. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N. Under the ClickHouse
-     authority N sends the statements N-1 sends. A rollback is the full stop's restore: N-1
-     ignores the Postgres table. `tests/unit/test_pg_corrections.py`,
-     `tests/unit/test_pg_corrections_erasure.py` and
-     `tests/integration/test_pg_corrections_erasure.py` check the paths; the mixed-version
+572. **Corrections are Postgres rows under the Postgres authority** (`loom.corrections`,
+     Postgres migration `134_corrections.sql`): under that authority N reads and writes
+     each correction as one Postgres row, its head, under the correction's claim, a
+     `leases` row, and with no write fence: an open is an insert, a change an update
+     conditional on the version it read, each in a transaction that holds the org's
+     corrections lock shared, which each page of the erasure step `pg_corrections.delete`
+     holds alone. N's first boot copies each correction's newest ClickHouse version there
+     (step `heads_copied:corrections`, rule 335) and writes the ClickHouse table no more:
+     its rows stay, frozen, and the corrections' ClickHouse erasure steps, which take no
+     fence there, still reach them. Run `loom migrate` before starting the servers: one
+     process copied about 3,600 corrections of 20 KB a second (80 MB a second) on
+     RAM-backed test stores, a deployment with many corrections copies for minutes, which
+     add to the full stop's outage, and a boot the startup probe kills goes on from the last
+     page it recorded. This ClickHouse query sizes the copy, high, since it counts the
+     versions not merged yet:
+
+     ```sql
+     SELECT sum(rows) AS rows, sum(data_uncompressed_bytes) AS bytes
+     FROM system.parts
+     WHERE active AND database = 'loom' AND table = 'corrections'
+     ```
+
+     An N-1 process would write ClickHouse versions N never reads; N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under the
+     ClickHouse authority N sends the statements N-1 sends. A rollback is the full stop's
+     restore: N-1 ignores the Postgres table and reads the frozen ClickHouse rows, without
+     what N wrote. `tests/unit/test_pg_corrections.py`,
+     `tests/unit/test_pg_correction_writes.py`, `tests/unit/test_pg_corrections_erasure.py`,
+     `tests/integration/test_pg_corrections_erasure.py` and
+     `tests/integration/test_pg_corrections_writes.py` check the paths; the mixed-version
      gate does not check this rule.
 
 573. **Document writes screen secrets and hidden markup** (`309_document_screening.sql`;
@@ -12264,7 +12283,39 @@ in ClickHouse as before.
      `tests/unit/test_writes_screening.py` checks the gate; the mixed-version gate does
      not check this rule.
 
-574. **A remote names its host, owner and name whatever its scheme is called, and a
+574. **A list's class and a source's `discover_org_wide`** (`310_discoverability_gate.sql`,
+     no statement). N-1 reads an access list that holds `discoverability` as unread, so
+     a mirror copy whose list holds it would admit nobody on N-1; N-1 rewrites a source's
+     options without the `discover_org_wide` key; and N-1 reads a crawl source's
+     selectors beside the key as unavailable, so its crawl would stop. N therefore stores
+     neither until every live process reports the migration (`machines.fleet_at` of
+     `DISCOVERABILITY_MIGRATION`): before then a worker's put stores its list without the
+     class, and turning `discover_org_wide` on through `knowledge.source.add`, `update`
+     or `worker_assign` answers 503 `OVERLOADED`, `reason: rollout_incomplete`, retry
+     after 30 s; turning it off, and the `dry_run` of `knowledge.source.add`, do not
+     wait, while `knowledge.source.worker_assign_preview` waits as the assignment does.
+     N-1's wire model refuses a put whose `access` names `discoverability` (422
+     `VALIDATION_FAILED`), so a claim names `discoverability` in `server_features` only
+     after the gate, beside `access_lists`, and a worker sends the class only then. N-1
+     names `discover_org_wide` in `ignored_args` and stores nothing: its add and
+     `worker_assign` store the rest of the call, and a `knowledge.source.update` that
+     sends the switch alone names no change there, so N-1 refuses it with 422
+     (`BAD_CONFIG` for most sources, `SOURCE_WORKER_OWNED` for one assigned to a worker)
+     or, for a crawl source's operator, registers the source again as it stands. The
+     switch stays off either way, and an operator sends it again once every replica runs
+     N. N hides an org-wide or link-shared copy from search and listing from the deploy
+     on, deriving the class of a list stored without one; N-1 hides nothing while it
+     serves, as before, and a read by address answers alike on both. A row N-1 rewrites
+     loses the key, which hides the copies again. A rollback keeps the rows: a copy whose
+     list holds a class admits nobody on N-1 until the worker uploads it again, and a
+     crawl source that holds the switch stops on N-1, so an operator turns the switch off
+     on each crawl source before a downgrade, finding them by the `discover_org_wide`
+     that `knowledge.source.list` answers. The key and the class hold no content.
+     `tests/unit/test_discoverability.py`, `tests/unit/test_source_access_plan.py` and
+     `tests/unit/test_source_worker_mirrored.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+575. **A remote names its host, owner and name whatever its scheme is called, and a
      `:` ends the host only before the first `/`** (no migration, no stored form): N
      reads three terms of the reduction of a remote or a reference as git reads them.
      A scheme is a name of letters, digits, `+`, `.` and `-` before `://` that starts

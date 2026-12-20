@@ -11,11 +11,13 @@ turn a worker runs for it, with the `put` statuses, in
 
 ## What a list holds
 
-An upload's `access` is an object with `emails`, `groups`, `domains`, `anyone` and
-`checked_at`, the time the worker read the list upstream, ISO 8601 with an offset. The
-server stores it as the document's access list (`loom.documents.access_json`), the form
-every mirrored source's copy carries, with `checked_at` written in UTC. A list stored
-without `checked_at`, as a native source writes it, keeps its bytes.
+An upload's `access` is an object with `emails`, `groups`, `domains`, `anyone`,
+`checked_at`, the time the worker read the list upstream, ISO 8601 with an offset, and
+optionally `discoverability`, how the document is shared ([who discovers a
+copy](#who-discovers-a-copy)). The server stores it as the document's access list
+(`loom.documents.access_json`), the form every mirrored source's copy carries, with
+`checked_at` written in UTC. A list stored without `checked_at` or `discoverability`, as
+a native source writes it, keeps its bytes.
 
 | Wire bound                                                                                             | Answer                                                                   |
 | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
@@ -102,6 +104,62 @@ cannot be verified (a row that does not decode, a replaced or removed source, a 
 without the viewer role on the namespace) is not served, and a failed read of the
 evidence fails the request's mirror leg whole.
 
+## Who discovers a copy
+
+A list admits a reader to a copy; its class decides whether search and listing show the
+copy to that reader. The classes:
+
+| Class    | How the document is shared                |
+| -------- | ----------------------------------------- |
+| `owner`  | with its owner alone                      |
+| `named`  | with people named by email                |
+| `group`  | with groups                               |
+| `org`    | with everyone of a domain                 |
+| `link`   | with anyone who holds its link            |
+| `public` | with anyone, who may find it by searching |
+
+A worker sends the class as `discoverability`. A list stored without one is classed by
+its widest entry: `anyone` is `link` on a source a worker uploads, whose writer classes
+its lists, and `public` on a source Loom reads itself, which keeps an `anyone` or a
+domain share only when the upstream lets people find the file; then `domains` is `org`,
+`groups` `group`, `emails` `named` and `owner` `owner`. An unread list has none.
+
+`knowledge.search`, every other search that reads a mirror, and `knowledge.list` leave
+an `org` or `link` copy out for a reader whom the list admits only through a `domains` or
+`anyone` entry: the copy is shown to a reader the list names as its owner, by a verified
+email or through a group read within the bound. The filter runs after the read check of
+each candidate (`ReadPlan.discoverable`), never in the discovery statements, and again
+in the check search makes before it reads a hit's text and the one a listing makes before
+it sends a page, so a source that turns the switch off during a request hides the copy
+there too. No count moves with a copy it leaves out: a hidden copy is not counted
+`acl_stale`, and an access set whose copies it hides does not admit the reader to a
+catalogue card's counts (`ReadPlan.admits`). A read by address (`knowledge.get` and every read that names its
+document) asks only the read check, so a reader who holds the link still opens the
+document.
+
+A namespace administrator turns this off for one source with `discover_org_wide`
+(`knowledge.source.add`, `knowledge.source.update` sent alone, or
+`knowledge.source.worker_assign`, where a call that leaves it out keeps the held value).
+It is stored as a key of the source's options (`options_json`), in the history bytes of a
+source assigned to a worker, and only when on; a crawl source's selectors are read
+without it, so its approval's scope is unchanged. On a crawl source the call also needs
+`org_admin` or `platform_admin`, as every change of a crawl source does
+(`crawl_sources.require_operator`). On a source assigned to a worker, only the subject
+that assigned it changes it (`SOURCE_MANAGED_BY_REGISTRANT`), as every other change of the
+assignment. A source worker's own registration refuses it
+(`SOURCE_WORKER_OWNED`): its copies are its owner's. `knowledge.source.list` and
+`knowledge.source.inspect` answer each source's `discover_org_wide`, and the
+[governance journal](governance-journal.md) records turning it on as a widening and off
+as a restriction. The class holds no content, and the key is no row of its own, so
+erasure is unchanged.
+
+A report names the address of the copy it is about. `knowledge.reports.list` and
+`knowledge.reports.get` show that address to a caller whom the copy's list admits now,
+whatever its class: the reporter hands the address to the namespace's administrators, as
+a link is handed on, and an administrator needs it to act on the report. A caller below
+admin lists and reads only the reports they filed, so no other reader of the namespace
+finds the address there.
+
 ## The fleet gate
 
 A build before the gate migration reads a list that carries `checked_at` as unread, and
@@ -125,6 +183,17 @@ The dashboard offers the mirrored choice only while `ops.capabilities` answers
 `enforced`, and `loom knowledge source assign` exits 1 when the server names `access` in
 `ignored_args`.
 
+A second gate, `DISCOVERABILITY_MIGRATION` (`310_discoverability_gate.sql`), covers the
+class and the switch, which a build before it does not read: it reads a list with a key
+it does not know as unread, rewrites a source's options without `discover_org_wide`, and
+reads a crawl source's selectors beside the key as unavailable. Until every live process
+runs it, an upload's `discoverability` is left out of the stored list, which is then
+classed by its entries, and turning `discover_org_wide` on answers 503 `OVERLOADED`,
+`reason: rollout_incomplete`, retry after 30 s; turning it off, and the `dry_run` of
+`knowledge.source.add`, do not wait, while `knowledge.source.worker_assign_preview`
+waits as the assignment does. The first upload of a document after the gate stores its
+class, since a list that differs from the stored one rewrites the document row alone.
+
 ## Rolling upgrade
 
 A mirrored assignment exists only once every process stores lists, so no previous build
@@ -132,6 +201,13 @@ serves one. A previous build that rewrites the registry row of a namespace assig
 writes what it read; a namespace assignment's stored registration holds no bound, so
 the rewrite keeps it whole. The namespace assignments of a previous build keep working
 unchanged beside the new one.
+
+Search and listing hide `org` and `link` copies from the deploy on, without waiting for
+the gate, since the class of a list stored without one is derived on read; a previous
+build still serving during the rollout hides nothing, as before. A row a previous build
+rewrites loses `discover_org_wide`, which hides the copies again. Before a downgrade to a
+build before the gate, turn the switch off on each crawl source that holds it: the older
+build reads that source's selectors as unavailable, and its crawl stops.
 
 ## Removal and retirement
 
@@ -245,6 +321,12 @@ access decision:
 | `listed_group`       | The person is in a listed group whose membership was read within the bound           |
 | `membership_stale`   | A listed group holds the person, but its membership was read past the bound          |
 | `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone |
+| `not_discoverable`   | The list admits the person, but search and listing leave the copy out for them       |
+
+`not_discoverable` follows the rule of [who discovers a copy](#who-discovers-a-copy): the
+copy is org-wide or link-shared, its source does not set `discover_org_wide`, and the
+list's owner, email and group entries do not name the person. `reads` is unchanged by it,
+since a fetch by the copy's address serves it.
 
 Each code appears once, in the table's order. A grant, admin role, list, membership or
 directory row that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no code: a failed

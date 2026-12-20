@@ -5,7 +5,7 @@ echoes an entry."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, ConfigDict, Field, StringConstraints
 
@@ -53,6 +53,13 @@ class AccessListIn(ClosedModel):
     checked_at: AwareDatetime = Field(
         ..., description="When the list was read upstream, ISO 8601 with an offset."
     )
+    discoverability: Literal["owner", "named", "group", "org", "link", "public"] | None = Field(
+        None,
+        description="How the upstream shares the document: `org` (everyone of a domain) and "
+        "`link` (anyone with its link) leave it out of search and listing for a reader no "
+        "entry names, unless the source sets discover_org_wide; `public` keeps it in. "
+        "Default: derived from the entries, `anyone` read as `link`.",
+    )
 
     def to_domain(self, *, max_entries: int, now: datetime) -> AccessList:
         """The list as stored: AccessRefused `too_many_entries` past `max_entries`
@@ -66,6 +73,7 @@ class AccessListIn(ClosedModel):
             domains=tuple(self.domains),
             anyone=self.anyone,
             checked_at=min(self.checked_at, now).astimezone(UTC).isoformat(),
+            discoverability=self.discoverability or "",
         )
         if entry_count(access) > max_entries:
             raise AccessRefused("too_many_entries")

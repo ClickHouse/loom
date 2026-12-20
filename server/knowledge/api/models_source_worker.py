@@ -243,7 +243,8 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     # What this server serves of the worker protocol, one word each: a worker sends a field
     # only when its word is listed. `budget_reservations`: the turn ops answer and renew a
     # `budget`, and `knowledge.source.worker.renew` is served. `access_lists`: a put takes
-    # `access` and stores it, and a mirrored source's turn is offered.
+    # `access` and stores it, and a mirrored source's turn is offered. `discoverability`:
+    # a put's `access` takes `discoverability` and stores it.
     server_features: list[str] = Field(default_factory=list, max_length=32)
     # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
     budget: KnowledgeSourceWorkerBudget | None = _share()
