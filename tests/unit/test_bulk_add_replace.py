@@ -561,3 +561,20 @@ async def test_the_python_helper_sends_replace_and_source_class(
     assert (sent[0]["replace"], sent[0]["source_class"]) == (True, "imported")
     assert sent[0]["entries"] == entries
     assert "replace" not in sent[1] and "source_class" not in sent[1]
+
+
+def test_an_entry_with_an_access_list_refuses_the_whole_call_before_any_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry's access list is dropped and the document written for every
+    reader of the namespace, when the other entries are written, or when the refusal
+    reads the store first or echoes an entry of the list."""
+    store = _Store(monkeypatch)
+    listed = {"emails": ["pat@example.com"], "checked_at": "2030-05-01T12:00:00+00:00"}
+    with pytest.raises(ValidationError) as refused:
+        _load(_entry(), _entry("doc-b", access=listed))
+    detail = refused.value.to_detail()
+    assert (detail["field"], detail["reason"]) == ("source", "access_needs_source")
+    assert detail["message"].startswith("entries[1].access:")
+    assert "pat@example.com" not in json.dumps(detail)
+    assert store.documents == {} and store.chunks == []

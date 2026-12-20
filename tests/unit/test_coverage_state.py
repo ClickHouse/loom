@@ -19,7 +19,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.coverage_state import source_state
-from server.knowledge.domain.sources import BUDGET_UNAVAILABLE, KnowledgeSource
+from server.knowledge.domain.sources import BUDGET_UNAVAILABLE, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.domain.sync_health import FAILING, KNOWN
 
 NOW = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
@@ -54,6 +54,7 @@ def _assigned(*, paused: bool = False) -> KnowledgeSource:
         source_id="22222222-2222-4333-8444-555555555555",
         worker_subject="sa:worker",
         registrant="sa:control",
+        access=NAMESPACE_ACCESS,
         config=config,
         items=(AssignedItem(id="page-1"),),
     )

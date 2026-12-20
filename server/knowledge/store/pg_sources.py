@@ -22,7 +22,7 @@ from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.errors import ValidationError
 from server.core.naming import NOT_RESERVED_PG
 from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
-from server.knowledge.domain.sources import NAMESPACE_ACCESS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
 
 TABLE = "loom.knowledge_sources"
 
@@ -69,8 +69,8 @@ _SELECT = ", ".join("source_id::text AS source_id" if c == "source_id" else c fo
 
 # The active sources assigned to a worker subject (`sources._ASSIGNED_WHERE`).
 ASSIGNED = (
-    f"active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
-    "AND worker_subject <> ''"
+    f"active AND credential_mode = 'worker' "
+    f"AND access IN ('{NAMESPACE_ACCESS}', '{MIRRORED_ACCESS}') AND worker_subject <> ''"
 )
 # A connection id no worker account can vouch for (`WORKER_UNVERIFIABLE`): no owner, or not
 # the canonical text of a UUID other than zero.
@@ -371,7 +371,7 @@ async def assigned_in(org: str, namespaces: Sequence[str], *, limit: int) -> lis
     if not names or not _held(org):
         return []
     found = await pg.fetch(
-        f"SELECT namespace, name, source_id::text AS source_id, created_at FROM {TABLE} "
+        f"SELECT namespace, name, source_id::text AS source_id, created_at, access FROM {TABLE} "
         f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {ASSIGNED} "
         "ORDER BY namespace, name LIMIT $3",
         org,
@@ -400,7 +400,7 @@ async def assigned_across(org: str, subject: str, *, limit: int) -> list[dict[st
     if not _held(org, subject):
         return []
     found = await pg.fetch(
-        "SELECT namespace, name, version, config_json, source_id::text AS source_id "
+        "SELECT namespace, name, version, config_json, source_id::text AS source_id, access "
         f"FROM {TABLE} WHERE org = $1 AND {ASSIGNED} AND worker_subject = $2 "
         "ORDER BY namespace, name LIMIT $3",
         org,
@@ -417,7 +417,7 @@ async def assigned_page(after: tuple[str, str, str], *, limit: int) -> list[dict
         return []
     found = await pg.fetch(
         "SELECT org, namespace, name, source_id::text AS source_id, created_at, org_cursor, "
-        f"config_json FROM {TABLE} WHERE {ASSIGNED} "
+        f"config_json, access FROM {TABLE} WHERE {ASSIGNED} "
         "AND (org_cursor, namespace, name) > ($1, $2, $3) "
         "ORDER BY org_cursor, namespace, name LIMIT $4",
         *after,
@@ -574,23 +574,17 @@ async def connected_history(
     return [dict(r) for r in found]
 
 
-async def mirrored_registrations(
-    org: str, namespaces: Sequence[str], *, workers: bool
-) -> list[dict[str, Any]]:
-    """The active mirrored rows of `namespaces`: the native ones, and with `workers` every
-    worker row too, with its config, which the caller filters (`source_access`)."""
+async def mirrored_registrations(org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+    """The active mirrored rows of `namespaces`: the native ones and every worker row, with
+    its config and worker subject, which the caller filters (`source_access`)."""
     names = _names(namespaces)
     if not names or not _held(org):
         return []
-    rows_ = (
-        f"(NOT {WORKER_HISTORY} OR credential_mode = 'worker')"
-        if workers
-        else (f"NOT {WORKER_HISTORY}")
-    )
     found = await pg.fetch(
         "SELECT namespace, name, credential_mode, source_id::text AS source_id, owner_subject, "
-        f"config_json FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) "
-        f"AND active AND access = 'mirrored' AND {rows_} ORDER BY namespace, name",
+        f"worker_subject, config_json FROM {TABLE} WHERE org = $1 "
+        "AND namespace = ANY($2::text[]) AND active AND access = 'mirrored' "
+        f"AND (NOT {WORKER_HISTORY} OR credential_mode = 'worker') ORDER BY namespace, name",
         org,
         sorted(set(names)),
     )

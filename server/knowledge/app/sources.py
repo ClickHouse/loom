@@ -35,7 +35,7 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Container, Iterator, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from server.auth import authz
@@ -131,6 +131,7 @@ from server.knowledge.domain import store_check as check_domain
 from server.knowledge.domain.assigned_source import (
     AssignedSourceConfig,
     AssignedSourceRefused,
+    assigned_bound_s,
     assigned_prefix,
     decode_assigned_source,
 )
@@ -715,14 +716,25 @@ def _own_assignment(
     )
 
 
-def assigned_interval(config: AssignedSourceConfig) -> int:
-    """Seconds between the turns of a source assigned to a worker subject."""
+def assigned_interval(config: AssignedSourceConfig, *, access: str) -> int:
+    """Seconds between the turns of a source assigned to a worker subject: a mirrored
+    one's at the sync interval, since each turn reads every access list again."""
+    if access == domain.MIRRORED_ACCESS:
+        return int(settings.knowledge_source_sync_interval_seconds)
     return schedule.interval_seconds(
         selection=config.selection,
         changed_since=config.changed_since,
         sync_interval=int(settings.knowledge_source_sync_interval_seconds),
         full_interval=int(settings.knowledge_source_sync_full_interval_seconds),
     )
+
+
+def assigned_full_interval(src: KnowledgeSource) -> int:
+    """Seconds between the full listings of a source assigned to a worker subject: 0 for
+    a mirrored one, whose every turn lists everything, so every list is read again."""
+    if src.access == domain.MIRRORED_ACCESS:
+        return 0
+    return int(settings.knowledge_source_sync_full_interval_seconds)
 
 
 def _assigned_sync(
@@ -735,14 +747,19 @@ def _assigned_sync(
     are listed as a synced source's held files are (`domain.checks_held_shown`,
     `_held_as_read`). `now` is the one time a request compares every source with. A
     source whose copies are withheld at `now` with their deletion still ahead answers
-    `copies_withheld` 0, for its caller to set to the copies the source holds."""
+    `copies_withheld` 0, for its caller to set to the copies the source holds; a mirrored
+    one never does, and lists none of its held puts: its copies are for the readers each
+    one's list admits, so no count or address of them is shown. A mirrored source's copies
+    are withheld once their lists pass its bound, so its withhold time is the verified
+    stamp plus that bound."""
     try:
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
         return KnowledgeSourceSync()
     turn = schedule.turn_state(detail)
     created_at = as_aware_utc(src.created_at) or now
-    shown = schedule.shown(detail, version=src.version, interval=assigned_interval(config), now=now)
+    interval = assigned_interval(config, access=src.access)
+    shown = schedule.shown(detail, version=src.version, interval=interval, now=now)
     if config.paused:
         shown["next_due_at"] = ""
     # The retirement pass's own predicate, so the list and the pass count the same sources.
@@ -754,12 +771,20 @@ def _assigned_sync(
         max_age=int(settings.knowledge_source_worker_copy_max_age_seconds),
     )
     # The stamp the withhold check judges by; a paused source has the times of any other.
-    times = copy_freshness.times(schedule.verified_stamp(turn, created_at=created_at))
+    stamp = schedule.verified_stamp(turn, created_at=created_at)
+    times = copy_freshness.times(stamp)
+    counted = src.access != domain.MIRRORED_ACCESS
+    if not counted:
+        # Each list is read again by every turn, so no copy's list outlives the last
+        # verified turn by more than the source's bound.
+        bound = timedelta(seconds=assigned_bound_s(config))
+        times = dataclasses.replace(times, withheld_at=min(stamp + bound, times.delete_at))
     shown["copies_withheld_at"] = times.withheld_at.replace(microsecond=0).isoformat()
     shown["copies_delete_at"] = times.delete_at.replace(microsecond=0).isoformat()
-    shown["copies_withheld"] = 0 if times.withheld(now) else None
+    shown["copies_withheld"] = 0 if counted and times.withheld(now) else None
     shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
-    shown.update(domain.checks_held_shown(detail))
+    if counted:
+        shown.update(domain.checks_held_shown(detail))
     return KnowledgeSourceSync(**_held_as_read(shown))
 
 
@@ -2841,7 +2866,9 @@ async def handle_knowledge_source_remove(
                     code="SOURCE_NOT_FOUND",
                 )
             worker = domain.is_worker_source(src)
-            assigned = domain.is_assigned(src)
+            # Copies kept in the namespace itself: a mirrored assignment's live in the
+            # mirror and go as every mirrored source's do.
+            assigned = domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS
             await require_manager(src)
             pending = 0
             on_hold = (
@@ -3017,7 +3044,7 @@ async def _copies_for_good(
     from server.knowledge.app.mirrors import homed  # it imports this module
 
     with sequential_reads():
-        if domain.is_assigned(src):
+        if domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
             return src, await store.count_assigned_copies(src.org, src.namespace, src.source_id)
         at = await homed(src)
         if not domain.has_home(at) or (worker and src.access != domain.MIRRORED_ACCESS):
@@ -3028,13 +3055,13 @@ async def _copies_for_good(
 async def _removed_copies(src: KnowledgeSource, *, queued: bool) -> str:
     """`copies` of a removed worker source: `retiring` when it holds a stored copy,
     `none` otherwise. The caller holds the sources lease and reads this before the
-    retirement runs. An assigned source's copies are counted in its namespace; a source
-    worker's registration's in the mirror its retirement was queued under (`queued`),
-    and a `live` one or a namespace without a mirror stores none."""
+    retirement runs. An assigned source's copies are counted in its namespace; a mirrored
+    one's, and a source worker's registration's, in the mirror its retirement was queued
+    under (`queued`), and a `live` one or a namespace without a mirror stores none."""
     from server.knowledge.app.mirrors import live_mirror
 
     with sequential_reads():
-        if domain.is_assigned(src):
+        if domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS:
             held = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
         elif queued and (mirror := await live_mirror(src.org, src.namespace)):
             held = await store.count_documents(src.org, mirror, domain.source_id_tag(src.source_id))
@@ -3540,12 +3567,16 @@ async def _retirement_entry(
     src: KnowledgeSource, *, reason: str = REMOVED, queued_at: str = ""
 ) -> Retirement | None:
     """The entry that queues the retirement of `src`'s copies, filed under its home: the
-    namespace itself for an assigned source, its mirror for any other; None when the
-    namespace has no mirror. Never creates one. `reason`: why the copies go
-    (`store.source_retirements`); `queued_at`: its time, now when not given."""
-    from server.knowledge.app.mirrors import live_mirror
+    namespace itself for an assigned source (`mirrors.assigned_home`), its mirror for any
+    other; None when the namespace has no mirror. Never creates one. `reason`: why the
+    copies go (`store.source_retirements`); `queued_at`: its time, now when not given."""
+    from server.knowledge.app.mirrors import assigned_home, live_mirror
 
-    home = src.namespace if domain.is_assigned(src) else await live_mirror(src.org, src.namespace)
+    home = (
+        await assigned_home(src)
+        if domain.is_assigned(src)
+        else await live_mirror(src.org, src.namespace)
+    )
     if not home:
         return None  # inactivation fences the first mirror's creation under this lease
     return Retirement(
@@ -3598,12 +3629,23 @@ async def _write_removed(row: KnowledgeSource, queued: Retirement | None) -> Non
 
 
 async def _retirement_pending(src: KnowledgeSource) -> bool:
-    """Whether a removed assigned source's copies are still queued for retirement."""
+    """Whether an assigned source's copies are still queued for retirement, in the
+    namespace or in its mirror: an entry is filed under the home it retires
+    (`_retirement_entry`), which a mirrored source keeps in the mirror."""
+    from server.knowledge.app.mirrors import live_mirror
     from server.knowledge.store.source_retirements import Retirement, pending
 
-    return await pending(
-        Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, src.namespace)
-    )
+    homes = [src.namespace]
+    if src.access == domain.MIRRORED_ACCESS and (
+        mirror := await live_mirror(src.org, src.namespace)
+    ):
+        homes.append(mirror)
+    for home in homes:
+        if await pending(
+            Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, home)
+        ):
+            return True
+    return False
 
 
 async def retire_sources_of(org: str, namespaces: list[str], *, wait_s: float) -> int:

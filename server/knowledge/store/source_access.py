@@ -8,8 +8,9 @@ from typing import Any, NamedTuple
 
 from server.core import pg
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.assigned_source import ASSIGNMENT
 from server.knowledge.domain.serving import Serving
-from server.knowledge.domain.source_bindings import WORKER_HISTORY
+from server.knowledge.domain.source_bindings import WORKER_ASSIGNMENT, WORKER_HISTORY
 from server.knowledge.domain.source_fields import DATE_KEY, dated_at
 from server.knowledge.store import pg_sources
 from server.knowledge.store.pg_documents import decode_row
@@ -51,6 +52,28 @@ _COPIED_WORKER = (
 )
 
 
+# A source assigned to a worker subject, whose copies a mirrored one keeps in the mirror;
+# `decode_assigned_source` still decides.
+_ASSIGNED_MIRRORED = (
+    f"({WORKER_ASSIGNMENT} AND worker_subject != '' AND JSONHas(config_json, '{ASSIGNMENT}'))"
+)
+
+
+def _assigned(row: dict[str, Any]) -> bool:
+    """`_ASSIGNED_MIRRORED` over a Postgres row, read in Python."""
+    try:
+        outer = json.loads(str(row.get("config_json") or ""))
+    except (ValueError, RecursionError):
+        return False
+    return (
+        row["credential_mode"] == "worker"
+        and not row.get("owner_subject")
+        and bool(row.get("worker_subject"))
+        and isinstance(outer, dict)
+        and ASSIGNMENT in outer
+    )
+
+
 def _copied_worker(config_json: str) -> bool:
     """`_COPIED_WORKER` over a worker row's config, read in Python for the Postgres rows."""
     try:
@@ -89,23 +112,30 @@ def _dated(row: dict[str, Any], source_date: object) -> dict[str, Any]:
 async def active_sources(
     org: str, namespaces: list[str], *, workers: bool = False, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The active mirrored registrations; with `workers`, the worker rows whose stored
-    registration names an owner-only copy mode too, which the caller decodes before it
-    trusts one. A live worker row has no copy, so it is left out here."""
+    """The active mirrored registrations: the native ones and those assigned to a worker
+    subject (a row with a `worker_subject`), and with `workers` the worker rows whose
+    stored registration names an owner-only copy mode too, each worker row decoded by the
+    caller before it trusts one. A live worker row has no copy, so it is left out here."""
     if not namespaces:
         return []
     if pg.enabled():
-        found = await pg_sources.mirrored_registrations(org, namespaces, workers=workers)
+        found = await pg_sources.mirrored_registrations(org, namespaces)
         return [
             {k: v for k, v in r.items() if k != "config_json"}
             for r in found
-            if r["credential_mode"] != "worker" or _copied_worker(str(r["config_json"]))
+            if r["credential_mode"] != "worker"
+            or _assigned(r)
+            or (workers and _copied_worker(str(r["config_json"])))
         ]
     native = f"NOT {WORKER_HISTORY}"
-    rows = f"({native} OR {_COPIED_WORKER})" if workers else native
+    rows = (
+        f"({native} OR {_COPIED_WORKER} OR {_ASSIGNED_MIRRORED})"
+        if workers
+        else f"({native} OR {_ASSIGNED_MIRRORED})"
+    )
     return await (ch or _default_client()).query_all(
         "SELECT namespace, name, credential_mode, toString(source_id) AS source_id, "
-        "owner_subject FROM loom.knowledge_sources FINAL "
+        "owner_subject, worker_subject FROM loom.knowledge_sources FINAL "
         "WHERE org = {org:String} AND namespace IN {names:Array(String)} "
         f"AND active AND access = 'mirrored' AND {rows} ORDER BY namespace, name",
         params={"org": org, "names": sorted(set(namespaces))},

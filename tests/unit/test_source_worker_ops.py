@@ -51,6 +51,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.domain import access_list
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -63,7 +64,7 @@ from server.knowledge.domain.assigned_source import (
     encode_assigned_source,
 )
 from server.knowledge.domain.document_gate import HeldDocument
-from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, KnowledgeSource
+from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
@@ -112,6 +113,8 @@ class _World:
         # The buckets a poll draws, refilled by the same clock.
         self.limiter = Limiter(clock=lambda: (self.now - START).total_seconds())
         self._version = 100
+        # The migrations every live process runs (`machines.fleet_at`).
+        self.fleet: set[int] = set()
 
     def assign(
         self,
@@ -142,6 +145,7 @@ class _World:
             source_id=f"11111111-2222-4333-8444-{len(name):012d}",
             worker_subject=worker_subject,
             registrant=HOST,
+            access=changes.pop("access", NAMESPACE_ACCESS),
             config=AssignedSourceConfig(**{**fields, **changes}),
             items=items,
         )
@@ -186,6 +190,7 @@ class _World:
                 row.version,
                 row.worker_history.config_json,
                 row.source_id,
+                row.access,
             )
             for row in sorted(found, key=lambda row: (row.namespace, row.name))
         ][:SUBJECT_SOURCES_MAX]
@@ -288,7 +293,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def no_creator(org: str, subject: str, **_: Any) -> None:
         """No service account here reads through its creator's grants."""
 
+    async def fleet_at(_ch: Any, migration: int) -> bool:
+        return migration in fake.fleet
+
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
+    monkeypatch.setattr(turns.machines, "fleet_at", fleet_at)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -598,8 +607,8 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
     assert "worker_subject = {subject:String} AND worker_subject != ''" in registry
     assert registry.endswith(f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}")
     assert bound == {"org": ORG, "subject": SERVICE} and SUBJECT_SOURCES_MAX == 2000
-    # Narrow: the key, the version, the registration and the id, never the items or a
-    # credential.
+    # Narrow: the key, the version, the registration, the id and who reads its copies,
+    # never the items or a credential.
     selected = registry.split(" FROM ")[0].removeprefix("SELECT ").split(", ")
     assert selected == [
         "namespace",
@@ -607,6 +616,7 @@ def test_the_org_wide_claim_is_one_statement_and_one_state_read(world: _World) -
         "version",
         "config_json",
         "toString(source_id) AS source_id",
+        "access",
     ]
     assert " FROM loom.code_index_state FINAL WHERE org = {org:String} " in states
     assert "(namespace, state_key) IN {keys:Array(Tuple(String, String))}" in states
@@ -1033,6 +1043,8 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "over_cap",
                 "over_budget",
                 "absent",
+                "access_missing",
+                "withheld_n1",
             ),
             0,
         ),
@@ -1811,7 +1823,10 @@ class _Library:
     def _shown(self, uri: str) -> dict[str, Any]:
         row = self.docs[uri]
         metadata = json.loads(row["metadata"])
+        access = access_list.from_json(str(row.get("access_json") or ""))
         return {
+            "access": access,
+            "access_checked_at": access.checked_at,
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
             "content_sha256": row["content_sha256"],
@@ -2029,8 +2044,8 @@ def _author_callers() -> dict[str, list[str]]:
 def test_only_the_worker_turn_handler_sets_the_author() -> None:
     """Fails when any code but a proved turn's upload passes `author`, by name or through
     `**kwargs`, or when an op's input can carry it."""
-    # The put's handler proves the turn and hands its upload to `_put`.
-    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["_put"]}
+    # The put's handler proves the turn and hands its checked upload to `_store_upload`.
+    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["_store_upload"]}
     assert "author" in inspect.signature(kh.handle_knowledge_upsert).parameters
     for op in OPERATIONS_BY_NAME.values():
         assert "author" not in op.input_model.model_fields, op.name

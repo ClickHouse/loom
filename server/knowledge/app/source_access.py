@@ -20,10 +20,12 @@ from server.core.ch import decision_reads, sequential_reads, set_query_tag
 from server.core.diagnostics import private_work
 from server.core.naming import is_mirror_name, is_reserved_name
 from server.knowledge.app import coverage_tally
+from server.knowledge.domain import access_list
 from server.knowledge.domain.access_list import UNREAD, AccessList, allows, from_json
+from server.knowledge.domain.assigned_source import assigned_bound_s, decode_assigned_source
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.serving import Serving
-from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, is_worker_source
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
 from server.observability import degradations
@@ -76,10 +78,14 @@ class AccessEvidence:
 @dataclass
 class ReadPlan:
     org: str
-    # The (mirror, source id) of each source a listing names, to its namespace, and when
-    # that listing started.
+    # The (mirror, source id) of each source a listing names, or that a worker assigned
+    # mirrored uploads to, to its namespace; when that listing started.
     sources: dict[tuple[str, str], str] = field(default_factory=dict)
     listing_starts: dict[tuple[str, str], datetime] = field(default_factory=dict)
+    # The (mirror, source id) of each source assigned to a worker subject the plan admits,
+    # to the seconds a copy's list is trusted after its `checked_at`: each copy is judged
+    # by its own list's age, and no listing is read.
+    document_bounds: dict[tuple[str, str], int] = field(default_factory=dict)
     reader: ReaderIdentity | None = None
     # For a read that counts the copies a stale list holds back (`acl_stale`): a group
     # read past the bound is kept with its time, and a source whose listing is past it
@@ -105,6 +111,7 @@ class ReadPlan:
 
     _crawl_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
     _worker_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
+    _assigned_pins: dict[tuple[str, str], KnowledgeSource] = field(default_factory=dict, repr=False)
     # The reader's own sign-in subject for its worker rows, read once by `prepare` and once
     # by each `check` batch's plan; "" when the reader has none, so it owns no worker source.
     _own_subject: str | None = field(default=None, repr=False)
@@ -129,6 +136,8 @@ class ReadPlan:
         )
 
     def listing_current(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
+        if (namespace, source) in self.document_bounds:
+            return True  # each copy's own list is judged (`current_evidence`)
         return fresh(
             self.listing_starts.get((namespace, source)),
             at or now(),
@@ -140,9 +149,14 @@ class ReadPlan:
         return self.current_evidence(AccessEvidence.from_admitted(item))
 
     def current_evidence(self, item: AccessEvidence) -> bool:
-        """Evaluate retained permission evidence against the latest shared reader view."""
+        """Evaluate retained permission evidence against the latest shared reader view. A
+        copy a worker uploaded is current while its own list was read within its source's
+        bound."""
         at = now()
         if not self.listing_current(item.namespace, item.source_id, at=at):
+            return False
+        bound = self.document_bounds.get((item.namespace, item.source_id))
+        if bound is not None and not access_list.fresh(item.access, bound_s=bound, now=at):
             return False
         return self._admits(item, at=at)
 
@@ -263,6 +277,7 @@ class ReadPlan:
         snapshot._connected_pins = self._connected_pins
         snapshot._crawl_pins = self._crawl_pins
         snapshot._worker_pins = self._worker_pins
+        snapshot._assigned_pins = self._assigned_pins
         await _prepare(snapshot, sources, self._reader_subject)
         self.sources = {
             key: original
@@ -271,6 +286,9 @@ class ReadPlan:
         }
         self.listing_starts = {
             key: started for key, started in snapshot.listing_starts.items() if key in self.sources
+        }
+        self.document_bounds = {
+            key: bound for key, bound in snapshot.document_bounds.items() if key in self.sources
         }
         self.stale_sources = {
             key: original
@@ -286,7 +304,7 @@ class ReadPlan:
             if self.current(item):
                 out.append(item)
             elif self.keeps_stale and self.readable(item):
-                # Refused only for a group read's age, or for its listing's.
+                # Refused only for a group read's age, its listing's or its own list's.
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
         return out
 
@@ -529,13 +547,15 @@ async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool = False)
 async def _eligible_sources(
     plan: ReadPlan,
     sources: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str]]:
+) -> tuple[list[dict[str, Any]], dict[tuple[str, str], str], dict[tuple[str, str], int]]:
+    """The rows whose copies the plan may read, each crawl's generation, and the bound of
+    each source assigned to a worker subject, all by (namespace, source id)."""
     from server.knowledge.app import crawl_authority
-    from server.knowledge.app.connected_accounts import validate_indexed
     from server.knowledge.store import sources as source_store
 
     eligible = []
     crawl_generations: dict[tuple[str, str], str] = {}
+    bounds: dict[tuple[str, str], int] = {}
     for row in sources:
         key = row["namespace"], row["source_id"]
         mode = row.get("credential_mode", "shared")
@@ -544,11 +564,16 @@ async def _eligible_sources(
                 key not in plan._connected_pins
                 and key not in plan._crawl_pins
                 and key not in plan._worker_pins
+                and key not in plan._assigned_pins
             ):
                 eligible.append(row)
             continue
         if mode == "worker":
-            if await _worker_copy_eligible(plan, row):
+            # An assignment names its worker; a copied worker registration names none.
+            if row.get("worker_subject"):
+                if await _assigned_mirror_eligible(plan, row, bounds):
+                    eligible.append(row)
+            elif await _worker_copy_eligible(plan, row):
                 eligible.append(row)
             continue
         if mode == "crawl":
@@ -580,28 +605,75 @@ async def _eligible_sources(
             except Exception:  # noqa: BLE001 — unverifiable crawl authority admits no mirror leg
                 continue
             continue
-        if mode != "connected" or (plan._scope_frozen and key not in plan._connected_pins):
-            continue
-        try:
-            source = await source_store.latest_source(plan.org, row["namespace"], row["name"])
-            if source is None or source.source_id != row["source_id"]:
-                continue
-            pinned = plan._connected_pins.get(key)
-            if pinned is not None and (
-                source.connection_id != pinned.connection_id
-                or source.owner_subject != pinned.owner_subject
-                or source.kind != pinned.kind
-                or source.items != pinned.items
-                or source.config != pinned.config
-            ):
-                continue
-            await validate_indexed(source, plan._auth)
+        if mode == "connected" and await _connected_eligible(plan, row):
             eligible.append(row)
-            if not plan._scope_frozen:
-                plan._connected_pins[key] = copy.deepcopy(source)
-        except Exception:  # noqa: BLE001 — one unverifiable connection admits no private leg
-            continue
-    return eligible, crawl_generations
+    return eligible, crawl_generations, bounds
+
+
+async def _connected_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
+    """A connected source admits its mirror copies while its connection, owner, kind,
+    items and config are those this request first read, and its index is valid for the
+    caller."""
+    from server.knowledge.app.connected_accounts import validate_indexed
+    from server.knowledge.store import sources as source_store
+
+    key = row["namespace"], row["source_id"]
+    if plan._scope_frozen and key not in plan._connected_pins:
+        return False
+    try:
+        source = await source_store.latest_source(plan.org, row["namespace"], row["name"])
+        if source is None or source.source_id != row["source_id"]:
+            return False
+        pinned = plan._connected_pins.get(key)
+        if pinned is not None and (
+            source.connection_id != pinned.connection_id
+            or source.owner_subject != pinned.owner_subject
+            or source.kind != pinned.kind
+            or source.items != pinned.items
+            or source.config != pinned.config
+        ):
+            return False
+        await validate_indexed(source, plan._auth)
+        if not plan._scope_frozen:
+            plan._connected_pins[key] = copy.deepcopy(source)
+        return True
+    except Exception:  # noqa: BLE001 — one unverifiable connection admits no private leg
+        return False
+
+
+async def _assigned_mirror_eligible(
+    plan: ReadPlan, row: dict[str, Any], bounds: dict[tuple[str, str], int]
+) -> bool:
+    """A source assigned to a worker subject admits its mirror copies while the
+    registration this request first read is still the latest, mirrored and decodes, and
+    the caller reads its namespace. Its bound goes to `bounds`."""
+    from server.knowledge.store import sources as source_store
+
+    key = row["namespace"], row["source_id"]
+    if plan._scope_frozen and key not in plan._assigned_pins:
+        return False
+    try:
+        auth = plan._auth
+        if auth is None or current_auth() is not auth:
+            return False
+        source = await source_store.latest_source(plan.org, row["namespace"], row["name"])
+        if (
+            source is None
+            or source.source_id != row["source_id"]
+            or source.access != MIRRORED_ACCESS
+        ):
+            return False
+        config, _items = decode_assigned_source(source)
+        pinned = plan._assigned_pins.get(key)
+        if pinned is not None and pinned.version != source.version:
+            return False
+        await check_authorized(auth, Role.VIEWER, plan.org, row["namespace"])
+        bounds[key] = assigned_bound_s(config)
+        if not plan._scope_frozen:
+            plan._assigned_pins[key] = copy.deepcopy(source)
+        return True
+    except Exception:  # noqa: BLE001 — an unverifiable assignment admits no mirror leg
+        return False
 
 
 async def _reader_own_subject(plan: ReadPlan, auth: AuthInfo) -> str:
@@ -664,7 +736,7 @@ async def _worker_copy_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:
 
 
 async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) -> None:
-    sources, crawl_generations = await _eligible_sources(plan, sources)
+    sources, crawl_generations, bounds = await _eligible_sources(plan, sources)
     names = sorted({s["namespace"] for s in sources})
     mirrors = await mirrors_repo.mirrors_of(plan.org, names, live_only=True)
     by_original: dict[str, list[str]] = {}
@@ -676,7 +748,9 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         for s in sources
         if len(by_original.get(s["namespace"], [])) == 1
     }
-    rows = await store.listings(plan.org, list(pairs))
+    # An assigned source's copies carry their own list's time: no listing is read.
+    assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
+    rows = await store.listings(plan.org, [pair for pair in pairs if pair not in assigned])
     plan.reader = await resolve_reader(plan.org, subject) if subject else None
 
     def admits_listing(r: dict[str, Any]) -> bool:
@@ -694,6 +768,7 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         for key, started in listed.items()
         if fresh(started, at, settings.knowledge_source_acl_stale_seconds)
     }
-    plan.sources = {key: pairs[key] for key in plan.listing_starts}
+    plan.document_bounds = {pair: bounds[(pairs[pair], pair[1])] for pair in assigned}
+    plan.sources = {key: pairs[key] for key in (*plan.listing_starts, *plan.document_bounds)}
     if plan.keeps_stale:
         plan.stale_sources = {key: pairs[key] for key in listed.keys() - plan.listing_starts.keys()}

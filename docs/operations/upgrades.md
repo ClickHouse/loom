@@ -402,6 +402,19 @@ once every live replica runs migration 241: until then the call answers 503
 `rollout_incomplete`. A revision an older replica writes keeps the previous revision's
 change note until the next write by the newer build.
 
+## Access lists on a worker's uploads
+
+Migration 306 marks the first release that stores the access list a source worker sends
+with each upload ([access lists on worker uploads](../architecture/access-lists.md)). A
+build without it would serve such a copy to nobody, and its rewrite of the copy would
+drop the list, so `knowledge.source.worker_assign` with `access: mirrored` answers 503
+`rollout_incomplete` with `retry_after_s: 30` until every live replica runs migration
+306, and `ops.capabilities` reports `access_lists: pending` until then. Upgrade source
+workers before switching a source to mirrored: a worker that sends no list stops at the
+first upload of a mirrored turn, answered `access_missing`, and nothing is stored. A
+rollback keeps a mirrored source listed; the older build offers it no turn and serves its
+copies to nobody.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the

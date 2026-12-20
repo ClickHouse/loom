@@ -177,6 +177,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "include_turns": "",
         "lifecycle": "",
     },
+    # A server a release behind assigns a source every reader of the namespace reads, and
+    # names `access` and `permission_lag_bound_s` in `ignored_args`.
+    "knowledge.source.worker_assign": {"access": "", "permission_lag_bound_s": ""},
+    "knowledge.source.worker_assign_preview": {"access": "", "permission_lag_bound_s": ""},
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {

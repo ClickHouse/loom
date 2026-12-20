@@ -38,6 +38,7 @@ def _row(org: str, source_id: str = "11111111-2222-4333-8444-555555555555") -> A
         AssignedSourceConfig,
         encode_assigned_source,
     )
+    from server.knowledge.domain.sources import NAMESPACE_ACCESS
 
     return encode_assigned_source(
         org=org,
@@ -46,6 +47,7 @@ def _row(org: str, source_id: str = "11111111-2222-4333-8444-555555555555") -> A
         source_id=source_id,
         worker_subject=WORKER,
         registrant=HOST,
+        access=NAMESPACE_ACCESS,
         config=AssignedSourceConfig(
             version=1,
             reader="pages",

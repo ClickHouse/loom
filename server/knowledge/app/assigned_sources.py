@@ -6,8 +6,12 @@ channel adds the credential. So the assignment names only who syncs (the worker
 subject), through which reader and which of the host's connections, and the documents.
 It writes no document and starts no turn.
 
-The copies will live in the namespace itself, read by every reader of it, so the audience
-is fixed where the source is assigned, never by the worker subject itself. The subject's
+The copies will live in the namespace itself, read by every reader of it, or with
+`access: mirrored` in the namespace's mirror, each read by the readers its upload's
+access list admits, so the audience is fixed where the source is assigned, never by the
+worker subject itself. A mirrored assignment is written only once every live process
+stores access lists, and a source keeps the access it was assigned with: a call that
+leaves `access` out keeps it and its `permission_lag_bound_s` (`_kept`). The subject's
 kind decides the place (`_require_place`). An agent's subject syncs only the agent's own
 namespace, and not while the agent has lent it to another agent (`grants.share_agent`
 refuses the other way round). Any other subject, a service account that runs a worker
@@ -50,6 +54,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewInput,
     KnowledgeSourceWorkerAssignPreviewOutput,
 )
+from server.knowledge.app import mirrors
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
@@ -61,7 +66,7 @@ from server.knowledge.domain.assigned_source import (
     decode_assigned_source,
     encode_assigned_source,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import sources as store
 from server.settings import settings
 
@@ -86,10 +91,13 @@ def _registration(
             changed_since=input.changed_since,
             max_documents=input.max_documents,
             paused=input.paused,
+            permission_lag_bound_s=input.permission_lag_bound_s,
         )
     except pydantic.ValidationError as e:
         fields = sorted({str(error["loc"][0]) for error in e.errors()})
         raise BadConfigError(f"the assignment is refused: check {', '.join(fields)}") from None
+    if config.permission_lag_bound_s is not None:
+        _check_bound(config.permission_lag_bound_s, access=input.access)
     try:
         items = tuple(AssignedItem(id=item.id) for item in input.items)
     except pydantic.ValidationError:
@@ -101,6 +109,32 @@ def _registration(
     if config.max_documents > limit:
         raise BadConfigError(f"max_documents is at most {limit} on this deployment")
     return config, items
+
+
+def _bound_floor() -> int:
+    """The least `permission_lag_bound_s`: each list is read again before it expires."""
+    return 2 * int(settings.knowledge_source_sync_interval_seconds)
+
+
+def _check_bound(bound: int, *, access: str | None) -> None:
+    """Refuse a sent `permission_lag_bound_s` that is not a mirrored assignment's or lies
+    outside the deployment's limits. A bound a held source keeps is not checked again:
+    the reader clamps it (`lag_bound_s`)."""
+    if access != MIRRORED_ACCESS:
+        raise BadConfigError(
+            "permission_lag_bound_s: only a mirrored source has one; send it with "
+            "access=mirrored (--access mirrored)"
+        )
+    if bound < (floor := _bound_floor()):
+        raise BadConfigError(
+            f"permission_lag_bound_s is at least {floor} s on this deployment: each list "
+            "must be read again before it expires"
+        )
+    if bound > (ceiling := int(settings.knowledge_source_permission_lag_max_seconds)):
+        raise BadConfigError(
+            f"permission_lag_bound_s is at most {ceiling} s on this deployment "
+            "(LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS)"
+        )
 
 
 def _not_home(namespace: str) -> ValidationError:
@@ -169,6 +203,31 @@ async def _require_fleet() -> None:
         )
 
 
+def _kept(request: _Request, held: KnowledgeSource) -> KnowledgeSource:
+    """The row of an assignment sent without `access`: the held source keeps who reads its
+    copies and its `permission_lag_bound_s`, so a pause or a change of its items never
+    switches it or resets the bound. A held row this build does not read keeps the sent
+    row, which `_change` refuses as replaced."""
+    try:
+        was, _items = decode_assigned_source(held)
+    except AssignedSourceRefused:
+        return request.row
+    sent = request.row
+    return encode_assigned_source(
+        org=sent.org,
+        namespace=sent.namespace,
+        name=sent.name,
+        source_id=sent.source_id,
+        worker_subject=sent.worker_subject,
+        registrant=sent.registrant_subject,
+        access=held.access,
+        config=request.config.model_copy(
+            update={"permission_lag_bound_s": was.permission_lag_bound_s}
+        ),
+        items=request.items,
+    )
+
+
 def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> KnowledgeSource | None:
     """The version row that turns the assignment `held` into `row`, or None when they
     say the same. Refused for anyone but the subject that assigned it, and when the
@@ -188,6 +247,11 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
     except AssignedSourceRefused:
         # A stored assignment this build does not read is never changed in place.
         raise replaced from None
+    if held.access != row.access:
+        raise BadConfigError(
+            f"access: this source is {held.access}; send access={held.access}, or leave "
+            "access out, to keep it"
+        )
     now, now_items = decode_assigned_source(row)
     if held.worker_subject != row.worker_subject or any(
         getattr(was, field) != getattr(now, field) for field in _FIXED
@@ -204,12 +268,16 @@ def _change(held: KnowledgeSource, row: KnowledgeSource, registrant: str) -> Kno
 @dataclasses.dataclass(frozen=True)
 class _Request:
     """An assignment as sent, checked before any read: the worker subject's trust, the
-    source's name, the configuration and the row it encodes to."""
+    source's name, the configuration, its items and the row it encodes to, and whether
+    the call sent `access` (a row of a call that did not reads `namespace` until
+    `_planned` reads the held source)."""
 
     trust: str
     name: str
     config: AssignedSourceConfig
+    items: tuple[AssignedItem, ...]
     row: KnowledgeSource
+    access_sent: bool
 
 
 @dataclasses.dataclass(frozen=True)
@@ -252,6 +320,7 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
             source_id=str(uuid.uuid4()),
             worker_subject=input.worker_subject,
             registrant=registrant,
+            access=input.access or NAMESPACE_ACCESS,
             config=config,
             items=items,
         )
@@ -259,7 +328,14 @@ def _request(input: KnowledgeSourceWorkerAssignInput) -> _Request:
         raise BadConfigError(
             "items: distinct ids, one or more for `selected` and exactly one for `listed`"
         ) from None
-    return _Request(trust=trust, name=name, config=config, row=row)
+    return _Request(
+        trust=trust,
+        name=name,
+        config=config,
+        items=items,
+        row=row,
+        access_sent=input.access is not None,
+    )
 
 
 async def _planned(request: _Request) -> _Plan:
@@ -270,6 +346,15 @@ async def _planned(request: _Request) -> _Plan:
         await _require_place(row.org, row.namespace, row.worker_subject, request.trust)
         await _require_fleet()
         held = await store.get_source(row.org, row.namespace, request.name)
+    if held is not None and domain.is_assigned(held) and not request.access_sent:
+        row = _kept(request, held)
+    if row.access == MIRRORED_ACCESS:
+        if request.config.changed_since:
+            raise BadConfigError(
+                "changed_since: a mirrored source lists every document on each pass, to "
+                "read each access list again"
+            )
+        await machines.require_fleet(ch.get_client(), domain.ACCESS_LISTS_MIGRATION)
     if held is not None and domain.is_assigned(held):
         changed = _change(held, row, row.registrant_subject)
         return _Plan(request.name, changed or held, created=False, changed=changed is not None)
@@ -316,6 +401,18 @@ async def handle_knowledge_source_worker_assign_preview(
     plan = await _planned(request)
     # The rule list and inspect answer for the stored row, so the source then shows it.
     rule = source_ops._access_rule(plan.row, items_shown=True, selection=request.config.selection)
+    ceiling = int(settings.knowledge_source_permission_lag_max_seconds)
+    limits = (
+        {
+            "permission_lag_bound_min_s": _bound_floor(),
+            "permission_lag_bound_max_s": ceiling,
+            "permission_lag_bound_default_s": min(
+                int(settings.knowledge_source_acl_stale_seconds), ceiling
+            ),
+        }
+        if plan.row.access == MIRRORED_ACCESS
+        else {}
+    )
     return KnowledgeSourceWorkerAssignPreviewOutput(
         name=plan.name,
         # A new source's id is made by the assignment.
@@ -326,6 +423,7 @@ async def handle_knowledge_source_worker_assign_preview(
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",
         item_count=len(input.items),
+        **limits,
     )
 
 
@@ -363,6 +461,7 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
             source_id=held.source_id,
             worker_subject=held.worker_subject,
             registrant=held.registrant_subject,
+            access=held.access,
             config=config.model_copy(update={"paused": paused}),
             items=items,
         )
@@ -376,7 +475,10 @@ async def set_paused(src: KnowledgeSource, paused: bool) -> KnowledgeSourceUpdat
         if not paused:
             return KnowledgeSourceUpdateOutput(name=held.name, copies="kept")
         with sequential_reads():
-            copies = await store.count_assigned_copies(held.org, held.namespace, held.source_id)
+            home = await mirrors.assigned_home(held)
+            copies = (
+                await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
+            )
         state = await source_ops._read_state(held) if copies else {}
     if not copies:
         return KnowledgeSourceUpdateOutput(name=held.name, copies="none")
@@ -408,6 +510,8 @@ def worker_assign_audit_subject(
         "name": response["name"],
         "source_id": response["source_id"],
         "worker_subject": input.worker_subject,
+        "access": input.access,
+        "permission_lag_bound_s": input.permission_lag_bound_s,
         "created": response["created"],
         "changed": response["changed"],
     }

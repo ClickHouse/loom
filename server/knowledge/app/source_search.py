@@ -134,8 +134,9 @@ def _statement(
     one of the query's literal terms."""
     # served: hidden_text.served
     mirrors = tuple(sorted({ns for ns, _sid in sources}))
-    # Mirror namespaces hold no source assigned to a worker subject, so this
-    # read takes the scope without the check of `search._where`.
+    # A mirror copy of a source assigned to a worker subject is judged by its own list's
+    # age (`ReadPlan.current`), so this read takes the scope without the copy stamp check
+    # of `search._where`.
     leg_query = replace(query, namespaces=mirrors, literal_leg=leg == "literal")
     where, params = _common_where(leg_query)
     where.append("hasAny(tags, {source_tags:Array(String)})")

@@ -19,6 +19,7 @@ import {
   detailsHidden,
   credentialLabel,
   cutLine,
+  durationWords,
   emptyAssignmentDraft,
   emptySourceForm,
   evidenceWords,
@@ -1580,7 +1581,20 @@ describe("an assignment typed in Add a source", () => {
       changedSince: false,
       maxDocuments: "2000",
       paused: false,
+      access: "namespace",
+      trust: "",
+      trustUnit: "hours",
     });
+  });
+});
+
+describe("a bound in words", () => {
+  // Fails when a whole number of hours reads in minutes, or a part of an hour in hours.
+  it("words whole hours in hours and the rest in minutes", () => {
+    expect(durationWords(3600)).toBe("1 hour");
+    expect(durationWords(604_800)).toBe("168 hours");
+    expect(durationWords(600)).toBe("10 minutes");
+    expect(durationWords(5400)).toBe("90 minutes");
   });
 });
 

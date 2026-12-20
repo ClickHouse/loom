@@ -249,6 +249,8 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
         changed_since=False,
         max_documents=None,
         paused=True,
+        access=None,
+        permission_lag_bound_s=None,
         dry_run=False,
     )
     assert cli._cmd_assign(args) == 0
@@ -273,6 +275,37 @@ def test_assign_sends_each_id_as_an_item_and_no_credential(calls: list[Any]) -> 
     args.max_documents = 50
     assert cli._cmd_assign(args) == 0
     assert calls[-1][1]["max_documents"] == 50
+
+
+def test_assign_sends_access_and_its_bound_only_when_given(calls: list[Any]) -> None:
+    """Fails when a run without --access sends one, which would switch or reset a held
+    source a pause re-sends, or when the flags are not sent as given."""
+    assign = ["assign", "--namespace", "docs", "--name", "notes", "--worker-subject", "sa:w"]
+    assign += ["--reader", "pages", "--ref", "notes-1", "--generation", "3"]
+    assign += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "page-1"]
+    assert _run(assign) == 0
+    assert "access" not in calls[-1][1] and "permission_lag_bound_s" not in calls[-1][1]
+    assert _run([*assign, "--access", "mirrored", "--permission-lag-bound-s", "7200"]) == 0
+    assert calls[-1][1]["access"] == "mirrored"
+    assert calls[-1][1]["permission_lag_bound_s"] == 7200
+
+
+def test_assign_exits_1_when_the_server_did_not_apply_access(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer whose `ignored_args` names `access`, a server that stores
+    no list, exits 0 or prints no not-applied line."""
+
+    def post(url: str, op: str, request: dict[str, Any], token: str, *_: Any) -> Any:
+        return 200, {"name": "notes", "created": True, "ignored_args": ["access"]}
+
+    monkeypatch.setattr(cli, "post_op", post)
+    assign = ["assign", "--namespace", "docs", "--org", "acme", "--name", "notes"]
+    assign += ["--worker-subject", "sa:w"]
+    assign += ["--reader", "pages", "--ref", "notes-1", "--generation", "3"]
+    assign += ["--profile-digest", "ab" * 32, "--selection", "selected", "--item", "page-1"]
+    assert _run([*assign, "--access", "mirrored"]) == 1
+    assert "access" in capsys.readouterr().err
 
 
 def _run(argv: list[str]) -> int:
