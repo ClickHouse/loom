@@ -26,6 +26,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from importlib.util import find_spec
 from pathlib import Path
@@ -53,6 +54,8 @@ if sys.platform != "win32":
     _TERMINATION += (signal.SIGHUP,)
 _SECRET_MIN_BYTES = 32  # server.auth.keyring.MIN_HMAC_BYTES
 _HEALTH_POLL_S = 0.25  # not a setting: a poll interval of this command
+# not a setting: what `subprocess.run` gives a child to act on the terminal's Ctrl-C
+_DOWNLOAD_EXIT_S = 0.25
 _PROGRESS_S = 10.0  # not a setting: how often this command says what it waits for
 # The stop bound of Lite's children, above the server's stop at Lite's ready delay of 0.
 _STOP_S = 30.0  # not a setting: this command's grace for the processes it started
@@ -241,7 +244,23 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
                 time.sleep(_HEALTH_POLL_S)
             return proc.returncode == 0
     fetch = [sys.executable, "-m", "server.embedding.local_models", "fetch", alias]
-    return subprocess.run(fetch, env=env, stdout=subprocess.DEVNULL, check=False).returncode == 0
+    with subprocess.Popen(fetch, env=env, stdout=subprocess.DEVNULL) as proc:
+        try:
+            while proc.poll() is None:
+                _check_signalled()  # an ephemeral start has its handlers in by now
+                time.sleep(_HEALTH_POLL_S)
+            _check_signalled()  # a signal that ended the download too ends the start
+        except BaseException:
+            # A stop request or a Ctrl-C ends the download with the start. A terminal's
+            # Ctrl-C reached the download too: it gets a moment to remove its unfinished
+            # file, and is killed even when a second Ctrl-C ends that wait.
+            try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(_DOWNLOAD_EXIT_S)
+            finally:
+                proc.kill()
+            raise
+    return proc.returncode == 0
 
 
 def _child(
@@ -344,8 +363,7 @@ class _Extractor:
 def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
     """Ask each child to stop (pipe EOF on Windows, SIGTERM elsewhere), then kill after
     `_STOP_S`, one deadline for all. A signal that comes meanwhile (a second Ctrl-C,
-    a service manager's repeat) kills them at once rather than interrupting this, so
-    no child is left running; its handlers go in before anything else here."""
+    a service manager's repeat) kills them at once, so no child is left running."""
     children = [p for p in procs if p is not None]
 
     def escalate(signum: int, frame: object) -> None:
@@ -353,7 +371,7 @@ def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
             if p.poll() is None:
                 p.kill()
 
-    for signum in (signal.SIGINT, *_TERMINATION):
+    for signum in _stop_signals():
         signal.signal(signum, escalate)
     live = [p for p in children if p.poll() is None]
     if live:
@@ -384,15 +402,38 @@ def _say(notice: str) -> None:
             os.dup2(null.fileno(), sys.stdout.fileno())
 
 
-# The termination signals that came. Python drops an exception raised where none can
-# propagate (a destructor, a garbage collection), so `_check_stop` looks here too.
-# A list, not an event: a handler can run inside another, where a lock is not free.
-_TERMINATED: list[int] = []
+# The stop signals that came; empty until one does. A handler only records
+# its signal and raises nothing, so no call is cut short: the start of a child, which
+# would then run with no supervisor, the stop of the children, the making and the
+# removal of an ephemeral directory. The supervisor looks here where it waits, and stops
+# as on a foreground Ctrl-C. A list, not an event: a handler can run inside another,
+# where a lock is not free.
+_STOPPING: list[int] = []
 
 
-def _interrupted(signum: int, frame: object) -> None:
-    _TERMINATED.append(signum)
-    raise KeyboardInterrupt
+def _record_stop(signum: int, frame: object) -> None:
+    _STOPPING.append(signum)
+
+
+def _check_signalled() -> None:
+    if _STOPPING:
+        raise KeyboardInterrupt
+
+
+def _stop_signals() -> list[int]:
+    """Ctrl-C and the termination signals Lite acts on. A Ctrl-C or a hangup the process
+    started out ignoring (a script's background job, `nohup`) stays ignored. SIGTERM is
+    always acted on: it is the request to stop."""
+    return [
+        signum
+        for signum in (signal.SIGINT, *_TERMINATION)
+        if signum == signal.SIGTERM or signal.getsignal(signum) is not signal.SIG_IGN
+    ]
+
+
+def _take_stop_signals() -> None:
+    for signum in _stop_signals():
+        signal.signal(signum, _record_stop)
 
 
 def _settings(args: argparse.Namespace) -> Any:
@@ -564,40 +605,32 @@ def _configure_output() -> None:
 
 def run(args: argparse.Namespace) -> int:
     _configure_output()
-    if not getattr(args, "ephemeral", False):
+    try:
+        if getattr(args, "ephemeral", False):
+            return _start_ephemeral(args)
         return _start(args)
+    finally:
+        _STOPPING.clear()
+
+
+def _start_ephemeral(args: argparse.Namespace) -> int:
+    """`_start` on a new directory, which goes when the start ends."""
     previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
     scratch: tempfile.TemporaryDirectory[str] | None = None
     try:
-        # A termination signal stops an ephemeral start while it fetches the model or
-        # waits for the server too, so its directory goes with it.
-        for signum in _TERMINATION:
-            signal.signal(signum, _interrupted)
+        # Taken before the directory is made: a stop signal during the model fetch or
+        # the wait for the server stops the start too, and none cuts the making or the
+        # removal of the directory short.
+        _take_stop_signals()
         scratch = tempfile.TemporaryDirectory(prefix="loom-lite-")  # 0700
         return _start(argparse.Namespace(**{**vars(args), "path": scratch.name}))
     except KeyboardInterrupt:
         return 130
     finally:
-        _ignore_stop_signals()
         if scratch is not None:
             _remove(scratch)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        _TERMINATED.clear()
-
-
-def _ignore_stop_signals() -> None:
-    """Ignore Ctrl-C and the termination signals from here on, so a repeated stop
-    request leaves no half of an ephemeral directory behind. One that arrives while
-    they are being ignored raises here and is dropped; the instant on either side of
-    that stays open."""
-    while True:
-        try:
-            for signum in (signal.SIGINT, *_TERMINATION):
-                signal.signal(signum, signal.SIG_IGN)
-            return
-        except KeyboardInterrupt:
-            continue
 
 
 def _remove(scratch: tempfile.TemporaryDirectory[str]) -> None:
@@ -652,8 +685,7 @@ def _start(args: argparse.Namespace) -> int:
             return 1
         extractor = _bundled_extractor(settings, data, env)
         _check_stop(data, service_stop, stop_on_stdin_close)
-        for signum in _TERMINATION:
-            signal.signal(signum, _interrupted)
+        _take_stop_signals()
         try:
             return _supervise(args, settings, data, env, extractor, port, ready)
         except KeyboardInterrupt:
@@ -663,7 +695,6 @@ def _start(args: argparse.Namespace) -> int:
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
-        _TERMINATED.clear()
         os.close(lock)
 
 
@@ -712,8 +743,7 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
 def _check_stop(
     data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
 ) -> None:
-    if _TERMINATED:  # a termination signal whose exception Python dropped
-        raise KeyboardInterrupt
+    _check_signalled()
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
     _check_stdin(stop_on_stdin_close)
@@ -831,6 +861,8 @@ def _supervise(
                 break
         if body is None:
             return server.returncode or 1
+        # A stop request that came with the server's last answers: no banner follows it.
+        _check_stop(data, service_stop, stop_on_stdin_close)
         known = {
             "pid": os.getpid(),
             "server_pid": _server_pid(server, data),
@@ -845,7 +877,9 @@ def _supervise(
         if args.open:
             import webbrowser
 
-            webbrowser.open(f"{url}/")
+            # On a thread of its own: a browser that runs in the terminal returns when
+            # it is closed, and the supervisor looks for a stop request meanwhile.
+            threading.Thread(target=webbrowser.open, args=(f"{url}/",), daemon=True).start()
         return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
         try:
@@ -871,7 +905,8 @@ def _until_exit(
         _check_stop(data, service_stop, stop_on_stdin_close)
         if extractor is not None:
             extractor.keep_up()
-        time.sleep(1.0)
+        # Kept short: a sleep goes on after a stop signal, whose handler raises nothing.
+        time.sleep(_HEALTH_POLL_S)
     return server.returncode
 
 

@@ -8,13 +8,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from server.auth import directory as directory_mod
 from server.clients import _http
 from server.core import ttl_cache
 from server.core.errors import CLASS_BY_CODE, ModelCallRefused, ModelEndpointInsecure
@@ -22,53 +20,26 @@ from server.llm import customer
 from server.llm import endpoint_posture as ep
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
+from tests.unit.posture_world import (
+    MIRROR,
+    ORG,
+    ROOT,
+    WireLLM,
+    knowledge_hit,
+    memory_hit,
+    wire_client,
+)
+from tests.unit.posture_world import ask as ask  # the fixture
+from tests.unit.posture_world import assistant as assistant  # the fixture
+from tests.unit.posture_world import sent as sent  # the fixture
 from tests.unit.principals import acting_as, principal
-from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
 
-ROOT = "http://emb.internal:8080/v1"
 URL = ROOT + "/embeddings"
-LLM_URL = "http://llm.internal/v1/chat/completions"
-
-
-@pytest.fixture
-def sent(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Request]]:
-    """What reached the wire; `secret` is restricted in ORG, and embedding_base_url is ROOT."""
-    kept = directory_mod._directory
-    directory_mod.use_directory(_Directory(frozenset({"secret"})))  # type: ignore[arg-type]
-    monkeypatch.setattr(settings, "embedding_base_url", ROOT)
-    seen: list[httpx.Request] = []
-    yield seen
-    directory_mod.use_directory(kept)
-
-
-def _client(seen: list[httpx.Request]) -> httpx.AsyncClient:
-    def wire(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, json={})
-
-    return _http._build(
-        transport=httpx.MockTransport(wire), event_hooks={"request": [_http._on_request]}
-    )
 
 
 async def _post(seen: list[httpx.Request], url: str = URL, **kwargs) -> httpx.Response:
-    async with _client(seen) as client:
+    async with wire_client(seen) as client:
         return await client.post(url, json={"input": ["restricted text"]}, **kwargs)
-
-
-class _WireLLM:
-    """An answering model reached keyless over plain HTTP: each prompt is posted to
-    LLM_URL through the model client, whose wire keeps what reached it."""
-
-    model = "m"
-
-    def __init__(self, seen: list[httpx.Request], text: str = "An answer.") -> None:
-        self.seen, self.text = seen, text
-
-    async def complete(self, system: str, user: str, **kwargs: object) -> object:
-        async with _client(self.seen) as client:
-            await client.post(LLM_URL, json={"system": system, "user": user})
-        return SimpleNamespace(text=self.text, stop_reason="stop", model=self.model)
 
 
 async def test_a_held_call_sends_nothing(sent) -> None:
@@ -193,26 +164,9 @@ async def test_a_hold_logs_the_carried_scope_that_held_it(sent, caplog) -> None:
 @pytest.fixture
 def reranker(sent, monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     """A keyless operator reranker at a plain-HTTP host, on the model client."""
-    monkeypatch.setattr(_http, "get_model_client", lambda: _client(sent))
+    monkeypatch.setattr(_http, "get_model_client", lambda: wire_client(sent))
     monkeypatch.setattr(settings, "rerank_endpoints_json", '{"lab": "http://rerank.example/v1"}')
     return sent
-
-
-def _hit(namespace: str, *, stored_in: str = "") -> object:
-    from server.knowledge.api.models_knowledge import _SearchHit
-
-    hit = _SearchHit(
-        source_uri=f"doc://{namespace}",
-        chunk_idx=0,
-        content=f"text of {namespace}",
-        tags=[],
-        distance=0.2,
-        similarity=0.8,
-        namespace=namespace,
-    )
-    if stored_in:
-        hit._stored_at = (stored_in, hit.source_uri)
-    return hit
 
 
 async def test_a_knowledge_rerank_is_judged_by_the_namespace_storing_each_hit(reranker) -> None:
@@ -220,27 +174,12 @@ async def test_a_knowledge_rerank_is_judged_by_the_namespace_storing_each_hit(re
     mirror: the call carries the mirror's text, so it is held and the fused order kept."""
     from server.knowledge.app.knowledge_search import _rerank
 
-    mirrored = [_hit("open"), _hit("open", stored_in=ep.naming.new_mirror_name())]
+    mirrored = [knowledge_hit("open"), knowledge_hit("open", stored_in=ep.naming.new_mirror_name())]
     with customer.for_org(ORG, namespace="open"):
-        assert await _rerank("lab", "q", mirrored, 2, org=ORG) == (mirrored, False)
+        assert await _rerank("lab", "q", mirrored, 2, org=ORG) == (mirrored, 0)
         assert reranker == []
-        await _rerank("lab", "q", [_hit("open"), _hit("open")], 2, org=ORG)
+        await _rerank("lab", "q", [knowledge_hit("open"), knowledge_hit("open")], 2, org=ORG)
     assert len(reranker) == 1  # only the request's own namespace's text went
-
-
-def _memory_hit(key: str, namespace: str = "", *, distance: float = 0.2) -> object:
-    from server.memory.api.models_search import _MemorySearchHit
-
-    return _MemorySearchHit(
-        memory_key=key,
-        memory_type="semantic",
-        content_excerpt=f"{key} of {namespace or 'open'}",
-        distance=distance,
-        similarity=1.0 - distance,
-        rank_score=1.0 - distance,
-        source="fact",
-        namespace=namespace,  # set by a search across namespaces only
-    )
 
 
 async def test_a_memory_search_rerank_is_judged_by_the_namespace_of_each_hit(reranker) -> None:
@@ -256,12 +195,12 @@ async def test_a_memory_search_rerank_is_judged_by_the_namespace_of_each_hit(rer
             actual_work={},
         )
 
-    across = ctx([_memory_hit("k0"), _memory_hit("k1", "secret")])
+    across = ctx([memory_hit("k0"), memory_hit("k1", "secret")])
     order = list(across.all_hits)
     with customer.for_org(ORG, namespace="open"):
         await ranking._run_external_rerank(across)
         assert reranker == [] and across.all_hits == order  # held unsent: the order is kept
-        await ranking._run_external_rerank(ctx([_memory_hit("k0"), _memory_hit("k1")]))
+        await ranking._run_external_rerank(ctx([memory_hit("k0"), memory_hit("k1")]))
     assert len(reranker) == 1
 
 
@@ -295,12 +234,12 @@ async def test_a_memory_search_judge_is_judged_by_the_namespace_of_each_excerpt(
             actual_work={},
         )
 
-    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: _WireLLM(sent, "{}"))
-    across = [_memory_hit("k0", distance=0.5), _memory_hit("k1", "secret", distance=0.5)]
+    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, "{}"))
+    across = [memory_hit("k0", distance=0.5), memory_hit("k1", "secret", distance=0.5)]
     with customer.for_org(ORG, namespace="open"):
         await fallbacks._maybe_iterative_retry(ctx(across))
         assert sent == []  # a held judge counts as answered: the hits stand
-        await fallbacks._maybe_iterative_retry(ctx([_memory_hit("k0", distance=0.5)]))
+        await fallbacks._maybe_iterative_retry(ctx([memory_hit("k0", distance=0.5)]))
     assert len(sent) == 1
 
 
@@ -339,7 +278,7 @@ async def test_a_code_search_pick_is_judged_by_the_namespace_of_each_unit_it_sen
 
     head = [_unit(f"u{i}") for i in range(rerank._PICK_POOL - 1)]
     same_lines = head[0].model_copy(update={"unit_id": "u0-symbol"})
-    plan = ("builtin:pick", rerank._PICK_POOL, 0, _WireLLM(sent, '{"confidence": "low"}'))
+    plan = ("builtin:pick", rerank._PICK_POOL, 0, WireLLM(sent, '{"confidence": "low"}'))
     with customer.for_org(ORG, namespace="open"):
         units = [*head, same_lines, _unit("last", "secret")]
         ranked, ordered = await rerank._rerank_stage(
@@ -359,7 +298,7 @@ async def test_a_code_search_cause_is_judged_by_the_namespace_of_each_pick(sent)
             pick_confidence="high", abstain=False, units=units, budget=None, pick_cause=""
         )
         reranked = {u.unit_id for u in units}
-        return SimpleNamespace(result=found, reranked=reranked, picker=_WireLLM(sent), work={})
+        return SimpleNamespace(result=found, reranked=reranked, picker=WireLLM(sent), work={})
 
     held = state([_unit("a", "secret")])
     with customer.for_org(ORG, namespace="open"):
@@ -385,7 +324,7 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
     async def answer(units: list[object]) -> object:
         ctx = SimpleNamespace(repo=None, org="beta", ns="open", question="q", model="m")
         retrieval = SimpleNamespace(units=units)
-        return await answers._grounded_answer(ctx, _WireLLM(sent), retrieval, [])
+        return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, [])
 
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
     # The code org is beta: `secret` is restricted only in acme, the bound memory's org.
@@ -401,51 +340,16 @@ async def test_a_code_answer_is_judged_by_its_units_and_its_memory_excerpts(
     assert len(sent) == 1
 
 
-@pytest.fixture
-def ask(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """memory.ask on `open` with its answering model on the wire: `found` holds the hits
-    its search returns, `passages` the hits of its knowledge block."""
-    import server.llm.client as llm_client
-    import server.memory.app.search as memory_search
-    from server.memory.api.models_search import MemorySearchOutput
-    from server.memory.app.ask import pipeline
-    from server.memory.app.ask.context_blocks import AskBlock
-    from tests.unit.test_ask_synth_accounting import _ask, make_env
-
-    make_env(monkeypatch)
-    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _WireLLM(sent, "An answer [k0]."))
-    env = SimpleNamespace(found=[], passages=[])
-
-    class _Knowledge:
-        async def current(self) -> AskBlock:
-            return AskBlock("KNOWLEDGE PASSAGES: ...", len(env.passages), tuple(env.passages))
-
-    async def knowledge(*args: object, **kwargs: object) -> _Knowledge:
-        return _Knowledge()
-
-    async def search(search_input: object) -> MemorySearchOutput:
-        return MemorySearchOutput(results=list(env.found), embedding_model="e")
-
-    async def run(**overrides: object) -> object:
-        with customer.for_org(ORG, namespace="open"):
-            return await _ask(org=ORG, namespace="open", **overrides)
-
-    monkeypatch.setattr(pipeline, "knowledge_passages", knowledge)
-    monkeypatch.setattr(memory_search, "handle_memory_search", search)
-    env.run = run
-    return env
-
-
 async def test_a_memory_ask_is_judged_by_each_window_rows_and_passages_namespace(ask, sent) -> None:
-    ask.found = [_memory_hit("k0", "secret"), _memory_hit("k1")]
+    ask.found = [memory_hit("k0", "secret"), memory_hit("k1")]
     with pytest.raises(ModelEndpointInsecure):  # a row of another namespace
         await ask.run(namespace_scope="all_mine")
-    ask.found = [_memory_hit("k0"), _memory_hit("k1")]
-    ask.passages = [_hit("open", stored_in=MIRROR)]
+    ask.found = [memory_hit("k0"), memory_hit("k1")]
+    ask.passages = [knowledge_hit("open", stored_in=MIRROR)]
     with pytest.raises(ModelEndpointInsecure):  # a passage of a mirrored copy
         await ask.run()
     assert sent == []
-    ask.passages = [_hit("open")]
+    ask.passages = [knowledge_hit("open")]
     await ask.run()
     assert sent
 
@@ -456,7 +360,7 @@ async def test_a_memory_ask_deep_pass_is_judged_by_the_pool_it_selects_from(
     """A row ranked past the window reaches the model only through a deep pass, which
     selects from the ranked pool."""
     monkeypatch.setattr(settings, "memory_ask_context_memories", 1)
-    ask.found = [_memory_hit("k0"), _memory_hit("k1", "secret", distance=0.4)]
+    ask.found = [memory_hit("k0"), memory_hit("k1", "secret", distance=0.4)]
     await ask.run(depth="excerpt")
     assert sent
     sent.clear()
@@ -486,7 +390,7 @@ async def test_a_memory_ask_is_judged_by_the_code_index_its_grounding_rows_come_
     monkeypatch.setattr(code_grounding, "apply_code_grounding", grounded)
     monkeypatch.setattr(settings, "memory_ask_code_org", ORG)
     monkeypatch.setattr(settings, "memory_ask_code_namespace", "secret")
-    ask.found = [_memory_hit("k0"), _memory_hit("k1")]
+    ask.found = [memory_hit("k0"), memory_hit("k1")]
     with pytest.raises(ModelEndpointInsecure):
         await ask.run(depth="excerpt")
     assert sent == []
@@ -514,11 +418,11 @@ async def test_a_memory_ask_premise_check_is_judged_by_the_window(sent, monkeypa
 
     monkeypatch.setattr(settings, "memory_ask_premise_check", True)
     monkeypatch.setattr(reader, "_trusted_in_pool", pinned)
-    llm = _WireLLM(sent, "{}")
+    llm = WireLLM(sent, "{}")
     with customer.for_org(ORG, namespace="open"):
-        await reader._check_premise(_ask_run(_memory_hit("k0", "secret")), llm=llm, llm_cheap=None)
+        await reader._check_premise(_ask_run(memory_hit("k0", "secret")), llm=llm, llm_cheap=None)
         assert sent == []  # fails open: the answer is written without the check
-        await reader._check_premise(_ask_run(_memory_hit("k0")), llm=llm, llm_cheap=None)
+        await reader._check_premise(_ask_run(memory_hit("k0")), llm=llm, llm_cheap=None)
     assert len(sent) == 1
 
 
@@ -533,9 +437,9 @@ async def test_a_deferred_consistency_judge_carries_the_answers_namespaces(
     async def judge_for(carried: set[str]) -> object:
         ans = cascade._AskAnswer("strong", "", None, answer="An answer [k0].", cited=["k0"])
         *_, judge = await cascade._audit_answer(
-            _ask_run(_memory_hit("k0")),
+            _ask_run(memory_hit("k0")),
             ans,
-            llm=_WireLLM(sent, "{}"),
+            llm=WireLLM(sent, "{}"),
             llm_cheap=None,
             consistency_mode="deferred",
             premise=PremiseVerdict(),
@@ -581,7 +485,7 @@ async def test_a_knowledge_synthesis_is_judged_by_the_namespace_storing_each_chu
     monkeypatch.setattr(app, "_corpus_chunks", corpus)
     monkeypatch.setattr(app, "_marked", marked)
     monkeypatch.setattr("server.observability.budget.namespace_over_cap", under_cap)
-    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _WireLLM(sent))
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: WireLLM(sent))
     monkeypatch.setattr(settings, "memory_ask_synth_model", "")
 
     async def synthesize(namespace: str, *stored_at: tuple[str, str]) -> object:
@@ -609,7 +513,7 @@ async def test_a_retrieval_judge_is_judged_by_the_namespace_of_each_excerpt(
     from server.workers import cost_event
 
     monkeypatch.setattr(retrieval_judge.settings, "retrieval_judge_model", "")
-    monkeypatch.setattr(llm_client, "get_llm_client", lambda: _WireLLM(sent, "{}"))
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: WireLLM(sent, "{}"))
     monkeypatch.setattr(langfuse_scores, "post_score", lambda **kw: None)
     monkeypatch.setattr(cost_event, "emit_worker_cost_event_for", lambda **kw: None)
     item = {"trace_id": "0" * 32, "org": ORG, "namespace": "open", "query": "q", "excerpts": ["e"]}
@@ -628,7 +532,7 @@ def test_a_retrieval_judge_sample_carries_the_namespace_storing_each_excerpt(
     monkeypatch.setattr(retrieval_judge, "enabled", lambda: True)
     monkeypatch.setattr(retrieval_judge, "_sampled", lambda trace_id: True)
     monkeypatch.setattr(retrieval_judge, "_q", SimpleNamespace(ensure=lambda: queue))
-    hits = [_memory_hit("k0", "secret"), _hit("open", stored_in=MIRROR), _unit("a")]
+    hits = [memory_hit("k0", "secret"), knowledge_hit("open", stored_in=MIRROR), _unit("a")]
     assert retrieval_judge.submit(trace_id="t", query="q", hits=hits, org=ORG, namespace="open")
     assert queue.get_nowait()["carried"] == sorted({"secret", MIRROR, ""})
 
@@ -657,7 +561,7 @@ async def test_a_held_tracker_rerank_leaves_the_answer_as_it_was(sent) -> None:
     def candidates(namespace: str) -> list[dict[str, object]]:
         return [{"number": 1, "title": "t", "body": "b", "namespace": namespace}]
 
-    llm = _WireLLM(sent)
+    llm = WireLLM(sent)
     with customer.for_org(ORG, namespace="open"):
         out = await dup_rerank.rerank(llm, "draft", "body", candidates("secret"), body_chars=100)
         assert (out.ran, out.picks, out.error != "", sent) == (False, [], True, [])
@@ -675,7 +579,7 @@ async def test_a_held_tracker_judge_leaves_the_fit_verdict(sent, monkeypatch) ->
 
     monkeypatch.setattr(settings, "tracker_dupcheck_judge_enabled", True)
     monkeypatch.setattr(dupcheck_answer, "reads_llm_free", lambda: False)
-    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: _WireLLM(sent, "{}"))
+    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, "{}"))
 
     class _Tracker:
         async def embed_items_by_number(
@@ -694,54 +598,6 @@ async def test_a_held_tracker_judge_leaves_the_fit_verdict(sent, monkeypatch) ->
         assert (held["ran"], "error" in held, sent) == (False, True, [])
         await judged("open")
     assert len(sent) == 1
-
-
-@pytest.fixture
-def assistant(sent, monkeypatch: pytest.MonkeyPatch) -> Callable[..., Awaitable[None]]:
-    """A native answer on `open` whose model is reached keyless over plain HTTP and whose
-    tools answer with no rows."""
-    from server.assistant.app import agent, runtime, tools
-    from server.llm import agent as model
-
-    for name, value in (
-        ("assistant_enabled", True),
-        ("assistant_provider", "fake"),
-        ("assistant_model", ""),
-        ("assistant_price_model", ""),
-        ("assistant_max_context_bytes", 200000),
-        ("assistant_max_tokens", 1000000),
-    ):
-        monkeypatch.setattr(settings, name, value)
-
-    async def affordable(*args: object) -> None:
-        return None
-
-    async def no_rows(self: object, name: str, args: object) -> dict[str, object]:
-        return {"results": []}
-
-    class _WireModel:
-        async def stream(
-            self, messages: list[object], descriptors: object, maximum: int, turn: model.Turn
-        ) -> AsyncIterator[str]:
-            async with _client(sent) as client:
-                await client.post(LLM_URL, json={"messages": messages})
-            turn.sent = turn.usage_complete = True
-            turn.usage, turn.stop, turn.text = model.Usage(10, 1), "stop", "An answer."
-            yield turn.text
-
-    monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", no_rows)
-    monkeypatch.setattr(model, "model_for", lambda *_: _WireModel())
-
-    async def answer(question: str, *, reads_mirrors: bool = False) -> None:
-        asked = [{"role": "user", "content": question}]
-        state = agent.State()
-        frames = agent.run(ORG, "open", "t", "viewer", asked, state, reads_mirrors=reads_mirrors)
-        with customer.for_org(ORG, namespace="open"):
-            async for _ in frames:
-                pass
-
-    return answer
 
 
 async def test_an_assistant_turn_is_judged_by_the_code_and_the_mirrors_it_carries(

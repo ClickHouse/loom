@@ -52,6 +52,7 @@ export {
   PastTimeNotAnswered,
   PreconditionFailed,
   RateLimited,
+  SecretRefused,
   TimeoutError,
   ValidationError,
   WrongCell,

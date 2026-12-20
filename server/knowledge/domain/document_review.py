@@ -203,6 +203,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "knowledge.access.explain",
             "knowledge.dedup_list",
             "knowledge.synthesize",
             "knowledge.corrections.get",

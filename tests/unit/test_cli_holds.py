@@ -1017,7 +1017,8 @@ def test_a_removal_that_needs_confirming_names_the_repository_by_its_host_and_pa
     assert not any(part in said for part in ("ci:", "ci@", "made-up"))
 
 
-IN_BRACKETS = "https://[2001:db8::1]:8443/acme/api.git"
+IN_BRACKETS = "[2001:db8::1]/acme/api"
+COLON_IN_NAME = "git.example:acme/api:v2"
 
 
 @pytest.mark.parametrize(
@@ -1033,7 +1034,10 @@ IN_BRACKETS = "https://[2001:db8::1]:8443/acme/api.git"
         ("https://git.example/team/acme/api.git", "git.example/team/acme/api"),
         ("git.example/team/acme/api", "git.example/team/acme/api"),
         ("https://ci:made-up@[2001:db8::1]:8443/acme/api.git", IN_BRACKETS),
-        (IN_BRACKETS, IN_BRACKETS),
+        ("https://[2001:db8::1]:8443/acme/api.git", IN_BRACKETS),
+        ("ci:made-up@[2001:db8::1]/acme/api.git", IN_BRACKETS),
+        ("git@git.example:1234/api.git", "git.example/1234/api"),
+        (COLON_IN_NAME, COLON_IN_NAME),
         ("git.example/acme/.git.git", "git.example/acme/.git.git"),
     ],
 )
@@ -1042,10 +1046,11 @@ def test_the_server_stores_one_target_for_a_repository_as_typed_and_as_sent(
 ) -> None:
     """Fails when a repository option changes a `repo:<id>`, an id or an owner/name;
     sends a remote or a host/owner/name as anything but its host and every part of its
-    path; sends that reduction for a value whose reduction the server reads as another
-    repository (a host in brackets) or as none (a name of `.git` alone) in place of the
-    value read; prints another value than it sends; or when the server stores another
-    target for the value sent than for the value typed (`normalized_targets`)."""
+    path, a host in brackets and an owner of digits included; sends that reduction for a
+    value whose reduction the server reads as another repository (a `:` left in a part)
+    or as none (a name of `.git` alone) in place of the value read; prints another value
+    than it sends; or when the server stores another target for the value sent than for
+    the value typed (`normalized_targets`)."""
     wire = wired((200, {"placed": False, "hold": HELD_ELSEWHERE}))
     argv = ["place", "--namespace", "legal", "--reason", "m", "--repository", typed]
     code, out, _ = _run(capsys, *argv, "--dry-run")
@@ -1082,10 +1087,19 @@ def test_what_a_repository_option_sends_for_a_reference_names_its_target_and_no_
         "https://git.example/acme/api.git?token=made-up",
         "https://git.example/acme/api.git#made-up",
         "https://ci:made-up@git.example/api.git",
-        "git@git.example:1234/api.git",
-        "ci:made-up@[2001:db8::1]/acme/api.git",
+        "git@git.example:acme/api:v2",
+        "/srv/git/acme/api.git",
+        "git.example/acme/api\\1234",
     ],
-    ids=["slash-in-user-info", "query", "fragment", "one-part-path", "digit-owner", "brackets"],
+    ids=[
+        "slash-in-user-info",
+        "query",
+        "fragment",
+        "one-part-path",
+        "colon-in-name",
+        "path-on-the-machine",
+        "backslash",
+    ],
 )
 @pytest.mark.parametrize(
     ("command", "flag"),
@@ -1101,10 +1115,11 @@ def test_a_repository_option_that_names_no_repository_ends_the_command_before_a_
     wired: Any, capsys: pytest.CaptureFixture[str], command: list[str], flag: str, typed: str
 ) -> None:
     """Fails when a repository option whose value names no host/owner/name and holds
-    `://`, an `@`, a `?` or a `#`, or whose value holds an `@` and a reduction the
-    server reads as another repository, is sent, or when the command does not exit 2
-    with the one line that names the option and the forms a hold takes and holds none
-    of the value. A value that names a repository beside it is not sent either."""
+    `://`, an `@`, a `?`, a `#` or a `\\`, or is a path on the machine, or whose value
+    holds an `@` and a reduction the server reads as another repository, is sent, or
+    when the command does not exit 2 with the one line that names the option and the
+    forms a hold takes and holds none of the value. A value that names a repository
+    beside it is not sent either."""
     wire = wired()
     assert _run(capsys, *command, flag, NAMED, flag, typed) == (2, "", NOT_NAMED.format(flag=flag))
     assert wire.calls == []

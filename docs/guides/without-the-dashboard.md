@@ -81,6 +81,7 @@ $ loom call memory.search query="deploy window" top_k=5
 $ loom call memory.search query="deploy window" since=2026-11-02T00:00:00Z   # rows dated from then on
 $ loom call memory.set memory_key=notes/deploy value=@notes.txt tags=ops tags=deploy
 $ loom call knowledge.get source_uri=docs/a.md lines.start=10 lines.end=40
+$ loom call knowledge.access.explain item=docs/a.md principal=ana@example.com   # why a person can or cannot read it
 $ loom call /v1/me/service_accounts         # a route outside the operation registry
 ```
 

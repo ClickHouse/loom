@@ -1,7 +1,9 @@
 """A document hit's metadata in the default MCP rendering stays within 600 characters per
 hit at the 95th percentile, in every content class: pages, chat threads, meeting
 transcripts, tickets with many commenters, repository files and pushed table rows, 20
-variants each, through `loom_search` and through `knowledge.search` called by name.
+variants each, through `loom_search` and through `knowledge.search` called by name. So
+does a `loom_search` memory hit of a decision mined from a meeting or a chat thread, the
+quote it carries included.
 
 The count is the compact JSON of every key of the hit but those `NOT_METADATA` names: its
 body, the address a reader passes back, its reading advice, a meeting's or chat's turns
@@ -23,6 +25,11 @@ from server.core.evidence import AuthorRef, SyncedFrom, TextRange, hit_ref
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.api.models_knowledge import _SearchHit
+from server.memory.api.models_loom_search import DecisionQuoteHit
+from server.memory.api.models_search import _MemorySearchHit
+from server.memory.domain.lineage import EXTRACTOR_AGENT, citation_prefix
+from server.memory.domain.quote_turns import quote_offset_text
+from server.memory.domain.review_state import Confirmation, ConfirmedBy
 from server.memory.domain.use_guidance import document_guidance, with_lifecycle
 from server.transport.lean_results import lean_search_result, mcp_op_result
 
@@ -31,26 +38,31 @@ VARIANTS = 20
 # The keys of a hit the budget does not count; every other key counts.
 NOT_METADATA = frozenset(
     {
-        # The body: the passage's text and the heading it sits under.
+        # The body: the passage's text and the heading it sits under, a memory's text.
         "content",
         "snippet",
         "span",
         "section",
-        # The address a reader passes back to read the hit whole or around it.
+        "content_excerpt",
+        # The address a reader passes back to read the hit whole or around it, a memory's
+        # key.
         "source_uri",
         "namespace",
         "ref",
         "text_range",
+        "memory_key",
         # The reading advice, and a meeting's or chat's cited turns.
         "use_guidance",
         "discussion",
         # The search row's own bookkeeping: its scores, writer, origin class and revision.
         "similarity",
         "score",
+        "rank_score",
         "source",
         "agent",
         "source_class",
         "revision",
+        "version_text",
     }
 )
 HOME = "team"
@@ -316,3 +328,78 @@ def test_the_lean_rules_keep_the_class_within_the_budget(kind: str) -> None:
     included, are over the budget: the default values and the authors' links are what
     the lean result leaves out."""
     assert p95([metadata_chars(hit) for hit in _hits(CLASSES[kind])]) > BUDGET
+
+
+def _decision(i: int, kind: str) -> dict[str, Any]:
+    """A `loom_search` memory hit of a decision mined from a meeting or a chat thread, as
+    HTTP serves it, its quote included: a decision with no word to check, its document in
+    another namespace than the caller's home on every fifth variant, confirmed by a person
+    on every sixth, its meeting recorded in two files on every third."""
+    meeting = kind == "meeting"
+    namespace = "team-calls" if i % 5 == 0 else HOME
+    said_at = AT + timedelta(minutes=i)
+    if meeting:
+        uri = f"recording://meetings/2026-11-{1 + i % 28:02d}/{i:04d}"
+        title, section = f"Weekly {_title(i, 'sync:')}", _title(i, f"12:{34 + i}:")
+        files = 2 if i % 3 == 0 else 1
+        ms = 754_000 + 1000 * i
+        place: dict[str, Any] = {
+            "offset_start_ms": ms,
+            "recording_file": files,
+            "offset_text": quote_offset_text(ms, "turn", file=files, files=files),
+            "link": f"https://meet.example.com/rec/{i:04d}",
+            "link_kind": "recording",
+        }
+    else:
+        uri = f"slack://T0EXAMPLE/C0{i:02d}EXAMPLE/1796306640.{i:06d}"
+        title, section = f"#ops · thread started 14:{i:02d} UTC · 3 Nov 2026", ""
+        place = {"link": _chat_link(i)(i), "link_kind": "chat"}
+    confirmation = Confirmation()
+    if i % 6 == 0:
+        confirmed = ConfirmedBy(actor="human:ana@example.com", at=AT, participant=True)
+        confirmation = Confirmation(state="confirmed", by=[confirmed])
+    hit = _MemorySearchHit(
+        memory_key=f"decision:{i:016x}",
+        memory_type="decision",
+        content_excerpt=" ".join(WORDS),
+        distance=0.33,
+        similarity=0.67,
+        rank_score=0.6703358292579651 - i / 997,
+        version=1797790623583263419 + i,
+        valid_at=f"{said_at:%Y-%m-%d %H:%M:%S}",
+        source="fact",
+        namespace="" if namespace == HOME else namespace,
+        source_resource_id=citation_prefix(namespace, uri) + section,
+        origin="meeting" if meeting else "chat",
+        confirmation=confirmation,
+        check_flags=[],
+    )
+    hit._row_identity = (EXTRACTOR_AGENT, "-", "-")
+    quote = DecisionQuoteHit(
+        source_title=title,
+        speaker=PEOPLE[i % len(PEOPLE)],
+        said_at=said_at,
+        next=NextCall(op="knowledge.get", arguments={"source_uri": uri, "namespace": namespace}),
+        **place,
+    )
+    return {**hit.model_dump(mode="json"), "quote": quote.model_dump(mode="json")}
+
+
+@pytest.mark.parametrize("kind", ["meeting", "chat thread"])
+def test_a_decision_hit_with_its_quote_stays_within_the_metadata_budget(kind: str) -> None:
+    """Fails when a mined decision's hit, its quote included, is over the budget at the
+    95th percentile as `loom_search` serves it over MCP, or when its quote carries the
+    quoted words or loses the title, the speaker, the time, the link or the read of the
+    quoted document. The same hits as HTTP serves them are over it: the lean rules are
+    what keeps them within."""
+    hits = [_decision(i, kind) for i in range(VARIANTS)]
+    payload = {"memory": {"results": hits}}
+    served = lean_search_result(payload, {"query": "q"}, HOME)["memory"]["results"]
+    assert len(served) == VARIANTS
+    for hit in served:
+        quote = hit["quote"]
+        assert {"source_title", "speaker", "said_at", "link", "next"} <= quote.keys(), quote
+        assert "text" not in quote
+    sizes = [metadata_chars(hit) for hit in served]
+    assert p95(sizes) <= BUDGET, (kind, sorted(sizes))
+    assert p95([metadata_chars(hit) for hit in hits]) > BUDGET

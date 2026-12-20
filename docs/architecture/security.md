@@ -3360,17 +3360,18 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   pass, each row of the ranked pool it selects from. A knowledge synthesis names the
   namespace storing each chunk it reads, and a code answer each unit's namespace and the
   bound memory namespace its excerpts come from. The retrieval judge names the namespace
-  storing each excerpt it grades. An assistant answer's turns name the code namespace
-  once a code read's result is among their messages, and an answer whose token reads
-  mirrored sources (a namespace with them, asked under session protection) counts as
-  carrying a mirror's text from its first turn: its tools serve those documents under the
-  namespace. A mirrored hit or chunk is named by the mirror that stores it. The scope is
-  restricted when one of those is a mirror, a namespace classified
-  [restricted](#restricted-namespaces), or no single namespace: a call for the whole org
-  may carry any of its namespaces' text, a mirror's included. A directory that cannot be
-  read counts as restricted. A search's query embedding is the caller's own text, judged
-  by the request's namespace. A call that names no org is the deployment's own (the
-  startup probe, the recalibration pairs) and carries no tenant text.
+  storing each excerpt it grades, and knowledge search's span narrowing the namespace
+  storing each hit. An assistant answer's turns name the code namespace once a code read's
+  result is among their messages, and an answer whose token reads mirrored sources (a
+  namespace with them, asked under session protection) counts as carrying a mirror's text
+  from its first turn: its tools serve those documents under the namespace. A mirrored hit
+  or chunk is named by the mirror that stores it. The scope is restricted when one of
+  those is a mirror, a namespace classified [restricted](#restricted-namespaces), or no
+  single namespace: a call for the whole org may carry any of its namespaces' text, a
+  mirror's included. A directory that cannot be read counts as restricted. A search's
+  query embedding is the caller's own text, judged by the request's namespace. A call that
+  names no org is the deployment's own (the startup probe, the recalibration pairs) and
+  carries no tenant text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
   (`customer.groups`). While an endpoint may hold a call (a model endpoint setting or a
   provider switch's rebuild target that names a plain-HTTP URL, or a host this process
@@ -3384,15 +3385,19 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   minutes.
 - **The rule.** A plain-HTTP or keyless call for a restricted scope goes only when its
   host is loopback (`localhost` or a loopback address literal, never resolved; a name
-  under `localhost` is not, since a resolver may send it upstream) or `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason.
-  Otherwise nothing is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category
-  `configuration`, never retried) naming the endpoint's setting and the allowance, and
-  the host only to a platform admin; a background job leaves the scope's rows for five
-  minutes with no attempt spent, as for any held model call; a reranker keeps its input
-  order and a classifier the caller's type. A namespace's own classifier off the gateway
-  sends no key, so a restricted namespace's text reaches it only at a loopback or allowed
-  host. A hold is logged once a minute per host and scope, with the host, org and
-  namespace, never the URL's path or the text.
+  under `localhost` is not, since a resolver may send it upstream) or
+  `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED` lists the host with a reason. Otherwise nothing
+  is sent: a request answers 503 `MODEL_ENDPOINT_INSECURE` (category `configuration`,
+  never retried) naming the endpoint's setting and the allowance, and the host only to a
+  platform admin; a background job leaves the scope's rows for five minutes with no
+  attempt spent, as for any held model call; a reranker keeps its input order and a
+  classifier the caller's type, and a knowledge search serves its hits unnarrowed, naming
+  `spans_unnarrowed` in `degraded`. A namespace's own classifier off the gateway sends no
+  key, so a restricted namespace's text reaches it only at a loopback or allowed host. A
+  hold is logged once a minute per host and scope, with the host, org and namespace, never
+  the URL's path or the text, and not at all under [private
+  work](live-broker.md#private-work) or later in a [marked
+  request](live-broker.md#marked-requests).
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless in the last
@@ -3465,6 +3470,10 @@ collects them and, based on user consent, may send to the vendor.
 | `report`        | logged, counted and recorded, then sent                                                                                                                                                                               |
 | `enforce`       | logged, counted and recorded, and refused before any byte is sent: `EGRESS_REFUSED` (503, category `configuration`, never retried); a webhook or tracker host check answers the same sentence through its own refusal |
 
+A call made under [private work](live-broker.md#private-work) or later in a [marked
+request](live-broker.md#marked-requests) is sent or refused the same way, and leaves no
+log line, count or row (below).
+
 A host is listed when `outbound_hosts_allowlist` names it: an exact host
 (`api.provider.example`), a suffix entry that covers a domain and its subdomains
 (`.provider.example`), or a CIDR that covers address literals (`198.51.100.0/24`, never a
@@ -3492,21 +3501,39 @@ and the file host it redirects to; the object store's AWS host
 (`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
 the setting, a request goes to the endpoint's own host); the STS host the analytics
 export's role assumption reaches; or the metadata or token service a cloud provider's
-credential refresh reaches. Run `report` first and list what Health names.
+credential refresh reaches. Run `report` first and list what Health names. Health leaves
+out every call made under [private work](live-broker.md#private-work) or later in a
+[marked request](live-broker.md#marked-requests) (below), such as connecting an account,
+a mirrored source's private sync pass, a connected source's native searches and the
+marked reads of a namespace that holds an active mirrored source. Before `enforce`, also
+check that every host such work reaches is listed, the sync pass's fetches and the calls
+connecting an account makes included.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
-first 50 hosts by name, then `other`), and once a minute per host, component and mode a
-process logs it and writes a row to `loom.agent_events`: org and namespace `''`, kind
-`egress`, operation `egress.refused`, the host, component and mode in `args`. The row
-names no tenant and holds no content, and no per-org read reaches it. The reads across
-orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's
-`usage`) leave kind `egress` out; an older release serving beside this one during a
-rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule 491). The row
-is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0.
-`/v1/health` reads the last hour's rows across replicas: the `egress_refused` problem
-counts the hosts, is `warn` when a call was refused and `info` when every one was only
-reported, and names the hosts and components only to a platform admin and `loom doctor`.
-`loom settings history outbound_hosts_allowlist` names who changed the list.
+first 50 hosts a process counts, by name, then `other`), and once a minute per host,
+component and mode a process logs it and writes a row to `loom.agent_events`: org and
+namespace `''`, kind `egress`, operation `egress.refused`, the host, component and mode
+in `args`. The row names no tenant and holds no content, and no per-org read reaches it.
+A call made under [private work](live-broker.md#private-work) or later in a [marked
+request](live-broker.md#marked-requests) counts, logs and writes nothing, since none of
+the three may depend on what a mirror or a person's account holds, so Health does not
+list a host that only such calls reach. That holds for the document bucket's calls too,
+whose own threads run each one with its caller's context (`object_store._submit`), and
+for a Vertex AI credential refresh, which `asyncio.to_thread` runs the same way. A
+`builtin:local` reranker's model download is the one checked send that runs outside its
+caller's context: its load is shared by every caller and owned by none
+(`local_rerank.LocalReranker`), so a download that a call under private work, or later in
+a marked request, starts still counts, logs and writes the row for the model's host, which
+the deployment configures and no mirror's content decides. The
+reads across orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics
+export's `usage`) leave kind `egress` out; an older release serving beside this one
+during a rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule
+491). The row is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its
+default of 0. `/v1/health` reads the last hour's rows across replicas: the
+`egress_refused` problem counts the hosts, is `warn` when a call was refused and `info`
+when every one was only reported, and names the hosts and components only to a platform
+admin and `loom doctor`. `loom settings history outbound_hosts_allowlist` names who
+changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release without the check, which would keep sending to unlisted hosts

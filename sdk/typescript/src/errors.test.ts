@@ -14,6 +14,7 @@ import {
   NotFound,
   PreconditionFailed,
   RateLimited,
+  SecretRefused,
   TimeoutError,
   ValidationError,
   WrongCell,
@@ -31,6 +32,7 @@ describe("errorFromResponse", () => {
     [423, "LOCKED", Locked],
     [503, "IDEMPOTENT_IN_PROGRESS", IdempotentInProgress],
     [422, "BAD_NAMESPACE", ValidationError],
+    [422, "SECRET_REFUSED", SecretRefused],
     [503, "OVERLOADED", BackendUnavailable],
   ] as const)("%i %s", (status, code, cls) => {
     const e = errorFromResponse("memory.set", status, { detail: { code, message: "m" } }, "rid");

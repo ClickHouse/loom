@@ -166,3 +166,86 @@ verified, when its next turn is due, when its copies are withheld and deleted) a
 of its counts: no documents seen, changed, removed or refused, no copies held back, no
 reader counts and no held puts, since each describes documents only some readers may
 know of. A native mirrored source's counts are shown to none either.
+
+## Explaining access
+
+`knowledge.access.explain` answers whether one person can read one item of a namespace
+now, and why, as reason codes only: `{reads, codes}`. It never names a title, a text, a
+source, a group or a count, writes nothing, and its ledger row keeps neither the item nor
+the person.
+
+The item is the namespace's own document at the address and each copy the namespace's
+mirrored sources keep of it, of any source kind. The person is an email or a sign-in
+subject. Email, domain and group entries match the verified emails and hosted domain of
+the one account the address ties to. The owner entry matches the canonical subject, which
+for an address no account ties to is the address itself. An address that ties to more than
+one account names no one person, so it is answered `identity_ambiguous` alone.
+
+`reads` is true when the person reads the namespace and either the namespace holds the
+document or a copy's list admits the person within its source's bound, judged by the rule
+a read applies. The person reads the namespace as the gate would admit a sign-in of
+theirs, from what is stored, never from a token's claim:
+
+- a grant: their own on the namespace, on a shared collection also a group's or
+  everyone's, there or on a collection above it; or the namespace is their personal one.
+  On a restricted namespace only a grant held directly counts, never the one a service
+  account reads through its creator;
+- else their org admin row in the org, for a namespace that is not restricted, a
+  repository or a shared collection;
+- else the deployment's platform admin list naming their login handle or a verified email,
+  for a namespace that is not restricted or is a configured repository.
+
+The platform admin list is the deployment's. A caller who is not a platform admin is told
+that it names a person's login handle only when the person has a verified email in the
+org: an address with no account in the org is answered as one with no admin role, so a
+namespace admin cannot test names against the list.
+
+While restricted reads are switched off (`LOOM_RESTRICTED_SERVE=false`), a restricted
+namespace admits nobody. Two reads the gate allows are not counted, so the answer is
+`no_namespace_grant` for a person only they admit: a role that an identity provider's group
+gives at sign-in, which is stored nowhere, and a read of a configured repository the
+deployment opens to the whole org, which needs no grant. A copy a worker keeps for its
+owner admits its owner alone, as a read admits it. A source's own authority, such as a
+crawl's delegation or a connection, is not checked again.
+
+A namespace admin explains the items of the namespace's shared sources, the ones no person
+owns; a platform admin explains any item, a person's connected source included. Which
+sources the caller may explain is decided from the registry before any document row is
+read, so an item of a personal source costs a namespace admin the same reads, and gets the
+same answer, as an item that does not exist: `item_not_found`.
+
+Since the admin may name any address, an answer tells them some facts beyond the
+access decision:
+
+- that the item exists, by any code but `item_not_found`;
+- whether the address ties to more than one account (`identity_ambiguous`) and, with a
+  copy held, whether the person has a verified email (`no_verified_email`);
+- whether the person is an org admin or a platform admin, when no grant admits them
+  (`org_admin`, `platform_admin`), the second for a person with a verified email in the
+  org unless the caller is a platform admin;
+- whether a group a copy's list names holds the person (`listed_group`,
+  `membership_stale`), never which group.
+
+| Code                 | Meaning                                                                              |
+| -------------------- | ------------------------------------------------------------------------------------ |
+| `item_not_found`     | No such item in the namespace, or one the caller may not explain                     |
+| `namespace_grant`    | A grant gives the person viewer on the namespace, or it is their own                 |
+| `org_admin`          | No grant, but the person is an org admin, who reads this namespace                   |
+| `platform_admin`     | No grant, but the deployment names the person a platform admin, who reads it         |
+| `no_namespace_grant` | Neither a grant nor an admin role gives the person viewer on the namespace           |
+| `not_a_person`       | A bot, an agent or a group: only a list open to anyone admits it                     |
+| `identity_ambiguous` | The address ties to more than one account, so nothing is judged for it               |
+| `no_verified_email`  | The person has no verified email, so no email, domain or group entry matches         |
+| `list_unread`        | The copy has no current access list: nobody reads it                                 |
+| `list_stale`         | The copy's list, or its source's listing, is older than the source's bound           |
+| `anyone`             | The list admits anyone                                                               |
+| `listed_owner`       | The person owns the copy                                                             |
+| `listed_email`       | A verified email of the person is on the list                                        |
+| `listed_domain`      | The person's verified domain is on the list                                          |
+| `listed_group`       | The person is in a listed group whose membership was read within the bound           |
+| `membership_stale`   | A listed group holds the person, but its membership was read past the bound          |
+| `not_listed`         | No entry of the list names the person, or the copy is a worker's for its owner alone |
+
+Each code appears once, in the table's order. A grant, admin role, list, membership or
+directory row that cannot be read answers 503 `BACKEND_UNAVAILABLE` and no code: a failed
+grant read is never `no_namespace_grant`.

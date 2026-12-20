@@ -105,6 +105,8 @@ class _World(SimpleNamespace):
             "follow_store": 0,
             "recording_links": 0,
             "optout_reaction": optout_reaction,
+            "secret_policy": "",
+            "secret_allow_patterns": [],
             "version": 1,
         }
 

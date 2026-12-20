@@ -228,6 +228,7 @@ OpName = Literal[
     "instance.transfer.delete",
     "instance.transfer.get",
     "instance.transfer.list",
+    "knowledge.access.explain",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
@@ -793,6 +794,7 @@ OP_NAMES: tuple[str, ...] = (
     "instance.transfer.delete",
     "instance.transfer.get",
     "instance.transfer.list",
+    "knowledge.access.explain",
     "knowledge.add",
     "knowledge.bulk_add",
     "knowledge.bulk_delete",
@@ -3309,6 +3311,19 @@ OPS: dict[str, OpSpec] = {
         "platform_admin",
         "experimental",
         100,
+        False,
+        False,
+        replays=False,
+    ),
+    "knowledge.access.explain": OpSpec(
+        "knowledge.access.explain",
+        "KnowledgeAccessExplainInput",
+        "KnowledgeAccessExplainBody",
+        "KnowledgeAccessExplainOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
         False,
         False,
         replays=False,
@@ -17482,6 +17497,51 @@ class InstanceTransferListOutput(TypedDict, total=False):
     transfers: Required[list["Transfer"]]
 
 
+class KnowledgeAccessExplainInput(TypedDict, total=False):
+    "Say why a person can or cannot read one item of the namespace, as reason codes."
+
+    org: Required[str]
+    namespace: Required[str]
+    item: Required[str]
+    principal: Required[str]
+
+
+class KnowledgeAccessExplainBody(TypedDict, total=False):
+    "Say why a person can or cannot read one item of the namespace, as reason codes."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    item: Required[str]
+    principal: Required[str]
+
+
+class KnowledgeAccessExplainOutput(TypedDict, total=False):
+    reads: Required[bool]
+    codes: Required[
+        list[
+            Literal[
+                "item_not_found",
+                "namespace_grant",
+                "org_admin",
+                "platform_admin",
+                "no_namespace_grant",
+                "not_a_person",
+                "identity_ambiguous",
+                "no_verified_email",
+                "list_unread",
+                "list_stale",
+                "anyone",
+                "listed_owner",
+                "listed_email",
+                "listed_domain",
+                "listed_group",
+                "membership_stale",
+                "not_listed",
+            ]
+        ]
+    ]
+
+
 class KnowledgeAddInput(TypedDict, total=False):
     org: Required[str]
     namespace: Required[str]
@@ -19211,6 +19271,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_omitted: NotRequired[int]
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
+    bidi_controls: NotRequired[int]
     discussion: NotRequired[Optional["DiscussionDocument"]]
     on_hold: NotRequired[Optional[bool]]
     hold_ids: NotRequired[Optional[list[str]]]
@@ -21474,6 +21535,7 @@ class SearchHit(TypedDict, total=False):
     keys_matched: NotRequired[list[str]]
     glossary_name: NotRequired[str]
     noise: NotRequired[bool]
+    hidden_spans: NotRequired[int]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     code_state: NotRequired[
         Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
@@ -22004,6 +22066,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     store_check: NotRequired[Optional["StoreCheck"]]
     recording_links: NotRequired[bool]
     optout_reaction: NotRequired[str]
+    secret_policy: NotRequired[str]
+    secret_allow_pattern_count: NotRequired[int]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     time_precision_counts: NotRequired[dict[str, int]]
@@ -22052,6 +22116,9 @@ class KnowledgeSourceSync(TypedDict, total=False):
     too_large: NotRequired[int]
     comments_cut: NotRequired[int]
     comments_unread: NotRequired[int]
+    secrets_masked: NotRequired[int]
+    secrets_held: NotRequired[int]
+    documents_refused: NotRequired[int]
     skipped: NotRequired[int]
     error: NotRequired[str]
     checks_held: NotRequired[list["DocumentChecksHeld"]]
@@ -22289,6 +22356,8 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     store_check: NotRequired[Optional["StoreCheck"]]
     recording_links: NotRequired[bool]
     optout_reaction: NotRequired[str]
+    secret_policy: NotRequired[str]
+    secret_allow_pattern_count: NotRequired[int]
     participants: NotRequired[Literal["", "available", "unavailable"]]
     missing_scope: NotRequired[str]
     rule_counts: NotRequired[dict[str, int]]
@@ -22711,6 +22780,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
+    secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
+    secret_allow_patterns: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -22748,6 +22819,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
     rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
+    secret_policy: NotRequired[Optional[Literal["", "redact", "hold", "refuse"]]]
+    secret_allow_patterns: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):

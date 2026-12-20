@@ -87,7 +87,17 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's declared upstream rate, sent with no other change (beside
    *  `paused` for a source assigned to a worker); {} clears it. */
   rate_budget?: Partial<KnowledgeSourceRateBudget>;
+  /** A namespace admin's secret policy, sent with no other change but
+   *  `secret_allow_patterns`: "" follows the deployment default. */
+  secret_policy?: SecretPolicy;
+  /** RE2 patterns of identifiers that look like credentials and are kept as written;
+   *  [] clears them. Sent with no other change but `secret_policy`. */
+  secret_allow_patterns?: string[];
 }
+
+/** What a source's document writes do with a credential-shaped value; "" follows the
+ *  deployment default. */
+export type SecretPolicy = "" | "redact" | "hold" | "refuse";
 
 export interface KnowledgeSourceUpdateResult {
   name: string;

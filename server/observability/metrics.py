@@ -80,6 +80,7 @@ _anchoring_rows: Any = None
 _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
 _hidden_marked: Any = None
+_secrets: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
@@ -218,6 +219,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_catalog_instruments(meter)
         _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
@@ -572,6 +574,18 @@ def _init_lineage_instruments(meter: Any) -> None:
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
         "stood behind it), restored",
+        unit="1",
+    )
+
+
+def _init_screen_instruments(meter: Any) -> None:
+    """The instrument of the document write path's secret screen."""
+    global _secrets
+    _secrets = meter.create_counter(
+        name="loom.knowledge.secrets",
+        description="Credential-shaped values document writes screened, by action: masked, "
+        "held, refused (a document or a bulk call not stored) or detector_error (a text "
+        "held, or refused before every replica screens, because the detector failed)",
         unit="1",
     )
 
@@ -1947,6 +1961,16 @@ def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
             _anchor_marks_raised.add(raised)
         for how, n in cleared.items():
             _anchor_marks_cleared.add(n, attributes={"how": str(how)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_secrets(action: str, n: int = 1) -> None:
+    """Count `n` values the document screen took `action` on; nothing for 0."""
+    if _secrets is None or n <= 0:
+        return
+    try:
+        _secrets.add(n, attributes={"action": str(action)[:24]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

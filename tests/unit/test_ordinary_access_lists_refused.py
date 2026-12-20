@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from server.core.listed_names import NAME_NOT_SHOWN
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import migrate, prechecks
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, migration_client
@@ -66,8 +67,19 @@ def test_a_live_head_with_a_list_outside_a_mirror_refuses_the_run() -> None:
     with pytest.raises(RuntimeError) as refused:
         _check(_server(*rows, _row("team", "d", 1, access="")))
     text = str(refused.value)
-    assert "o/legal (1), o/team (2)" in text, text
+    assert "'o/legal' (1), 'o/team' (2)" in text, text
     assert "knowledge.delete" in text
+
+
+@needs_clickhouse
+def test_two_names_that_cannot_be_listed_keep_both_counts() -> None:
+    first, second = "a" * 2050, "b" * 2050
+    rows = [_row(first, "a", 1), _row(second, "b", 1), _row(second, "c", 1)]
+    with pytest.raises(RuntimeError) as refused:
+        _check(_server(*rows))
+    text = str(refused.value)
+    assert f"{NAME_NOT_SHOWN} (1, 2)" in text or f"{NAME_NOT_SHOWN} (2, 1)" in text, text
+    assert first not in text and second not in text
 
 
 @needs_clickhouse

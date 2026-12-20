@@ -45,6 +45,7 @@ from server.insights.api import ops_ops as ops
 from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.insights.api import ops_usage as usage
+from server.knowledge.api import ops_access_explain as knowledge_access_explain
 from server.knowledge.api import ops_archive_import as knowledge_archive_import
 from server.knowledge.api import ops_catalog as knowledge_catalog
 from server.knowledge.api import ops_citations as knowledge_citations
@@ -110,6 +111,7 @@ _OPERATION_MODULES = (
     knowledge_source_worker,
     knowledge_sources,
     knowledge_catalog,
+    knowledge_access_explain,
     knowledge_archive_import,
     knowledge_legal_holds,
     knowledge_source_live,

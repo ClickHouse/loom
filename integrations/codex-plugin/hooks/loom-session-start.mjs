@@ -818,7 +818,7 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
     // hook's lookup would write, so setup writes no block here either.
     if (root) writeCache(root, { ts: Date.now(), indexed: false });
     const text = root
-      ? "# Loom code index: this checkout has no git remote, so no index was looked up.\n\n"
+      ? "# Loom code index: this checkout has no git remote that names a repository, so no index was looked up.\n\n"
       : "# Loom code index: not inside a git checkout; set LOOM_CODE_REPO=<owner>/<name> " +
         "(or the plugin's code_repo option, or code_repo in ~/.loom/config.json) to use a repository's index.\n\n";
     return { text, indexed: false };

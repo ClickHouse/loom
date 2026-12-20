@@ -27863,7 +27863,7 @@
         "enable": {
          "prog": "loom docs enable",
          "usage": null,
-         "description": "Turn a repository's own Markdown files into documents: what turning\nit on does is printed first, and a person at a terminal answers before anything changes.\nOnly an admin of the repository can turn it on. The paths are --paths, else the stored\nones, else the server's default; the link template is kept.\n\nExit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could\nnot run: no terminal, not an admin, an unknown repository, one whose remote names no host,\nowner and name, or a server that does not support it.",
+         "description": "Turn a repository's own Markdown files into documents: what turning\nit on does is printed first, and a person at a terminal answers before anything changes.\nOnly an admin of the repository can turn it on. The paths are --paths, else the stored\nones, else the server's default; the link template is kept.\n\nExit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could\nnot run: no terminal, not an admin, an unknown repository, one whose entry names no host,\nowner and name, or a server that does not support it.",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -39062,7 +39062,7 @@
     "why": {
      "prog": "loom why",
      "usage": null,
-     "description": "`loom why`: why lines of a file exist, from the merged pull requests that last changed\nthem to the runs that made those changes and the decisions linked to the file.\n\n  loom why src/billing/rounding.py:40-60\n  loom why src/billing/rounding.py:42 --at 1a2b3c4d\n  loom why lib/x.py:10-12 --repo github.com/acme/api --json\n\nIn a checkout the repository is the checkout's origin, the path is read from the current\ndirectory, and the lines are read as of the newest commit of HEAD that the origin's\ndefault branch holds (`--at` names another commit). The server places those lines at the\ncommit it indexed, so lines your branch moved still name the right change. A file that\ndiffers from that commit in the checkout is named on standard error: its line numbers\nmay not be the ones read. When the indexed commit does not contain that commit yet, as\nright after a pull, the lines are read at the indexed commit, where the checkout's line\nnumbers may name other lines: standard error says so, and `--json` adds\n`at_commit_refused` to the answer. Outside a checkout, with `--namespace` and no\n`--repo`, or with a `--repo` that names another repository than the checkout's origin,\n`--repo` or `--namespace` (a code namespace, such as a release branch's) names the\nrepository, the path is the file's path in it, and the lines are read at the indexed\ncommit.\n\nThe answer names each pull request with the runs linked to it that you read in full:\ntheir goal, what they did and dropped, the decisions they recorded, their checks and the\nrequirements no check covered. A run whose namespace you cannot read, but whose presence\nyou see (by default as a maintainer of the repository), is listed with its checks and\n\"Details hidden\" with whom to ask for read; any other is not shown or counted. Then the\ndecisions and constraints linked to the file. When no change can be\nnamed, each reason is printed. A part of the answer that could not be read, such as the\nruns of the pull requests, is named on standard error. `--json` prints the server's\nanswer as served, with `at_commit_refused` added as above.\n\nExit 0 for every answer, one that names no change included. Exit 2 when the command\ncould not run: a malformed range, no repository named outside a checkout, a refusal of\nthe server, a server out of reach, or a server that does not serve `code.why`.\n",
+     "description": "`loom why`: why lines of a file exist, from the merged pull requests that last changed\nthem to the runs that made those changes and the decisions linked to the file.\n\n  loom why src/billing/rounding.py:40-60\n  loom why src/billing/rounding.py:42 --at 1a2b3c4d\n  loom why lib/x.py:10-12 --repo github.com/acme/api --json\n\nIn a checkout the repository is the checkout's origin, the path is read from the current\ndirectory, and the lines are read as of the newest commit of HEAD that the origin's\ndefault branch holds (`--at` names another commit). The server places those lines at the\ncommit it indexed, so lines your branch moved still name the right change. A file that\ndiffers from that commit in the checkout is named on standard error: its line numbers\nmay not be the ones read. When the indexed commit does not contain that commit yet, as\nright after a pull, the lines are read at the indexed commit, where the checkout's line\nnumbers may name other lines: standard error says so, and `--json` adds\n`at_commit_refused` to the answer. Outside a checkout, with `--namespace` and no\n`--repo`, or with a `--repo` the command does not read as the checkout, `--repo` or\n`--namespace` (a code namespace, such as a release branch's) names the repository, the\npath is the file's path in it, and the lines are read at the indexed commit.\n\nThe answer names each pull request with the runs linked to it that you read in full:\ntheir goal, what they did and dropped, the decisions they recorded, their checks and the\nrequirements no check covered. A run whose namespace you cannot read, but whose presence\nyou see (by default as a maintainer of the repository), is listed with its checks and\n\"Details hidden\" with whom to ask for read; any other is not shown or counted. Then the\ndecisions and constraints linked to the file. When no change can be\nnamed, each reason is printed. A part of the answer that could not be read, such as the\nruns of the pull requests, is named on standard error. `--json` prints the server's\nanswer as served, with `at_commit_refused` added as above.\n\nExit 0 for every answer, one that names no change included. Exit 2 when the command\ncould not run: a malformed range, no repository named outside a checkout, a refusal of\nthe server, a server out of reach, or a server that does not serve `code.why`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -39552,7 +39552,7 @@
     "catch-up": {
      "prog": "loom catch-up",
      "usage": null,
-     "description": "`loom catch-up`: what merged in an area of a repository since you last caught up there:\nthe merged pull requests that touched a folder, a file or a symbol's definition files,\noldest first and grouped by module, with the runs behind each.\n\n  loom catch-up src/billing/\n  loom catch-up src/billing/rounding.py --since 2026-11-01\n  loom catch-up Invoice.total --kind symbol --repo github.com/acme/api\n  loom catch-up / --no-remember\n\nSCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailing `/`\nor a folder of the checkout reads as a folder (`/` is the whole repository), an existing\nfile or a name holding a `/` as a file, and any other name as a symbol. In a checkout the\nrepository is the checkout's origin and a path is read from the current directory.\nOutside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names\nanother repository than the checkout's origin, `--repo` or `--namespace` (a code\nnamespace, such as a release branch's) names the repository and a path is sent as given.\n\nThe list starts after your last catch-up here, else 30 days back; `--since` names a\ndate, a date and time, a commit, or the token a long list prints for the rest. At your\nterminal the command remembers the newest pull request listed, so the next run starts\nafter it; a position past it, kept by an earlier run, stays. In an agent's shell (Claude\nCode, Codex, a run of the Loom plugins, a workload agent) or with its output piped it\nremembers nothing. `--remember` and `--no-remember` decide either way.\n\nEach pull request is printed under its module with its stored review brief's headline,\nthe runs linked to it that you read in full, and those whose presence you see (by\ndefault as a maintainer of the repository), with their checks and \"Details hidden\" (the\nlinked runs past the server's bounds are counted), its decisions and its runs' checks. Any other run\nis not shown or counted. A part of the answer that could not be read is named on\nstandard error.\n`--json` prints the server's answer as served.\n\nExit 0 for every answer, an empty one included. Exit 2 when the command could not run:\na path outside the checkout, no repository named outside a checkout, a refusal of the\nserver, a server out of reach, or a server that does not serve `code.catch_up`.\n",
+     "description": "`loom catch-up`: what merged in an area of a repository since you last caught up there:\nthe merged pull requests that touched a folder, a file or a symbol's definition files,\noldest first and grouped by module, with the runs behind each.\n\n  loom catch-up src/billing/\n  loom catch-up src/billing/rounding.py --since 2026-11-01\n  loom catch-up Invoice.total --kind symbol --repo github.com/acme/api\n  loom catch-up / --no-remember\n\nSCOPE is a folder, a file or a symbol. `--kind` says which; without it a trailing `/`\nor a folder of the checkout reads as a folder (`/` is the whole repository), an existing\nfile or a name holding a `/` as a file, and any other name as a symbol. In a checkout the\nrepository is the checkout's origin and a path is read from the current directory.\nOutside a checkout, with `--namespace` and no `--repo`, or with a `--repo` the command\ndoes not read as the checkout, `--repo` or `--namespace` (a code namespace, such as a\nrelease branch's) names the repository and a path is sent as given.\n\nThe list starts after your last catch-up here, else 30 days back; `--since` names a\ndate, a date and time, a commit, or the token a long list prints for the rest. At your\nterminal the command remembers the newest pull request listed, so the next run starts\nafter it; a position past it, kept by an earlier run, stays. In an agent's shell (Claude\nCode, Codex, a run of the Loom plugins, a workload agent) or with its output piped it\nremembers nothing. `--remember` and `--no-remember` decide either way.\n\nEach pull request is printed under its module with its stored review brief's headline,\nthe runs linked to it that you read in full, and those whose presence you see (by\ndefault as a maintainer of the repository), with their checks and \"Details hidden\" (the\nlinked runs past the server's bounds are counted), its decisions and its runs' checks. Any other run\nis not shown or counted. A part of the answer that could not be read is named on\nstandard error.\n`--json` prints the server's answer as served.\n\nExit 0 for every answer, an empty one included. Exit 2 when the command could not run:\na path outside the checkout, no repository named outside a checkout, a refusal of the\nserver, a server out of reach, or a server that does not serve `code.catch_up`.\n",
      "epilog": null,
      "formatter_class": "argparse:RawDescriptionHelpFormatter",
      "add_help": true,
@@ -53911,8 +53911,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -53927,7 +53927,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there that this one no longer writes",
+       "help": "Bundle directory (created if missing); without --namespace, the folder that holds one bundle per namespace. A complete export also removes the files an earlier export wrote there that this one no longer writes; a namespace no longer listed keeps its folder",
        "metavar": null
       },
       {
@@ -53942,7 +53942,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Root index title (default: namespace)",
+       "help": "Root index title (default: the namespace); needs --namespace",
        "metavar": null
       },
       {
@@ -54108,7 +54108,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -54183,8 +54183,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -54199,7 +54199,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Writer agent of the imported rows (default: okf-import). Required with --prune; use one agent per bundle imported into a namespace.",
+       "help": "Write every row under this agent. Without it, each row comes back under the agent, user and session it was exported with. Required with --prune; use one agent per bundle imported into a namespace.",
        "metavar": null
       },
       {
@@ -54208,13 +54208,13 @@
        ],
        "dest": "user_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "user_id of the imported rows (default: -)",
+       "help": "With --agent: user_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54223,13 +54223,13 @@
        ],
        "dest": "session_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "session_id of the imported rows (default: -)",
+       "help": "With --agent: session_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54244,7 +54244,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
+       "help": "With --agent: write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
        "metavar": null
       },
       {
@@ -54349,7 +54349,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Delete the rows an earlier import wrote (this --agent and token, an okf: source_trace) whose key is no longer in the bundle. Refuses an empty bundle or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
+       "help": "Delete the rows an earlier import wrote (this --agent and token, an okf: source_trace) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
        "metavar": null
       }
      ]
@@ -54411,7 +54411,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -70373,12 +70373,12 @@
     },
     {
      "dest": "export",
-     "help": "Write a namespace's memories to a folder as Markdown files, one per memory, ready to commit to git.",
+     "help": "Write a namespace's memories, or every namespace's, to a folder as Markdown files, one per memory, ready to commit to git.",
      "metavar": "export"
     },
     {
      "dest": "import",
-     "help": "Write the memories in a folder from `loom export` into a namespace.",
+     "help": "Write the memories in a folder from `loom export` into a namespace, or each namespace's folder into its namespace.",
      "metavar": "import"
     },
     {

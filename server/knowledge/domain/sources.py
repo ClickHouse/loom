@@ -1160,6 +1160,10 @@ SYNC_FIELDS: dict[str, type] = {
     "too_large": int,
     "comments_cut": int,
     "comments_unread": int,
+    # What the secret screen did over the last turn's writes.
+    "secrets_masked": int,
+    "secrets_held": int,
+    "documents_refused": int,
 }
 
 

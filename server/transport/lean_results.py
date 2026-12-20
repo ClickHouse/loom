@@ -13,8 +13,9 @@ values (None, "", [], {}), leaving hits, their content, counts, paging,
 abstain flags and confidence; a memory's `said_by` and `stage` stay only on an
 undecided one. A document hit leaves out each evidence value that says no more than its
 documented default (`lean_evidence`), and each value of its `discussion` at its default
-and a title the hit carries (`lean_discussion`). `explain=true` on the call keeps
-everything.
+and a title the hit carries (`lean_discussion`); a decision hit, each value of its
+confirmation and its `quote` at its default and what its quote says again
+(`lean_decision`). `explain=true` on the call keeps everything.
 """
 
 from __future__ import annotations
@@ -35,6 +36,9 @@ from server.core.read_envelope import Coverage
 from server.knowledge.api.models_discussion import DiscussionHit, Turn
 from server.knowledge.app.hit_evidence import is_default_next
 from server.knowledge.domain import mark_notes
+from server.memory.api.models_loom_search import DecisionQuoteHit
+from server.memory.domain.lineage import citation_prefix
+from server.memory.domain.review_state import Confirmation
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
@@ -571,6 +575,11 @@ def _defaults(model: type[BaseModel]) -> Mapping[str, Any]:
 
 _DISCUSSION_DEFAULTS = _defaults(DiscussionHit)
 _TURN_DEFAULTS = _defaults(Turn)
+_QUOTE_DEFAULTS = _defaults(DecisionQuoteHit)
+# The defaults of a decision's confirmation but its state, which every decision hit names.
+_CONFIRMATION_DEFAULTS = MappingProxyType(
+    {k: v for k, v in _defaults(Confirmation).items() if k != "state"}
+)
 
 
 def lean_discussion(hit: dict[str, Any]) -> None:
@@ -588,6 +597,41 @@ def lean_discussion(hit: dict[str, Any]) -> None:
     for turn in block.get("turns") or []:
         if isinstance(turn, dict):
             _drop_matching(turn, _TURN_DEFAULTS)
+
+
+def lean_decision(hit: dict[str, Any]) -> None:
+    """Trim a decision hit of `loom_search` in place: each value of its `confirmation` but
+    the state at its default (no service check, no stale review, no evidence asked for),
+    and its `quote` (`lean_quote`)."""
+    confirmation = hit.get("confirmation")
+    if isinstance(confirmation, dict):
+        _drop_matching(confirmation, _CONFIRMATION_DEFAULTS)
+    lean_quote(hit)
+
+
+def lean_quote(hit: dict[str, Any]) -> None:
+    """Trim a decision hit's `quote` in place: each field at its model default (no
+    recording file, no offset, no link), so a client that fills a missing field from its
+    declared default reads the value the server holds, and the offset its `offset_text`
+    says ("12:34 into recording 2 of 2"), whose null default no listed schema declares
+    (`mcp_schemas.collapse_nullable`). The hit leaves out its `source_resource_id` where
+    it cites the document the quote's `next` reads and its section heading adds nothing:
+    the heading is empty, or `offset_text` places the decision closer. A document's
+    heading, or the time window of a meeting quote with no turn, stays: it is the only
+    place the hit names inside the document."""
+    quote = hit.get("quote")
+    if not isinstance(quote, dict):
+        return
+    _drop_matching(quote, _QUOTE_DEFAULTS)
+    if quote.get("offset_text"):
+        quote.pop("offset_start_ms", None)
+    args = (quote.get("next") or {}).get("arguments")
+    if not args:
+        return
+    cited = citation_prefix(str(args.get("namespace", "")), str(args.get("source_uri", "")))
+    rid = str(hit.get("source_resource_id", ""))
+    if rid == cited or (rid.startswith(cited) and quote.get("offset_text")):
+        del hit["source_resource_id"]
 
 
 def _drop_matching(item: dict[str, Any], values: Mapping[str, Any]) -> None:
@@ -688,11 +732,13 @@ def lean_search_result(
     `code_state` (the day a memory that names code was written), `user_id` when
     it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
-    drops its zero counters. `explain=true` adds a `why` per hit to that shape
-    when `why` is given. The coverage block stays whole, and an answer for another time
-    (a block with `clock`) keeps `PAST_TIME_HIT_KEEP` on each memory hit. A knowledge hit
-    is trimmed by `lean_knowledge_hits`, for a reader told to read a hit by its address
-    with `reads_by_address`."""
+    drops its zero counters, and a decision hit its confirmation's and its quote's
+    default values and what its quote says again (`lean_decision`). `explain=true` adds a
+    `why` per hit to that shape when `why` is given, and keeps every decision field. The
+    coverage block stays whole, and an answer for another time (a block with `clock`)
+    keeps `PAST_TIME_HIT_KEEP` on each memory hit. A knowledge hit is trimmed by
+    `lean_knowledge_hits`, for a reader told to read a hit by its address with
+    `reads_by_address`."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -723,6 +769,8 @@ def lean_search_result(
             continue
         for k in SEARCH_HIT_DROP:
             h.pop(k, None)
+        if not explain:
+            lean_decision(h)
         if i < len(full_hits):
             for k in PAST_TIME_HIT_KEEP:
                 h[k] = full_hits[i].get(k)

@@ -599,7 +599,10 @@ def _initialize_refusal(req: dict[str, Any], auth: Any) -> dict[str, Any] | None
     if limited is None or limited.allowed:
         return None
     wait = gates.retry_after_s(limited)
-    return _busy_answer(req, RateLimitedError("initialize rate limit exceeded", retry_after_s=wait))
+    refused = RateLimitedError(
+        "initialize rate limit exceeded", retry_after_s=wait, tier=limited.tier
+    )
+    return _busy_answer(req, refused)
 
 
 def _opened_session(req: dict[str, Any], auth: Any, session_id: str | None) -> str:
@@ -669,7 +672,9 @@ async def _charged_call(
     charge = gates.charge_call(op.name if op is not None else "", auth, args)
     if charge.refused:
         name = _tool_name(req, op)
-        error = RateLimitedError(f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s)
+        error = RateLimitedError(
+            f"{name} rate limit exceeded", retry_after_s=charge.retry_after_s, tier=charge.tier
+        )
         return _early_refused(req, op, auth, error)
     with ExitStack() as slots:
         slots.enter_context(ratelimit.charged(charge))
@@ -978,7 +983,8 @@ def attach(app: FastAPI) -> None:
             response.status_code = 429
             response.headers["Retry-After"] = str(wait)
             msg = f"MCP session end rate limit exceeded (retry in {wait}s)"
-            return classified({"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait}, 429)
+            refused = {"error": msg, "code": "RATE_LIMITED", "retry_after_s": wait, "tier": rl.tier}
+            return classified(refused, 429)
         session_id = session_id_of(request.headers.get("mcp-session-id"))
         closed = await _mcp_runs.close_session(
             session_id, org, _mcp_runs.subject_of(auth), pinned_user(auth)
