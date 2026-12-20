@@ -1097,7 +1097,7 @@ async def test_the_residue_counts_the_copy_only_while_it_exists(
 
     async def held_addresses(org: str, scope_type: str, scope: Any, **kw: Any) -> Any:
         held_reads.append((org, scope_type, scope, kw["spellings"], kw["ch"]))
-        return ["n"], [("n", "kept.md"), ("n", "bad\x00.md")]
+        return ["n"], [("n", "kept.md"), ("n", "bad\x00.md")], []
 
     monkeypatch.setattr(census.steps_held, "held_addresses", held_addresses)
     _no_marker(monkeypatch)

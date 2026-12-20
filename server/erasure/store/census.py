@@ -1761,7 +1761,7 @@ async def _pre_copy_residue(
     copy = await authority_copy.marker(ch)
     if copy is None:
         return {}
-    _, held = await steps_held.held_addresses(
+    _, held, _ = await steps_held.held_addresses(
         org, scope_type, scope_value, spellings=spellings, ch=ch
     )
     return await authority_copy.residue(
