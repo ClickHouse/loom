@@ -1379,14 +1379,15 @@ _RECORD_STAGES = {"proposed": "undecided", "decided": "decided"}
 
 
 async def _pack_decisions_from_hits(
-    st: _PackState, decision_hits: list[Any], actors: _KeyWriters, *, abstained: bool
+    st: _PackState, decision_hits: list[Any], actors: _KeyWriters, search: MemorySearchOutput
 ) -> None:
     """Decision-typed hits leave the memories block and render as their
     own tagged section with the structured record (scenario, outcome,
     realized outcome). One search, two planes on the wire: the reader
     sees which plane each line came from. An undecided decision (a proposed record,
     or an idea a coding session floated) is labelled before its text, the section opens
-    with the label legend, and its outcome is not called decided."""
+    with the label legend, and its outcome is not called decided. The section's meta
+    carries the `search`'s verdict, as the memories section's does."""
     from server.memory.app.search.scoring import one_per_key
 
     input = st.input
@@ -1461,14 +1462,19 @@ async def _pack_decisions_from_hits(
         "decisions",
         "\n".join(lines),
         citations=citations,
-        # An abstaining search's rows are no answer: the answer marks them so, and a
-        # client drops them (the prompt-recall hook does), so none counts as served. The
+        # An abstaining search's rows are no answer: the verdict below marks them so, and
+        # a client drops them (the prompt-recall hook does), so none counts as served. The
         # text still prints them, so each has its receipt.
-        rows=None if abstained else [hit_row(h, input.namespace) for h in decision_hits],
+        rows=None if search.abstain else [hit_row(h, input.namespace) for h in decision_hits],
         receipts=[hit_item(h, input.namespace) for h in decision_hits],
         guidance=[getattr(h, "use_guidance", None) for h in decision_hits],
         kinds=[getattr(h, "kind_state", None) for h in decision_hits],
         source_count=len(decision_hits),
+        # When every hit is a decision there is no memories section to carry it.
+        extra_meta={
+            "abstain": search.abstain,
+            "retrieval_confidence": search.retrieval_confidence,
+        },
     )
     for entry, t in zip(st.item_guidance.get("decisions") or [], trusts, strict=False):
         if entry is not None:
@@ -1820,7 +1826,7 @@ async def _pack_memories(st: _PackState) -> None:
         if decision_hits:
             dec_ids = {id(h) for h in decision_hits}
             hits = [h for h in hits if id(h) not in dec_ids]
-            await _pack_decisions_from_hits(st, decision_hits, actors, abstained=out.abstain)
+            await _pack_decisions_from_hits(st, decision_hits, actors, out)
     # Put whatever the home search found: a taken-up row is the answer exactly when
     # the pack's own namespace has none. No await from here to the `memories` put, so
     # a deadline that stops this section leaves the taken-up one out with it.

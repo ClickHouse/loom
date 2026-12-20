@@ -94,6 +94,35 @@ test("acceptedSections takes the memory planes on memory's own abstain and confi
   assert.deepEqual(sections({ ...PACK, section_meta: { memories: { citations: [] } } }), MEMORY_SECTIONS);
 });
 
+test("acceptedSections reads the search's verdict from the decisions when every row it printed is one", () => {
+  /** PACK's decisions and procedures alone, the decisions meta carrying `verdict`. */
+  const decisionsOnly = (verdict) => ({
+    blocks: PACK.blocks.slice(2),
+    section_meta: {
+      decisions: { citations: ["decision:ns/d1"], ...verdict },
+      procedures: PACK.section_meta.procedures,
+    },
+  });
+  assert.deepEqual(sections(decisionsOnly({ abstain: true, retrieval_confidence: 0.9 })), []);
+  assert.deepEqual(sections(decisionsOnly({ abstain: false, retrieval_confidence: 0.2 })), []);
+  assert.deepEqual(sections(decisionsOnly({ abstain: false, retrieval_confidence: 0.9 })), ["decisions", "procedures"]);
+  // A memories section that cites no memory leaves the verdict to the decisions.
+  const hidden = {
+    section: "memories",
+    label: "recall.memories",
+    rendered: "- a name marked not an entity",
+    citations: [],
+  };
+  const abstained = decisionsOnly({ abstain: true, retrieval_confidence: 0.1 });
+  const withHidden = {
+    blocks: [hidden, ...abstained.blocks],
+    section_meta: { ...abstained.section_meta, memories: { citations: [] } },
+  };
+  assert.deepEqual(sections(withHidden), []);
+  // An older server's decisions meta carries no verdict: the memories' gates them, as before.
+  assert.deepEqual(sections(decisionsOnly({})), ["decisions", "procedures"]);
+});
+
 test("acceptedSections takes past-session turns when the pack counts a matched turn, whatever memory says", () => {
   assert.deepEqual(sections(withTurns(PACK)), [...MEMORY_SECTIONS, "conversations"]);
   const abstained = withTurns(judged({ abstain: true }));

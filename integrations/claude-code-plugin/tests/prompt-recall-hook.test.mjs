@@ -799,6 +799,20 @@ test("a subagent asks for nothing with no pending call of its type, off the reco
   }
 });
 
+test("decisions an abstaining search printed alone reach neither the prompt nor a subagent", async (t) => {
+  const cite = "decision:n/store";
+  const decided = "- [n/store] pick a store → decided: ClickHouse";
+  const { requests, run, start, tmp } = await fixture(t, {
+    section_meta: { decisions: { citations: [cite], abstain: true, retrieval_confidence: 0.1 } },
+    blocks: [{ section: "decisions", label: "governance.decisions", rendered: decided, citations: [cite] }],
+  });
+  assert.deepEqual(await run("why did this test fail?"), SILENT);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", "Find where the canary phrase is kept")]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "a1" };
+  assert.deepEqual(await start(SUBAGENT_HOOK, "SubagentStart", started), SILENT);
+  assert.equal(requests.length, 2);
+});
+
 test("a record a subagent got whole is not added again at its read of the file; the main thread's read adds it", async (t) => {
   const { start, tmp } = await checkoutFixture(t);
   const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);

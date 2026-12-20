@@ -279,6 +279,8 @@ class ContextPackOutput(BaseModel):
     )
     # Per-section details by name: source count, citations, whether it was cut, its
     # size, its token budget and fill ratio (above 1.0 means it was cut). The
+    # `memories` and `decisions` entries carry the memory search's `abstain` and
+    # `retrieval_confidence`; when every hit is a decision, only `decisions` does. The
     # `other_namespaces` entry also names the `namespaces` it serves, the ones whose
     # pinned rows did not all fit (`pins_cut`) and its `added_chars`, the characters
     # the pack may exceed `token_budget * 4` by. The `skills` entry carries its own
