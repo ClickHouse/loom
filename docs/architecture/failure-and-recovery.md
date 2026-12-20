@@ -33,7 +33,8 @@ operator applies the named migration. `EMBED_TIMEOUT`: a raw HTTP or MCP
 caller retries once; an SDK caller has already retried (idempotent ops), so it backs off.
 `BACKEND_TIMEOUT` is retryable only for an `idempotent` op, with an idempotency key for a
 write. `RETRY_BUDGET_EXHAUSTED` says a model provider is failing many calls at once: back
-off for its `Retry-After` before resending. The full list is in the [errors reference](../reference/errors.md).
+off for its `Retry-After` before resending. The full list is in the [errors reference](../reference/errors.md),
+and every code that carries `Retry-After` in the [header table](../reference/http-api.md#headers).
 
 **Why the retry share is per provider, not per org:** the share bounds what one process
 sends to a provider that is failing, and every org reaches that provider through the
@@ -45,11 +46,18 @@ answers for one customer is retried like any provider's, and while it repeats, a
 org's passing 503 can fail `RETRY_BUDGET_EXHAUSTED` sooner. An answer the gateway's table
 lists under `refused` or `wait` is not retried, so it spends none of the share.
 
-**Why the idempotency cache is best effort:** a cluster-consistent cache needs a lock per
-request. The ops that use it write the same content on a duplicate run into a
-`ReplacingMergeTree`, so a race costs a second handler run, not a second effect. Ops whose
-repeat would double an effect (`memory.set_from_messages`) are non-idempotent and bypass
-it.
+**Why the idempotency check fails closed and the store of its answer does not:** the check
+decides whether a write runs a second time. An op whose repeat would double an effect
+(`memory.set_from_messages`, which runs the model and writes new versions on every run)
+takes the key like every other op that is not read-only and not declared `replays=False`,
+and the key is what makes its resend safe. So the check reads the stored answer
+sequentially and holds the key's deployment-wide claim while the call runs: a duplicate in
+flight is refused, and a call whose stored answer cannot be read, or whose claim cannot be
+taken, runs nothing. The answer is stored after the handler, when the write has applied
+and a refusal would only invite another attempt. That store is best effort: a failed one
+is logged and counted (`store_failed`), and one resend runs the call again, except for the
+ops that record their key with what they write
+([idempotency](../reference/http-api.md#idempotency)).
 
 ### The write deadline
 
@@ -220,8 +228,8 @@ a pass that runs twice converges.
 
 ## Fail-closed choices
 
-These refuse instead of degrading, because degrading would widen access or lie about a
-deletion:
+These refuse instead of degrading, because degrading would widen access, lie about a
+deletion or apply a write twice:
 
 - **Revocation.** Until a process has loaded the revoked-token set once, every token gets
   503 `AUTH_UNAVAILABLE`. After that, a ClickHouse outage keeps the last snapshot.
@@ -236,11 +244,18 @@ deletion:
   anywhere in scope fails the saga.
 - **Dev signing secret.** A deployment that requires auth refuses to start with the
   checked-in secret.
+- **Idempotency.** A call sent with an idempotency key whose stored answer cannot be read,
+  or that has none and cannot take its in-progress claim, gets 503 `BACKEND_UNAVAILABLE`
+  (`reason: "idempotency_unavailable"`) with `Retry-After: 1` and runs nothing, under
+  either authority: running it could apply its write a second time. A stored answer or a
+  conflicting body is still answered while only the claim store is down.
 
 These fail open, counted or logged, because refusing would take the service down for an
-availability control: traffic classification, the rate limiter, the idempotency cache read,
-the audit insert (except the two restores in [data-loss boundaries](#data-loss-boundaries)),
-boot calibration, the embedding caches and every telemetry write. See
+availability control: traffic classification, the rate limiter, the audit insert (except
+the two restores in [data-loss boundaries](#data-loss-boundaries)), boot calibration, the
+embedding caches and every telemetry write. The store of an idempotency answer fails open
+too, since its call has already applied
+([errors, retries and idempotency](#errors-retries-and-idempotency)). See
 [security](security.md).
 
 ## When a dependency is down
