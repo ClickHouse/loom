@@ -2094,6 +2094,38 @@ def test_a_postgres_replay_fails_on_a_pending_publication_a_step_raises(
     assert e.value.step == step and "complete" not in order
 
 
+@pytest.mark.parametrize("restored", ["postgres", "clickhouse"])
+def test_a_replay_names_the_second_its_erasure_completed_in_to_its_steps(
+    monkeypatch: pytest.MonkeyPatch, restored: Any
+) -> None:
+    """An erasure covers what its user wrote by its completion. A replay after either
+    restore names that second to its steps, so the opt-out adder step leaves an entry the
+    user added in a later second; outside a replay no completion is named."""
+    from server.erasure.app import saga_steps
+    from server.erasure.store import mutations
+
+    order: list[str] = []
+    step = "namespaces.forget_optout_adder"
+    named: list[datetime | None] = []
+
+    async def bounded(org: str, user_id: str) -> int:
+        named.append(mutations.completed())
+        return 0
+
+    async def none(**kw: Any) -> None:
+        return None
+
+    _postgres_replay(monkeypatch, order)
+    steps = tuple((n, bounded if n == step else run) for n, run in saga_steps.USER_STEPS)
+    monkeypatch.setattr(saga_steps, "USER_STEPS", steps)
+    monkeypatch.setattr(replay, "checkpoint", none)
+    monkeypatch.setattr(replay.audit, "emit", none)
+    entry = _completed(completed_at=datetime(2026, 1, 2, 3, 4, 5))
+    assert asyncio.run(replay.replay(entry, restored, _now())) == "completed"
+    assert named == [datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)]
+    assert mutations.completed() is None
+
+
 def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

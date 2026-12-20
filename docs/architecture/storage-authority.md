@@ -1779,6 +1779,9 @@ lost runs again by scope, with no bound in time, so the reconcile refuses when i
 holds a write committed after it completed, and the copy is then restored from a backup to
 the point instead
 ([after a Postgres failover](../operations/backup-and-recovery.md#after-a-postgres-failover)).
+One step of a user erasure is bounded in time: run again, it takes the user off the
+attribution opt-out entries they added by the second the erasure completed in, and leaves
+an entry they added later as it is, so such an entry does not refuse the reconcile.
 
 With the standby detached, a claim waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one
 second and the pass ends as a Postgres outage does; a claim whose wait was cut keeps its

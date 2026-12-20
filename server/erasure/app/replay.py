@@ -29,10 +29,19 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   whole cache, in both stores, as in any erasure. So does a user erasure's
   `namespaces.forget_optout_adder`: the registry row that holds an attribution opt-out
   list is a Postgres head, and the step marks nothing in the ledger row, so it runs
-  whenever the erasure does and rewrites only a list that still names the user as an
-  adder (an entry the user added since loses its adder too, and stays). A step that fails
-  is reported, and the reconcile is run again; the next run selects the erasure again
-  from the other store.
+  whenever the erasure does. A replay names the second the erasure completed in
+  (`completed_scope`), and the step takes the user off the entries they added by then
+  alone: an entry they added in a later second is a new write, which keeps its adder and
+  which `later_writes` does not count. The step's rewrite takes a second above the row
+  and never the clock, so a row it rewrites that still names another erased user as its
+  owner is no later write to that user's erasure when the reconcile is run again. After a
+  ClickHouse restore the step runs against the same head, which that restore left as it
+  was: it finds an entry only where the user added one after the saga's step ran and by
+  the second the erasure completed in. That write waits for a sender in its step, so with
+  every process stopped it fails that erasure's run (PUBLICATION_PENDING, the head
+  committed), and the next run, whose first mirror rebuild lands the row, finds nothing.
+  A step that fails is reported, and the reconcile is run again; the next run selects the
+  erasure again from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
@@ -259,7 +268,8 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # run again, it would delete what the user wrote after it.
         marked = await pg_ledger.pg_steps(input.org, erasure_id)
         steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in marked]
-        await _run_restored_steps(input, erasure_id, steps, row)
+        with erasure_mutations.completed_scope(completed_at):
+            await _run_postgres_steps(input, erasure_id, steps, row)
         await pg_ledger.complete(input.org, erasure_id, completed_at)
         return "completed"
     # What the restored ledger says, from a row checkpointed before the point (its steps'
@@ -283,7 +293,8 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         failure_reason=REPLAY_PENDING_REASON,
     )
     steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in done]
-    await _run_steps(input, erasure_id, steps, row)
+    with erasure_mutations.completed_scope(completed_at):
+        await _run_steps(input, erasure_id, steps, row)
     names = [n for n, _ in steps_for(input.scope_type)]
     await checkpoint(
         row=row,
@@ -309,7 +320,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     return "completed"
 
 
-async def _run_restored_steps(
+async def _run_postgres_steps(
     input: ErasureRequestInput, erasure_id: str, steps: list[tuple[str, Any]], row: RequestRow
 ) -> None:
     """`_run_steps` on a restored Postgres. A step that writes a registry row whole (the
@@ -317,7 +328,9 @@ async def _run_restored_steps(
     reconcile of a stopped deployment runs beside no sender. The deliveries' wait is left
     to the end of the steps, and one that runs out fails nothing: the heads are committed,
     and the reconcile rebuilds the mirror from them once the erasures ran
-    (`server.cli.restore`). A step's own failure leaves as an `ErasureStepError`."""
+    (`server.cli.restore`). A step's own failure leaves as an `ErasureStepError`. The
+    replay after a ClickHouse restore runs its steps outside this block: the rebuild that
+    meets an owed delivery follows the erasures of a Postgres restore alone."""
     with contextlib.suppress(pg_lease.PublicationPending):
         async with pg_registry.landing():
             await _run_steps(input, erasure_id, steps, row)

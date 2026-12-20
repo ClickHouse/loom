@@ -489,7 +489,10 @@ def registry_heads(journal: Journal, monkeypatch: pytest.MonkeyPatch) -> dict[st
         assert on is conn and lock
         return heads.get(namespace)
 
-    async def put(w: Any, rows: Any, *, grants: bool = False) -> dict[str, list[int]]:
+    async def put(
+        w: Any, rows: Any, *, grants: bool = False, keep_date: bool = False
+    ) -> dict[str, list[int]]:
+        assert not keep_date  # a writer's edit, dated by the clock
         journal.log.append(("write", None))
         return {}
 

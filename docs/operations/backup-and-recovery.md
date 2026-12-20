@@ -718,7 +718,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   user erasure the reconcile then runs again revokes the user's grants, takes the user off
   the invitations they made and out of their groups, retires their personal collection,
   takes their id off the collections they made and blanks them as the admin who added an
-  entry of a namespace's attribution opt-out list, which keeps the entry;
+  entry of a namespace's attribution opt-out list by the time the erasure completed, which
+  keeps the entry;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -743,9 +744,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   user erasure's step that blanks the admin who added an attribution opt-out entry
   (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
   in no ledger row, so it runs with every such erasure and changes only a list that still
-  names the user) on the restored copy, and every redaction ClickHouse records after the
-  point; a redacted version that is the copy's live head again (the write that replaced
-  it was lost) is scrubbed in place. What was written after the point is lost, as with any
+  names the user on an entry added by the second the erasure completed in) on the
+  restored copy, and every redaction ClickHouse records after the point; a redacted
+  version that is the copy's live head again (the write that replaced it was lost) is
+  scrubbed in place. What was written after the point is lost, as with any
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
@@ -947,7 +949,12 @@ store](#restoring-one-store)) and run the reconcile on that copy: what was writt
 point is lost, as after any restore. A grant, a group and a collection tree row are dated by
 their `version`, an invitation by `created_at`, and a registry row by `updated_at`. A user
 erasure's rewrite of a group or a grant takes one version above the row and keeps its date,
-so it is not such a write. The count dates a memory revision by its oldest row in
+so it is not such a write. Nor is its rewrite of a registry row whose attribution opt-out
+list names the user as the admin who added an entry: it takes one second above the row's
+`updated_at`, never the clock. An entry the same user added to such a list in a second
+after the erasure completed is a write made after it: the erasure run again leaves that
+entry as it is, its adder included, and the reconcile does not count it. The count dates a
+memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
