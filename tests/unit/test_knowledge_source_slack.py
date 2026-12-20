@@ -22,6 +22,7 @@ from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core.errors import LoomServerError, ValidationError
 from server.core.hashing import sha256_text
+from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceCheckInput,
@@ -1259,9 +1260,10 @@ def _gate(world: _World, src: KnowledgeSource) -> source_gate.Gate:
     return gate
 
 
-def _turn(
+def _ran(
     world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
 ) -> Any:
+    """A turn of `src` from its stored state, its result not yet written."""
     monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
     state = world.store.states.get(src.name) or {}
     world.slack.requests.clear()
@@ -1274,12 +1276,29 @@ def _turn(
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))
     source_sync._budget_ending(src, result, d)
-    # The turn's state as `_write_state` keeps it: the stored state read again, a write
-    # made during the turn included, with the turn's own keys and the file waits.
-    stored = world.store.states.get(src.name) or {}
-    detail = json.loads(stored.get("detail") or "{}") | result.kind_state
-    detail["file_waits"] = result.waits
-    world.store.states[src.name] = {"state_value": "", "detail": json.dumps(detail)}
+    return result
+
+
+def _record(
+    world: _World,
+    src: KnowledgeSource,
+    read: dict[str, str],
+    result: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Record `result`, a turn of `src` that started from the sync state `read`, as the
+    sync records a turn (`_write_state`)."""
+    monkeypatch.setattr(source_sync, "store", world.store)
+    asyncio.run(source_sync._write_state(src, read, result))
+
+
+def _turn(
+    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
+) -> Any:
+    """A turn of `src` from its stored state, recorded."""
+    read = dict(world.store.states.get(src.name) or {})
+    result = _ran(world, src, monkeypatch, left=left)
+    _record(world, src, read, result, monkeypatch)
     return result
 
 
@@ -1358,9 +1377,10 @@ def test_a_retry_after_ends_the_turn_and_pauses_the_method_until_it_passes(
     world.slack.queue("conversations.info", httpx.Response(429, headers={"Retry-After": "120"}))
     result = _turn(world, src, monkeypatch)
     assert result.status == "rate_limited"
-    # The pause the answer named, to the second; no next_due_at is kept.
+    # The pause the answer named, to the second on the budget store's clock; no
+    # next_due_at is kept.
     paused = datetime.fromisoformat(result.paused_until).timestamp()
-    assert paused == pytest.approx(time.time() + 120, abs=2)
+    assert paused == pytest.approx(world.budgets.now + 120, abs=1)
     assert result.kind_state["next_due_at"] == ""
     world.advance(100)
     again = _turn(world, src, monkeypatch)
@@ -1402,9 +1422,20 @@ def test_another_source_on_the_token_draws_its_own_budget_and_takes_its_own_paus
     world.slack.queue("users.conversations", httpx.Response(429, headers={"Retry-After": "60"}))
     paused = _turn(world, other, monkeypatch)
     assert paused.status == "rate_limited"
+    # The pause is the budget store's instant, on the clock the test moved forward.
     until = datetime.fromisoformat(paused.paused_until).timestamp()
-    assert until == pytest.approx(time.time() + 60, abs=2)
+    assert until == pytest.approx(world.budgets.now + 60, abs=2)
     assert _turn(world, src, monkeypatch).status == "ok"
+
+
+def test_a_declared_rate_reaches_the_draws(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn's history reads run at the rate an administrator declared, not at the
+    documented one."""
+    src = _added(world, rate_budget={"declared_rps": 0.5})
+    assert _turn(world, src, monkeypatch).status == "ok"
+    assert "conversations.history" in world.slack.methods()
+    history = BudgetKey(ORG, f"source:{src.source_id}", "slack", "conversations.history")
+    assert world.budgets.state(history).declared_rps == 0.5
 
 
 @pytest.mark.parametrize(

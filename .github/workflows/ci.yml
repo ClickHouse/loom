@@ -1740,6 +1740,7 @@ jobs:
           tests/integration/test_org_scim_pg.py
           tests/integration/test_sso_links_pg.py
           tests/integration/test_person_indexes_pg.py
+          tests/integration/test_grant_cache_spellings.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
@@ -1951,6 +1952,7 @@ jobs:
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repos_changes_pg.py
           tests/integration/test_registry_settings_pg.py
+          tests/integration/test_request_path_registry_pg.py
           tests/integration/test_registry_plane_reads_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
@@ -2213,13 +2215,14 @@ jobs:
       # the queue table run on that job. Of the copy rule runs, one test reads its proposal
       # back through the Postgres read paths and one looks a `served_to` rule's receipts up
       # by the authority's heads; the others read ClickHouse rows and run on that job. The
-      # presence leakage file holds no Postgres row, but runs here too: the reads that
-      # answer a run across namespaces are checked under auth in both storage modes, as the
-      # tenant-isolation files are. The plugin's question cases record a person's in-session
-      # answer as a decision on their run, which writes memory under the authority. A brief
-      # save's claim is a Postgres row lease under the authority, so its two concurrent-save
-      # cases run here as well. The org limit routes refuse an org admin only under auth,
-      # and only this authority counts an org's documents against its limit.
+      # presence leakage file runs here too: it seeds a restricted namespace's registry row
+      # and its person's grant, which this authority holds in Postgres heads, and the reads
+      # that answer a run across namespaces are checked under auth in both storage modes, as
+      # the tenant-isolation files are. The plugin's question cases record a person's
+      # in-session answer as a decision on their run, which writes memory under the
+      # authority. A brief save's claim is a Postgres row lease under the authority, so its
+      # two concurrent-save cases run here as well. The org limit routes refuse an org admin
+      # only under auth, and only this authority counts an org's documents against its limit.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:

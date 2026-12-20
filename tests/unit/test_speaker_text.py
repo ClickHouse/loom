@@ -16,6 +16,7 @@ from server.knowledge.domain.speaker_text import (
     PLACEHOLDER,
     Rewrite,
     paragraph_turn_map,
+    relabel_turns,
     remove_turns,
 )
 from server.knowledge.domain.transcripts import (
@@ -190,6 +191,44 @@ def test_a_meet_export_whose_only_attendee_goes_reads_the_placeholder() -> None:
     paras = r.text.split("\n\n")
     assert paras[0] == "## **Planning with Ana Ruiz**"  # no retitle: the title stays
     assert paras[2] == PLACEHOLDER
+
+
+def test_a_relabel_keeps_every_word_where_the_map_says() -> None:
+    text, tm = _sectioned()
+    r = relabel_turns(text, tm, "Planning with Ana", turn_ids=_ana(tm), participants=[0])
+    assert (r.turns_removed, r.participants_removed, r.retitled) == (2, 1, False)
+    assert r.title == "Planning with Ana" and r.turn_map.topic == "Planning with Ana"
+    assert r.turn_map.participants == (BEN,)
+    for before, after in zip(tm.turns, r.turn_map.turns, strict=True):
+        old = text[before.char_start : before.char_end].split(": ", 1)
+        new = r.text[after.char_start : after.char_end].split(": ", 1)
+        assert new[1] == old[1]  # the words
+        assert new[0] == ("Participant" if before.speaker == "Ana Ruiz" else old[0])
+    assert [(t.speaker, t.speaker_ref) for t in r.turn_map.turns] == [
+        ("Participant", -1),
+        ("Ben Ode", 0),
+        ("Participant", -1),
+    ]
+    again = relabel_turns(r.text, r.turn_map, r.title, turn_ids=_ana(tm), participants=())
+    assert (again.text, again.turn_map, again.turns_removed) == (r.text, r.turn_map, 0)
+
+
+def test_a_relabel_takes_the_name_out_of_a_meet_exports_attendees() -> None:
+    tm = drive_export_turn_map(MEET_EXPORT, item_time=WHEN)
+    assert tm is not None
+    r = relabel_turns(
+        MEET_EXPORT, tm, "Planning with Ana Ruiz", turn_ids=_ana(tm), participants=[0]
+    )
+    paras = r.text.split("\n\n")
+    assert paras[0] == "## **Planning with Ana Ruiz**"  # the title is not a speaker key
+    assert paras[2] == "Ben Ode"
+    assert "Participant: The export ships on Friday." in paras
+    assert "Participant: Hiring closes next week." in paras
+    alone = MEET_EXPORT.replace("Ana Ruiz, Ben Ode", "Ana Ruiz")
+    tm = drive_export_turn_map(alone, item_time=WHEN)
+    assert tm is not None
+    r = relabel_turns(alone, tm, "t", turn_ids=_ana(tm), participants=[0])
+    assert r.text.split("\n\n")[2] == "Participant"
 
 
 def test_a_low_confidence_span_inside_a_removed_turn_goes_and_a_kept_one_moves() -> None:

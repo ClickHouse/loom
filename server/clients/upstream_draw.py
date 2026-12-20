@@ -26,6 +26,7 @@ from datetime import UTC, datetime, timedelta
 from server.core import gcra, upstream_budget
 from server.core.ttl_cache import TtlCache
 from server.core.upstream_budget import BudgetKey, Declared
+from server.observability.metrics import record_upstream_answer, record_upstream_draw
 
 # not a setting: a wait that would leave less than this before the deadline is not waited
 SEND_MARGIN_S = 0.05
@@ -155,6 +156,7 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
     if s is None:
         raise RuntimeError("an upstream call outside upstream_draw.scope")
     if s.unavailable:
+        _count(s, method_class, "unavailable")
         raise upstream_budget.Unavailable(
             "the upstream budget store did not answer", operation="acquire"
         )
@@ -162,6 +164,7 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
     declared = s.declared.get(method_class) or documented
     if declared is not None and declared.burst is not None and declared.burst < s.batch:
         declared = replace(declared, burst=float(s.batch))
+    waited = False
     while True:
         try:
             # The store's own wait bounds its answer; the deadline bounds only the waits
@@ -171,8 +174,10 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
             )
         except upstream_budget.Unavailable:
             s.unavailable = True
+            _count(s, method_class, "unavailable")
             raise
         if isinstance(out, upstream_budget.Grant):
+            _count(s, method_class, "waited" if waited else "granted")
             return
         left = None if s.deadline is None else s.deadline - _monotonic()
         if (
@@ -187,8 +192,16 @@ async def draw(method_class: str = "default", *, documented: Declared | None = N
                 seconds=min(out.retry_after_s, gcra.MAX_PAUSE_S)
             )
             s.note_pause(resume)
+            _count(s, method_class, "refused")
             raise BudgetDenied(out.retry_after_s, resume, out.reason)
+        waited = True
         await _sleep(out.retry_after_s)
+
+
+def _count(s: DrawScope, method_class: str, outcome: str) -> None:
+    record_upstream_draw(
+        kind=s.upstream, method_class=method_class, principal_class=s.cls, outcome=outcome
+    )
 
 
 async def observed(
@@ -198,24 +211,36 @@ async def observed(
     *,
     documented: Declared | None = None,
 ) -> None:
-    """Teach the scope's budget what an upstream answer says about its limit. A refused
-    answer the upstream gives as a success (a rate limit in a 200 body) comes as 429.
-    Nothing outside a scope: an answer that arrived was drawn. An unchanged header limit
-    is reported at most once per `LIMIT_MEMO_S` by this process."""
+    """Teach the scope's budget what an upstream answer says about its limit, and keep
+    the budget's pause after it as the scope's `paused_until`: the store's instant, the
+    one the surfaces show. A refused answer the upstream gives as a success (a rate limit
+    in a 200 body) comes as 429. Nothing outside a scope: an answer that arrived was
+    drawn. An unchanged header limit is reported at most once per `LIMIT_MEMO_S` by this
+    process."""
     s = _SCOPE.get()
     if s is None:
         return
     now = time.time()
     obs = gcra.parse_headers(status, headers, now=now)
+    record_upstream_answer(
+        kind=s.upstream,
+        method_class=method_class,
+        throttled=obs.throttled,
+        unparsed=len(obs.unparsed),
+    )
     if obs.empty:
         return
     key = BudgetKey(s.org, s.credential_id, s.upstream, method_class)
     if _memoized(key, obs):
         return
-    await upstream_budget.report(key, obs, declared=s.declared.get(method_class) or documented)
-    if obs.throttled and obs.retry_after_s is not None:
+    paused = await upstream_budget.report(
+        key, obs, declared=s.declared.get(method_class) or documented
+    )
+    if paused is None and obs.throttled and obs.retry_after_s is not None:
+        # The store did not take the throttle: its Retry-After on this process's clock.
         pause = min(obs.retry_after_s, gcra.MAX_PAUSE_S)
-        s.note_pause(datetime.fromtimestamp(now, tz=UTC) + timedelta(seconds=pause))
+        paused = datetime.fromtimestamp(now, tz=UTC) + timedelta(seconds=pause)
+    s.note_pause(paused)
 
 
 def _memoized(key: BudgetKey, obs: gcra.Observation) -> bool:

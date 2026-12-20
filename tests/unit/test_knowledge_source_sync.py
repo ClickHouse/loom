@@ -32,6 +32,7 @@ from server.core.errors import OverloadedError, ValidationError
 from server.core.hashing import sha256_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.app import (
+    catalog_stats,
     catalog_tags,
     extractors,
     legal_holds,
@@ -308,6 +309,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return {}
 
     monkeypatch.setattr(catalog_tags.catalog_store, "read_card_tags", _no_cards)
+
+    async def _stats_fleet_behind() -> bool:
+        return False
+
+    # A mirrored turn ends with its catalogue refresh, which writes once every replica runs
+    # the stats table's migration: this world has no stats table, so the refresh waits.
+    monkeypatch.setattr(catalog_stats, "require_stats_fleet", _stats_fleet_behind)
 
     @contextlib.asynccontextmanager
     async def _holding(name: str, **kw: Any) -> AsyncIterator[bool]:
@@ -5688,3 +5696,35 @@ def test_the_comment_read_pages_until_the_bound_and_leaves_deleted_replies_out(
     assert [c["content"] for c in found] == ["two"] and more
     with pytest.raises(ValueError):
         asyncio.run(gdrive.comments("tok", "../x"))
+
+
+@pytest.mark.parametrize(
+    ("full", "complete", "status", "read"),
+    [(True, True, "ok", True), (False, True, "ok", False), (True, False, "ok", False)]
+    + [(True, True, "failed", False)],
+)
+def test_a_whole_native_listing_reads_the_sources_fields(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    full: bool,
+    complete: bool,
+    status: str,
+    read: bool,
+) -> None:
+    """Fails when an incremental, cut or failed turn reads the fields a card's examples
+    are checked against, or when a full, complete turn does not."""
+    src = dataclasses.replace(_source(), items=[])
+    world.sources = [src]
+    recorded: list[tuple[str, int]] = []
+
+    async def _turn(source: Any, state: Any, run: Any) -> source_sync.TurnResult:
+        return source_sync.TurnResult(status=status, full=full, complete=complete, documents_seen=3)
+
+    def record_fields(source: KnowledgeSource, *, read: int) -> None:
+        recorded.append((source.name, read))
+
+    monkeypatch.setattr(source_sync, "_turn_of", lambda source: _turn)
+    monkeypatch.setattr(source_sync.catalog_probe, "record_fields", record_fields)
+    run = source_sync.Pass(source_sync._budget(), left=5)
+    asyncio.run(source_sync._sync_turn(src, run, source_sync.PassResult()))
+    assert recorded == ([(src.name, 3)] if read else [])

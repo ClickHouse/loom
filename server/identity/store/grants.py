@@ -68,7 +68,10 @@ async def _governed(
     keep_date: bool = False,
 ) -> None:
     """The rows through the governance journal (`governed_write`): a revocation's record
-    before it, a grant's after it. `keep_date` as `insert_row` reads it."""
+    before it, a grant's after it. Under Postgres a row the head cannot store is refused
+    before the journal reads or records anything. `keep_date` as `insert_row` reads it."""
+    if pg.enabled():
+        pg_grants.refuse(rows)
 
     async def write() -> None:
         if pg.enabled():

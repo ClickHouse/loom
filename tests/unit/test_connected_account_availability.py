@@ -189,7 +189,7 @@ def normal_source_list(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[Knowl
 
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", states)
-    monkeypatch.setattr(sources, "_source_refusal", refusal)
+    monkeypatch.setattr(sources, "place_refusal", refusal)
     monkeypatch.setattr(sources.ch, "set_query_tag", lambda _tag: None)
     monkeypatch.setattr(sources, "_answered_include", lambda _source: ["pdf"])
     monkeypatch.setattr(sources.domain, "id_list_config", lambda _source: {"selected": "file"})

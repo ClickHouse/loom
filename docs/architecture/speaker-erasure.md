@@ -560,6 +560,39 @@ it sends are not waited for, so a decision with history takes two or three purge
 the keys left, for up to `PURGE_SETTLE_S` (30 seconds), then answers those still
 unconfirmed (a mutation backlog, a busy fence, a content send that may land).
 
+## Attribution opt-out
+
+A namespace's attribution opt-out list
+([namespaces and sharing](../features/namespaces-and-sharing.md#attribution-opt-out))
+uses the same matching as an erasure (`speaker_match.match_turn_map` over the list's
+hashes as one person, `server/knowledge/domain/attribution_optout.py`), and a different
+rewrite: `speaker_text.relabel_turns` reads each matched turn's speaker as `Participant`
+with `speaker_ref` -1, and removes the matched participants, renumbering the others'
+refs and dropping their names from a Drive export's attendee line. No word, title or topic
+changes, and a real participant named `Participant` is never tied to a ref.
+
+| Write path                                            | Applies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A sync turn (`discussion_writes.write_item`)          | After the suppression, to a meeting map: the list the gate read for a recording or Drive source (`source_gate.open_gate`), else one read once a turn (`discussion_writes.turn_optout`). An unreadable list blocks a gated turn (`optout_unreadable`) and fails an ungated write, its item waiting.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| A transcript upload (`ingest_run`)                    | After the suppression, at conversion. An unreadable list fails the try, which is retried.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| A meeting moved in (`knowledge.move`)                 | A copy keeps its chunks, so the move stores the map as it was and starts the namespace's rewrite of stored maps once it answers.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| A stored map (`attribution_optout.rewrite_namespace`) | Right after the change is confirmed or a meeting is moved in, for 60 seconds, then by the source governance worker's opt-out leg: each free map of the namespace and its mirrors that names a listed person is stored again through `speaker_documents.store_rewrite` as `process:attribution-opt-out` unless a source owns it (audit cause `attribution_opt_out`, review route `internal:attribution-opt-out`, which no review policy refuses). Then the versions below every free head that no longer names a listed person while a version below does are purged, the run's rewrites and the heads a later write relabelled alike, a removal the governance journal records first (`namespace.attribution_opt_out`). A rewrite whose purge waits on its publication to ClickHouse, or on a write since, is purged by the leg's next pass. A held map waits for its hold's release. |
+
+The order matters: suppression runs first, so a person both erased and opted out loses
+their turns; relabelled first, their turns would no longer match the suppressor. The
+list's read uses sequential consistency, so a write right after a confirm applies it on
+any replica. Removing a person from the list changes no stored map.
+
+The list is JSON text on the namespace's registry row (`attribution_optout.encode`), as
+`retrieval_defaults` and `proposal_policy` are, in a `String` column on ClickHouse and a
+`text` column on the Postgres head. The registry's column map (`pg_registry.COLUMNS`)
+mirrors scalars and string arrays between the two stores, so one encoding serves both and
+the mirror without a conversion. The encoding is canonical (sorted keys, no spaces), so
+the backstop's digest of the text changes exactly when the list does. No statement reads
+an entry: the user erasure's step that blanks an adder (`namespaces.forget_optout_adder`)
+decodes each listed namespace of the org in Python, blanks every list it reads, and fails
+for one it cannot (a newer build's), so a later run reaches it.
+
 ## Rolling upgrade
 
 A speaker scope is written only once every live replica runs migration 276

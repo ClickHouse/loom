@@ -9,11 +9,13 @@ credential may change what the source reads, never where or as whom it connects,
 stored credential never reaches a host it was not sent for.
 
 A spec is checked and stored pending under its digest, and the answer says what
-approving that digest would change. An approval takes the digest, never the text: it
-reads the pending rows back, refuses them unless they still give the digest, runs the
-golden check on the target before it takes the namespace's claim, and then activates the
-spec and raises the registration's generation. A registration is ready only once every
-check, the golden one included, passes.
+approving that digest would change, the outbound hosts it would let the org's live calls
+reach among them. An approval takes the digest, never the text: it reads the pending rows
+back, refuses them unless they still give the digest, runs the golden check, which vets
+every host of the source first, on the target before it takes the namespace's claim, and
+then activates the spec, raises the registration's generation and lists its hosts for the
+org's live calls. A registration is ready only once every check, the golden one included,
+passes.
 
 The handlers name no engine: the engine's adapter (`server.live.app.engines`) says which
 fields and credential modes it takes, whether it seals a secret, how it checks a
@@ -35,8 +37,13 @@ from typing import Any, Final
 from server.auth import authz
 from server.auth.context import current_auth, principal_of
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, utc_now
-from server.core.errors import ErasureRunningError, NotFoundError, ValidationError
-from server.core.listed_names import quoted_scope
+from server.core.errors import (
+    BackendUnavailableError,
+    ErasureRunningError,
+    NotFoundError,
+    ValidationError,
+)
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import resealed, seal, unseal
 from server.live.api.models_sources import (
     RESERVED_NAMES,
@@ -53,7 +60,7 @@ from server.live.api.models_sources import (
     LiveSourceSetSpecInput,
     LiveSourceSetSpecOutput,
 )
-from server.live.app import broker, checklist, engines, notices, registrations
+from server.live.app import broker, checklist, egress_hosts, engines, notices, registrations
 from server.live.app.checklist import Candidate
 from server.live.app.engines import EngineAdapter, SpecCheck, SpecParser
 from server.live.app.reach import LiveReach
@@ -500,7 +507,14 @@ async def recheck(org: str, ns: str, name: str, *, notify: bool) -> dict[str, An
     the registration behind the others due, and refuses with `check_timeout`. With
     `notify`, every run that reads refused tells the owners (`notices.notify_owner`): the
     inbox keeps one notice per registration and UTC day, and the audit row and the metric
-    count the turn to refused once."""
+    count the turn to refused once. Under `enforce` it refuses before it runs while this
+    process has not read the approved live hosts (`egress_hosts.unread`): item 1 would
+    refuse a host only they list, and the refused state would stand until the next run."""
+    if egress_hosts.unread():
+        raise BackendUnavailableError(
+            "the approved live source hosts are not read yet; check again shortly",
+            retry_after_s=int(egress_hosts.REFRESH_S),
+        )
     started = int(time.time())
     head = await registrations.row(org, ns, name, fresh=True)
     if head is None or head.deleted:
@@ -743,7 +757,7 @@ def _spec_engine(engine: str) -> tuple[SpecParser, SpecCheck]:
 async def _live_head(org: str, ns: str, name: str) -> SourceRow:
     head = await registrations.row(org, ns, name, fresh=True)
     if head is None or head.deleted:
-        raise NotFoundError(f"no live source named {name} in {ns}")
+        raise NotFoundError(f"no live source named {quoted_name(name)} in {quoted_scope(org, ns)}")
     return head
 
 
@@ -793,12 +807,12 @@ def _spec_refusal(refusals: Sequence[spec.SpecRefusal]) -> ValidationError:
 
 
 def _diff_output(
-    name: str, digest: str, state: str, active: Spec | None, new: Spec
+    source: SourceRow, digest: str, state: str, active: Spec | None, new: Spec
 ) -> LiveSourceSetSpecOutput:
     diff = spec.spec_diff(active, new)
     return LiveSourceSetSpecOutput.model_validate(
         {
-            "name": name,
+            "name": source.source_name,
             "digest": digest,
             "state": state,
             "added": list(diff.added),
@@ -806,6 +820,7 @@ def _diff_output(
             "removed": list(diff.removed),
             "changes": [asdict(c) for c in diff.changes],
             "header": asdict(diff.header) if diff.header is not None else None,
+            "hosts_added": egress_hosts.pending_hosts(source),
         }
     )
 
@@ -845,7 +860,7 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
         pending = "" if approved and _golden_stands(cur) else parsed.digest
         state = "pending" if pending else "unchanged"
         if approved and cur.pending_spec == pending:
-            return _diff_output(name, parsed.digest, state, active, parsed)
+            return _diff_output(cur, parsed.digest, state, active, parsed)
         await registrations.require_fleet()
         now, actor = naive_utc_now_ms(), writer_actor("explicit")
         rows = [] if approved else spec_store.pending_rows(cur, parsed, actor=actor, now=now)
@@ -856,7 +871,7 @@ async def handle_set_spec(input: LiveSourceSetSpecInput) -> LiveSourceSetSpecOut
             rows += spec_store.retired_rows(superseded, actor=actor, now=now)
         await registrations.write_next(cur, started, specs=rows, pending_spec=pending)
     log.info("live source %s/%s spec set: %s", ns, name, state)
-    return _diff_output(name, parsed.digest, state, active, parsed)
+    return _diff_output(cur, parsed.digest, state, active, parsed)
 
 
 async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
@@ -925,13 +940,15 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
             check_items=json.dumps(checks.merge_items(cur.check_items, [result], login=cur.login)),
             check_state=checks.registration_state(results, spec_ready=True),
         )
+    approved = SourceRow.of(row)
+    egress_hosts.note_approved(approved)
     log.info("live source %s/%s spec approved: %s", ns, name, row["check_state"])
     probed = {str(r["operation"]): str(r["probe_state"]) for r in stored}
     ops = [
         ActiveOp(op, probed.get(op_id, "unknown"))
         for op_id, op in sorted(pending.operations.items())
     ]
-    return await _answer(SourceRow.of(row), ops)
+    return await _answer(approved, ops)
 
 
 async def reseal_registry(*, dry_run: bool, ch: Any) -> tuple[int, list[str]]:

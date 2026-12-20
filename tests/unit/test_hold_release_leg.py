@@ -1098,10 +1098,11 @@ def _sources_leg(
     seen: list[float] | None = None,
     catalog: Any = None,
     shared: list[Any] | None = None,
+    optout: Any = None,
 ) -> None:
-    """The sources leg answers `tally`, and the catalogue leg `catalog` (an empty
-    tally by default); each records its stop time in `seen` and its pass reads in
-    `shared`."""
+    """The sources leg answers `tally`, the catalogue leg `catalog` and the opt-out leg
+    `optout` (empty tallies by default); each records its stop time in `seen`, and the
+    first two their pass reads in `shared`."""
 
     def leg(answer: Any) -> Any:
         async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
@@ -1116,6 +1117,16 @@ def _sources_leg(
     monkeypatch.setattr(source_governance.source_governance, "run_once", leg(tally))
     catalog = catalog if catalog is not None else source_governance.catalog_leg.Tally()
     monkeypatch.setattr(source_governance.catalog_leg, "run_once", leg(catalog))
+    answer = optout if optout is not None else source_governance.attribution_optout.LegTally()
+
+    async def optout_leg(*, stop_at: float) -> Any:
+        if seen is not None:
+            seen.append(stop_at)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
 
 
 def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1137,13 +1148,15 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    # The sources leg first, the catalogue leg last, both over one pass's reads: its
-    # refresh phase stops at its own share, before its retags'.
+    # The sources leg first, then the catalogue leg over the same pass's reads, its
+    # refresh phase stopping at its own share before its retags'; the opt-out leg last,
+    # to the pass's deadline.
     assert seen == [
         100.0 + 600.0 * 0.5,
         100.0 + 600.0 * 0.8,
         100.0 + 600.0 * 0.85,
         100.0 + 600.0 * 0.95,
+        100.0 + 600.0,
     ]
     sources_reads, catalog_reads = reads
     assert isinstance(sources_reads, source_governance.source_governance.PassReads)
@@ -1165,6 +1178,9 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "tags_rewritten": 7,
         "tags_pending": 2,
         "cards_refreshed": 0,
+        "cards_probed": 0,
+        "optout_namespaces": 0,
+        "optout_rewritten": 0,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
@@ -1183,6 +1199,46 @@ def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPat
     finally:
         pass_context.clear()
     assert ctx.behind and not ctx.idle
+
+
+@pytest.mark.parametrize("behind", [True, False])
+def test_the_opt_out_leg_counts_its_rewrites_and_alone_marks_a_pass_behind(
+    monkeypatch: pytest.MonkeyPatch, behind: bool
+) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    optout = source_governance.attribution_optout.LegTally(1, 4, behind=behind)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), optout=optout)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert (counts["optout_namespaces"], counts["optout_rewritten"]) == (1, 4)
+    assert ctx.public_counts["optout_rewritten"] == 4
+    assert (ctx.behind, ctx.idle) == (behind, False)
+
+
+def test_a_failed_opt_out_leg_is_noted_and_the_other_legs_counts_stand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    failed = OverloadedError("the listed namespaces read failed")
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), optout=failed)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["optout_rewritten"] == 0
+    assert ctx.failures[0][:2] == ("attribution opt-out", "OverloadedError")
 
 
 def test_a_failed_sources_leg_is_noted_and_the_release_leg_runs(

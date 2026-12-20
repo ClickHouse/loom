@@ -1,7 +1,7 @@
 """A meeting's or chat's text as a speaker erasure reads and writes it: turns read back
 from a transcript stored with no turn map (or a turnless `section` map), and the text,
-map and title with one person's turns removed (docs/architecture/speaker-erasure.md).
-Pure: no I/O."""
+map and title with one person's turns removed (docs/architecture/speaker-erasure.md), or
+with their turns relabelled for an attribution opt-out. Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -13,7 +13,11 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap, normalize_name
-from server.knowledge.domain.transcripts import HEADING_WORDS, is_drive_transcript_markdown
+from server.knowledge.domain.transcripts import (
+    HEADING_WORDS,
+    OPTED_OUT_LABEL,
+    is_drive_transcript_markdown,
+)
 
 PLACEHOLDER = "[A turn was removed]"  # names no one
 NEUTRAL_TITLE = "Meeting · {:%Y-%m-%d %H:%M} UTC"
@@ -175,10 +179,14 @@ def _cut_edits(text: str, spans: Sequence[tuple[int, int]]) -> list[_Edit]:
 
 
 def _drive_edits(
-    text: str, paras: Sequence[tuple[int, int]], gone: Collection[str], title: str | None
+    text: str,
+    paras: Sequence[tuple[int, int]],
+    gone: Collection[str],
+    title: str | None,
+    empty: str = PLACEHOLDER,
 ) -> list[_Edit]:
-    """A Meet export's Attendees without the removed names, and its title paragraph
-    with the new title."""
+    """A Meet export's Attendees without the removed names (`empty` when none is left),
+    and its title paragraph with the new title."""
     edits: list[_Edit] = []
     if title is not None and _DRIVE_TITLE.fullmatch(text[paras[0][0] : paras[0][1]]):
         edits.append((paras[0][0], paras[0][1], f"## **{title}**"))
@@ -186,7 +194,7 @@ def _drive_edits(
     names = [n.strip() for n in text[a:b].split(",")]
     kept = [n for n in names if n and normalize_name(n) not in gone]
     if len(kept) != len([n for n in names if n]):
-        edits.append((a, b, ", ".join(kept) or PLACEHOLDER))
+        edits.append((a, b, ", ".join(kept) or empty))
     return edits
 
 
@@ -327,6 +335,51 @@ def remove_turns(
     )
 
 
+def relabel_turns(
+    text: str,
+    turn_map: TurnMap,
+    title: str,
+    *,
+    turn_ids: Collection[int],
+    participants: Collection[int],
+    label: str = OPTED_OUT_LABEL,
+) -> Rewrite:
+    """The text and map with the turns `turn_ids` read as `label` and the participants
+    `participants` (indexes) removed: each such turn's leading `<speaker>: ` reads
+    `<label>: `, its speaker is `label` and it is tied to no participant; the other
+    turns keep their participants by their new indexes, and a Meet export's Attendees
+    lose the removed names. The title, the topic and every turn's words are unchanged.
+    `turns_removed` counts the turns relabelled. Idempotent on its own output."""
+    wanted = set(turn_ids)
+    relabelled = {t.turn_id for t in turn_map.turns if t.turn_id in wanted}
+    gone = {i for i in participants if 0 <= i < len(turn_map.participants)}
+    edits: list[_Edit] = []
+    for t in turn_map.turns:
+        head = f"{t.speaker}: "
+        if t.turn_id in relabelled and t.speaker and t.speaker != label:
+            if text.startswith(head, t.char_start):
+                edits.append((t.char_start, t.char_start + len(t.speaker), label))
+    if gone and is_drive_transcript_markdown(text):
+        names = {normalize_name(turn_map.participants[i].name) for i in gone}
+        edits += _drive_edits(text, _paragraphs(text), names, None, label)
+    new_text, moved = _apply(text, edits)
+    remapped = _remapped(turn_map, (), gone, moved, {}, turn_map.topic, "")
+    turns = tuple(
+        dataclasses.replace(t, speaker=label, speaker_ref=-1) if t.turn_id in relabelled else t
+        for t in remapped.turns
+    )
+    return Rewrite(
+        text=new_text,
+        turn_map=dataclasses.replace(remapped, turns=turns),
+        title=title,
+        turns_removed=sum(
+            1 for t in turn_map.turns if t.turn_id in relabelled and t.speaker != label
+        ),
+        participants_removed=len(gone),
+        retitled=False,
+    )
+
+
 def neutral_title_time(turn_map: TurnMap, fallback: datetime) -> datetime:
     """The time a neutral title shows: the recording's start, else the item's time,
     else `fallback`."""
@@ -340,5 +393,6 @@ __all__ = [
     "Rewrite",
     "neutral_title_time",
     "paragraph_turn_map",
+    "relabel_turns",
     "remove_turns",
 ]

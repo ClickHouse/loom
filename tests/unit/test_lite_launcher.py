@@ -5,13 +5,18 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
 import os
 import signal
 import subprocess
+import sys
+import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 
@@ -64,11 +69,13 @@ def _lite(
     server_polls: int = 5,
     env: dict[str, str] | None = None,
     proc: type[_Proc] = _Proc,
+    flags: dict[str, Any] | None = None,
 ) -> tuple[list[_Proc], list[str], int]:
     """Run `loom lite` on `data` with fake children and a fake answer per health and
     readiness call (the last one repeats). An `instance` of "server" in a health body
-    is the started server's. The started children, what the running file said while
-    the banner printed, and the exit code."""
+    is the server's, the last one started. `flags` replace the start's own (`--port
+    7781` on `data`). The started children, what the running file said while the
+    banner printed, and the exit code."""
     started: list[_Proc] = []
     shown: list[str] = []
     ready = ready or [(True, [])]
@@ -81,7 +88,7 @@ def _lite(
     def running(url: str) -> dict[str, Any] | None:
         body = health.pop(0) if len(health) > 1 else health[0]
         if body is not None and body.get("instance") == "server":
-            server = next(p for p in started if "server.cli" in p.argv)
+            server = [p for p in started if "server.cli" in p.argv][-1]
             body = {**body, "instance": f"host:{server.pid}"}
         return body
 
@@ -102,12 +109,14 @@ def _lite(
         "LOOM_DOCUMENT_EXTRACTOR_URL",
         "LOOM_DOCUMENT_EXTRACTOR_TOKEN",
         "LOOM_DOCUMENT_EXTRACTOR_TOKENS_JSON",
+        "LOOM_ADOPTION_TELEMETRY_ENABLED",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LOOM_EMBEDDING_MODEL", "fake-ngram-1024")
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
-    code = lite.run(argparse.Namespace(port=7781, path=str(data), open=False))
+    args = {"port": 7781, "path": str(data), "open": False} | (flags or {})
+    code = lite.run(argparse.Namespace(**args))
     return started, shown, code
 
 
@@ -346,6 +355,34 @@ class _Stubborn(_Proc):
             assert callable(handler)
             handler(signal.SIGTERM, None)
         return super().wait(timeout)
+
+
+def test_a_termination_signal_python_dropped_stops_lite_at_its_next_look(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+
+    class Signalled(_Proc):
+        """A termination signal lands in a destructor once the server serves: Python
+        drops what the handler raises there."""
+
+        looks = 0
+
+        def poll(self) -> int | None:
+            if "server.cli" not in self.argv or self.terminated:
+                return super().poll()
+            self.looks += 1
+            if self.looks == 5:
+                handler = signal.getsignal(signal.SIGTERM)
+                assert callable(handler)
+                with contextlib.suppress(KeyboardInterrupt):
+                    handler(signal.SIGTERM, None)
+            assert self.looks < 10, "the request was lost"
+            return None
+
+    (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=Signalled)
+    assert code == 0 and len(shown) == 1 and server.terminated and extractor.terminated
+    assert not (data / "lite.json").exists() and lite._TERMINATED == []
 
 
 def test_a_second_signal_while_stopping_kills_both_children_and_cleans_up(
@@ -909,7 +946,7 @@ def test_windows_serving_and_restore_share_utf8_migrations(
     monkeypatch.setattr(lite, "_WINDOWS", True)
     monkeypatch.setenv("PYTHONUTF8", "0")
     monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
-    env = lite._server_env(Settings(_env_file=None), tmp_path, 7777)
+    env = lite._server_env(Settings(_env_file=None), tmp_path)
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
 
@@ -931,3 +968,773 @@ def test_windows_supervisor_uses_server_encoding_for_redirected_logs(
         print("✓", file=out, flush=True)
         print("Stopping Loom Lite…", file=err)
     assert log.read_text(encoding="utf-8").splitlines() == ["✓", "Stopping Loom Lite…"]
+
+
+def _free_ports(monkeypatch: pytest.MonkeyPatch, *ports: int) -> None:
+    """The free ports the supervisor is given, in the order it asks: its extractor's
+    first, then, for `--port 0`, its server's."""
+    given = iter(ports)
+    monkeypatch.setattr(lite, "_free_port", lambda: next(given))
+
+
+def test_port_0_serves_on_a_free_port_picked_as_the_server_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+    _free_ports(monkeypatch, 7801, 7802)
+    # A Loom answering wherever it is asked: no port is named, so none is checked for one.
+    foreign = {"status": "ok", "instance": "h:7"}
+    (extractor, server), shown, code = _lite(
+        monkeypatch, data, health=[foreign, _UP], flags={"port": 0}
+    )
+    assert code == 0 and extractor.env["LOOM_EXTRACTOR_PORT"] == "7801"
+    assert server.argv[-2:] == ["--port", "7802"]
+    assert server.env["LOOM_INSTANCE_LABEL"] == "lite:7802"
+    # A directory that is kept reports as any installation does.
+    assert "LOOM_ADOPTION_TELEMETRY_ENABLED" not in server.env
+    assert [json.loads(s) for s in shown] == [
+        {"pid": os.getpid(), "server_pid": server.pid, "port": 7802, "url": "http://127.0.0.1:7802"}
+    ]
+
+
+def test_a_free_port_for_the_server_is_never_the_extractors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Both are picked before either is bound, so the same one can come up twice."""
+    _free_ports(monkeypatch, 7801, 7801, 7802)
+    (extractor, server), _, code = _lite(
+        monkeypatch, tmp_path / "lite", health=[None, _UP], flags={"port": 0}
+    )
+    assert code == 0 and extractor.env["LOOM_EXTRACTOR_PORT"] == "7801"
+    assert server.argv[-2:] == ["--port", "7802"]
+
+
+def _lost(monkeypatch: pytest.MonkeyPatch, *ports: int) -> None:
+    """The ports another process holds by the time the server would bind them."""
+    monkeypatch.setattr(
+        lite, "_port_error", lambda port: OSError("in use") if port in ports else None
+    )
+
+
+def test_a_picked_port_another_process_took_is_picked_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The server binds at the end of its boot: the port picked for it can be gone."""
+    data = tmp_path / "lite"
+    _free_ports(monkeypatch, 7801, 7802, 7803)
+    _lost(monkeypatch, 7802)
+    # The first server exits without serving; the second answers from its first poll.
+    started, shown, code = _lite(
+        monkeypatch, data, health=[None, None, _UP], server_polls=2, flags={"port": 0}
+    )
+    first, second = (p for p in started if "server.cli" in p.argv)
+    assert code == 0 and first.argv[-2:] == ["--port", "7802"]
+    assert second.argv[-2:] == ["--port", "7803"]
+    assert second.env["LOOM_INSTANCE_LABEL"] == "lite:7803"
+    # Only the server started again: the extractor has a port of its own.
+    assert len(started) == 3
+    assert [json.loads(s)["port"] for s in shown] == [7803]
+    assert "! port 7802 went to another process as the server started" in capsys.readouterr().out
+
+
+def test_a_stop_signal_after_a_port_was_picked_again_stops_lite(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+    _free_ports(monkeypatch, 7801, 7802, 7803)
+    _lost(monkeypatch, 7802)
+
+    class Signalled(_Proc):
+        """The server on the second port stays up, and a termination signal comes once
+        it serves."""
+
+        looks = 0
+
+        def poll(self) -> int | None:
+            if self.argv[-1] != "7803" or self.terminated:
+                return super().poll()
+            self.looks += 1
+            if self.looks == 5:
+                handler = signal.getsignal(signal.SIGTERM)
+                assert callable(handler)
+                handler(signal.SIGTERM, None)
+                pytest.fail("the signal did not reach the supervisor")
+            return None
+
+    (extractor, _, second), shown, code = _lite(
+        monkeypatch,
+        data,
+        health=[None, None, _UP],
+        server_polls=2,
+        proc=Signalled,
+        flags={"port": 0},
+    )
+    assert code == 0 and [json.loads(s)["port"] for s in shown] == [7803]
+    assert second.terminated and extractor.terminated
+    assert not (data / "lite.json").exists()
+
+
+def test_a_start_gives_up_once_every_picked_port_was_taken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _free_ports(monkeypatch, 7801, 7802, 7803, 7804)
+    _lost(monkeypatch, 7802, 7803, 7804)
+    started, shown, code = _lite(
+        monkeypatch, tmp_path / "lite", health=[None], server_polls=2, flags={"port": 0}
+    )
+    # The extractor, and a server on each of the three picks.
+    assert (code, shown) == (1, []) and len(started) == 1 + lite._PORT_PICKS
+    said = capsys.readouterr().out
+    assert all(
+        f"! port {port} went to another process as the server started" in said
+        for port in (7802, 7803, 7804)
+    )
+    assert not (tmp_path / "lite" / "lite.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("flags", "taken"),
+    [
+        ({"port": 0}, ()),  # the server failed for a reason of its own
+        ({}, (7781,)),  # a named port is the caller's choice
+    ],
+)
+def test_a_server_that_exits_is_started_again_only_for_a_picked_port_that_was_taken(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flags: dict[str, Any], taken: tuple[int, ...]
+) -> None:
+    _free_ports(monkeypatch, 7801, 7802)
+    _lost(monkeypatch, *taken)
+    started, shown, code = _lite(
+        monkeypatch, tmp_path / "lite", health=[None], server_polls=2, flags=flags
+    )
+    assert (code, shown) == (1, []) and len(started) == 2
+
+
+def test_a_port_is_taken_while_a_process_holds_it() -> None:
+    import socket
+
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        port = held.getsockname()[1]
+        assert isinstance(lite._port_error(port), OSError)
+        held.listen()
+        assert isinstance(lite._port_error(port), OSError)
+    assert lite._port_error(port) is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="a closed connection holds a port on POSIX")
+def test_a_port_is_not_taken_by_the_connections_its_server_closed() -> None:
+    """A server that answered a poll and then exited leaves them: it failed for a
+    reason of its own, and a start on another port would fail the same way."""
+    import socket
+
+    with socket.socket() as server:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        with socket.create_connection(("127.0.0.1", port)) as caller:
+            answered, _ = server.accept()
+            answered.close()  # the server closes first, as it does after a health poll
+            assert caller.recv(1) == b""
+    assert lite._port_error(port) is None
+
+
+def test_a_named_port_is_served_as_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _free_ports(monkeypatch, 7781)  # the extractor's, which a named port may equal
+    (_, server), _, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP])
+    assert code == 0 and server.argv[-2:] == ["--port", "7781"]
+
+
+@pytest.mark.parametrize(
+    ("flags", "port"),
+    [
+        ({"port": None}, 7777),
+        ({"port": 7790}, 7790),
+        ({"port": 0}, 0),
+        ({"ephemeral": True, "port": None}, 0),  # it shares no port with the user's Lite
+        ({"ephemeral": True, "port": 7790}, 7790),
+    ],
+)
+def test_a_start_asks_for_its_named_port_else_the_default_or_a_free_one(
+    flags: dict[str, Any], port: int
+) -> None:
+    assert lite.port_of(argparse.Namespace(**flags)) == port
+
+
+def _ephemeral(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """The directory the next ephemeral start makes."""
+    scratch = tmp_path / "loom-lite-ephemeral"
+
+    def mkdtemp(
+        suffix: str | None = None, prefix: str | None = None, dir: str | None = None
+    ) -> str:
+        assert prefix == "loom-lite-"
+        scratch.mkdir(mode=0o700)
+        return str(scratch)
+
+    monkeypatch.setattr(lite.tempfile, "mkdtemp", mkdtemp)
+    return scratch
+
+
+_EPHEMERAL = {"ephemeral": True, "port": None, "path": None}
+
+
+def test_an_ephemeral_start_serves_a_new_directory_on_a_free_port_and_removes_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    _free_ports(monkeypatch, 7801, 7802)
+    # The environment's directory is the default of a start that keeps its data.
+    env = {"LOOM_CHDB_PATH": str(tmp_path / "kept")}
+    before = signal.getsignal(signal.SIGTERM)
+    (extractor, server), shown, code = _lite(
+        monkeypatch, scratch, health=[None, _UP], env=env, flags=_EPHEMERAL
+    )
+    assert code == 0 and server.argv[-2:] == ["--port", "7802"]
+    assert server.env["LOOM_CHDB_PATH"] == str(scratch)
+    # A throwaway directory is no installation for the adoption collector to count.
+    assert server.env["LOOM_ADOPTION_TELEMETRY_ENABLED"] == "false"
+    assert extractor.env["LOOM_EXTRACTOR_PRIVATE_DIR"] == str(scratch)
+    assert [json.loads(s)["url"] for s in shown] == ["http://127.0.0.1:7802"]
+    out = capsys.readouterr().out
+    assert f"Data:       {scratch} (removed when Loom Lite stops)" in out
+    assert "Settings:   no settings file" in out
+    assert not scratch.exists() and not (tmp_path / "kept").exists()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_an_ephemeral_start_names_the_settings_file_the_environment_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    settings = tmp_path / "test.env"
+    settings.write_text("LOOM_DEFAULT_NAMESPACE=from-the-file\n")
+    _lite(
+        monkeypatch,
+        scratch,
+        health=[None, _UP],
+        env={"LOOM_ENV_FILE": str(settings)},
+        flags=_EPHEMERAL,
+    )
+    assert f"Settings:   {settings} (read at start)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("where", ["environment", "dotenv file", "settings file"])
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_an_ephemeral_start_keeps_the_adoption_setting_it_is_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, where: str, value: str
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    name = "LOOM_ADOPTION_TELEMETRY_ENABLED"
+    env = {name: value}
+    if where == "dotenv file":
+        (tmp_path / "test.env").write_text(f"{name}={value}\n")
+        env = {"LOOM_ENV_FILE": str(tmp_path / "test.env")}
+    elif where == "settings file":
+        (tmp_path / "loom.yaml").write_text(
+            f"version: 1\nsettings:\n  adoption_telemetry_enabled: {value}\n"
+        )
+        env = {"LOOM_SETTINGS_FILE": str(tmp_path / "loom.yaml")}
+    (_, server), _, code = _lite(
+        monkeypatch, scratch, health=[None, _UP], env=env, flags=_EPHEMERAL
+    )
+    # The server reads a file itself: the launcher puts nothing over what it says.
+    assert code == 0 and server.env.get(name) == (value if where == "environment" else None)
+
+
+def test_an_ephemeral_directory_is_removed_when_its_server_never_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    started, shown, code = _lite(
+        monkeypatch, scratch, health=[None], server_polls=2, flags=_EPHEMERAL
+    )
+    assert shown == [] and code == 1 and len(started) == 2 and not scratch.exists()
+
+
+def test_an_ephemeral_directory_is_removed_when_a_refused_setting_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    started, _, code = _lite(
+        monkeypatch, scratch, health=[None], env={"LOOM_WEB_WORKERS": "2"}, flags=_EPHEMERAL
+    )
+    assert (started, code) == ([], 2) and not scratch.exists()
+
+
+def test_a_termination_during_an_ephemeral_start_removes_its_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stop request before any child runs (here, during the model fetch) ends a start
+    that keeps its data at once; an ephemeral one first removes what it made."""
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    real_settings = lite._settings
+    before = signal.getsignal(signal.SIGTERM)
+
+    def fetch(settings: Any, env: dict[str, str], service_stop: Path | None) -> bool:
+        assert (scratch / "loom.key").exists()
+        handler = signal.getsignal(signal.SIGTERM)
+        assert callable(handler)
+        handler(signal.SIGTERM, None)  # the signal arrives
+        raise AssertionError("the termination did not interrupt the start")
+
+    def settings_then_fetch(args: argparse.Namespace) -> Any:
+        monkeypatch.setattr(lite, "_fetch_model", fetch)  # after _lite stubs it
+        return real_settings(args)
+
+    monkeypatch.setattr(lite, "_settings", settings_then_fetch)
+    started, _, code = _lite(monkeypatch, scratch, health=[None], flags=_EPHEMERAL)
+    assert (started, code) == ([], 130) and not scratch.exists()
+    assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_a_signal_during_the_removal_of_an_ephemeral_directory_is_ignored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    stops = (signal.SIGINT, *lite._TERMINATION)
+    before = {s: signal.getsignal(s) for s in stops}
+    real = lite._remove
+    during: list[Any] = []
+
+    def remove(made: tempfile.TemporaryDirectory[str]) -> None:
+        during.extend(signal.getsignal(s) for s in stops)
+        real(made)
+
+    monkeypatch.setattr(lite, "_remove", remove)
+    _, _, code = _lite(monkeypatch, scratch, health=[None, _UP], flags=_EPHEMERAL)
+    assert code == 0 and during == [signal.SIG_IGN] * len(stops) and not scratch.exists()
+    assert {s: signal.getsignal(s) for s in stops} == before
+
+
+def test_a_stop_request_repeated_as_the_removal_begins_is_dropped(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The signal lands after the start returned and before it is ignored."""
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    real = signal.signal
+    landed: list[int] = []
+
+    def set_handler(signum: int, handler: Any) -> Any:
+        if handler is signal.SIG_IGN and not landed:
+            landed.append(signum)
+            raise KeyboardInterrupt
+        return real(signum, handler)
+
+    monkeypatch.setattr(lite.signal, "signal", set_handler)
+    before = signal.getsignal(signal.SIGINT)
+    _, _, code = _lite(monkeypatch, scratch, health=[None, _UP], flags=_EPHEMERAL)
+    assert code == 0 and landed == [signal.SIGINT] and not scratch.exists()
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_an_ephemeral_directory_that_cannot_be_removed_is_named(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scratch = tempfile.TemporaryDirectory(dir=tmp_path)
+    with monkeypatch.context() as held:
+        in_use = PermissionError(13, "in use", scratch.name)
+        held.setattr(scratch, "cleanup", Mock(side_effect=in_use))
+        lite._remove(scratch)
+    scratch.cleanup()
+    assert f"! could not remove {scratch.name}: [Errno 13] in use" in capsys.readouterr().err
+
+
+def test_an_ephemeral_directory_is_removed_with_its_read_only_entries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+
+    class Caching(_Proc):
+        """A server that leaves a read-only file in a read-only directory, as a Go
+        module cache holds them; a clone's pack files are read-only too."""
+
+        def __init__(self, argv: list[str], env: dict[str, str], polls: int) -> None:
+            super().__init__(argv, env, polls)
+            if "server.cli" in argv:
+                cache = scratch / "var" / "gocache"
+                cache.mkdir(parents=True)
+                (cache / "go.mod").write_text("module example\n")
+                (cache / "go.mod").chmod(0o444)
+                cache.chmod(0o555)
+
+    _, _, code = _lite(monkeypatch, scratch, health=[None, _UP], proc=Caching, flags=_EPHEMERAL)
+    assert code == 0 and not scratch.exists()
+
+
+def test_the_ready_file_names_the_server_and_its_directory_while_it_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready = tmp_path / "lite", tmp_path / "run" / "ready.json"
+    ready.parent.mkdir()
+    mode = ready.parent.stat().st_mode
+    ready.write_text('{"url": "http://127.0.0.1:1"}')  # a killed start left it
+    seen: list[Any] = []
+
+    class _Watching(_Proc):
+        def __init__(self, argv: list[str], env: dict[str, str], polls: int) -> None:
+            super().__init__(argv, env, polls)
+            seen.append(ready.exists())  # as each child starts
+
+        def poll(self) -> int | None:
+            if "server.cli" in self.argv and (data / "lite.json").exists() and len(seen) == 2:
+                seen.append(json.loads(ready.read_text()))  # while it serves
+            return super().poll()
+
+    (_, server), shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], proc=_Watching, flags={"ready_file": str(ready)}
+    )
+    assert code == 0 and len(shown) == 1
+    assert seen == [False, False, {**json.loads(shown[0]), "path": str(data)}]
+    assert not ready.exists()
+    assert ready.parent.stat().st_mode == mode  # the caller's directory, as it was
+
+
+def test_a_server_that_never_serves_writes_no_ready_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ready = tmp_path / "ready.json"
+    _, _, code = _lite(
+        monkeypatch,
+        tmp_path / "lite",
+        health=[None],
+        server_polls=2,
+        flags={"ready_file": str(ready)},
+    )
+    assert code == 1 and not ready.exists()
+
+
+def test_a_second_start_leaves_the_ready_file_of_the_start_that_serves(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready = tmp_path / "lite", tmp_path / "ready.json"
+    data.mkdir()
+    (data / "lite.json").write_text(
+        json.dumps({"pid": 1, "server_pid": 4242, "url": "http://127.0.0.1:7790"})
+    )
+    ready.write_text("the serving start's")
+    started, _, code = _lite(
+        monkeypatch,
+        data,
+        health=[{"status": "ok", "instance": "h:4242"}],
+        flags={"ready_file": str(ready)},
+    )
+    assert (started, code) == ([], 0) and ready.read_text() == "the serving start's"
+
+
+def test_a_ready_file_that_cannot_be_replaced_stops_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready = tmp_path / "lite", tmp_path / "ready.json"
+    ready.mkdir()  # a directory where the file goes
+    with pytest.raises(SystemExit, match=f"✗ --ready-file {ready}"):
+        _lite(monkeypatch, data, health=[None, _UP], flags={"ready_file": str(ready)})
+    # No child started (the extractor opens its log as it starts), and the directory
+    # is free for the next start.
+    assert not (data / "extractor.log").exists()
+    lock = lite._lock(data)
+    assert lock is not None
+    os.close(lock)
+
+
+@pytest.mark.parametrize("refusal", ["no directory", "no file"])
+def test_a_ready_file_whose_directory_takes_no_file_stops_the_start_before_any_child(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, refusal: str
+) -> None:
+    data = tmp_path / "lite"
+    if refusal == "no directory":
+        (tmp_path / "run").write_text("a file where the directory goes")
+    else:
+
+        def read_only(dir: Path) -> Any:
+            raise PermissionError(13, "Permission denied", str(dir))
+
+        monkeypatch.setattr(lite.tempfile, "TemporaryFile", read_only)
+    ready = tmp_path / "run" / "ready.json"
+    with pytest.raises(SystemExit, match=f"✗ --ready-file {ready}"):
+        _lite(monkeypatch, data, health=[None, _UP], flags={"ready_file": str(ready)})
+    assert not (data / "extractor.log").exists() and not (data / "lite.json").exists()
+
+
+def test_a_missing_ready_file_directory_is_made_owner_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    ready = tmp_path / "run" / "ready.json"
+    _, shown, code = _lite(
+        monkeypatch, tmp_path / "lite", health=[None, _UP], flags={"ready_file": str(ready)}
+    )
+    assert code == 0 and len(shown) == 1 and list(ready.parent.iterdir()) == []
+    if sys.platform != "win32":
+        assert ready.parent.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a link needs a privilege there")
+def test_a_link_at_the_ready_file_is_replaced_and_its_target_left_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data, ready, target = tmp_path / "lite", tmp_path / "ready.json", tmp_path / "kept"
+    target.write_text("a file of the user's")
+    ready.symlink_to(target)
+    linked: list[bool] = []
+
+    class _Watching(_Proc):
+        def poll(self) -> int | None:
+            if "server.cli" in self.argv and (data / "lite.json").exists():
+                linked.append(ready.is_symlink())
+            return super().poll()
+
+    _, shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], proc=_Watching, flags={"ready_file": str(ready)}
+    )
+    assert code == 0 and len(shown) == 1 and linked and not any(linked)
+    assert target.read_text() == "a file of the user's" and not ready.is_symlink()
+
+
+def test_a_ready_file_another_start_replaced_is_left_to_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two starts given one file: the one that stops removes it only while it is its own."""
+    data, ready = tmp_path / "lite", tmp_path / "ready.json"
+    other = json.dumps({"pid": os.getpid() + 1, "url": "http://127.0.0.1:7999"})
+
+    class _Replaced(_Proc):
+        def poll(self) -> int | None:
+            if "server.cli" in self.argv and (data / "lite.json").exists():
+                assert json.loads(ready.read_text())["pid"] in (os.getpid(), os.getpid() + 1)
+                ready.write_text(other)  # the other start serves
+            return super().poll()
+
+    _, shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], proc=_Replaced, flags={"ready_file": str(ready)}
+    )
+    assert code == 0 and len(shown) == 1 and ready.read_text() == other
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--ephemeral", "--path", "kept"],
+        ["--ephemeral", "--restore-cleanup"],
+        ["--ephemeral", "service", "install"],
+        ["--ready-file", "ready.json", "service", "install"],
+        ["--stop-on-stdin-close", "service", "install"],
+    ],
+)
+def test_an_ephemeral_start_names_no_directory_and_a_service_is_never_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    from server.cli import app, lite_service
+
+    ran: list[argparse.Namespace] = []
+    monkeypatch.setattr(lite, "run", lambda args: ran.append(args) or 0)
+    monkeypatch.setattr(lite, "restore_cleanup", lambda args: ran.append(args) or 0)
+    monkeypatch.setattr(lite_service, "_manager", lambda: pytest.fail("a service was reached"))
+    assert app.main(["lite", *argv]) == 2 and ran == []
+    assert argv[0] in capsys.readouterr().err
+
+
+def test_the_lite_command_passes_its_flags_to_the_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.cli import app
+
+    ran: list[argparse.Namespace] = []
+    monkeypatch.setattr(lite, "run", lambda args: ran.append(args) or 0)
+    ready = str(tmp_path / "ready.json")
+    assert app.main(["lite", "--ephemeral", "--ready-file", ready]) == 0
+    assert app.main(["lite", "--port", "0", "--stop-on-stdin-close"]) == 0
+    assert app.main(["lite"]) == 0
+    assert [
+        (a.ephemeral, a.ready_file, a.path, lite.port_of(a), a.stop_on_stdin_close) for a in ran
+    ] == [
+        (True, ready, None, 0, False),
+        (False, None, None, 0, True),
+        (False, None, None, 7777, False),
+    ]
+
+
+def _stdin(monkeypatch: pytest.MonkeyPatch, closed: Callable[[], bool]) -> list[bool]:
+    """Standard input is at its end once `closed()` says so; what each look found."""
+    looks: list[bool] = []
+
+    def look() -> bool:
+        looks.append(closed())
+        return looks[-1]
+
+    monkeypatch.setattr(lite, "_stdin_closed", look)
+    return looks
+
+
+_PIPED = {"stop_on_stdin_close": True}
+
+
+def test_a_start_stops_when_its_standard_input_closes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = tmp_path / "lite"
+    # The caller goes once Lite serves.
+    looks = _stdin(monkeypatch, lambda: (data / "lite.json").exists())
+    (extractor, server), shown, code = _lite(
+        monkeypatch, data, health=[None, _UP], server_polls=1000, flags=_PIPED
+    )
+    assert code == 0 and len(shown) == 1 and looks[-1] and looks.count(True) == 1
+    assert server.terminated and extractor.terminated and not server.killed
+    assert not (data / "lite.json").exists()
+    assert "Standard input closed (--stop-on-stdin-close)." in capsys.readouterr().out
+
+
+def test_a_caller_that_took_standard_output_with_it_still_stops_the_children(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A caller that held both pipes and exited: no notice can be written."""
+    data = tmp_path / "lite"
+
+    class _Gone:
+        def write(self, text: str) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def flush(self) -> None:
+            raise BrokenPipeError(32, "Broken pipe")
+
+        def fileno(self) -> int:
+            raise ValueError("no descriptor")
+
+    def closed() -> bool:
+        if not (data / "lite.json").exists():
+            return False
+        monkeypatch.setattr(sys, "stdout", _Gone())
+        return True
+
+    _stdin(monkeypatch, closed)
+    (extractor, server), _, code = _lite(
+        monkeypatch, data, health=[None, _UP], server_polls=1000, flags=_PIPED
+    )
+    assert code == 0 and server.terminated and extractor.terminated
+    assert not (data / "lite.json").exists()
+
+
+def test_standard_input_closed_before_the_server_starts_stops_an_ephemeral_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    scratch = _ephemeral(monkeypatch, tmp_path)
+    _stdin(monkeypatch, lambda: True)  # a start given no pipe: a null device, say
+    started, _, code = _lite(monkeypatch, scratch, health=[None, _UP], flags=_EPHEMERAL | _PIPED)
+    assert (started, code) == ([], 130) and not scratch.exists()
+
+
+def test_standard_input_is_not_looked_at_while_the_children_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Once a stop began, the pipe is left alone: nothing cuts the drain short."""
+    data = tmp_path / "lite"
+    looks = _stdin(monkeypatch, lambda: (data / "lite.json").exists())
+    seen: list[int] = []
+
+    class _Draining(_Proc):
+        def terminate(self) -> None:
+            seen.append(len(looks))
+            super().terminate()
+
+        def wait(self, timeout: float | None = None) -> int | None:
+            seen.append(len(looks))
+            return super().wait(timeout)
+
+    _, _, code = _lite(
+        monkeypatch,
+        data,
+        health=[None, _UP],
+        server_polls=1000,
+        proc=_Draining,
+        flags=_PIPED,
+    )
+    # Both children were asked and waited for, with no look after the one that stopped it.
+    assert code == 0 and len(seen) == 4 and set(seen) == {len(looks)}
+
+
+def test_a_start_without_the_flag_never_looks_at_standard_input(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    looks = _stdin(monkeypatch, lambda: True)
+    _, shown, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP])
+    assert code == 0 and len(shown) == 1 and looks == []
+
+
+def test_standard_input_closing_ends_the_wait_for_another_start(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+    data.mkdir()
+    other = lite._lock(data)
+    assert other is not None
+    monkeypatch.setattr(lite, "_already_running", lambda d: None)
+    open_once = iter([False])
+    looks = _stdin(monkeypatch, lambda: next(open_once, True))
+    try:
+        started, _, code = _lite(monkeypatch, data, health=[None], flags=_PIPED)
+    finally:
+        os.close(other)
+    assert (started, code) == ([], 130) and looks == [False, True]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptors")
+def test_a_caller_that_wrote_to_the_pipe_and_went_is_seen_at_the_first_look() -> None:
+    kept = os.dup(0)
+    try:
+        ours, callers = os.pipe()
+        os.dup2(ours, 0)
+        os.close(ours)
+        os.write(callers, b"x" * 12288)
+        os.close(callers)
+        assert lite._stdin_closed()  # all of it read and dropped, and the end behind it
+    finally:
+        os.dup2(kept, 0)
+        os.close(kept)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX descriptors")
+def test_standard_input_is_closed_once_no_caller_holds_its_pipe() -> None:
+    kept = os.dup(0)
+    try:
+        ours, callers = os.pipe()
+        os.dup2(ours, 0)
+        os.close(ours)
+        assert not lite._stdin_closed()
+        os.write(callers, b"not a stop request\n")
+        assert not lite._stdin_closed()  # read and dropped
+        assert not lite._stdin_closed()
+        os.close(callers)
+        assert lite._stdin_closed()
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+        assert lite._stdin_closed()  # no pipe: at its end from the first look
+        os.close(0)
+        assert lite._stdin_closed()  # no standard input at all
+    finally:
+        os.dup2(kept, 0)
+        os.close(kept)
+
+
+def test_windows_peeks_at_the_pipe_and_a_broken_one_is_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Broken(Exception):
+        winerror = 109
+
+    api, pipe, file = Mock(error=_Broken), Mock(), Mock()
+    api.GetStdHandle.return_value = 7
+    for name, module in (("win32api", api), ("win32pipe", pipe), ("win32file", file)):
+        monkeypatch.setitem(sys.modules, name, module)
+    monkeypatch.setattr(sys, "platform", "win32")
+    pipe.PeekNamedPipe.return_value = (b"", 0, 0)
+    assert not lite._stdin_closed()
+    api.GetStdHandle.assert_called_with(-10)
+    pipe.PeekNamedPipe.assert_called_with(7, 0)
+    file.ReadFile.assert_not_called()  # a read of nothing would wait
+    # What a caller wrote is read off, so the pipe's end shows once the caller is gone.
+    pipe.PeekNamedPipe.return_value = (b"", 5, 0)
+    assert not lite._stdin_closed()
+    file.ReadFile.assert_called_once_with(7, 5)
+    pipe.PeekNamedPipe.side_effect = _Broken()
+    assert lite._stdin_closed()

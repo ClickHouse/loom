@@ -17,6 +17,7 @@ import { BusyButton } from "../../components/ui/BusyButton";
 import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { SlackNotice } from "../SlackNotice";
 import { coverageControlsShown } from "./sections";
+import { WaitingChannels, WaitingCount } from "./WaitingChannels";
 
 /** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
  *  Slack's deletions and edits are reflected. */
@@ -120,27 +121,49 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
 
 /**
  * How much of a source Loom has read: its progress line for every reader, and for the
- * place's administrator the controls over what it reads (a Slack source's channels).
+ * place's administrator the controls over what it reads (a Slack source's channels, and
+ * those its follow item found that wait for their notice). Another reader is told how
+ * many channels wait, never which.
  */
 export function Coverage({
+  org,
+  namespace,
   detail,
   caller,
   hidden,
   channels,
+  onWaitingChanged,
 }: {
+  org: string;
+  namespace: string;
   detail: KnowledgeSourceDetail;
   caller: SourceCaller;
   /** The source's details are withheld from this caller. */
   hidden: boolean;
   channels: ChannelControls;
+  /** Channels waiting for their notice were confirmed: the details are read again. */
+  onWaitingChanged: () => void;
 }) {
+  const controls = coverageControlsShown(caller) && detail.kind === "slack" && !hidden;
   return (
     <div className="space-y-4">
       <MetaList>
         <MetaRow label="Progress">{progressText(detail)}</MetaRow>
       </MetaList>
-      {coverageControlsShown(caller) && detail.kind === "slack" && !hidden && (
-        <SlackChannelsSection detail={detail} controls={channels} />
+      {controls ? (
+        <>
+          <WaitingChannels
+            org={org}
+            namespace={namespace}
+            detail={detail}
+            expired={channels.expired}
+            focusAfterId={channels.headingId}
+            onChanged={onWaitingChanged}
+          />
+          <SlackChannelsSection detail={detail} controls={channels} />
+        </>
+      ) : (
+        !hidden && <WaitingCount detail={detail} />
       )}
     </div>
   );

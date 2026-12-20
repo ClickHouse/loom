@@ -397,15 +397,18 @@ async def test_a_one_spelling_subject_reads_its_grant_map_from_postgres_alone(
     def no_clickhouse() -> Any:
         raise AssertionError("a ClickHouse read for a subject with no ties")
 
-    fetch = _Fetches([{"namespace": "ns", "rank": 2}])
+    fetch = _Fetches()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(ch, "get_client", no_clickhouse)
     for subject in ("agent:bot", "sa:ci", "group:eng", "*"):
+        fetch.rows = [{"held": [subject], "capping": [], "namespaces": ["ns"], "ranks": [2]}]
         found = await grant_cache._read("acme", subject)
         assert found.ranks == {"ns": 2} and found.held == (subject,)
         assert found.spellings == frozenset([subject])
-        assert fetch.sent[-1][1] == ("acme", [subject], [])
+        # One statement, whose registry part does not run (`human` false).
+        assert fetch.sent[-1][1] == ("acme", subject, False)
+    assert len(fetch.sent) == 4
 
 
 async def test_the_people_map_reads_the_registry_and_links_heads_in_one_statement(

@@ -178,7 +178,7 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
     monkeypatch.setattr(crawl_sources, "require_operator", checked)
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", states)
-    monkeypatch.setattr(sources, "_source_refusal", nothing_refused)
+    monkeypatch.setattr(sources, "place_refusal", nothing_refused)
     out = await sources.handle_knowledge_source_list(
         KnowledgeSourceListInput(org="org", namespace="team")
     )
@@ -331,7 +331,7 @@ async def test_every_source_answer_states_its_access_rule(
     monkeypatch.setattr(crawl_sources, "require_operator", checked)
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", nothing)
-    monkeypatch.setattr(sources, "_source_refusal", nothing)
+    monkeypatch.setattr(sources, "place_refusal", nothing)
     monkeypatch.setattr(sources.source_access, "prepare", plan)
     monkeypatch.setattr(sources.source_titles, "collect", nothing)
     request = KnowledgeSourceAddInput(

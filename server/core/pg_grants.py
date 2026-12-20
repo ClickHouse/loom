@@ -208,6 +208,15 @@ _COPY = (
 )
 
 
+def refuse(grants: Sequence[Mapping[str, Any]], *, versioned: bool = False) -> None:
+    """ValidationError (422) for a row `put` would refuse. A governed write's caller runs it
+    before `governed_write`."""
+    for grant in grants:
+        head_values(grant)
+        if versioned:
+            _version(grant)
+
+
 async def put(
     w: grant_cache.Writing,
     grants: Sequence[Mapping[str, Any]],

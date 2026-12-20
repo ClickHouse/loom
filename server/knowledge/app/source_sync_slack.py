@@ -904,11 +904,13 @@ async def _resolve_follow(t: _Turn) -> dict[str, slack.ChannelInfo] | None:
     reading = res.reading if res.read else slack_follow.still_read(held, listing, follow)
     for cid in reading:
         t.items[cid] = {"type": "channel", "id": cid, "read_from": t.entries[cid]["read_from"]}
-    _record_resolution(t, res, digest)
+    _record_resolution(t, res, follow, digest)
     return listed
 
 
-def _record_resolution(t: _Turn, res: slack_follow.Resolution, notice_sha256: str) -> None:
+def _record_resolution(
+    t: _Turn, res: slack_follow.Resolution, follow: slack_follow.FollowItem, notice_sha256: str
+) -> None:
     """The follow item's state keys: how the listing ended, and after a complete one when
     it was resolved, the names past the follow limit, and how many channels wait for their
     notice with the one waiting longest (`slack_follow.pending_summary`), for a reader of
@@ -919,7 +921,7 @@ def _record_resolution(t: _Turn, res: slack_follow.Resolution, notice_sha256: st
     state["follow_read"] = "ok" if res.read else "failed"
     if not res.read:
         return  # `_resolve_follow` logged why
-    waiting, oldest = slack_follow.pending_summary(res.entries, t.confirmed, notice_sha256)
+    waiting, oldest = slack_follow.pending_summary(res.entries, t.confirmed, follow, notice_sha256)
     state["follow_resolved_at"] = slack_domain.iso_second(t.now)
     state["follow_skipped"] = list(res.capped)
     state["follow_skipped_count"] = res.capped_count
@@ -3197,6 +3199,7 @@ __all__ = [
     "SLACK_TURN_SHARE",
     "ParticipantsUnreadable",
     "lane_of",
+    "stored_of",
     "thread_behind",
     "thread_removed",
     "turn",

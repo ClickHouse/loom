@@ -437,7 +437,8 @@ figure counts it and the budget counts it once; `sqlSurface` is the SQL surface 
 connection limit, which ClickHouse's sessions share, counted once the same way. `pods` is
 the web pods `web` counts. Beside
 postgres.host the sizes are rendered, so they are refused below the floors boot
-refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
+refuses (server/settings/catalog.py), which the figures would otherwise miscount, and
+sqlSurfaceConnections below 3, which `loom migrate` refuses for one ClickHouse replica. */}}
 {{- define "loom.pgFigures" -}}
 {{- $s := include "loom.pgSizes" . | fromYaml -}}
 {{- $w := .Values.workers | default dict -}}
@@ -448,7 +449,7 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- range $name, $v := dict "postgres.dedicatedMax" $s.dedicatedMax "postgres.dedicatedLongMax" $s.dedicatedLongMax "workers.pgDedicatedMax" $s.pgDedicatedMax "workers.pgDedicatedLongMax" $s.pgDedicatedLongMax }}
 {{- if lt (int $v) 1 }}{{ fail (printf "%s must be at least 1" $name) }}{{ end }}
 {{- end }}
-{{- if lt (int $s.sqlSurfaceConnections) 2 }}{{ fail "postgres.sqlSurfaceConnections must be at least 2" }}{{ end }}
+{{- if lt (int $s.sqlSurfaceConnections) 3 }}{{ fail "postgres.sqlSurfaceConnections must be at least 3 per ClickHouse replica: one for each of its three tables" }}{{ end }}
 {{- end -}}
 {{- $job := add (int $s.poolMaxSize) (int $s.dedicatedMax) (int $s.dedicatedLongMax) 1 -}}
 {{- $web := add $job 5 -}}
