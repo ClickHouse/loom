@@ -7834,8 +7834,16 @@ async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) ->
     its `checked_at`, which `store.lost` counts its search days from: restamped, every
     link lost for a year would be searched for in other files again for 30 days."""
     lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
-    rows = [
-        _full({"memory_id": mid, "state": state, "checked_at": lost_at, "version": 5})
+    missing, unresolved, fresh = rows = [
+        _full(
+            {
+                "memory_id": mid,
+                "state": state,
+                "checked_commit": "h0",
+                "checked_at": lost_at,
+                "version": 5,
+            }
+        )
         for mid, state in (("m", "missing"), ("u", "unresolved"), ("f", "fresh"))
     ]
     written: list[dict[str, Any]] = []
@@ -7850,12 +7858,12 @@ async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) ->
     monkeypatch.setattr(code_links.store, "insert", insert)
     monkeypatch.setattr(code_link_recheck, "naive_utc_now", lambda: now)
     await code_link_recheck._write_covered("o", rows, "h1")  # type: ignore[arg-type]
-    assert {r["memory_id"]: r["checked_at"] for r in written} == {
-        "m": lost_at,
-        "u": lost_at,
-        "f": now,
-    }
-    assert all(r["covered"] == 1 for r in written)
+    covered = {"covered": 1, "version": 6}
+    assert written == [
+        missing | covered,
+        unresolved | covered,
+        fresh | covered | {"checked_commit": "h1", "checked_at": now},
+    ]
 
 
 @pytest.mark.asyncio

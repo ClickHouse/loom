@@ -332,8 +332,8 @@ The engine asks it for:
 
 A subject keeps its own version arithmetic and decides what a move writes beyond the
 follow columns. `anchor_follow.former_of`, `baseline_moved`, `checked_at` and `anchored`
-compute the follow columns of a moved row, and `check_time` the `checked_at` of a covered
-one, the same way for every subject.
+compute the follow columns of a moved row, and `check_time` the `checked_at` time of a
+covered one, the same way for every subject.
 
 Memories' code links are the subject `code_link_recheck.MEMORY_LINKS` over
 `loom.memory_code_links`. `LinkRow` adds the memory's columns to `FollowRow`. Documents'

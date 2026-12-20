@@ -98,7 +98,7 @@ class AnchorSubject[R: FollowRow](Protocol):
 
     async def write_covered(self, org: str, cns: str, rows: Sequence[R], head: str) -> None:
         """`rows`, found unchanged at `head`, written covered above the version read, each
-        checked at `check_time`."""
+        with the `checked_at` time `check_time` gives."""
         ...
 
 
