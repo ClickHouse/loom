@@ -326,6 +326,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
+        "collection.settings_set": (
+            f"{NOT_YET_IN_DASHBOARD}: Library → a collection's menu → Settings…"
+        ),
+        "knowledge.catalog": (
+            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
+            "lists sources through knowledge.source.list"
+        ),
         "knowledge.source.import_archive": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
         ),
@@ -343,6 +350,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "knowledge.source.worker.put": (
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
+        ),
+        "knowledge.source.worker.renew": (
+            f"{WORKER_PROTOCOL}: no person renews a turn's upstream share; the Sources page "
+            "shows each source's upstream rate"
         ),
         "knowledge.source.worker.stored": (
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
@@ -368,10 +379,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "live.source.add",
+            "live.source.approve",
             "live.source.check",
             "live.source.list",
             "live.source.remove",
             "live.source.rotate",
+            "live.source.set_spec",
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),

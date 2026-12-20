@@ -96,7 +96,8 @@ class ReaderEntry:
     reader: ReadItem
     # Whether the kind can re-read the copy at an address.
     binds: Callable[[str], bool]
-    # What the reader judges a change no revision shows by, from a copy's metadata.
+    # Takes from a copy's metadata the fields the reader compares to tell that the item
+    # changed when its revision does not show it.
     stored: Stored = _nothing_stored
 
 

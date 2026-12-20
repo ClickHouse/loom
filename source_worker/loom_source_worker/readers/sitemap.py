@@ -32,13 +32,14 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NoReturn
 from urllib.parse import unquote, urljoin
 from xml.parsers import expat
 
 import httpx
 from pydantic import Field, model_validator
 
+from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict
 from .._syntax import MAX_METADATA_BYTES, https_origin, visible_ascii
@@ -468,7 +469,9 @@ class _Answer:
     def pace(self) -> None:
         """Raise for an answer that asks for a wait, which ends the turn."""
         if self.status == 429 or (self.status == 503 and "retry-after" in self.headers):
-            raise ReaderError("rate_limited")
+            raise ReaderError(
+                "rate_limited", observation=budget.observation(self.status, self.headers)
+            )
 
     def refuse(self) -> None:
         """Raise for an answer that ends the turn: the origin asks for a wait, or fails."""
@@ -629,6 +632,8 @@ class _Origin:
 
 class SitemapReader:
     """One turn of one sitemap source. What it listed and read is its evidence."""
+
+    budgeted: ClassVar[bool] = True
 
     def __init__(
         self, config: _Config, origin: _Origin, *, files_per_call: int = FILES_PER_CALL

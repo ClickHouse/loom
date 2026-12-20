@@ -2208,6 +2208,26 @@ impl crate::Client {
         self.call("knowledge.source.worker.put", &request, options)
             .await
     }
+    /// Call `knowledge.source.worker.renew`.
+    pub async fn knowledge_source_worker_renew(
+        &self,
+        request: crate::KnowledgeSourceWorkerRenewInput,
+    ) -> Result<crate::KnowledgeSourceWorkerRenewOutput, crate::Error> {
+        self.knowledge_source_worker_renew_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.worker.renew` with per-request options and metadata.
+    pub async fn knowledge_source_worker_renew_with_options(
+        &self,
+        request: crate::KnowledgeSourceWorkerRenewInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceWorkerRenewOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.worker.renew", &request, options)
+            .await
+    }
     /// Call `knowledge.source.list`.
     pub async fn knowledge_source_list(
         &self,
@@ -2478,6 +2498,24 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSetRulesOutput>, crate::CallFailure> {
         self.call("knowledge.source.set_rules", &request, options)
             .await
+    }
+    /// Call `knowledge.catalog`.
+    pub async fn knowledge_catalog(
+        &self,
+        request: crate::KnowledgeCatalogInput,
+    ) -> Result<crate::KnowledgeCatalogOutput, crate::Error> {
+        self.knowledge_catalog_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.catalog` with per-request options and metadata.
+    pub async fn knowledge_catalog_with_options(
+        &self,
+        request: crate::KnowledgeCatalogInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCatalogOutput>, crate::CallFailure> {
+        self.call("knowledge.catalog", &request, options).await
     }
     /// Call `knowledge.source.import_archive`.
     pub async fn knowledge_source_import_archive(
@@ -3442,6 +3480,42 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.check", &request, options).await
+    }
+    /// Call `live.source.set_spec`.
+    pub async fn live_source_set_spec(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+    ) -> Result<crate::LiveSourceSetSpecOutput, crate::Error> {
+        self.live_source_set_spec_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.set_spec` with per-request options and metadata.
+    pub async fn live_source_set_spec_with_options(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceSetSpecOutput>, crate::CallFailure> {
+        self.call("live.source.set_spec", &request, options).await
+    }
+    /// Call `live.source.approve`.
+    pub async fn live_source_approve(
+        &self,
+        request: crate::LiveSourceApproveInput,
+    ) -> Result<crate::LiveSourceRow, crate::Error> {
+        self.live_source_approve_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.approve` with per-request options and metadata.
+    pub async fn live_source_approve_with_options(
+        &self,
+        request: crate::LiveSourceApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
+        self.call("live.source.approve", &request, options).await
     }
     /// Call `help.search`.
     pub async fn help_search(
@@ -5776,6 +5850,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::CollectionDocumentRulesSetOutput>, crate::CallFailure>
     {
         self.call("collection.document_rules_set", &request, options)
+            .await
+    }
+    /// Call `collection.settings_set`.
+    pub async fn collection_settings_set(
+        &self,
+        request: crate::CollectionSettingsSetInput,
+    ) -> Result<crate::CollectionSettingsSetOutput, crate::Error> {
+        self.collection_settings_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.settings_set` with per-request options and metadata.
+    pub async fn collection_settings_set_with_options(
+        &self,
+        request: crate::CollectionSettingsSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionSettingsSetOutput>, crate::CallFailure> {
+        self.call("collection.settings_set", &request, options)
             .await
     }
     /// Call `collection.move`.

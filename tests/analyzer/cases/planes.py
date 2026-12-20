@@ -1510,6 +1510,17 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
     )
 
 
+async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """namespace.register applied: the filled drive's `dry_run` answers the preview before the
+    inbox checks. The filled input sends no opt-out list (each dummy fails its length check),
+    so the drive reaches the inbox ownership read and ends at its refusal: the stub holds none."""
+    from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.app.namespace import handle_namespace_register
+
+    filled = make_input(NamespaceRegisterInput, filled=True)
+    await handle_namespace_register(filled.model_copy(update={"dry_run": False}))
+
+
 async def _inbox_notice_events(ch: RecordingCH, _v: dict[str, Any]) -> None:
     from server.tasks.store import inbox_notices
 
@@ -2754,14 +2765,38 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces whose maps do (S1m), the unmapped heads (S2), what cannot be checked per
     source (S3m), the most common labels of the unchecked sources (S4t), the counts and
     samples of the labels kept (S4), the titles that name the person in one namespace and
-    in several (S5, S5m), the map keys of the heads ClickHouse is still owed (S7), and the
-    labels of the documents an earlier answer listed, deleted ones included."""
+    in several (S5, S5m), the heads a speaker erasure matches by hash past the preview,
+    page by page (S6), the live heads whose older versions an attribution opt-out purges
+    (S6v), the map keys of the heads ClickHouse is still owed (S7), and the labels of the
+    documents an earlier answer listed, deleted ones included. S0 runs bare and over an
+    org admin's view, as an org-wide preview reads it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
     keys = ["email:ana@acme.com", "name:ana ruiz", "slack_id:u0123abc"]
     needles = {("ana", "ruiz"), ("ana",)}
     await store.discussion_namespaces(ORG, limit=10_001, ch=ch)
+    await store.discussion_namespaces(
+        ORG, limit=100_001, where=ADMIN_SCOPE, params=ADMIN_SCOPE_PARAMS, ch=ch
+    )
+    hashed = ["0" * 64]
+    for after in ("", "doc://a"):
+        await store.matching_by_hash(
+            ORG,
+            NS,
+            prefix="k1:",
+            emails=hashed,
+            slack_ids=hashed,
+            names=hashed,
+            name_only=True,
+            deleted=False,
+            limit=1000,
+            after=after,
+            ch=ch,
+        )
+    await store.versions_naming(
+        ORG, NS, prefix="k1:", emails=hashed, names=hashed, limit=1000, ch=ch
+    )
     await store.candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.deleted_candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.candidate_count(ORG, NS, keys, deleted=False, ch=ch)
@@ -2775,6 +2810,23 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
     await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
+
+
+async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The attribution opt-out reads: one namespace's stored list, a page of the namespaces
+    that hold one (its cursor is bound, so one page renders the statement), the governance
+    leg's state of namespaces across orgs, the org's lists a user erasure blanks the adder
+    in, and `collection.list`'s read-back of a page's lists. The case pins the ClickHouse
+    authority: under Postgres the registry reads go to its head and send no statement."""
+    from server.erasure.store import steps_principals
+    from server.identity.store import namespaces as namespaces_repo
+    from server.knowledge.store import attribution_optout as store
+
+    await store.read_list(ORG, NS, ch=ch)
+    await store.namespaces_with_lists(ch=ch)
+    await store.read_leg_states([(ORG, NS), ("o2", "n2")], ch=ch)
+    await steps_principals.opt_out_lists(ORG, ch=ch)
+    await namespaces_repo.opt_out_lists(ORG, [NS, "n2"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3181,8 +3233,8 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The three legs of a knowledge.search narrowed by every tag, by the time Loom
-    wrote the chunk and by the document's date."""
+    """The three legs of a knowledge.search narrowed by every tag, by an excluded tag,
+    by the time Loom wrote the chunk and by the document's date."""
     from server.knowledge.app.search import (
         HybridSearchQuery,
         hybrid_search,
@@ -3199,6 +3251,7 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         top_k=4,
         tags=["team"],
         tags_every=True,
+        exclude_tags=["draft"],
         since_seconds=3600,
         dated=DateRange(at, at),
         tokens=["refund"],
@@ -3549,6 +3602,15 @@ def cases() -> list[Case]:
     )
     out.append(
         Case(
+            "handlers.namespace_register_applied",
+            "server.identity.app.namespace",
+            _namespace_register_applied,
+            {},
+            rows=_HANDLER_ROWS,
+        )
+    )
+    out.append(
+        Case(
             "memory_proposals",
             "server.memory.store.proposals",
             _proposals,
@@ -3879,6 +3941,14 @@ def cases() -> list[Case]:
             "server.knowledge.store.speaker_matches",
             _speaker_matches,
             {},
+        )
+    )
+    out.append(
+        Case(
+            "attribution_optout",
+            "server.knowledge.store.attribution_optout",
+            _attribution_optout,
+            {"storage_authority": ("clickhouse",)},
         )
     )
     out.append(

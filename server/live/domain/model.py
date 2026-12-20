@@ -17,9 +17,12 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from server.core.read_envelope import LegState
+
+if TYPE_CHECKING:
+    from server.core.upstream_budget import Declared
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
 CheckState = Literal["pending", "ready", "refused"]
@@ -29,6 +32,9 @@ ServingState = Literal["ready", "pending", "refused", "stale"]
 Engine = Literal["native", "clickhouse", "mapped", "promql", "postgres", "composite"]
 LegKind = Literal["search", "op", "verify", "sql", "promql"]
 OpKind = Literal["query", "get", "status", "search"]
+ParamType = Literal[
+    "string", "int", "float", "bool", "datetime", "duration", "enum", "array_string", "array_int"
+]
 type JsonValue = str | int | float | bool | None | list[JsonValue] | dict[str, JsonValue]
 
 # A registration's name in its namespace.
@@ -37,6 +43,10 @@ NAME_PATTERN: Final = r"^[a-z][a-z0-9_-]{1,63}$"
 COLUMN_PATTERN: Final = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
 # A qualified table or view, `<db>.<table>`.
 OBJECT_PATTERN: Final = r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}$"
+# The tables and views one registration may read, at most: the stored lists, the checks
+# that read them and a spec's card texts are sized for it.
+# not a setting: a protocol bound, alike on every deployment
+OBJECTS_MAX: Final = 256
 # A qualified column, `<db>.<table>.<column>`.
 VALUE_COLUMN_PATTERN: Final = (
     r"^[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}\.[A-Za-z_][A-Za-z0-9_]{0,127}$"
@@ -206,6 +216,32 @@ class SourceRow:
 
 
 @dataclass(frozen=True, slots=True)
+class Param:
+    """One typed parameter of an operation."""
+
+    name: str
+    type: ParamType
+    required: bool = False
+    # Bounds of an int, float or duration (seconds).
+    min: float | None = None
+    max: float | None = None
+    # Bounds of a string or of each string of an array.
+    max_length: int | None = None
+    # Matched whole.
+    pattern: str | None = None
+    # An enum's allowed values.
+    values: tuple[str, ...] = ()
+    # On the first datetime of a pair: the widest span between the two, in seconds.
+    max_range_s: float | None = None
+    # The other datetime of a range.
+    pair: str | None = None
+    # Narrowing it shrinks what the operation reads.
+    narrows: bool = False
+    # The parameter's text an agent reads.
+    description: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Operation:
     """One admin-approved operation of a registration's spec, as the broker sees it."""
 
@@ -219,6 +255,31 @@ class Operation:
     audience: tuple[str, ...] = ()
     # Seconds a result may be served from a process's cache; None or 0: never cached.
     cache_ttl_s: float | None = None
+    tags: tuple[str, ...] = ()
+    # What runs: one of {"sql": ...}, {"view": "<db>.<view>"} or {"endpoint": ...}.
+    body: Mapping[str, str] = field(default_factory=dict, repr=False)
+    params: tuple[Param, ...] = ()
+    # The (name, type) of each column it answers, in order, as the target reports them.
+    columns: tuple[tuple[str, str], ...] = ()
+    # Values the golden check binds; admin-written, never logged.
+    golden_params: Mapping[str, Any] = field(default_factory=dict, repr=False)
+    # Seconds the newest rows may take to arrive upstream.
+    ingestion_lag_s: float = 0.0
+    # The most rows its estimate may read; None: the registration's bound.
+    estimate_max_rows: int | None = None
+    cluster_reads: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Spec:
+    """A registration's named operations, as approved by their digest."""
+
+    digest: str
+    namespace: str
+    source_name: str
+    operations: Mapping[str, Operation]
+    # The registration card's text and each allowed table's: {"description", "cards"}.
+    header: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -372,6 +433,9 @@ class Leg:
     # the registration's own (`broker.budget_prefix`).
     credential_id: str = ""
     upstream: str = ""
+    # Each method class's limit an admin declared for that budget
+    # (`source_draw.declared_of`); {} draws at the documented rates.
+    declared: Mapping[str, Declared] = field(default_factory=dict, repr=False)
     # The address of the one item a re-read leg reads, whatever its outcome; '' for any
     # other leg, whose hits name themselves (`LiveItem.locator`).
     locator: str = ""

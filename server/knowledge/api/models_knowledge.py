@@ -23,7 +23,14 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage, CoverageNotes, CoverageView, SourceCoverage
+from server.core.read_envelope import (
+    Applied,
+    Coverage,
+    CoverageNotes,
+    CoverageView,
+    SourceCoverage,
+)
+from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -68,6 +75,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_KEY_CHARS_MAX,
     PROPERTY_VALUE_CHARS_MAX,
 )
+from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.write_outcome import (
@@ -532,10 +540,13 @@ class KnowledgeSearchInput(BaseModel):
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
     # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
-    # filter.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # filter. A blank tag is dropped.
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` on the chunk's document instead of any one; default off.
     tags_every: bool = False
+    # Leave out chunks whose document carries any one of these tags, exact case, at most
+    # 64; empty (the default) leaves none out. A blank tag is dropped.
+    exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
     # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
     # the source's date. Unset = any age.
     since_seconds: int | None = None
@@ -660,6 +671,10 @@ class KnowledgeSearchInput(BaseModel):
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every source and namespace; default `summary`.
     coverage: CoverageView = "summary"
+    # How hits of archived sources and namespaces rank: `include` (the default) keeps
+    # their rank, `down_rank` multiplies their score by the namespace's factor,
+    # `exclude_archived` leaves them out and counts them in coverage.
+    lifecycle: LifecycleOption = "include"
     # Hidden text
     # Also return text the original file hid (white text, hidden runs, invisible PDF
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
@@ -804,6 +819,9 @@ class KnowledgeSearchOutput(BaseModel):
     code_note: str = ""
     # What the request's `glossary` did; absent when the request did not send it.
     glossary: GlossaryResult | None = None
+    # Each request option served otherwise than sent, such as the factor a `lifecycle:
+    # down_rank` used; absent when there is none.
+    applied: list[Applied] = Field(default_factory=list)
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
@@ -823,6 +841,9 @@ class KnowledgeSearchOutput(BaseModel):
     # slot, so an output that merges several searches' hits takes a new one
     # (`CoverageNotes.joined`).
     _coverage_notes: CoverageNotes = PrivateAttr(default_factory=CoverageNotes)
+    # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
+    # which the op's handler counts in `coverage.trimmed`.
+    _archived_trimmed: int = PrivateAttr(default=0)
 
     @property
     def query_vec(self) -> list[float]:
@@ -846,6 +867,8 @@ class KnowledgeSearchOutput(BaseModel):
             data.pop("coverage", None)
         if self.glossary is None:
             data.pop("glossary", None)
+        if not self.applied:
+            data.pop("applied", None)
         return data
 
 
@@ -1182,7 +1205,8 @@ class KnowledgeOutlineOutput(BaseModel):
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Where the document's repository scope comes from: its namespace's repository
     # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
-    # namespace's default repository (`default`), or none (`none`).
+    # namespace's default repository (`default`), or none (`none`; `placed` for a
+    # repository's own document written into a collection, which anchors nothing).
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)

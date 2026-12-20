@@ -188,6 +188,7 @@ from server.memory.store.records import (
     kind_record_history,
     live_writer_record,
     run_decision_keys,
+    run_decision_records,
     supersede_active_record,
     tombstone_kind_records,
 )
@@ -417,6 +418,7 @@ __all__ = [
     "purge_kind_records",
     "redact_versions",
     "run_decision_keys",
+    "run_decision_records",
     "run_scrubs",
     "scrub_shared_copies",
     "shared_copies",

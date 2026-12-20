@@ -451,3 +451,35 @@ fn a_chain_reads_an_unknown_side_assessment_and_suggestion_as_unknown() {
     assert_eq!(assessment.outcome, KindAssessmentOutcome::Unknown);
     assert_eq!(newer.suggested[0].what, ChainSuggestionWhat::Unknown);
 }
+
+// A named live source's outcome, as a newer server serves it: a status this build does not
+// know reads as `Unknown` instead of failing the search.
+#[test]
+fn a_live_source_status_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{LiveSourceOutcome, LiveSourceOutcomeStatus};
+    let read = |status: &str| -> LiveSourceOutcomeStatus {
+        let value = json!({"namespace": "team-docs", "name": "wiki", "status": status});
+        let outcome: LiveSourceOutcome = serde_json::from_value(value).unwrap();
+        outcome.status
+    };
+    assert_eq!(read("rate_limited"), LiveSourceOutcomeStatus::RateLimited);
+    assert_eq!(read("a_later_status"), LiveSourceOutcomeStatus::Unknown);
+}
+
+// A source's budget, as a newer server serves it: a state this build does not know reads as
+// `Unknown`, the state the server sends for a budget with nothing recorded.
+#[test]
+fn a_source_rate_state_this_build_does_not_know_reads_unknown() {
+    use clickhouse_loom::{KnowledgeSourceRate, KnowledgeSourceRateState};
+    let read = |state: &str| -> KnowledgeSourceRateState {
+        let rate: KnowledgeSourceRate = serde_json::from_value(json!({"state": state})).unwrap();
+        rate.state
+    };
+    assert_eq!(read("paused"), KnowledgeSourceRateState::Paused);
+    assert_eq!(read("unknown"), KnowledgeSourceRateState::Unknown);
+    assert_eq!(read("a_later_state"), KnowledgeSourceRateState::Unknown);
+    assert_eq!(
+        serde_json::to_value(KnowledgeSourceRateState::Unknown).unwrap(),
+        json!("unknown")
+    );
+}

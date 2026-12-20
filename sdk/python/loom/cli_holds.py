@@ -38,7 +38,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, TextIO
 
-from loom import cli_output
+from loom import _checkout, cli_output
 from loom.cli_curator import _line, _session, _session_options
 from loom.errors import LoomError
 
@@ -115,6 +115,9 @@ _NO_DEFAULT = (
     "list --all-namespaces is checked against your admin role on a namespace, and this "
     "token names no default namespace: pass --namespace"
 )
+# What the command ends with for the repository option `{option}` whose value names no
+# repository: the forms a hold takes for one, and none of the value.
+_NOT_NAMED = "{option} names no repository: pass repo:<id>, an id or " + _checkout.HOSTED
 
 
 def cause_words(cause: str, kind: str = "") -> str:
@@ -131,8 +134,10 @@ def cause_by(cause: str, kind: str = "") -> str:
 
 
 class _Given(argparse.Action):
-    """Store the value as `append` or `store` would, and record the flag and its value in
-    the order typed: a dry run prints the command that applies it, as given."""
+    """Store the value as `append` or `store` would, and record the flag and the value
+    its `type` returned in the order typed: a dry run prints the command that applies
+    it from this record. `run` replaces a repository option's value in both
+    (`_name_repositories`)."""
 
     def __call__(
         self,
@@ -206,6 +211,7 @@ def add_parser(sub: Any) -> None:
         "--repository",
         metavar="REPO",
         default=[],
+        type=_checkout.without_user_info,
         help=f"hold every document of this repository's document set, {_BY_REPO} (repeatable)",
     )
     _flag(
@@ -228,8 +234,9 @@ def add_parser(sub: Any) -> None:
         ("--add-document", f"add this document, {_BY_LINK} (repeatable)"),
         ("--remove-document", f"remove this document, {_BY_LINK} (repeatable)"),
     ):
-        metavar = _METAVARS[flag.rsplit("-", 1)[1]]
-        _flag(update, flag, metavar=metavar, default=[], help=what)
+        kind = flag.rsplit("-", 1)[1]
+        read = _checkout.without_user_info if kind == "repository" else None
+        _flag(update, flag, metavar=_METAVARS[kind], default=[], type=read, help=what)
     _flag(update, "--reason", help="the new matter, 1-500 characters")
     _flag(update, "--dry-run", switch=True, help="print what the change lets run; change nothing")
     _confirm_flags(update, "a removal lets deletions or erasures run")
@@ -262,6 +269,7 @@ def add_parser(sub: Any) -> None:
         "--if-removed-repository",
         metavar="REPO",
         default=[],
+        type=_checkout.without_user_info,
         help="list what removing this repository's document set from the hold lets go (repeatable)",
     )
     _flag(
@@ -291,11 +299,11 @@ def add_parser(sub: Any) -> None:
 
 
 def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None = None) -> str:
-    """The command that applies a dry run: the arguments as given, in the order given,
-    without --dry-run (and without a confirm or hash sent with it); with
-    `--confirm H-N --preview-sha256 <hash>` when the preview lets something run. A
-    typed value is printed as typed, so the command sends what the dry run previewed;
-    the hash is the answer's text, which the printer quotes and escapes."""
+    """The command that applies a dry run: the words of `_typed`, without --dry-run (and
+    without a confirm or hash sent with it); with `--confirm H-N --preview-sha256 <hash>`
+    when the preview lets something run. A recorded value is printed with no escape, so
+    the command sends what the dry run previewed; the hash is the answer's text, which
+    the printer quotes and escapes."""
     words = _typed(args, leave_out=("--dry-run", "--confirm", "--preview-sha256"))
     digest = str((would_run or {}).get("preview_sha256") or "")
     after: list[str] = []
@@ -306,16 +314,18 @@ def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None 
 
 
 def _next_page(args: argparse.Namespace, cursor: object) -> str:
-    """The command that prints the next page: the arguments as given, with `cursor`,
-    the answer's text, quoted and escaped."""
+    """The command that prints the next page: the words of `_typed`, with `cursor`, the
+    answer's text, quoted and escaped."""
     words = _typed(args, leave_out=("--cursor",))
     after = cli_output.option("--cursor", str(cursor))
     return cli_output.typed_command(words, cli_output.session_words(args), after)
 
 
 def _typed(args: argparse.Namespace, *, leave_out: Sequence[str]) -> list[str]:
-    """The words of the command as typed, in the order typed, without the flags of
-    `leave_out` and the session options, which the printer adds."""
+    """The words of the command in the order typed, without the flags of `leave_out`
+    and the session options, which the printer adds. Each value is the one `_Given`
+    recorded, a repository option's as `_name_repositories` left it, which is what the
+    command sends."""
     words = ["loom", "holds", args.holds_cmd]
     if getattr(args, "hold_id", None):
         words.append(args.hold_id)
@@ -638,6 +648,47 @@ def list_command(args: argparse.Namespace) -> str:
 # ---------------------------------------------------------------- requests
 
 
+def _repository(value: str) -> str | None:
+    """What a repository option sends and prints for `value`, its value as read
+    (`_checkout.without_user_info`): what names the repository in it
+    (`_checkout.repo_reference`), the host and path of a remote or a host/owner/name,
+    and a `repo:<id>`, an id or another name as given. The server derives a hold's
+    repository id from the value it is sent alone, so that reduction goes only where
+    the server reads in it the host/owner/name it reads in the value
+    (`_checkout.canonical_remote`). Where it reads another repository in the reduction
+    (a host in brackets, a `:` left in a part) or none (a name of `.git` alone, which
+    it cuts), the value goes as read. None for a value that names no repository
+    (`_checkout.unnamed`), and for one that would go as read and holds an `@`, since
+    what stands before it can be a login."""
+    if _checkout.unnamed(value):
+        return None
+    named = _checkout.repo_reference(value)
+    if _checkout.canonical_remote(named) == _checkout.canonical_remote(value):
+        return named
+    return None if "@" in value else value
+
+
+def _name_repositories(args: argparse.Namespace) -> str:
+    """Replace the value of each repository option (a flag that ends in `-repository`)
+    by what it sends and prints (`_repository`), where `_Given` stored it and where it
+    recorded it: every request and every printed line reads one of the two. The flag of
+    the first value that names no repository, with nothing replaced; '' when each
+    names one."""
+    given: list[tuple[str, str | None]] = []
+    named: dict[str, list[str]] = {}
+    for flag, value in getattr(args, "given", None) or []:
+        if value is not None and flag.endswith("-repository"):
+            value = _repository(value)
+            if value is None:
+                return str(flag)
+            named.setdefault(flag, []).append(value)
+        given.append((flag, value))
+    args.given = given
+    for flag, values in named.items():
+        setattr(args, flag.lstrip("-").replace("-", "_"), values)
+    return ""
+
+
 def _targets(
     sources: Sequence[str], repositories: Sequence[str], documents: Sequence[str]
 ) -> list[dict[str, str]]:
@@ -829,7 +880,12 @@ def _needs_confirm(args: argparse.Namespace, base_url: str | None, e: LoomError)
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom holds`; a refusal prints `loom holds: <code>: <message>` and exits 1."""
+    """Run `loom holds`; a refusal prints `loom holds: <code>: <message>` and exits 1. A
+    repository option whose value names no repository exits 2 before any request, with
+    a line that holds none of the value."""
+    if unnamed := _name_repositories(args):
+        print(f"loom holds: {_NOT_NAMED.format(option=unnamed)}", file=sys.stderr)
+        return 2
     if args.holds_cmd in ("update", "release") and bool(args.confirm) != bool(args.preview_sha256):
         print(f"loom holds: {_PAIRED}", file=sys.stderr)
         return 2

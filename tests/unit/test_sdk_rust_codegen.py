@@ -306,6 +306,21 @@ def test_a_referenced_string_enum_is_an_enum_not_a_model() -> None:
     assert "pub modes: Vec<Mode>" in em.declarations["Request"]
 
 
+def test_an_open_enum_reads_a_value_it_does_not_know_as_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """serde takes `other` on the last variant alone: an open enum's own `unknown` moves
+    there and takes it, and one without gets a variant for it."""
+    monkeypatch.setattr(gen, "OPEN_ENUMS", frozenset({"State", "Status"}))
+    em = gen.Emitter()
+    em.enum({"type": "string", "enum": ["ok", "unknown", "paused"]}, "State")
+    em.enum({"type": "string", "enum": ["ok", "failed"]}, "Status")
+    state = em.declarations["State"]
+    assert state.endswith('Paused,\n#[serde(other)]\n#[serde(rename = "unknown")]\nUnknown,\n}')
+    assert state.count("Unknown,") == 1
+    assert em.declarations["Status"].endswith("Failed,\n#[serde(other)]\nUnknown,\n}")
+
+
 def test_a_string_enum_value_of_symbols_is_named_by_its_characters() -> None:
     em = gen.Emitter()
     em.wire_type({"anyOf": [{"const": "/", "type": "string"}, {"type": "null"}]}, "Delimiter")

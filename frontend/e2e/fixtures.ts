@@ -997,8 +997,22 @@ export function repoGroupsFixture(): Record<string, unknown>[] {
   ];
 }
 
-/** One document source on the trunk's namespace, as `knowledge.source.list` writes it:
- *  its last turn synced and left one file unconverted. */
+/** A source's upstream budget as `knowledge.source.list` answers it to a namespace admin. */
+export function sourceRateFixture(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    state: "ok",
+    declared_rps: 3,
+    learned_rps: null,
+    rate_rps: 3,
+    paused_until: "",
+    rate_limited_24h: 0,
+    ...over,
+  };
+}
+
+/** One document source on the trunk's namespace, as `knowledge.source.list` writes it to a
+ *  namespace admin: its last turn synced and left one file unconverted, and its upstream
+ *  budget runs at 3 requests a second. */
 export function knowledgeSourcesFixture(): Record<string, unknown>[] {
   return [
     {
@@ -1029,6 +1043,7 @@ export function knowledgeSourcesFixture(): Record<string, unknown>[] {
         skipped: 0,
         error: "",
       },
+      rate: sourceRateFixture(),
     },
   ];
 }

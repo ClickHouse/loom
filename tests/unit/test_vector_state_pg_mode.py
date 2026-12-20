@@ -26,7 +26,7 @@ import pytest
 
 from server import boot
 from server.cli import doctor
-from server.core import pg
+from server.core import pg, pg_instances
 from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -250,13 +250,18 @@ async def test_a_read_begun_before_a_forget_keeps_nothing(
     begun before the set, answering after the reads that follow it, neither serve the
     next search nor replace what those reads kept."""
     held_method = {"value": vi.BRUTE_FORCE}
-    ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0}])
     if authority == "postgres":
         FakePg(clock=lambda: NOW_MS).install(monkeypatch).put(ORG, "a", vi.METHOD, vi.BRUTE_FORCE)
+
+        async def below(migration: int, *, live_s: float) -> tuple[int, bool]:
+            return 10**9, False  # the fleet's beats are Postgres's under its authority
+
+        monkeypatch.setattr(pg_instances, "below", below)
         target: Any = pg
         name, reads = "fetch", (pg_state.STATE, pg_state.ORG_BUILD_STATES)
     else:
         monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+        ch.on("newest_age_ms", [{"newest_age_ms": 10**9, "live": 0}])
         sql = index_state.sql(DOCUMENT_INDEX)
         ch.on(sql.state, lambda *_: [{"namespace": "a", "slot": vi.METHOD, **held_method}])
         ch.on(

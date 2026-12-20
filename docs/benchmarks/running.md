@@ -1553,10 +1553,10 @@ of then, is not counted. Gaps change no measure and no gate.
 **What it never sends.** Every search sends `rerank: "none"`, whatever the deployment's
 default reranker, and none of `narrow_spans`, `glossary`, `live_sources` or a synthesis
 option; an answer that names a reranker stops the run. A recorded filter outside the
-replay's list (`tags`, `tags_every`, `since`, `until`, `uri_prefix`, `contains`,
-`contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one the server
-names in `ignored_args`, makes its query not comparable: the query is left out of the
-measures and counted.
+replay's list (`tags`, `tags_every`, `exclude_tags`, `since`, `until`, `uri_prefix`,
+`contains`, `contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one
+the server names in `ignored_args`, makes its query not comparable: the query is left out
+of the measures and counted.
 
 **Measures.** k is `--k` (default 10). E is the recording's first k documents, less those
 deleted upstream, unmapped, withheld by a map state or waived; L is Loom's first k

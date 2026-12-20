@@ -11,6 +11,7 @@ import json
 import re
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -524,6 +525,42 @@ async def test_search_query_passes_the_window_to_memory_knowledge_and_repo_decis
         )
     # Refused before any leg runs.
     assert seen == {}
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        {"since": LAST_MONDAY, "until": YESTERDAY},
+        {"since": LAST_MONDAY},
+        {"until": YESTERDAY},
+    ],
+)
+async def test_search_query_passes_the_window_to_the_scoped_repositorys_documents(
+    monkeypatch: pytest.MonkeyPatch, window: dict[str, datetime]
+) -> None:
+    """Fails when the scoped repository's documents are searched without the window: the
+    knowledge section would merge documents dated outside it among the ones inside."""
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import repo_docs
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.app.loom_search import plan as loom_plan
+
+    asked: list[KnowledgeSearchInput] = []
+
+    async def resolve_search(inp: KnowledgeSearchInput) -> Any:
+        asked.append(inp)
+        return SimpleNamespace(namespaces=(inp.namespace,))
+
+    monkeypatch.setattr("server.knowledge.app.knowledge_search.resolve_search", resolve_search)
+    know = loom_plan._knowledge_input(
+        SearchInput(org="o", namespace=HOME, query="what changed", **window), "all_mine"
+    )
+    await repo_docs.resolve_repo_search(know, repo_namespace="repo-ns")
+    bounds = (window.get("since"), window.get("until"))
+    assert [(i.namespace, (i.since, i.until)) for i in asked] == [
+        (HOME, bounds),
+        ("repo-ns", bounds),
+    ]
 
 
 def test_the_mcp_reference_names_the_window_among_what_a_document_search_gets() -> None:

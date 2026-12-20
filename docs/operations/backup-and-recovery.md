@@ -529,6 +529,11 @@ says; then:
    [patch parts and a native backup](#patch-parts-and-a-native-backup) restores the
    retention stamps from before each restamp whose patch parts it lacks, and neither
    `loom reconcile` nor the restamp worker writes them again.
+   A ClickHouse server that lacks the SQL surface's named collection refuses to restore its
+   three PostgreSQL-engine tables: leave them out
+   (`EXCEPT TABLES loom.sql_surface_scope_pg, loom.sql_surface_restricted_pg, loom.sql_surface_link_pg`),
+   and step 3's `loom migrate` makes them again
+   ([SQL surface](../reference/sql-surface.md#under-the-postgres-authority)).
 3. Run `loom migrate` with the build step 5 starts: a store restored to a point before a
    migration lacks it, and `loom reconcile` reads the tables that build's migrations
    create. For a cell, run it with the cell's configuration, run `loom router migrate`
@@ -551,6 +556,10 @@ says; then:
    latch again while a mirror is live or ClickHouse holds a mirror's documents, since the
    restore may have taken back a latch set after its point
    ([the session rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)).
+   Over the typed records written since the point, it then sends again each Postgres head
+   ClickHouse lacks and closes each active ClickHouse record no head holds, after running
+   the first boot's record copies if the restore predates them ([storage
+   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -705,7 +714,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   to a point before a copy ended it copies again the ClickHouse rows that copy left frozen:
   the rows as they were at the copy, less what a user erasure deleted or took the user out
   of since
-  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules));
+  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules)). A
+  user erasure the reconcile then runs again revokes the user's grants, takes the user off
+  the invitations they made and out of their groups, retires their personal collection and
+  takes their id off the collections they made;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a

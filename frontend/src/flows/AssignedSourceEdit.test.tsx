@@ -24,6 +24,7 @@ const NS = { org: "acme", namespace: "docs" };
 const INSPECT = "/v1/knowledge.source.inspect";
 const PREVIEW = "/v1/knowledge.source.worker_assign_preview";
 const ASSIGN = "/v1/knowledge.source.worker_assign";
+const UPDATE = "/v1/knowledge.source.update";
 
 const DIGEST = "ab".repeat(32);
 const UNEDITABLE = "This source cannot be edited here. Change it with `loom knowledge source assign`.";
@@ -97,12 +98,13 @@ const previewed = (over: Record<string, unknown> = {}) => ({
 
 type Handler = (body: Record<string, unknown>, signal?: AbortSignal) => unknown;
 
-/** Answer each of the dialog's three calls; a call with no handler fails the test. */
-function serve(handlers: { inspect?: Handler; preview?: Handler; assign?: Handler }) {
+/** Answer each of the dialog's calls; a call with no handler fails the test. */
+function serve(handlers: { inspect?: Handler; preview?: Handler; assign?: Handler; update?: Handler }) {
   const byPath: Record<string, Handler | undefined> = {
     [INSPECT]: handlers.inspect ?? (() => DETAIL),
     [PREVIEW]: handlers.preview,
     [ASSIGN]: handlers.assign,
+    [UPDATE]: handlers.update,
   };
   vi.mocked(post).mockImplementation(async (path, body, signal) => {
     const handler = byPath[path];
@@ -617,5 +619,112 @@ describe("AssignedSourceEditDialog", () => {
     await review();
     expect(screen.getByRole("status")).toHaveTextContent("Loom stores a copy of each document.");
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  describe("the declared rate", () => {
+    /** As inspect answers a namespace admin: a declared rate with a burst. */
+    const RATED: KnowledgeSourceDetail = { ...DETAIL, rate_budget: { declared_rps: 1, burst: 3, classes: {} } };
+    const rate = () => screen.getByRole<HTMLInputElement>("spinbutton", { name: "Declared rate (requests a second)" });
+    const assigned = () => ({ name: "notes", source_id: "s", created: false, changed: true });
+
+    // Fails when a rate-only change waits for a review, sends the assignment, or drops the
+    // stored burst.
+    it("a rate-only change sends the update alone, with the burst kept", async () => {
+      serve({ inspect: () => RATED, update: () => ({ name: "notes" }) });
+      const { onOpenChange, onSaved } = open();
+      await documents();
+      expect(rate().value).toBe("1");
+      // The worker sends its own requests: the field says the rate paces none of them.
+      expect(rate()).toHaveAccessibleDescription(/which this rate does not pace/);
+      fireEvent.change(rate(), { target: { value: "0.5" } });
+      expect(button("Save")).not.toBeDisabled();
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(UPDATE)).toEqual([{ ...NS, name: "notes", rate_budget: { declared_rps: 0.5, burst: 3 } }]);
+      expect(sent(PREVIEW)).toEqual([]);
+      expect(sent(ASSIGN)).toEqual([]);
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith("Saved the declared rate of notes", "ok");
+    });
+
+    it("an items-only change sends no update, and no field shows to a reader inspect sends none", async () => {
+      serve({ inspect: () => RATED, preview: () => previewed(), assign: assigned });
+      const { onOpenChange } = open();
+      await review();
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toHaveLength(1);
+      expect(sent(UPDATE)).toEqual([]);
+      cleanup();
+      serve({ inspect: () => DETAIL });
+      open();
+      await documents();
+      expect(screen.queryByRole("spinbutton", { name: "Declared rate (requests a second)" })).toBeNull();
+    });
+
+    // Fails when a rate refused after the assignment saved closes the form, loses the
+    // rate typed, sends the assignment again on the next Save, or leaves a later change to
+    // the items unreviewable.
+    it("a failed rate after a saved assignment keeps the form open with its line", async () => {
+      let refuse = true;
+      serve({
+        inspect: () => RATED,
+        preview: () => previewed(),
+        assign: assigned,
+        update: () => {
+          if (refuse) throw new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "try again" });
+          return { name: "notes" };
+        },
+      });
+      const { onOpenChange, onSaved } = open();
+      await review();
+      fireEvent.change(rate(), { target: { value: "2" } });
+      fireEvent.click(button("Review"));
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+      fireEvent.click(button("Save"));
+      expect(await screen.findByText(/^The items were saved; the declared rate was not:/)).toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(rate().value).toBe("2");
+      // The saved items are what a further change is reviewed against.
+      expect(button("Review")).toBeDisabled();
+      await type("page-2\npage-3\npage-4");
+      expect(button("Review")).not.toBeDisabled();
+      await type("page-2\npage-3");
+      expect(button("Review")).toBeDisabled();
+      refuse = false;
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toHaveLength(1);
+      expect(sent(UPDATE)).toHaveLength(2);
+    });
+
+    // Fails when a rate the stored burst no longer fits, which the server refuses, can be
+    // saved.
+    it("refuses a rate too low for the stored burst it keeps", async () => {
+      serve({ inspect: () => RATED });
+      open();
+      await documents();
+      fireEvent.change(rate(), { target: { value: "0.02" } });
+      expect(
+        await screen.findByText(
+          "At least 0.03 with the stored burst of 3, so a later change of the rate waits 100 seconds at most.",
+        ),
+      ).toBeInTheDocument();
+      expect(button("Save")).toBeDisabled();
+      fireEvent.change(rate(), { target: { value: "0.03" } });
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+    });
+
+    it("refuses a rate the server does not take", async () => {
+      serve({ inspect: () => RATED });
+      open();
+      await documents();
+      fireEvent.change(rate(), { target: { value: "0" } });
+      expect(await screen.findByText("A rate of at least 0.01 and at most 10,000.")).toBeInTheDocument();
+      expect(button("Save")).toBeDisabled();
+      expect(await axeViolations(document.body)).toEqual([]);
+    });
   });
 });

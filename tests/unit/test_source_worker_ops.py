@@ -1333,7 +1333,7 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
     async def accepts(org: str, namespace: str) -> None:
         return None
 
-    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops, "place_refusal", accepts)
     src = world.assign()
     claim = _claim().claim
     for n in range(3):
@@ -1509,7 +1509,7 @@ def test_list_and_inspect_show_the_reader_options_to_every_viewer(
     async def no_plan(org: str, namespaces: list[str]) -> Any:
         return SimpleNamespace(marked=False)
 
-    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops, "place_refusal", accepts)
     monkeypatch.setattr(source_ops.source_access, "prepare", no_plan)
 
     async def shown() -> list[Any]:
@@ -2029,9 +2029,8 @@ def _author_callers() -> dict[str, list[str]]:
 def test_only_the_worker_turn_handler_sets_the_author() -> None:
     """Fails when any code but a proved turn's upload passes `author`, by name or through
     `**kwargs`, or when an op's input can carry it."""
-    assert _author_callers() == {
-        "knowledge/app/source_worker_turns.py": ["handle_knowledge_source_worker_put"]
-    }
+    # The put's handler proves the turn and hands its upload to `_put`.
+    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["_put"]}
     assert "author" in inspect.signature(kh.handle_knowledge_upsert).parameters
     for op in OPERATIONS_BY_NAME.values():
         assert "author" not in op.input_model.model_fields, op.name
@@ -2339,6 +2338,35 @@ def test_absent_is_refused_outside_a_full_complete_turn(
     unknown = [{"document_id": "never-uploaded", "kind": kind} for kind in ("gone", "denied")]
     assert _commit(turn.claim, 2, observations=unknown).retired == 0
     assert library.copies(src.source_id) == [kept]
+
+
+def test_a_whole_listings_last_commit_reads_the_sources_fields(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit before the turn's end, a partial listing or an incremental turn
+    reads the fields a card's examples are checked against, or when the last commit of a
+    full, complete listing does not."""
+    recorded: list[tuple[str, int]] = []
+
+    def record_fields(src: KnowledgeSource, *, read: int) -> None:
+        recorded.append((src.name, read))
+
+    monkeypatch.setattr(turns.catalog_probe, "record_fields", record_fields)
+    world.assign(**LISTED)
+    claim = _claim().claim
+    _commit(claim, 1, listing="complete", counts={"listed": 3})
+    _done(claim, 2, listing="partial", counts={"listed": 3})
+    assert recorded == []
+    world.tick(INTERVAL)
+    turn = _claim()
+    assert turn.source.full  # the partial listing finished no full listing
+    _done(turn.claim, counts={"listed": 3})
+    assert recorded == [("notes", 3)]
+    world.tick(INTERVAL)
+    turn = _claim()
+    assert not turn.source.full
+    _done(turn.claim, counts={"listed": 1})
+    assert recorded == [("notes", 3)]
 
 
 def test_a_commit_holds_observations_to_the_retirement_bound(
@@ -3131,7 +3159,7 @@ def test_list_and_inspect_show_an_assigned_sources_held_puts(
     async def no_plan(org: str, namespaces: list[str]) -> Any:
         return SimpleNamespace(marked=False)
 
-    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops, "place_refusal", accepts)
     monkeypatch.setattr(source_ops.source_access, "prepare", no_plan)
     src = world.assign()
     detail: dict[str, Any] = {"checks_held_over": 3, "checks_held_over_pending": 8}

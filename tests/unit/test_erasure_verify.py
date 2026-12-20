@@ -144,14 +144,16 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
     # decisions, their review records and proposed versions, the turn maps of meeting and
     # chat documents, the close marks of workstream briefs, the suggestion jobs,
     # suggestions and rejections, the sources' exclusion rules, the speaker suppression
-    # entries, and the live sources' approved operations
-    assert len(out) == 151 and sum(out.values()) == 0
+    # entries, the live sources' approved operations, and the catalogue's counts and
+    # clocks of each source
+    assert len(out) == 152 and sum(out.values()) == 0
     # A tombstoned row is residue too: no count reads FINAL or a live predicate.
     for sql, _ in ch.query_one_calls:
         assert " FINAL" not in sql and "tombstoned_at" not in sql, sql
         assert "superseded_at IS NULL" not in sql, sql
     for sql, params in ch.query_one_calls:
-        # no namespace column: counted org-wide
+        # counted org-wide: a stored answer names a namespace only in what it records for
+        # its replay, and `loom.instance_transfer_orgs` has no namespace column
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue

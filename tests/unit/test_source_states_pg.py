@@ -244,6 +244,26 @@ async def test_a_read_without_maps_reads_no_member(cursors: Cursors) -> None:
     assert list(copies) == ["digest-1"] and "mined" not in json.loads(named["drive"]["detail"])
 
 
+async def test_the_waiting_channel_read_takes_three_members_of_the_head(cursors: Cursors) -> None:
+    """The badge's read of the channels waiting for their notice: each source's channel
+    entries, confirmations and config copy, {} for one its state lacks, and no map by
+    document."""
+    channels = {"C0API": {"name": "eng-api", "follow": "pending_notice", "pending_since": "t"}}
+    confirmed = {"C0API": {"at": "t", "notice_sha256": "a" * 64}}
+    config = {"backfill_days": 30}
+    follow = {"slack_channels": channels, "follow_confirmed": confirmed, "slack_config": config}
+    await _write("chat", _detail(3) | follow)
+    await _write("drive", _detail(3), source_id=OTHER)
+
+    read = await store.read_follow_states(ORG, NS, {"chat": SID, "drive": OTHER, "gone": SID})
+
+    assert read == {
+        "chat": follow,
+        "drive": {"slack_channels": {}, "follow_confirmed": {}, "slack_config": {}},
+    }
+    assert "members" not in cursors.statements and "entries" not in cursors.statements
+
+
 async def test_a_read_modify_write_keeps_the_maps(cursors: Cursors) -> None:
     src = KnowledgeSource(org=ORG, namespace=NS, name="drive", kind="gdrive", source_id=SID)
     await _write("drive", _detail(10))
@@ -312,7 +332,7 @@ _READ_MODIFY_WRITE = {
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
     ("app.sources", "request_full_turn"),
-    ("app.source_worker_turns", "handle_knowledge_source_worker_commit"),
+    ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_record"),
     *_HANDED,
 }
@@ -411,7 +431,9 @@ def test_every_write_of_a_sync_state_is_classed() -> None:
     calls = _calls()
     writers = {where for where, found in calls.items() if _calls_named(found, {"write_state"})}
     assert writers == _FRESH | _READ_MODIFY_WRITE, (
-        "class the new writer: a fresh detail, or a read with maps=True under the lease"
+        "class the new writer: a fresh detail, or a read with maps=True under the lease; a"
+        " store function that writes no source sync state takes another name"
+        " (write_backfill_state, write_leg_state)"
     )
 
 

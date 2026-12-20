@@ -511,10 +511,10 @@ are. In that release:
 - A request carries the preview's `preview_id`, a `selection` holding only the documents left out
   and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
   the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
-- A request is confirmed only from a preview Loom still holds. A preview Loom no longer holds
-  answers `preview_stale`: one taken by an earlier release (one saved with
-  `loom erasure speaker preview --save` included), or one past the 90 days Loom keeps a preview.
-  Preview again.
+- A request is confirmed only from a preview Loom holds that is at most 89 days old: Loom keeps
+  a preview 90 days, and its erasure needs a day of them. Any other preview answers
+  `preview_stale`: one taken by an earlier release (one saved with
+  `loom erasure speaker preview --save` included), or one more than 89 days old. Preview again.
 - A request also removes the person's words from the code-host, issue-tracker and wiki items and
   the code index rows the preview lists, which `selection` narrows as it narrows meeting and chat
   documents, and from the mirrored items of each source line that `mirrors` includes.
@@ -1250,12 +1250,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    steps that copy the document sources' registry, their push setups and the mirrors
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
    row per source name, push setup and mirror, and the steps of rule 460 write one row per
-   pending retirement and one per exclusion list. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
-   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
-   new build's fingerprint of its unchanged configuration, which no longer lists its
-   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
-   with the cell's settings and a file of `version: 1` alone ([rolling
+   pending retirement and one per exclusion list. The steps of rule 553 write the newest
+   active record of each typed record key, and of each writer of a requirement, hypothesis
+   or experiment key, as its head, then those records' field rows, measured at about 20,000
+   heads and 28,000 field rows a second: about two minutes for a million keyed records of
+   two fields each. A router runs `loom router migrate` and starts on the new build before
+   the cells ([the org registry](#the-org-registry)). Then, before any process of a cell
+   with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the new build's fingerprint of
+   its unchanged configuration, which no longer lists its end-user issuers: run the new
+   build's `loom cell update --cell <cell> --config <file>` with the cell's settings and a
+   file of `version: 1` alone ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it the
    cell's processes stay unready, their reason naming that command. A platform end-user
    issuer's token for an org placed nowhere now goes to the first cell, which places the org

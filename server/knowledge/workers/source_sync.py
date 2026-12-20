@@ -4,6 +4,7 @@ documents (`server.knowledge.app.source_sync`)."""
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from server.core import pg
 from server.knowledge.app.source_sync import WORKER, PassResult, run_sync
@@ -29,9 +30,10 @@ async def run_pass() -> PassResult:
 
 
 async def _read_slack_follow() -> None:
-    """The active Slack sources' follow times for `loom.knowledge.slack_follow_lag_seconds`:
-    under the Postgres authority they are in Postgres, which the probe's thread does not
-    read, and the ClickHouse rows are the first boot's frozen copy."""
+    """The active Slack sources' follow times, and since when each one's oldest followed
+    channel waits for its notice, for `loom.knowledge.slack_follow_lag_seconds`: under the
+    Postgres authority they are in Postgres, which the probe's thread does not read, and the
+    ClickHouse rows are the first boot's frozen copy."""
     from server.observability import otel_probes
 
     try:
@@ -40,14 +42,18 @@ async def _read_slack_follow() -> None:
     except Exception as e:  # noqa: BLE001 — a gauge reading must not fail the pass
         logger.warning("slack follow times unread: %s", e)
         return
-    otel_probes.hold_slack_follow(
-        [
-            (
-                str(d.get("slack_changes_reflected_at") or ""),
-                str(d.get("slack_reply_edits_reflected_at") or ""),
-            )
-            for d in details
-        ]
+    otel_probes.hold_slack_follow([_follow_times(d) for d in details])
+
+
+def _follow_times(detail: dict[str, Any]) -> tuple[str, str, str]:
+    """A Slack sync state's times the gauge reads, '' for each it lacks: its last walk, its
+    last check of recent replies, and since when its oldest followed channel waits for its
+    notice."""
+    oldest = detail.get("follow_pending_oldest")
+    return (
+        str(detail.get("slack_changes_reflected_at") or ""),
+        str(detail.get("slack_reply_edits_reflected_at") or ""),
+        str((oldest if isinstance(oldest, dict) else {}).get("since") or ""),
     )
 
 
