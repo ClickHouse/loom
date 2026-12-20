@@ -4,12 +4,14 @@ filed under another one, usually `-`. A deleted (tombstoned) memory counts: its 
 its versions keep the text until an erasure deletes them.
 
 A row is the person's when its writer (`actor`), its kind prefix stripped and lower-cased,
-is one of the user's spellings (`predicates.names_user`), or when it is a token the
-person made, directly or below a token of theirs, revoked or expired ones included: a
-person leaving revokes every token they made before their erasure runs. The tokens are
-read inside the statement from `loom.service_accounts`, which shares the memory's store,
-so nothing is cached and no list is cut. A revoked token whose name a later token took
-has no row there (`ORDER BY (org, name)`), and its writes are not counted.
+is one of the user's spellings (`predicates.names_user`), or when it is a token the person
+made, directly or below a token of theirs, revoked or expired ones included: a person
+leaving revokes every token they made before their erasure runs. Under ClickHouse-only the
+tokens are read inside the statement from `loom.service_accounts`, which shares the memory's
+store. Under the Postgres authority they are read from it first, so that a creator and a
+lineage are lowered in Python as lowerUTF8 lowers them, whatever the database's locale.
+Nothing is cached and no list is cut. A revoked token whose name a later token took has no
+row there (`ORDER BY (org, name)`), and its writes are not counted.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from __future__ import annotations
 from typing import Any
 
 from server.core import pg
+from server.core.pg_registry import folded_or_wide
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
 from server.erasure.store.predicates import PRINCIPAL_KINDS, names_user
@@ -28,10 +31,13 @@ _TOKENS_MADE = (
     " WHERE org = {org:String} AND (lowerUTF8(created_by) IN {spellings:Array(String)}"
     " OR arrayExists(s -> has({spellings:Array(String)}, lowerUTF8(s)), lineage))"
 )
+# Under the Postgres authority, the tokens a spelling (`$2`) may have made, directly or
+# below a token of theirs, which `_pg_tokens_made` lowers as lowerUTF8 does.
 _PG_TOKENS_MADE = (
-    "SELECT lower('process:' || sa_subject) FROM loom.service_accounts"
-    " WHERE org = $1 AND (lower(created_by) = ANY($3)"
-    " OR EXISTS (SELECT 1 FROM unnest(lineage) AS s WHERE lower(s) = ANY($3)))"
+    "SELECT sa_subject, created_by, lineage FROM loom.service_accounts WHERE org = $1"
+    f" AND ({folded_or_wide('created_by', 'ANY($2::text[])')}"
+    " OR EXISTS (SELECT 1 FROM unnest(lineage) AS s"
+    f" WHERE {folded_or_wide('s', 'ANY($2::text[])')}))"
 )
 
 # The namespaces one answer lists; one more is read to say the list is cut.
@@ -84,19 +90,36 @@ async def _pg_counts(
 ) -> list[dict[str, Any]]:
     if pg.unstorable((org, user_id)):
         return []
-    shown_sql, shown_args = shown.pg_clause(5)
+    held = [w for w in spellings if not pg.unstorable(w)]
+    tokens = await _pg_tokens_made(org, held)
+    shown_sql, shown_args = shown.pg_clause(6)
     return [
         dict(r)
         for r in await pg.fetch(
             "SELECT namespace, count(*) AS n FROM loom.memory_current "
             "WHERE org = $1 AND user_id <> $2 "
             f"AND (lower(regexp_replace(row->>'actor', '{PRINCIPAL_KINDS}', '')) = ANY($3) "
-            f"OR lower(row->>'actor') IN ({_PG_TOKENS_MADE}))"
+            "OR lower(row->>'actor') IN "
+            "(SELECT lower('process:' || s) FROM unnest($5::text[]) AS s))"
             f"{shown_sql} GROUP BY namespace ORDER BY namespace LIMIT $4",
             org,
             user_id,
-            [w for w in spellings if not pg.unstorable(w)],
+            held,
             NAMESPACES_MAX + 1,
+            tokens,
             *shown_args,
         )
+    ]
+
+
+async def _pg_tokens_made(org: str, spellings: list[str]) -> list[str]:
+    """The subjects of the tokens of `org` that one of `spellings` (lower-cased) made,
+    directly or below a token of theirs, revoked or expired ones too."""
+    if not spellings:
+        return []
+    wanted = set(spellings)
+    return [
+        str(r["sa_subject"])
+        for r in await pg.fetch(_PG_TOKENS_MADE, org, spellings)
+        if str(r["created_by"]).lower() in wanted or any(s.lower() in wanted for s in r["lineage"])
     ]

@@ -15,6 +15,7 @@ import argparse
 import ast
 import contextlib
 import inspect
+import re
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -38,6 +39,7 @@ from server.auth import (
 from server.auth.delegation import Delegated
 from server.cli import bots, cell_scim, dispatch
 from server.core import grant_cache, mode_steps, pg, pg_grants, pg_mirrors, pg_registry
+from server.erasure.store import writes_left
 from server.identity.app import me_callers, me_service_accounts, token_grants
 from server.observability import otel_probes
 from server.settings import settings
@@ -651,6 +653,60 @@ async def test_the_token_list_reads_the_admin_namespaces_in_its_one_statement(
     assert args == ("acme", ["alice@x.io"], 200)  # no row holds a NUL
     assert "namespaces && ARRAY(SELECT namespace FROM loom.namespace_grants WHERE org = $1" in sql
     assert "lower(subject) = ANY($2::text[]) AND role = 'admin' AND revoked_at IS NULL" in sql
+
+
+# The modules that send Postgres statements on `loom.service_accounts`.
+_TOKEN_READERS = (pg_service_accounts, tasks_accounts, self_signup, writes_left)
+
+
+def _pg_statements(module: ModuleType) -> list[str]:
+    """The Postgres statements in `module`'s text: each string holding a `$n` argument, an
+    f-string's interpolations kept as their source."""
+    tree = ast.parse(inspect.getsource(module))
+    parts = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in n.values}
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(
+                v.value if isinstance(v, ast.Constant) else ast.unparse(v) for v in node.values
+            )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) in parts:
+                continue
+            text = node.value
+        else:
+            continue
+        if re.search(r"\$\d", text):
+            found.append(text)
+    return found
+
+
+def _bare_folds(sql: str) -> list[str]:
+    """The arguments of the lower() calls of `sql` on a token's creator or on an element of
+    its lineage that do not fold under "C", where the fold follows the database's locale."""
+    names = {"created_by", "lineage", *re.findall(r"unnest\((?:\w+\.)?lineage\) AS (\w+)", sql)}
+    bare = []
+    for call in re.finditer(r"\blower\(", sql, re.IGNORECASE):
+        depth, end = 1, call.end()
+        while depth and end < len(sql):
+            depth += {"(": 1, ")": -1}.get(sql[end], 0)
+            end += 1
+        arg = sql[call.end() : end - 1]
+        if names & set(re.findall(r"\w+", arg)) and 'COLLATE "C"' not in arg:
+            bare.append(arg)
+    return bare
+
+
+def test_every_postgres_read_of_a_creator_folds_it_as_clickhouse_only_does() -> None:
+    """A bare lower() on `created_by` or a lineage element folds as the database's locale
+    says; each statement folds under "C" (`pg_registry.folded`, `folded_or_wide`)."""
+    assert _bare_folds("WHERE org = $1 AND lower(created_by) = lower($2)") == ["created_by"]
+    assert _bare_folds("EXISTS (SELECT 1 FROM unnest(lineage) AS s WHERE lower(s) = $2)") == ["s"]
+    assert _bare_folds(f"WHERE {pg_registry.folded('created_by')} = $2") == []
+    for module in _TOKEN_READERS:
+        statements = [s for s in _pg_statements(module) if "created_by" in s]
+        assert statements, module.__name__
+        assert [(s, _bare_folds(s)) for s in statements if _bare_folds(s)] == []
 
 
 async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
