@@ -1511,10 +1511,9 @@ async def _category_guard(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 
 async def _namespace_register_applied(ch: RecordingCH, _v: dict[str, Any]) -> None:
-    """namespace.register with every setting filled and applied rather than previewed: the
-    filled handler drive sets `dry_run`, which answers the preview before the checks that
-    read the named inboxes. The stub holds no inbox, so the drive ends at the ownership
-    refusal after that read."""
+    """namespace.register applied: the filled drive's `dry_run` answers the preview before the
+    inbox checks. The filled input sends no opt-out list (each dummy fails its length check),
+    so the drive reaches the inbox ownership read and ends at its refusal: the stub holds none."""
     from server.identity.api.models import NamespaceRegisterInput
     from server.identity.app.namespace import handle_namespace_register
 
