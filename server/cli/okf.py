@@ -1,7 +1,7 @@
-"""`loom export-okf` / `loom import-okf` — a namespace as a git-native OKF bundle.
+"""`loom export` / `loom import` — a namespace as a git-native OKF bundle.
 
-  loom export-okf --namespace NS --out ./knowledge      # rows → Markdown files
-  loom import-okf ./knowledge --namespace NS [--verify]  # Markdown files → rows
+  loom export --namespace NS --out ./knowledge      # rows → Markdown files
+  loom import ./knowledge --namespace NS [--verify]  # Markdown files → rows
 
 Both talk to a running Loom over HTTP with the caller's JWT, so they work
 against any deployment and go through the same authz, conflict detection
@@ -1568,9 +1568,9 @@ def _common(p: argparse.ArgumentParser) -> None:
 
 def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p_exp = sub.add_parser(
-        "export-okf",
-        help="Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — "
-        "the git-reviewable projection of Loom memory.",
+        "export",
+        help="Write a namespace's memories to a folder as Markdown files, one per memory, "
+        "ready to commit to git.",
     )
     _common(p_exp)
     p_exp.add_argument(
@@ -1622,8 +1622,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_exp.set_defaults(func=_cmd_export_okf)
 
     p_imp = sub.add_parser(
-        "import-okf",
-        help="Write the concepts of an OKF v0.2 bundle into a namespace via memory.set.",
+        "import",
+        help="Write the memories in a folder from `loom export` into a namespace.",
     )
     p_imp.add_argument("path", help="Bundle directory (contains index.md)")
     _common(p_imp)
@@ -1686,8 +1686,8 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_imp.set_defaults(func=_cmd_import_okf)
 
     p_lint = sub.add_parser(
-        "okf-lint",
-        help="Lint an OKF bundle directory offline — the compile gate a mirror "
+        "lint",
+        help="Check a folder `loom export` wrote, offline: the gate a memory "
         "repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
     )
     p_lint.add_argument("path", help="Bundle directory (contains index.md)")

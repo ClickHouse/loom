@@ -2990,7 +2990,7 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   two chunks with no overlap are not joined. The check reads one call's chunks only (at
   most 256), so a key cut at the boundary between the last chunk of one call and the
   first chunk of the next reads as high in neither, and both chunks are
-  embedded. `loom import-okf` sends each session's chunks whole in one call, so only a
+  embedded. `loom import` sends each session's chunks whole in one call, so only a
   session of more than 256 chunks can still hit this gap. `memory.get` on a `chunk:` key
   leaves out a neighbour with no vector, as it leaves out one that reads as high, and
   audits a key read of either.
@@ -3242,7 +3242,7 @@ scope, a tombstoned one too, fails the saga. The saga, the census registry and t
 hashing are engineering primitives, not a compliance guarantee.
 
 The [analytics export](../operations/analytics-export.md) copies rows to a store erasure
-does not reach (an S3 bucket a warehouse loads), as `loom export-okf --out` does with a
+does not reach (an S3 bucket a warehouse loads), as `loom export --out` does with a
 namespace's memory ([copying a namespace](../operations/okf-sync.md)). It is therefore an
 allowlist of aggregate and registry columns with no memory content and no stored person
 identifier: users and sessions leave as distinct counts only, and

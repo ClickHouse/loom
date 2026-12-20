@@ -59,10 +59,12 @@ class Page(NamedTuple):
 class Step(NamedTuple):
     """What a step does: `page(after)` reads the page past the key `after` (None at the
     start), and `clear()`, if the step has one, submits the deletes of the ClickHouse tables
-    the pages read."""
+    the pages read. `read_ahead` reads the next page while the current one commits: only for
+    a step whose page reads nothing an earlier page's insert writes."""
 
     page: Callable[[Any], Awaitable[Page]]
     clear: Callable[[], Awaitable[None]] | None = None
+    read_ahead: bool = False
 
 
 def cursor(key: Sequence[str]) -> list[str]:
@@ -130,18 +132,27 @@ async def _run_once(name: str, step: Step) -> int:
         row = await conn.fetchrow(_READ, name)
         if row is not None and row["passed_at"] is not None:
             return 0
-        after = None if row is None else row["cursor"]
+        page = await _read_page(step, None if row is None else row["cursor"])
         while True:
-            with sequential_reads():
-                read = await step.page(after)
-            async with conn.transaction():
-                if read.insert is not None:
-                    copied += await read.insert(conn)
-                if read.last is not None:
-                    await conn.execute(_ADVANCE, name, read.last)
-            if read.last is None:
+            # The next page's read, run beside this page's commit; a failed commit drops it.
+            ahead = None
+            if step.read_ahead and page.last is not None:
+                ahead = asyncio.create_task(_read_page(step, page.last))
+            try:
+                async with conn.transaction():
+                    if page.insert is not None:
+                        copied += await page.insert(conn)
+                    if page.last is not None:
+                        await conn.execute(_ADVANCE, name, page.last)
+            except BaseException:
+                if ahead is not None:
+                    ahead.cancel()
+                    # Wait for it: it does not outlive the step, and an error it raised is read.
+                    await asyncio.gather(ahead, return_exceptions=True)
+                raise
+            if page.last is None:
                 break
-            after = read.last
+            page = await ahead if ahead is not None else await _read_page(step, page.last)
         if step.clear is not None:
             await step.clear()
         await conn.execute(_PASS, name)
@@ -151,6 +162,11 @@ async def _run_once(name: str, step: Step) -> int:
     else:
         log.info("one-time step %s passed", name)
     return copied
+
+
+async def _read_page(step: Step, after: Any) -> Page:
+    with sequential_reads():
+        return await step.page(after)
 
 
 class StepOpen(RuntimeError):

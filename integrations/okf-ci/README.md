@@ -2,14 +2,14 @@
 
 Loom renders a namespace as an OKF v0.2 bundle (one Markdown
 file per memory, YAML frontmatter, an `index.md` per directory, a `log.md`)
-with `loom export-okf`; committing that bundle into a git repository makes
+with `loom export`; committing that bundle into a git repository makes
 memory changes arrive as diffs the team already reviews. A diff nobody can
-gate is a log, not a review. `loom okf-lint` is the gate, and this directory
+gate is a log, not a review. `loom lint` is the gate, and this directory
 is how such a repository runs it in CI.
 
 ## What the gate checks
 
-`loom okf-lint DIR` reads the bundle directory and nothing else: no server,
+`loom lint DIR` reads the bundle directory and nothing else: no server,
 no ClickHouse, no network. Findings carry an id, a path, a message and a
 severity.
 
@@ -34,16 +34,17 @@ Exit codes follow the shape a compile step needs: **2** on any critical
 finding, **1** on warnings only, **0** clean. `--strict` makes warnings exit
 2 as well; `--json` prints the machine-readable report.
 
-The same gate runs in `loom import-okf`, which lints before writing and
+The same gate runs in `loom import`, which lints before writing and
 refuses on a critical finding unless `--force-import`.
 
 ## Install
 
 1. Copy `okf-lint.yml` into the bundle repository as
    `.github/workflows/okf-lint.yml`.
-2. Set `LOOM_REF` to a 40-character Loom commit SHA. The job refuses any other
-   value: the rules are versioned with Loom, and a branch or tag can move
-   under a green check.
+2. Set `LOOM_REF` to a 40-character Loom commit SHA, of the release this file
+   comes from or a later one (older ones name the command `loom okf-lint`). The
+   job refuses any other value: the rules are versioned with Loom, and a branch
+   or tag can move under a green check.
 3. Set `OKF_ROOT` to the bundle directory (the one holding the root
    `index.md`): one namespace's bundle, or run the job in a matrix over the
    namespaces the repository holds.
@@ -53,7 +54,7 @@ with `uv run --frozen`, so the packages come from that commit's `uv.lock`;
 one `LOOM_REF` is one set of rules and one set of dependencies. It prints the
 summary and the first forty findings, sorted by severity, id and path, uploads
 `okf-lint.json` as an artifact, and fails on exit 2 or on a lint that did not
-run.
+run (any other exit code, or no report).
 
 Every action is pinned to a full commit SHA, with its version in a comment.
 The workflow asks for `contents: read` only, and neither checkout keeps the
@@ -67,8 +68,8 @@ The same command, the same result:
 ```bash
 git clone https://github.com/ClickHouse/loom .okf-lint-loom
 git -C .okf-lint-loom checkout <LOOM_REF>
-uv run --project .okf-lint-loom --frozen --python 3.12 loom okf-lint <OKF_ROOT>          # human report
-uv run --project .okf-lint-loom --frozen --python 3.12 loom okf-lint <OKF_ROOT> --json   # the CI report
+uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT>          # human report
+uv run --project .okf-lint-loom --frozen --python 3.12 loom lint <OKF_ROOT> --json   # the CI report
 ```
 
 ## The generation digest

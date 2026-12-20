@@ -1,4 +1,4 @@
-"""`import-okf` counts a failed write against its one concept, link or batch
+"""`loom import` counts a failed write against its one concept, link or batch
 and carries on, so the client raises RuntimeError for every failure: no
 answer, a non-200 (named by the error envelope, never the raw body, which
 quotes the concept back) and a body that is not JSON."""
@@ -111,7 +111,7 @@ async def test_a_call_the_request_pool_refused_is_sent_once_more_after_its_wait(
 async def test_a_200_answer_is_counted_into_the_run_and_a_refusal_is_not(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when the client of `export-okf` and `import-okf` does not count the notes of
+    """Fails when the client of `loom export` and `loom import` does not count the notes of
     an answered call into the open run, or counts a refusal's body: two 200 answers and
     one 422 that carry the same keys are two calls."""
     answers = iter(
