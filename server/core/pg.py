@@ -2039,6 +2039,11 @@ LOCK_RECORD_KEYS = (
 # erasure page.
 REPORTS_LOCK_KEY = "hashtextextended('loom.knowledge_reports/' || $1::text, 0)"
 
+# The advisory lock of an org's corrections (`$1` the org), as REPORTS_LOCK_KEY is the
+# reports': each transaction of their erasure step holds it alone, and a caller of a
+# `loom.corrections` write (`server/knowledge/store/pg_corrections.py`) must hold it shared.
+CORRECTIONS_LOCK_KEY = "hashtextextended('loom.corrections/' || $1::text, 0)"
+
 
 async def _lock_namespaces(
     conn: Any,

@@ -9,9 +9,10 @@ refuses it before a byte leaves (`check_request`, run by
 the model client asks the same through `check`.
 
 The scope is the call's attribution (`customer.attribution`), and the namespaces of the
-text it carries that was read elsewhere (`carrying`: a rerank's candidates, the rows and
-hits an answer, a synthesis or a judge hands its model, the tool results an assistant
-answer's turns carry). It is restricted when one of them is a mirror, a namespace the
+text it carries that was read elsewhere (`carrying`: a rerank's candidates, the sentence
+windows a knowledge search embeds to narrow its hits to a span, the rows and hits an
+answer, a synthesis or a judge hands its model, the tool results an assistant answer's
+turns carry). It is restricted when one of them is a mirror, a namespace the
 directory may restrict (True when the directory cannot say), or no single namespace
 (`UNNAMED`): a call for the whole org may carry any of its namespaces' text, a mirror's
 included. A job's batch therefore keeps each namespace's rows apart while some endpoint
@@ -41,6 +42,7 @@ import httpx
 
 from server.clients._http import KEY_HEADERS
 from server.core import naming
+from server.core.diagnostics import public_diagnostics
 from server.core.errors import ModelEndpointInsecure
 from server.core.hosts import is_loopback_host
 from server.core.ttl_cache import TtlCache
@@ -268,7 +270,12 @@ def _observe(host: str, seen: Posture) -> None:
 def _log_held(host: str, scope: tuple[str, str], restricted: tuple[str, str]) -> None:
     """One WARNING per host, scope and restricted scope a minute: the host, the call's org
     and namespace and, when another, the one whose text held it, never the URL's path or
-    what the call carried."""
+    what the call carried. Nothing under private work or while a mirror-marked request's
+    HTTP owner is bound (`public_diagnostics`), where log lines are dropped: a key kept for
+    one would hold the org and the mirror's name, and silence the next public hold's line
+    for a minute."""
+    if not public_diagnostics():
+        return
     key = (host, *scope, restricted)
     if key in _logged:
         return

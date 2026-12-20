@@ -2517,6 +2517,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeCatalogOutput>, crate::CallFailure> {
         self.call("knowledge.catalog", &request, options).await
     }
+    /// Call `knowledge.access.explain`.
+    pub async fn knowledge_access_explain(
+        &self,
+        request: crate::KnowledgeAccessExplainInput,
+    ) -> Result<crate::KnowledgeAccessExplainOutput, crate::Error> {
+        self.knowledge_access_explain_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.access.explain` with per-request options and metadata.
+    pub async fn knowledge_access_explain_with_options(
+        &self,
+        request: crate::KnowledgeAccessExplainInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeAccessExplainOutput>, crate::CallFailure> {
+        self.call("knowledge.access.explain", &request, options)
+            .await
+    }
     /// Call `knowledge.source.import_archive`.
     pub async fn knowledge_source_import_archive(
         &self,

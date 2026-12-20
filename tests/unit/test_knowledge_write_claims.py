@@ -32,6 +32,7 @@ from server.knowledge.app import (
     dedup,
     document_gate,
     document_rules,
+    screening,
     source_sync,
     source_sync_mirror,
 )
@@ -39,6 +40,7 @@ from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
 from server.knowledge.domain import access_list
 from server.knowledge.domain.document_gate import DocumentAdmission, HeldDocument
+from server.knowledge.domain.source_controls import Controls
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import documents as documents_repo
 from tests.unit.test_knowledge_delete_looks_again import (
@@ -53,6 +55,7 @@ from tests.unit.test_knowledge_delete_looks_again import (
 )
 
 Op = Callable[[], Awaitable[Any]]
+CLOUD = "AKIA" + "Q7" * 8  # a cloud key's shape, joined while a test runs
 
 
 MIRROR = "acl-0123456789abcdef01234567"
@@ -497,6 +500,41 @@ def test_reindex_refused_when_an_ingest_publishes_before_the_claim(
     assert len(store.claims.takes) == takes + 1
     assert (store.documents[URI].ingestion_id, store.documents[URI].title) == ("job-1", "T")
     assert "datasets carried" not in store.log
+
+
+def test_a_metadata_edit_masks_its_title_once_unless_the_live_row_names_another_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The title is masked before the claim and kept under it; a live row whose source
+    tag changed since has other allow patterns, so it is masked again under them."""
+    store = _Claimed(monkeypatch)
+    asyncio.run(_upsert("first text"))
+    policies: list[list[str]] = []
+    owner_policy = screening.owner_policy
+    # The drive source's allow pattern matches the value whole: under it the value stays.
+    drive = screening.policy_for(Controls("drive-1", secret_allow_patterns=(CLOUD,)))
+
+    async def recorded(org: str, namespace: str, tags: Any) -> Any:
+        policies.append(list(tags))
+        return drive if "source:drive" in tags else await owner_policy(org, namespace, [])
+
+    monkeypatch.setattr(screening, "owner_policy", recorded)
+    asyncio.run(_metadata(title=f"Key {CLOUD}"))
+    assert store.documents[URI].title == "Key [secret removed: cloud_key]"
+    assert policies == [[]]
+    admission = kh._title_admission
+
+    async def tagged_since(edited: Any, row: Any) -> Any:
+        held = store.documents[URI]
+        moved = {"tags": ["source:drive"], "version": held.version + 100}
+        store.documents[URI] = held.model_copy(update=moved)
+        return await admission(edited, row)
+
+    monkeypatch.setattr(kh, "_title_admission", tagged_since)
+    policies.clear()
+    out = asyncio.run(_metadata(title=f"New {CLOUD}"))
+    assert policies == [[], ["source:drive"]]
+    assert out.title == f"New {CLOUD}"
 
 
 def test_retire_leftovers_takes_no_claim_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:

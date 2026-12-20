@@ -548,6 +548,14 @@ describe("syncCounts", () => {
     expect(syncCounts(sync(turn))).toBe(plain);
   });
 
+  it("the counts name the secrets a turn masked or held and the documents it refused", () => {
+    const turn = { status: "ok", documents_seen: 4, changed: 3 };
+    expect(syncCounts(sync({ ...turn, secrets_masked: 2, secrets_held: 1, documents_refused: 1 }))).toBe(
+      "4 documents listed · 3 written · 2 secrets masked · 1 secret held · 1 refused for a secret",
+    );
+    expect(syncCounts(sync({ ...turn, secrets_masked: 0 }))).toBe("4 documents listed · 3 written");
+  });
+
   it("a suite's refusal has words in the not-converted detail", () => {
     expect(unconvertedDetail({ "write_refused:CHECKS_REQUIRED": 2, "write_refused:LOCKED": 1 })).toBe(
       "held by a required suite: 2; write_refused:LOCKED: 1",

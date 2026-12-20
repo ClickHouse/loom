@@ -169,6 +169,27 @@ describe("The Library and hidden text", () => {
     expect(await axeViolations(banner)).toEqual([]);
   });
 
+  it("says how many bidirectional controls the text holds, and nothing at none", async () => {
+    api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: TEXT, bidi_controls: 2 });
+    history.replaceState(null, "", "/documents");
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));
+    await settle();
+    expect(
+      within(screen.getByRole("dialog")).getByText(
+        "The text holds 2 bidirectional controls, which can make it read in another order than it displays.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    api.getKnowledge.mockResolvedValue({ found: true, source_uri: URI, content: TEXT });
+    render(<Documents />);
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Preview Guide" }));
+    await settle();
+    expect(within(screen.getByRole("dialog")).queryByText(/bidirectional/)).toBeNull();
+  });
+
   it("names no hidden-text field in what it lists, so a server a release behind answers", async () => {
     history.replaceState(null, "", "/documents");
     render(<Documents />);

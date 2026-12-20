@@ -445,6 +445,7 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "inbox.principals",
             "instance.transfer.get",
             "instance.transfer.list",
+            "knowledge.access.explain",
             "knowledge.corrections.get",
             "knowledge.corrections.list",
             "knowledge.dedup_list",

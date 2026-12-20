@@ -9,9 +9,9 @@ tool the listing does not carry and `loom_op` does not route, as for an op hidde
 MCP) renders as nothing: the reply drops its `next` and the cut keeps its counts.
 
 `render_nexts` renders every continuation of a reply at the places its op's output model
-declares (`continuation_places`). An MCP `tools/call` renders its result for the listing
-of its connection's URL selectors (`mcp_listing`); HTTP serves a continuation as it
-dumps, `{op, arguments}`.
+declares (`continuation_places`), through its models and typed dicts. An MCP
+`tools/call` renders its result for the listing of its connection's URL selectors
+(`mcp_listing`); HTTP serves a continuation as it dumps, `{op, arguments}`.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from pydantic import BaseModel
+from typing_extensions import get_type_hints, is_typeddict
 
 from server.core.read_envelope import NextCall
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -35,8 +36,8 @@ from server.transport.mcp_tools import listed_tool_names
 # it. A list on the way is read item by item.
 Places = Mapping[str, "Places"]
 
-# A section an output model leaves open that holds another op's answer, by the op:
-# `loom_search`'s knowledge section is a `knowledge.search` answer
+# A section whose answer is another op's, by the op; its places replace those the output
+# model gives it: `loom_search`'s knowledge section is a `knowledge.search` answer
 # (`fanout._filtered_knowledge`).
 _SECTIONS: Mapping[str, Mapping[str, str]] = {"search.query": {"knowledge": "knowledge.search"}}
 
@@ -85,9 +86,10 @@ def render_next(call: NextCall, listing: Listing) -> dict[str, Any] | None:
 @functools.cache
 def continuation_places(op_name: str) -> Places:
     """Where an answer of `op_name` holds its continuations: each field its output model
-    types as a `NextCall`, at any depth, and each `_SECTIONS` entry. Nothing else of the
-    answer is read, so JSON a caller wrote (a task's brief, a run's metadata) is served
-    as written, whatever keys it holds."""
+    types as a `NextCall`, at any depth of its models and typed dicts (a `loom_search`
+    memory hit's `quote`), and each `_SECTIONS` entry, which stands for the whole section.
+    Nothing else of the answer is read, so JSON a caller wrote (a task's brief, a run's
+    metadata) is served as written, whatever keys it holds."""
     model = getattr(OPERATIONS_BY_NAME.get(op_name), "output_model", None)
     places = (
         _model_places(model, frozenset())
@@ -95,35 +97,51 @@ def continuation_places(op_name: str) -> Places:
         else {}
     )
     for key, inner in _SECTIONS.get(op_name, {}).items():
-        # An empty tree marks a continuation, so a section holding none is no place.
+        # The section's places are its op's. An empty tree marks a continuation, so a
+        # section holding none is no place.
         if inner_places := continuation_places(inner):
             places[key] = inner_places
+        else:
+            places.pop(key, None)
     return places
 
 
-def _model_places(model: type[BaseModel], seen: frozenset[type[BaseModel]]) -> dict[str, Places]:
-    """The continuation places of a dumped `model`, by its fields' serialized names. A
-    model already on the way (`seen`) is not read again, so a recursive model ends."""
+def _model_places(model: type, seen: frozenset[type]) -> dict[str, Places]:
+    """The continuation places of a dumped `model`, a model or a typed dict, by its
+    fields' serialized names. A model already on the way (`seen`) is not read again, so a
+    recursive model ends."""
     seen = seen | {model}
     places: dict[str, Places] = {}
-    for name, field in model.model_fields.items():
-        held = _models_in(field.annotation)
+    for name, annotation in _fields(model):
+        held = _models_in(annotation)
         below: dict[str, Places] = {}
         if NextCall not in held:
             for inner in held - seen:
                 below.update(_model_places(inner, seen))
             if not below:
                 continue
-        places[field.serialization_alias or field.alias or name] = below
+        places[name] = below
     return places
 
 
-def _models_in(annotation: Any) -> set[type[BaseModel]]:
-    """The models a value of `annotation` is, or holds as the items of a list, through
-    any union or annotation, so a `list[NextCall]` field is a continuation place whose
-    items `render_nexts` renders one by one. A mapping's values are not read: its keys
-    are no fields."""
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+def _fields(model: type) -> list[tuple[str, Any]]:
+    """Each field of a model or a typed dict: its serialized name and its annotation."""
+    if is_typeddict(model):
+        return list(get_type_hints(model, include_extras=True).items())
+    return [
+        (field.serialization_alias or field.alias or name, field.annotation)
+        for name, field in model.model_fields.items()  # type: ignore[attr-defined]
+    ]
+
+
+def _models_in(annotation: Any) -> set[type]:
+    """The models and typed dicts a value of `annotation` is, or holds as the items of a
+    list, through any union or annotation, so a `list[NextCall]` field is a continuation
+    place whose items `render_nexts` renders one by one. A mapping's values are not read:
+    its keys are no fields."""
+    if isinstance(annotation, type) and (
+        issubclass(annotation, BaseModel) or is_typeddict(annotation)
+    ):
         return {annotation}
     if typing.get_origin(annotation) in (dict, Mapping):
         return set()

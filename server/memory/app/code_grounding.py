@@ -22,6 +22,7 @@ import logging
 import re
 from typing import Any
 
+from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_scope
 from server.memory.domain import code_change
 from server.memory.store.code_links import LinkRow
@@ -655,9 +656,11 @@ def _warn_once(msg: str, exc: BaseException) -> None:
     """A fail-open code-plane read that raises is a deployment fault (a
     missing column, a disabled gate), not noise: say so once per process at
     WARNING and keep the debug detail for the rest, so a read that fails on
-    every ask cannot hide behind a debug line."""
+    every ask cannot hide behind a debug line. Where diagnostics are not public the
+    warning is dropped, so it keeps no key: a marked ask's held model call does not hide
+    a later fault."""
     key = msg.split(":")[0]
-    if key in _WARNED:
+    if key in _WARNED or not public_diagnostics():
         logger.debug(msg, exc)
         return
     _WARNED.add(key)

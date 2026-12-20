@@ -2215,7 +2215,7 @@ async def test_stale_links_read_only_repositories_the_caller_may_read(monkeypatc
     monkeypatch.setattr(code_links.store, "stale_of_served", stale_of_served)
     monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
     monkeypatch.setattr(code_link_reads, "configured_repos", lambda: cfgs)
-    monkeypatch.setattr(code_link_reads, "repo_tag", lambda r: f"repo:{r}")
+    monkeypatch.setattr(code_link_reads, "entry_tag", lambda remote, repo: f"repo:{remote or repo}")
     monkeypatch.setattr(
         code_link_reads.code, "trunk_namespace", lambda org, ns: "" if ns == "ns" else ns
     )

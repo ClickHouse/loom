@@ -22,7 +22,7 @@ from urllib.parse import urlencode
 from server.code.domain.anchor import bare_name
 from server.code.domain.extract.context_text import module_of
 from server.code.domain.index import repo_documents
-from server.code.domain.index.remote import host_owner_name
+from server.code.domain.index.remote import entry_host_owner_name
 from server.knowledge.domain.anchor_grammar import AnchorWarning, Declared, parse_entry
 
 Section = Literal["entry_points", "public", "called_by", "calls_into", "tests"]
@@ -733,10 +733,12 @@ def publisher(*, in_trunk: bool, repo_label: str, namespace: str) -> str:
     return f"a maintainer of {repo_label}" if in_trunk else f"a writer of {namespace}"
 
 
-def repo_ref(git_remote: str, repo_id: str) -> str:
+def repo_ref(git_remote: str, repo: str, repo_id: str) -> str:
     """How a document names its repository (`loom-repo`, and its address outside the
-    trunk): `host/owner/name` of the remote, else `repo:<id>`."""
-    return host_owner_name(git_remote) or f"repo:{repo_id}"
+    trunk): `host/owner/name` of the entry `repo` fetched from `git_remote`, else
+    `repo:<id>` where the entry names no host, owner and name. An entry whose remote is
+    a path on the machine is named by its name, never by the folders of a path."""
+    return entry_host_owner_name(git_remote, repo) or f"repo:{repo_id}"
 
 
 def address(*, scope: Scope, in_trunk: bool, repo_ref: str) -> str:

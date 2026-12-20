@@ -1712,7 +1712,9 @@ async def _documents(run: _Run) -> None:
     source_uri the target namespace serves or has served is left as it is, whether an
     earlier run wrote it or the target's owners did, before the run or during it: each
     is read just before its write. A document a required regression suite of the target
-    holds is left out and counted `documents_checks_required`, and the import goes on."""
+    holds is left out and counted `documents_checks_required`, and the import goes on.
+    Each is screened under the policy of the target's source its tag names
+    (`screening.owner_policy`), which masks where it would refuse."""
     from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
@@ -1757,7 +1759,12 @@ async def _documents(run: _Run) -> None:
             # PublicationPending: committed, and the delivery worker publishes it.
             with _for(d), contextlib.suppress(PublicationPending):
                 await handle_knowledge_upsert(
-                    request, review_route="instance.import", hidden=hidden
+                    request,
+                    review_route="instance.import",
+                    hidden=hidden,
+                    # The target's source of the same name screens it; text another
+                    # instance stored is masked where a policy refuses, never left out.
+                    rewrite=True,
                 )
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing

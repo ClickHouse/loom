@@ -137,7 +137,8 @@ def test_a_repository_is_named_by_its_tag_its_id_or_its_remote() -> None:
         [("repository", f"repo:{RID}"), ("repository", RID), ("repository", f" {REMOTE} ")]
     )
     assert [t.key() for t in got] == [f"repository:{RID}"]
-    for bad in ("repo:xyz", "not a repository", "  "):
+    # A path on the machine names no repository: its folders are no host, owner or name.
+    for bad in ("repo:xyz", "not a repository", "  ", "/srv/git/acme/api.git"):
         with pytest.raises(ValidationError):
             normalized_targets([("repository", bad)])
 
@@ -159,15 +160,17 @@ def _refusal(named: str) -> str:
         ("ci:made-up@git.example:api.git", "'git.example/api'"),
         ("https://git.example/api.git?token=made-up", "the value sent"),
         ("https://git.example/api.git#made-up", "the value sent"),
-        ("ci@made-up@git.example:api.git", "the value sent"),
+        ("ci@made-up@git.example:api.git", "'git.example/api'"),
+        ("ci:made/up@git.example/api", "the value sent"),
     ],
 )
 def test_a_refused_repository_target_reads_its_quoted_name_or_fixed_words_and_the_remedy(
     value: str, named: str
 ) -> None:
     """Fails when the refusal of a remote that names no repository is any text but the
-    reference without its user info between quotes, or the fixed words for a value with a
-    query, a fragment or an `@` its reduction keeps, followed by the remedy."""
+    reference without its user info between quotes, its host part read after its last
+    `@`, or the fixed words for a value with a query, a fragment or an `@` its reduction
+    keeps, followed by the remedy."""
     with pytest.raises(ValidationError) as e:
         normalized_targets([("repository", value)])
     assert e.value.message == _refusal(named)
@@ -179,6 +182,67 @@ def test_a_refused_repository_target_with_no_scheme_or_login_is_named_as_typed()
     with pytest.raises(ValidationError) as e:
         normalized_targets([("repository", "not a repository")])
     assert "'not a repository'" in e.value.message
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/srv/git/acme/api.git",
+        "file:///srv/git/acme/api.git",
+        "C:/Users/ci/acme/api",
+        "C:\\Users\\ci\\acme\\api",
+        "~/git/acme/api",
+        "ci@/srv/git/acme/api.git",
+        "git.example/acme/api\\1234",
+    ],
+)
+def test_a_refused_repository_target_that_is_a_path_on_the_machine_is_named_by_no_folder(
+    value: str,
+) -> None:
+    """Fails when the refusal of a repository target that is a path on the machine (plain,
+    a `file` URL, one with a drive letter, one under `~/` or one after a login) or whose
+    reduction holds a `\\` is any text but the fixed words and the remedy, in the answer
+    or in its bounded first line: it then holds a folder of the value."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", value)])
+    assert e.value.message == _refusal("the value sent")
+    assert bounded_error(e.value) == ("ValidationError", _refusal("the value sent"))
+    assert not any(
+        part in e.value.message for part in ("srv", "git", "acme", "api", "Users", "1234")
+    )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "ssh://ci:made-up%40git.example/acme/api.git",
+        "ci%40git.example:acme/api.git",
+        "git.example/acme/api%3Fmade-up",
+        "https://git.example/acme/api%23made-up",
+        "acme/api%40team",
+        # the escape stands in a user info the reader cuts
+        "https://ci%40corp:made-up@git.example/api.git",
+    ],
+)
+def test_a_refused_repository_target_with_a_percent_encoded_character_is_named_by_the_fixed_words(
+    value: str,
+) -> None:
+    """Fails when a repository target that holds a percent-encoded `@`, `?` or `#` names
+    a repository, or when its refusal is any text but the fixed words and the remedy, in
+    the answer or in its bounded first line: it then holds a part of the value."""
+    with pytest.raises(ValidationError) as e:
+        normalized_targets([("repository", value)])
+    assert e.value.message == _refusal("the value sent")
+    assert bounded_error(e.value) == ("ValidationError", _refusal("the value sent"))
+
+
+def test_a_repository_target_whose_escape_stands_in_a_cut_user_info_names_its_repository() -> None:
+    """Fails when an escape inside a user info the reader cuts costs a repository target
+    its id: the remote names the repository of the URL without that user info."""
+    (target,) = normalized_targets(
+        [("repository", "https://ci%40corp:made-up@git.example/acme/api.git")]
+    )
+    assert target == normalized_targets([("repository", "https://git.example/acme/api.git")])[0]
 
 
 @pytest.mark.parametrize(
