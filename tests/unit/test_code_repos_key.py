@@ -95,6 +95,8 @@ KEYS: dict[str, tuple[str, str]] = {
     "ssh://git@git.example:2222/api.git": ("git.example/api", PORT),
     "ssh://git.example:2222/api.git": ("git.example/api", PORT),
     "git.example:8443/api": ("git.example/api", PORT),
+    # With no scheme and no `/`, the digits after the `:` are a path, never a port.
+    "git.example:2222": ("git.example/2222", LAST_TWO),
     "https://git.example:8443/api/": ("git.example/api", PORT),
     # In `login@host:path` the digits after the `:` are an owner, never a port.
     "git@git.example:2222/api.git": ("2222/api", LAST_TWO),

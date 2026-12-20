@@ -12273,15 +12273,18 @@ in ClickHouse as before.
      names `host/acme:team/api`, `https://host:8443/acme/api:v2` names
      `host/acme/api:v2`, and the `host/owner/name` a client sends for such a
      repository reads as itself. A URL that ends with its port (`https://host:8443`)
-     has its host alone, so no owner and name. Four kinds of value so reduce to other
-     parts on N than on N-1, the build before this rule: one with a scheme whose name
-     holds a digit, a `.` or a `-`; one with a `:` after the first `/` that follows
-     its host; one with a second `:` before that `/`; and a URL that ends with its
-     port. For the first three the two builds can derive two `host/owner/name` and
-     two ids, or one build an id and the other none; the last has an id on neither
-     build, and an `owner/name` on N-1 alone. Every other value reduces alike on both
-     builds, among them `login@host:path`, `host:path`, `host:port/path` and a
-     `host:digits` written with no scheme and no `/`, which stays a host and a path.
+     has its host alone, so no owner and name. Four kinds of value can so reduce to
+     other parts on N than on N-1, the build before this rule: one with a scheme whose
+     name holds a digit, a `.` or a `-`; one with a `:` after the first `/` that
+     follows its host; one with a second `:` before that `/`; and a URL that ends with
+     its port. A `login@host:path` or a `host:path` that holds no `:/` and no
+     `:<digits>/` reduces alike on both builds, a `:` in its path included:
+     `git@host:acme/api:v2` names `host/acme/api:v2` on N and on N-1. For the first
+     three kinds the two builds can derive two `host/owner/name` and two ids, or one
+     build an id and the other none; the last has an id on neither build, and an
+     `owner/name` on N-1 alone. Every other value reduces alike on both builds, among
+     them `login@host:path`, `host:path`, `host:port/path` and a `host:digits` written
+     with no scheme and no `/`, which stays a host and a path.
      The Python SDK and the coding-agent plugins reduce by N's rule from the release
      and the plugin version that carry it. The code registry stores an entry's remote,
      never its id, tag or key, which are derived at each read: an entry whose remote
@@ -12306,16 +12309,16 @@ in ClickHouse as before.
      on each build by its own reduction, so the key of an entry whose owner or name
      holds a `:` holds that `:` on N. A client with the rule names a checkout of such
      a repository by the same two parts. A client without it names the checkout by
-     the two parts N-1 derives, which N matches to no such entry: the checkout is read
-     as one this server does not index until the client carries the rule. An
-     `owner/name` whose owner holds a `:` has no host before that `:` when it is
-     written alone, so both builds read it as a host and a path, or as a host and a
-     port. With the client and the server on N, a lookup by name (`code.repos` from
-     the coding-agent plugins, `loom doctor` and the `loom docs` commands) so reads a
-     checkout of a repository whose owner holds a `:` as one this server does not
-     index: such a repository is named by its `host/owner/name`, its `repo:<id>` or
-     its code namespace. One whose name alone holds the `:` is found by its
-     `owner/name`. A memory that a hook, `loom ingest-transcript` or
+     the two parts N-1 derives: where they are not N's, N matches them to no such
+     entry and the checkout is read as one this server does not index until the client
+     carries the rule. An `owner/name` whose owner holds a `:` has no host before that
+     `:` when it is written alone, so both builds read it as a host and a path, or as
+     a host and a port. With the client and the server on N, a lookup by name
+     (`code.repos` from the coding-agent plugins, `loom doctor` and the `loom docs`
+     commands) so reads a checkout of a repository whose owner holds a `:` as one this
+     server does not index: such a repository is named by its `host/owner/name`, its
+     `repo:<id>` or its code namespace. One whose name alone holds the `:` is found by
+     its `owner/name`. A memory that a hook, `loom ingest-transcript` or
      `loom import-native-memory` tagged keeps its tags: one captured by a client
      without the rule carries the id N-1 derives and stays in that id's scope, or,
      where N-1 derives none, its `project:` tag and no `repo:` tag; a capture by a
