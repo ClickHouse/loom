@@ -237,7 +237,9 @@ class Settings(
         self._loaded_from = dict(LOADING)
 
     @classmethod
-    def validated(cls, values: Mapping[str, Any]) -> Settings:
+    def validated(
+        cls, values: Mapping[str, Any], *, dashboard_local_llm_root: str = ""
+    ) -> Settings:
         """`values` (every field) validated as one object under the rules a load runs,
         reading no source: the environment and the files were read at load and may have
         changed or broken since. `model_validate` would run `__init__`, which reads them.
@@ -245,7 +247,9 @@ class Settings(
         out = cls.__new__(cls)
         # What `BaseModel.__init__` runs, with a validation context.
         cls.__pydantic_validator__.validate_python(
-            dict(values), self_instance=out, context={RECHECK: True}
+            dict(values),
+            self_instance=out,
+            context={RECHECK: True, "dashboard_local_llm_root": dashboard_local_llm_root},
         )
         return out
 

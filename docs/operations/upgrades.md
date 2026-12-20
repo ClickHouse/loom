@@ -409,13 +409,19 @@ with each upload ([access lists on worker uploads](../architecture/access-lists.
 build without it would serve such a copy to nobody, and its rewrite of the copy would
 drop the list, so `knowledge.source.worker_assign` with `access: mirrored` answers 503
 `rollout_incomplete` with `retry_after_s: 30` until every live replica runs migration
-306, and `ops.capabilities` reports `access_lists: pending` until then. No source worker
-release sends a list yet, so a mirrored source stores no copy: each upload of its turn
-is answered `access_missing`, and nothing is stored. A rollback keeps a mirrored source
-listed; the older build offers it no turn and serves its copies to nobody. Under the
-Postgres authority, Postgres migration 132 builds the index the walk of the assigned
-sources reads, concurrently; the index migration 102 built stays for the older build's
-walk.
+306, and `ops.capabilities` reports `access_lists: pending` until then. A rollback keeps
+a mirrored source listed; the older build offers it no turn and serves its copies to
+nobody. Under the Postgres authority, Postgres migration 132 builds the index the walk
+of the assigned sources reads, concurrently; the index migration 102 built stays for the
+older build's walk.
+
+Upgrade the source workers before switching a source to mirrored. A worker that sends
+lists does so only to a server whose claim answer lists `access_lists` among its
+`server_features`, and only on a mirrored turn; against a server without the word it
+uploads no document that carries a list and counts it `withheld_n1`, so no copy every
+reader of the namespace reads is made of it. A worker release that sends no list stops
+a mirrored source's turn at its first upload, which the server answers
+`access_missing`, and stores nothing.
 
 ## Outbound host enforcement
 
@@ -716,8 +722,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    `LOOM_DOCUMENT_OBJECT_STORE=s3`, since the previous build reads a bucket row's empty
    `data` and answers its download `410 BLOB_GONE` (rule 9); and
    `LOOM_CODE_COMPILER_SHARE_MIRROR_PACKS`, since the previous build's git jobs could write
-   the mirror's packs through a tier checkout (rule 64). Save a local embedder in Admin ›
-   Models only then as well, when the previous build cannot read one: a process of that
+   the mirror's packs through a tier checkout (rule 64). Wait until then to save a local
+   embedder, a local LLM or an embedding-only configuration in Settings › Models & keys
+   if the previous build cannot read that choice. A process of that
    build refuses to start on one, and one already running stops applying model changes
    (rule 177).
 9. A deployment with `LOOM_CODE_ASK_MEMORY_NAMESPACE` set, now or at any time before,
@@ -1237,14 +1244,15 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    the upgrade procedure until it lists no holder, then the new build's `loom migrate`: it
    also copies the document sources' sync states into Postgres and runs the first boot's
    one-time steps, which carry every ClickHouse table this release moves to Postgres, the
-   learnings queue, the conversation threads and the messages' saved state among them; a
-   boot would do both under the startup probe's budget, and refuses to copy more than
-   1,000,000 conversation thread rows or saved messages, naming `loom migrate`. No sync
-   state is read before their copy ends (rules 322 and 370 of
+   learnings queue, the conversation threads, the messages' saved state and the knowledge
+   reports among them; a boot would do both under the startup probe's budget, and refuses
+   to copy more than 1,000,000 conversation thread rows or saved messages, naming
+   `loom migrate`. No sync state is read before their copy ends (rules 322, 370 and 561 of
    [rolling upgrades](../architecture/rolling-upgrades.md#the-rules) give the queries that
-   size the sync states and the learnings queue). The copy of the working-memory blocks and
-   the conflict allowlist pairs takes about five minutes for a million live rows, and that
-   of the similarity calibrations seconds; count the blocks and pairs on ClickHouse with
+   size the sync states, the learnings queue and the knowledge reports). The copy of the
+   working-memory blocks and the conflict allowlist pairs takes about five minutes for a
+   million live rows, and that of the similarity calibrations seconds; count the blocks and
+   pairs on ClickHouse with
    `SELECT count() FROM loom.conflict_allowlist FINAL WHERE tombstoned_at IS NULL` and
    `SELECT count() FROM loom.working_memory FINAL WHERE tombstoned_at IS NULL`. The copy of
    the shared copies takes about 8.5 minutes for a million keys of `loom.shared` (an
@@ -1732,8 +1740,8 @@ DELETE FROM loom.memory_usage_events
 WHERE credited_at < now() - INTERVAL (<days> - 1) DAY
 ```
 
-Before rolling back to a build that
-cannot read a local embedder saved in Admin › Models, reset the model settings to the
+Before rolling back to a build that cannot read a saved local embedder, local LLM or
+embedding-only configuration, reset the model settings to the
 environment (Admin › Models, or `POST /v1/admin/models/reset`), once any model change in
 progress has finished: a queued, validating, rebuilding or failed change refuses the
 reset. A failed one is retried (Retry rebuild in Admin › Models, or

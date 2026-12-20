@@ -63,7 +63,7 @@ class ReportedTarget:
 
 @dataclass(frozen=True, slots=True)
 class ReportedTargets:
-    """The reported targets, most reports first, and whether more exist than the cap."""
+    """The reported targets, most reports first, and whether the answer leaves some out."""
 
     targets: tuple[ReportedTarget, ...]
     filled: bool
@@ -114,12 +114,16 @@ async def _held(org: str, namespace: str, rows: list[dict[str, Any]]) -> set[str
 async def reported_targets(org: str, namespace: str, cap: int) -> ReportedTargets:
     """The first `cap` reported targets of the namespace, most open reports first, in an
     order two calls agree on. The read asks for one row over the cap: getting it means
-    more targets are reported than the answer holds (`filled`). A target is listed while
-    its report is open, whether or not its memory or document still exists; a document
-    says whether the namespace holds it (`held`)."""
+    more targets are reported than the answer holds (`filled`). Under the Postgres
+    authority a read that stopped at the reports' scan cap is `filled` too, since targets
+    past it are left out. A target is listed while its report is open, whether or not its
+    memory or document still exists; a document says whether the namespace holds it
+    (`held`)."""
     if cap < 1:
         # `LIMIT 0` would answer "no target" for a namespace that has some.
         raise ValueError(f"cap must be at least 1, got {cap}")
-    rows = await store.open_on_targets(org, namespace, cap + 1)
-    held = await _held(org, namespace, rows[:cap])
-    return ReportedTargets(tuple(_target(r, held) for r in rows[:cap]), filled=len(rows) > cap)
+    page = await store.open_on_targets(org, namespace, cap + 1)
+    rows = page.rows[:cap]
+    held = await _held(org, namespace, rows)
+    filled = len(page.rows) > cap or page.capped
+    return ReportedTargets(tuple(_target(r, held) for r in rows), filled=filled)

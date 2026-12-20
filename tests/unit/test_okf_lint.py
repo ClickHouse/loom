@@ -1,4 +1,4 @@
-"""`loom okf-lint`: every finding id on a broken bundle, the
+"""`loom lint`: every finding id on a broken bundle, the
 exit contract, the JSON shape, and the acceptance line — a fresh export from
 `plan_bundle` lints clean."""
 

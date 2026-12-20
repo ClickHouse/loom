@@ -50,6 +50,9 @@ WAIT_S = 10.0
 # after which its claim is taken over.
 CHANGE_S = 20.0
 _STATEMENT_S = 10
+# How long after a change starts a write of it can still land: the change's own bound and
+# that of a statement sent as the change is cut off.
+LANDS_WITHIN_S = CHANGE_S + _STATEMENT_S
 
 
 class NotClaimed(BackendUnavailableError):

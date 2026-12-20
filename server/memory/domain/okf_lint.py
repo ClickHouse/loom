@@ -1,10 +1,10 @@
-"""`loom okf-lint` — the compile gate for an OKF bundle.
+"""`loom lint` — the compile gate for an OKF bundle.
 
 A namespace exports as a directory of Markdown so memory changes can be reviewed
 as a diff, and a diff nobody can gate is a log, not a review. This module is the
 gate. It reads a bundle directory and nothing else — no
 ClickHouse, no HTTP — so it runs in a mirror repository's CI, in the mirror
-worker before a commit, and in front of `loom import-okf`.
+worker before a commit, and in front of `loom import`.
 
 Exit contract (the one a compile step in CI needs):
 
@@ -134,9 +134,7 @@ class LintReport:
         }
 
     def render(self) -> str:
-        lines = [
-            f"okf-lint — root={self.root} concepts={self.concepts} evidence={self.evidence_files}"
-        ]
+        lines = [f"lint — root={self.root} concepts={self.concepts} evidence={self.evidence_files}"]
         for sev, label in ((CRITICAL, "CRITICAL"), (WARNING, "WARNINGS"), (INFO, "INFO")):
             rows = [f for f in self.findings if f.severity == sev]
             if rows:

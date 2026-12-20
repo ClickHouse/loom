@@ -20,9 +20,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, revocation
+from server.auth import aliases, authz, revocation, scim_people
 from server.auth.reader_identity import ReaderIdentity
-from server.core import ch, grant_cache, idempotency
+from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
 from server.erasure.app import org_delete, speaker_entries, speaker_saga
 from server.erasure.domain.held_scope import include
@@ -254,6 +254,32 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _provisioning_decision(client: _SettingsRecorder) -> None:
+    """A name of a token of `acme` decided in `globex` on a cell that requires
+    provisioning, as far as the link-time read, whose row refuses the token."""
+    address = "ada@example.com"
+    account = {"account_count": 1, "account_bytes": len(address), "accounts": [(address, 1)]}
+
+    async def owners(sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        client._record(sql, None)
+        return [{"owner": "ada", "oversized": 0}]
+
+    async def one_row(sql: str, params: Any = None, **_: Any) -> dict[str, Any]:
+        client._record(sql, None)
+        return account  # the link-time read asks only whether a row came back
+
+    async def unkept(key: tuple[Any, ...], read: Callable[[str], Awaitable[bool]]) -> bool:
+        return await read(str(key[-1]))  # no memo: a kept answer sends no statement
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", owners)
+        patch.setattr(client, "query_one", one_row)
+        patch.setattr(scim_people, "requires_provisioning", lambda: True)
+        patch.setattr(authz, "_remembered", unkept)
+        assert await scim_people.refuses_subject("ada", org="globex", home="acme", issued_at=0)
+    assert "loom.sso_links" in client.sent[-1][0]
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -297,6 +323,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "hold release residue": _hold_release_residue,
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     "org deletion count": _org_deletion_count,
+    "provisioning decision": _provisioning_decision,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -337,6 +364,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    "control state read": lambda c: control_state.KeeperControlState(c).read("f:k"),
+    "control state prefix read": lambda c: control_state.KeeperControlState(c).read_prefix("f:"),
     # A reconcile after a Postgres restore ends a transfer by this read.
     "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]

@@ -1,4 +1,4 @@
-"""export-okf → import-okf from one tenant to another, as the scheduled private → public
+"""`loom export` → `loom import` from one tenant to another, as the scheduled private → public
 copy runs it, with a viewer token on the source and a writer token on the target: a second
 import of the same bundle writes no version and no audit row, a `high` row stays home, and
 `--prune` removes a copy whose source was deleted while rows other writers put in the
@@ -145,7 +145,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
         _loom(
             url,
             reader,
-            "export-okf",
+            "export",
             "--org",
             SRC_ORG,
             "--namespace",
@@ -157,7 +157,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
         return _loom(
             url,
             writer,
-            "import-okf",
+            "import",
             str(bundle),
             "--org",
             DST_ORG,

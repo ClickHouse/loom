@@ -10,7 +10,7 @@ process, through chDB, instead of on a ClickHouse server. It is for one user on 
 machine: memory shared by every coding-agent session, a code index of their own
 repositories, and the dashboard, with no Docker and no database to run. A team runs the
 full server. A git repository can carry one namespace's memory from Lite to another
-machine ([OKF bundles](../features/integrations/okf.md#carry-memory-to-another-machine)).
+machine ([export memory to Markdown](../features/integrations/okf.md#carry-memory-to-another-machine)).
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
 everything it runs. That package is published once the chdb-core release it pins

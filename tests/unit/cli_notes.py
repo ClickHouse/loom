@@ -79,7 +79,7 @@ def okf_client_over(
     *,
     refuse_from: int = 0,
 ) -> list[dict[str, Any]]:
-    """Make the client of `export-okf` and `import-okf` the real one over a transport that
+    """Make the client of `loom export` and `loom import` the real one over a transport that
     answers each op from `stand_in.post`, with `keys` beside the answer's fields, and
     answers a 500 from request number `refuse_from` on. Returns the list each answer
     given is added to."""

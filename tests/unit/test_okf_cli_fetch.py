@@ -1,4 +1,4 @@
-"""`loom export-okf` reads the rows the bundle needs: superseded rows stay in
+"""`loom export` reads the rows the bundle needs: superseded rows stay in
 the export so the supersedes chain has both
 ends; the typed edges are paged through memory.export_evidence kind=edges."""
 
@@ -431,7 +431,7 @@ def test_export_keeps_the_evidence_of_a_held_row_home(tmp_path, monkeypatch, cap
     cli_okf.register_okf_cli(parser.add_subparsers())
     out = tmp_path / "b"
     args = parser.parse_args(
-        ["export-okf", "--token", "t", "--org", "o", "--namespace", "ns", "--out", str(out)]
+        ["export", "--token", "t", "--org", "o", "--namespace", "ns", "--out", str(out)]
     )
     assert int(args.func(args)) == 0
     evidence = "\n".join(p.read_text() for p in (out / "evidence").rglob("*.md"))
@@ -593,7 +593,7 @@ async def test_a_high_row_past_its_retention_leaves_an_include_high_export_compl
 
 
 def _export_command(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """`export-okf` of namespace `ns` into a folder of the test's, as the parser reads it."""
+    """`loom export` of namespace `ns` into a folder of the test's, as the parser reads it."""
     import argparse
 
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
@@ -601,7 +601,7 @@ def _export_command(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     cli_okf.register_okf_cli(parser.add_subparsers())
     flags = ["--token", "t", "--org", "o", "--namespace", "ns", "--no-evidence"]
     return parser.parse_args(
-        ["export-okf", "--server-url", "http://loom", *flags, "--out", str(tmp_path / "b")]
+        ["export", "--server-url", "http://loom", *flags, "--out", str(tmp_path / "b")]
     )
 
 

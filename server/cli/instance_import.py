@@ -1164,7 +1164,7 @@ async def _links(run: _Run) -> None:
             continue
         row = {**link, "org": d.target_org, "namespace": d.target, "linked_by": run.actor}
         if pg.enabled() and not pg_sso_links.storable(row):
-            # A missing link reaches no account, and no link keeps anyone out.
+            # A missing link reaches no account and verifies none.
             log.warning(
                 "instance import: the link of %r to %r of org %r holds text or a key "
                 "Postgres cannot store; not imported",
