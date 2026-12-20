@@ -344,14 +344,12 @@ def _reference_project(config: str, ref: str) -> str:
 
 def _member_config(project: str, checkout: Path | None = None) -> str:
     """The config a member is indexed through: its own file, or the directory
-    member's `tsconfig.json` (a generated target names its directory's config).
+    member's `tsconfig.json`.
     A member *directory* named like a config (`x.json/`) is read through its
     own `tsconfig.json` whenever the checkout says it is a directory."""
     path = posix_path(project)
     if path in (".", ""):
         return "tsconfig.json"
-    if path == "tsconfig.scip.json" or path.endswith("/tsconfig.scip.json"):
-        return posix_path(str(PurePosixPath(path).parent / "tsconfig.json"))
     if path.endswith(".json") and checkout is not None and (checkout / path).is_dir():
         return f"{path}/tsconfig.json"
     if path.endswith(".json"):

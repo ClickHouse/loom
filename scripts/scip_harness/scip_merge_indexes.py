@@ -103,19 +103,23 @@ def owned_by(
     members: list[str],
     known_projects: list[str],
     kept: set[bytes] | frozenset[bytes] = frozenset(),
+    owner_of: dict[str, str] | None = None,
 ) -> list[str]:
     """The paths a member whose indexer failed would have given the merge: one of
     `members` is among the path's preferred owners and no part kept its document
     (`kept`, the raw paths `merge_indexes` returns). A path is compared as its raw bytes,
     the one spelling both sides hold. Sibling tsconfigs share a scope, so a sibling
     that indexed a file stands in for one that failed; the rest of the failed
-    sibling's files stay failed."""
+    sibling's files stay failed. `owner_of` adds the project whose compiler file list
+    holds the path (`ownership_of`), as the merge keeps its document wherever it lies."""
     failed = {_member_id(member) for member in members}
     out = []
     for path in paths:
         if path.encode("utf-8", "surrogateescape") in kept:
             continue
-        owners = _preferred_owners(known_projects, path)
+        owners = list(_preferred_owners(known_projects, path))
+        if owner_of and path in owner_of:
+            owners.append(owner_of[path])
         if any(_member_id(owner) in failed for owner in owners):
             out.append(path)
     return out
@@ -303,7 +307,9 @@ def main(argv: list[str] | None = None) -> int:
         # nothing and the file would lose its skip record.
         text = args.paths.read_bytes().decode("utf-8", "surrogateescape") if args.paths else ""
         candidates = [part for part in text.split("\0") if part]
-        failed = owned_by(candidates, args.failed_project, known or args.failed_project, kept)
+        members = known or args.failed_project
+        owner_of = _ts_projects.ownership_of(tree, args.checkout, members) if tree else None
+        failed = owned_by(candidates, args.failed_project, members, kept, owner_of)
         # NUL-separated too: the converter reads it as the same raw bytes.
         args.failed_paths.write_bytes(
             b"".join(f"{path}\0".encode("utf-8", "surrogateescape") for path in failed)

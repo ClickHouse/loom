@@ -155,6 +155,57 @@ def test_a_file_outside_every_directory_is_kept_by_its_owner_and_reindexed_when_
     assert only_a == {"a/a.ts": "a", "shared/x.ts": "a"}
 
 
+@pytest.mark.usefixtures("ts_compiler")
+def test_two_configs_of_one_directory_are_two_projects(tmp_path: Path) -> None:
+    """A tracked `tsconfig.scip.json` beside a `tsconfig.json` keeps its own files."""
+    _repo(
+        tmp_path / "repo",
+        {
+            "tsconfig.json": {
+                "files": [],
+                "references": [{"path": "app"}, {"path": "app/tsconfig.scip.json"}],
+            },
+            "app/tsconfig.json": {"files": ["a.ts"]},
+            "app/a.ts": "export const a = 1;\n",
+            "app/tsconfig.scip.json": {"files": ["b.ts"]},
+            "app/b.ts": "export const b = 1;\n",
+        },
+    )
+    members = _discover(tmp_path / "repo")
+    assert members == ["app", "app/tsconfig.scip.json"]
+    assert _merge_runs(tmp_path / "repo", members, members, tmp_path / "full") == {
+        "app/a.ts": "app",
+        "app/b.ts": "app/tsconfig.scip.json",
+    }
+
+
+@pytest.mark.usefixtures("ts_compiler")
+def test_a_failed_project_keeps_the_rows_of_its_files_outside_its_directory(
+    tmp_path: Path,
+) -> None:
+    """`a` failed: its files are listed as skipped, `shared/x.ts` with them, so a full
+    pass leaves their rows; a file no project holds is not."""
+    repo = tmp_path / "repo"
+    _repo(
+        repo,
+        {
+            "tsconfig.json": {"files": [], "references": [{"path": "a"}, {"path": "b"}]},
+            "a/tsconfig.json": {"files": ["a.ts", "../shared/x.ts"]},
+            "a/a.ts": "export const a = 1;\n",
+            "b/tsconfig.json": {"files": ["b.ts"]},
+            "b/b.ts": "export const b = 1;\n",
+            "shared/x.ts": "export const x = 1;\n",
+            "shared/unused.ts": "export const u = 1;\n",
+        },
+    )
+    owner_of = _PROJECTS.ownership_of(_PROJECTS.load_tree(repo), repo, ["a", "b"])
+    paths = ["a/a.ts", "b/b.ts", "shared/unused.ts", "shared/x.ts"]
+    assert _MERGE.owned_by(paths, ["a"], ["a", "b"], {b"b/b.ts"}, owner_of) == [
+        "a/a.ts",
+        "shared/x.ts",
+    ]
+
+
 def test_a_pass_that_cannot_read_the_compiler_stops_with_a_message(tmp_path: Path) -> None:
     _repo(tmp_path, {"tsconfig.json": {"include": ["*.ts"]}, "a.ts": "export const a = 1;\n"})
     proc = subprocess.run(
