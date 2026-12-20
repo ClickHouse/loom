@@ -94,6 +94,9 @@ const RULES_LABELS: Record<string, string> = {
   cancel: "Exclusion rule removed, its deletion stopped",
   preview: "Exclusion rules previewed",
 };
+/** What an older-version purge's group counts, by its cause: the opt-out rewrites meetings,
+ *  retention chat threads, and an erasure either. */
+const PURGED_NOUN: Record<string, string> = { attribution_opt_out: "meeting", retention: "thread" };
 const EXCLUDED = "Excluded from its source";
 const LET_BACK_IN = "Let back in";
 
@@ -193,10 +196,12 @@ export function optOutRewrite(row: Row): boolean {
   return row.event_type === REWRITTEN && subjectRecord(row.subject)["cause"] === "attribution_opt_out";
 }
 
-/** Whether a purge took the versions below a meeting's head for the attribution opt-out,
- *  which never purges a whole meeting. */
-export function optOutPurge(row: Row): boolean {
-  return row.event_type === PURGED && causeOf(row) === "attribution_opt_out";
+/** Whether a purge took only the versions below a document's head, which stays: its row
+ *  says so (`older_versions`), or it is the attribution opt-out's, which never purges a whole
+ *  meeting and whose rows written before the key existed lack it. */
+export function olderVersionsPurge(row: Row): boolean {
+  if (row.event_type !== PURGED) return false;
+  return subjectRecord(row.subject)["older_versions"] === true || causeOf(row) === "attribution_opt_out";
 }
 
 /** (turns, participants) of a rewrite; a missing or non-integer value reads 0. */
@@ -259,8 +264,7 @@ function sentence(
   switch (row.event_type) {
     case PURGED:
     case REMOVED:
-      // The opt-out purges only the versions below a meeting's head; the meeting stays.
-      if (optOutPurge(row))
+      if (olderVersionsPurge(row))
         return `Older versions of it were deleted for good ${causeBy(causeOf(row), kind)} on ${at}${passed}.`;
       return `Deleted for good ${causeBy(causeOf(row), kind)} on ${at}${passed}.`;
     case DEFERRED: {
@@ -413,13 +417,16 @@ export type AuditItem<R extends Row = AuditEntry> =
 /** The key that groups a row with the other rows of its pass: the namespace, the type and
  *  the pass id, and for a removal or a deferral its cause too (one pass id covers one
  *  `govern_source` call, whose retention, follow-the-store and rule legs each remove, and
- *  one label names one cause); null for a row of no pass. */
+ *  one label names one cause), and for a purge of older versions alone a mark of it (one
+ *  erasure id names its purges of kept documents' older versions and of deleted documents
+ *  whole); null for a row of no pass. */
 export function groupKey(row: Row): string | null {
   const s = subjectRecord(row.subject);
   const pass = text(s["pass_id"]);
   if (!pass) return null;
   const parts = [row.namespace ?? "", row.event_type, pass];
   if (row.event_type === REMOVED || row.event_type === DEFERRED) parts.push(text(s["cause"]));
+  if (olderVersionsPurge(row)) parts.push("older_versions");
   return parts.join("\n");
 }
 
@@ -477,12 +484,14 @@ export function groupLabel(
       source: "",
       tail: "",
     };
-  if (optOutPurge(first))
+  if (olderVersionsPurge(first)) {
+    const cause = causeOf(first);
     return {
-      lead: `Older versions purged from ${count} ${plural(n, "meeting")} ${causeBy(causeOf(first), "")}`,
+      lead: `Older versions purged from ${count} ${plural(n, PURGED_NOUN[cause] ?? "document")} ${causeBy(cause, "")}`,
       source: "",
       tail: "",
     };
+  }
   switch (first.event_type) {
     case REMOVED: {
       const types = new Set(item.rows.map((r) => text(subjectRecord(r.subject)["item_type"])));

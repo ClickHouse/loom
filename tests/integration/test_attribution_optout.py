@@ -3,7 +3,8 @@ transcripts where Ana speaks or attends and one without her. The dry run of addi
 counts the two maps and writes nothing; the confirm with its `preview_sha256` stores the
 list, files one audit row of counts, and the rewrite it starts stores each map again
 with her turns read as `Participant`, her name and email out of its participants and
-every word kept, no older version left; a meeting written later reads her the same way.
+every word kept, no older version left, each map's purge row naming `older_versions`; a
+meeting written later reads her the same way.
 A confirm after the namespace changed is refused, and only an admin reads the list.
 
 A collection takes the same change through `collection.settings_set`: its dry run counts
@@ -17,9 +18,10 @@ prints the line that applies it, and that line confirms it with the namespace's 
 
 A defect these fail on: a column the registry refuses, a dry run that writes, a hash the
 confirm does not match, a rewrite that drops a word or leaves her name in the text, the
-participants, the speaker keys or an older version, an audit row that names her, a later
-write that stores her name, a list served to a viewer, an answer that tells another
-namespace's admin the collection exists, and a CLI confirm that drops a tag.
+participants, the speaker keys or an older version, an audit row that names her, a purge
+row that reads as the whole map purged, a later write that stores her name, a list served
+to a viewer, an answer that tells another namespace's admin the collection exists, and a
+CLI confirm that drops a tag.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -36,6 +38,7 @@ import httpx
 import pytest
 
 from server.knowledge.app import speaker_documents
+from server.knowledge.app.removal_audit import PURGED, address_sha256
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _speakers
@@ -56,7 +59,8 @@ _ROWS = (
 _AUDIT = (
     "SELECT event_type, subject FROM loom.audit_log"
     " WHERE org = {org:String} AND event_type IN"
-    " ('namespace.attribution_opt_out.changed', 'knowledge.document.rewritten')"
+    " ('namespace.attribution_opt_out.changed', 'knowledge.document.rewritten',"
+    " 'knowledge.document.purged')"
 )
 
 
@@ -155,7 +159,23 @@ def test_an_opt_out_previews_rewrites_the_stored_maps_and_every_later_write(
     again = _post(url, admin, "namespace.register", {**change, "dry_run": True})
     assert again["attribution_preview"]["meeting_maps"] == 0
 
-    rows = ch_client.query(_AUDIT, parameters={"org": org}).result_rows
+    maps = {address_sha256(u) for u in (planning, standup, late)}
+
+    def audited() -> list[tuple[str, str]]:
+        return list(ch_client.query(_AUDIT, parameters={"org": org}).result_rows)
+
+    def purge_rows_written() -> bool:
+        return {json.loads(s)["address_sha256"] for e, s in audited() if e == PURGED} == maps
+
+    wait_until(purge_rows_written, max_wait=30, interval=1, description="the purge's audit rows")
+    rows = audited()
+    for subject in (json.loads(s) for e, s in rows if e == PURGED):
+        assert subject.pop("pass_id") and subject.pop("address_sha256") in maps
+        assert subject == {
+            "purge_cause": "attribution_opt_out",
+            "older_versions": True,
+            "mechanism": "attribution_opt_out",
+        }
     changed = [json.loads(s) for e, s in rows if e == "namespace.attribution_opt_out.changed"]
     assert changed == [{"added": 1, "removed": 0, "meeting_maps": 3, "held": 0}]
     assert EMAIL not in json.dumps(rows) and "Ana Ruiz" not in json.dumps(rows)

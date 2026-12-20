@@ -1385,6 +1385,14 @@ and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_chan
 `privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
 an upstream id, so the trail outlives the document without keeping what was removed.
 
+A purge of only the versions below a kept document's head, which a speaker erasure and
+the attribution opt-out run after their rewrite, adds `older_versions: true` to its
+`knowledge.document.purged` row. The document check reads such a row as "Older versions of
+it were deleted for good by an erasure", and the Events tab a pass of them as "Older
+versions purged from 3 documents by an erasure". A row of the attribution opt-out reads
+the same without the key, since the opt-out never purges a whole document; any other row
+without it reads as a document deleted for good.
+
 `audit.list` with `document` answers the rows about one document: a namespace admin names
 the namespace and gives the document's address, or a Google Drive or Slack link to it.
 The server matches each form the value can take (as typed, without its query, a Docs or

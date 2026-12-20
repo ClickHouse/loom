@@ -19,6 +19,7 @@ from server.knowledge.api.models_sources import KnowledgeSourceExcludeInput
 from server.knowledge.app import hold_release, removal_audit, speaker_documents
 from server.knowledge.app.source_exclusions import exclude_audit_subject
 from server.knowledge.domain.removals import Removal
+from server.knowledge.store.document_purge import PurgeResult
 
 FIXTURES = json.loads(
     (Path(__file__).parents[1] / "fixtures" / "document_verdicts.json").read_text()
@@ -33,8 +34,9 @@ def _rows() -> Iterator[dict[str, Any]]:
 
 
 def _key_sets(event_type: str, **matching: Any) -> set[frozenset[str]]:
-    """The key sets of every fixture row of `event_type` whose subject holds `matching`
-    (a preview row aside: no writer of these types emits one yet)."""
+    """The key sets of every fixture row of `event_type` whose subject holds `matching`, a
+    key matched to None being absent (a preview row aside: no writer of these types emits
+    one yet)."""
     return {
         frozenset(r["subject"])
         for r in _rows()
@@ -68,13 +70,46 @@ def emitted(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]
 async def test_removal_rows_carry_the_fixture_keys(
     emitted: list[tuple[str, dict[str, Any]]], event_type: str
 ) -> None:
+    """A record that names no mechanism, as one written before records named one."""
     row = removal_audit.RemovedRow(
         "acme", "legal", ADDRESS, "transcript", datetime(2026, 11, 4, 15), "retention", "a"
     )
     await removal_audit.audit_removed([row], event_type=event_type, pass_id="p_1", actor="w")
     ((emitted_type, subject),) = emitted
     assert emitted_type == event_type
-    assert _key_sets(event_type) == {frozenset(subject)}
+    assert _key_sets(event_type, mechanism=None) == {frozenset(subject)}
+
+
+@pytest.mark.parametrize("cause", get_args(speaker_documents.RewriteCause))
+async def test_older_version_purge_rows_carry_the_fixture_keys(
+    emitted: list[tuple[str, dict[str, Any]]],
+    monkeypatch: pytest.MonkeyPatch,
+    cause: speaker_documents.RewriteCause,
+) -> None:
+    async def purge_documents(*_: Any, **__: Any) -> PurgeResult:
+        return PurgeResult(done=[ADDRESS], left=[], statements=1)
+
+    monkeypatch.setattr(speaker_documents.document_purge, "purge_documents", purge_documents)
+    await speaker_documents.purge_older_versions(
+        "acme", "legal", {ADDRESS: 3}, erasure_id="p_1", actor="w", cause=cause
+    )
+    ((event_type, subject),) = emitted
+    assert event_type == removal_audit.PURGED
+    assert (subject["purge_cause"], subject["mechanism"]) == (cause, cause)
+    assert subject["older_versions"] is True
+    assert _key_sets(event_type, older_versions=True) == {frozenset(subject)}
+
+
+async def test_whole_purge_rows_carry_the_fixture_keys(
+    emitted: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """`speaker_documents.purge_deleted`'s row, which names no older versions."""
+    row = speaker_documents._removed_row("acme", "legal", ADDRESS)
+    await removal_audit.audit_removed(
+        [row], event_type=removal_audit.PURGED, pass_id="p_1", actor="w"
+    )
+    ((event_type, subject),) = emitted
+    assert _key_sets(event_type, mechanism="erasure", older_versions=None) == {frozenset(subject)}
 
 
 def test_exclusion_rows_carry_the_fixture_keys() -> None:
