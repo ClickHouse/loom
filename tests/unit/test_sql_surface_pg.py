@@ -1022,8 +1022,40 @@ def _doctored(
     return ch
 
 
+@pytest.fixture
+def doctor(postgres: dict[str, Any]) -> dict[str, Any]:
+    """The Postgres mode with the surface's role as `loom migrate` set it."""
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE])
+    return postgres
+
+
+async def test_the_doctor_reads_the_role_as_postgres_holds_it(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin's role, which Loom never alters, whose connection limit was changed in
+    Postgres after `loom migrate` fails the doctor, as it would fail the next `loom migrate`;
+    so does a grant beyond the three views. The doctor only reads the role."""
+    monkeypatch.setattr(settings, "sql_surface_pg_password", "the admin's")
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "conn_limit": 40}])
+    name, grade, text = (await app.doctor_checks(_doctored()))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        f"the Postgres role {ROLE}: its connection limit is 40, not "
+        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32"
+    )
+    # A role holding more than SELECT on the three views.
+    wide = [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"]
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "privileges": wide}])
+    text = (await app.doctor_checks(_doctored()))[0][2]
+    assert text == (
+        f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, beyond SELECT on the "
+        "three views"
+    )
+    assert doctor["conn"].sent == []
+
+
 async def test_the_doctor_names_a_missing_grant_and_a_source_that_fails(
-    postgres: dict[str, Any],
+    doctor: dict[str, Any],
 ) -> None:
     def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise server_error("Connection to Postgres refused", code=614)
@@ -1040,7 +1072,7 @@ async def test_the_doctor_names_a_missing_grant_and_a_source_that_fails(
 
 
 async def test_the_doctor_fails_when_more_replicas_read_the_tables_than_their_split_counts(
-    postgres: dict[str, Any],
+    doctor: dict[str, Any],
 ) -> None:
     """Pools split for 2 replicas hold 5 connections each: 6 replicas could open 90 sessions
     under a limit of 32. A `loom migrate` that splits for 6 clears it."""
@@ -1059,7 +1091,7 @@ async def test_the_doctor_fails_when_more_replicas_read_the_tables_than_their_sp
 
 
 async def test_the_doctor_counts_the_analyst_computes_replicas_against_the_split(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Analyst replicas added since the split was made build pools of their own."""
     analyst = _CH()
@@ -1078,21 +1110,23 @@ async def test_the_doctor_counts_the_analyst_computes_replicas_against_the_split
 
 
 async def test_the_doctor_checks_the_limit_the_split_was_made_under(
-    postgres: dict[str, Any],
+    doctor: dict[str, Any],
 ) -> None:
     """LOOM_SQL_SURFACE_PG_CONNECTIONS lowered to 32 since a split for 4 replicas under 64:
     the pools hold 5 connections each and the role keeps 64 until `loom migrate`, so the 4
     replicas could open 60 sessions where the connection budget counts 32."""
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "conn_limit": 64}])
     name, grade, text = (await app.doctor_checks(_doctored(split=(4, 64), replicas=4)))[0]
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == (
         "the source tables' pools were split under a limit of 64, not "
-        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32: run `loom migrate`"
+        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32: run `loom migrate`; the Postgres role "
+        f"{ROLE}: its connection limit is 64, not LOOM_SQL_SURFACE_PG_CONNECTIONS 32"
     )
 
 
 async def test_the_doctor_names_the_limit_to_set_when_a_migrate_would_refuse_the_replicas(
-    postgres: dict[str, Any],
+    doctor: dict[str, Any],
 ) -> None:
     """Pools split for 4 replicas hold 2 connections each, so 11 replicas could open 66
     sessions under a limit of 32. A `loom migrate` would refuse 11 replicas at 32, so the
@@ -1106,13 +1140,13 @@ async def test_the_doctor_names_the_limit_to_set_when_a_migrate_would_refuse_the
     )
 
 
-async def test_the_doctor_fails_tables_that_record_no_split(postgres: dict[str, Any]) -> None:
+async def test_the_doctor_fails_tables_that_record_no_split(doctor: dict[str, Any]) -> None:
     name, grade, text = (await app.doctor_checks(_doctored(split=(0, 0))))[0]
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == "the source tables record no split, or differing ones: run `loom migrate`"
 
 
-async def test_the_doctor_warns_of_a_probe_that_did_not_run(postgres: dict[str, Any]) -> None:
+async def test_the_doctor_warns_of_a_probe_that_did_not_run(doctor: dict[str, Any]) -> None:
     ch = _doctored()
     ch.denied = ("CREATE SETTINGS PROFILE",)
     name, grade, text = (await app.doctor_checks(ch))[0]
@@ -1121,7 +1155,7 @@ async def test_the_doctor_warns_of_a_probe_that_did_not_run(postgres: dict[str, 
 
 
 async def test_the_doctor_reads_the_analyst_compute_too(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise server_error("Connection to `pg.internal:5433` failed", code=614)
@@ -1136,11 +1170,11 @@ async def test_the_doctor_reads_the_analyst_compute_too(
     assert checks[0][:2] == ("sql_surface", "FAIL")
     assert "a source view failed: " in checks[0][2] and "pg.internal:5433" in checks[0][2]
     assert checks[1][:2] == ("sql_surface_link", "FAIL") and "an0: not TLS" in checks[1][2]
-    assert sorted(postgres["hosts"]) == ["", "analyst.internal"] and analyst.disconnected
+    assert sorted(doctor["hosts"]) == ["", "analyst.internal"] and analyst.disconnected
 
 
 async def test_the_doctor_checks_the_serving_compute_alone_past_an_analyst_it_cannot_reach(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An analyst compute that cannot be connected is a problem of its own, and the serving
     compute's checks, its link line and its probe still run."""
@@ -1153,11 +1187,11 @@ async def test_the_doctor_checks_the_serving_compute_alone_past_an_analyst_it_ca
     assert "loom migrate" not in text  # the surface is open: the host is what to fix
     assert link == ("sql_surface_link", "FAIL", "LOOM_PG_DSN's sslmode is unset, not verify-full")
     assert ch.statements("count() AS n FROM loom.sql_surface_")
-    assert postgres["hosts"] == [""]
+    assert doctor["hosts"] == [""]
 
 
 async def test_the_doctor_checks_the_serving_compute_alone_past_analyst_replicas_it_cannot_read(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An analyst compute that connects but whose replicas cannot be read is left out of
     the source, link and probe checks."""
@@ -1174,12 +1208,12 @@ async def test_the_doctor_checks_the_serving_compute_alone_past_analyst_replicas
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text.startswith("LOOM_CH_ANALYST_HOST's replicas were not read: ")
     assert "All connection tries failed" in text and "an0" not in link[2]
-    assert not analyst.statements("count() AS n") and postgres["hosts"] == [""]
+    assert not analyst.statements("count() AS n") and doctor["hosts"] == [""]
     assert analyst.disconnected
 
 
 async def test_the_doctor_lists_a_replica_both_computes_reach_once(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """LOOM_CH_ANALYST_HOST may name a replica of the serving compute."""
     monkeypatch.setattr(settings, "pg_dsn", f"{settings.pg_dsn}?sslmode=verify-full")
@@ -1197,7 +1231,7 @@ async def test_the_doctor_lists_a_replica_both_computes_reach_once(
 
 
 async def test_the_doctor_names_a_missing_operator_profile(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
     ch = _doctored()
@@ -1208,8 +1242,8 @@ async def test_the_doctor_names_a_missing_operator_profile(
     assert text == f"reads Postgres; the probe did not run: {app.NO_OPERATOR_PROFILE}"
 
 
-async def test_the_doctor_skips_its_probe_while_a_run_holds_the_lock(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+async def test_the_doctor_skips_the_role_and_the_probe_while_a_run_holds_the_lock(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @asynccontextmanager
     async def held(*, wait: bool) -> AsyncIterator[Any]:
@@ -1222,7 +1256,7 @@ async def test_the_doctor_skips_its_probe_while_a_run_holds_the_lock(
     assert checks[0] == (
         "sql_surface",
         "FAIL",
-        "the probe did not run: a provisioning run holds the lock",
+        "the role and the probe were not checked: a provisioning run holds the lock",
     )
     assert checks[1][:2] == ("sql_surface_link", "FAIL")  # the DSN names no sslmode
     assert not ch.statements("system.users")

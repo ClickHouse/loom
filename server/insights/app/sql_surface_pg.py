@@ -197,8 +197,8 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
     role = surface_pg.role_name(deployment)
     version = await store.version_num(conn)
     password = await _role_password(conn, role, limit, version)
-    if problem := surface_pg.role_problem(await store.role_state(conn, role), limit, version):
-        raise Unprovisioned(f"the Postgres role {role}: {problem}")
+    if problem := await _role_problem(conn, role, version):
+        raise Unprovisioned(problem)
     keys = surface_pg.collection_keys(link, role, password, surface_pg.pool_size(limit, replicas))
     await store.run(
         ch,
@@ -256,6 +256,14 @@ async def _analyst(host: str) -> Any:
     client = AnalystCHClient(host)
     await client.connect()
     return client
+
+
+async def _role_problem(conn: Any, role: str, version: int) -> str:
+    """What the surface refuses in its role as Postgres holds it, or ''."""
+    state = await store.role_state(conn, role)
+    if problem := surface_pg.role_problem(state, settings.sql_surface_pg_connections, version):
+        return f"the Postgres role {role}: {problem}"
+    return ""
 
 
 async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
@@ -373,11 +381,12 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     """`loom doctor`'s view of the surface under Postgres: whether the views read Postgres,
     the grants this ClickHouse user holds, each replica's read of both sources and its
     collection storage, whether LOOM_SQL_SURFACE_PG_CONNECTIONS can be split over the
-    replicas, is the limit the tables record and holds every session their pools can open, a
-    SQL user's read of the six views, and the link each replica opens (`sql_surface_link`),
-    with the replicas of LOOM_CH_ANALYST_HOST's compute when it is set: one that cannot be
-    connected or read is a problem, and the rest is checked on the serving ClickHouse alone.
-    Empty under ClickHouse-only."""
+    replicas, is the limit the tables record and holds every session their pools can open,
+    the surface's Postgres role as the setup checks it, a SQL user's read of the six views,
+    and the link each replica opens (`sql_surface_link`), with the replicas of
+    LOOM_CH_ANALYST_HOST's compute when it is set: one that cannot be connected or read is a
+    problem, and the rest is checked on the serving ClickHouse alone. Empty under
+    ClickHouse-only."""
     if not pg.enabled() or settings.storage == "chdb":
         return []
     name = surface_pg.collection(database())
@@ -430,9 +439,15 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     unprobed = ""
     async with store.locked(wait=False) as conn:
         if conn is None:
-            problems.append("the probe did not run: a provisioning run holds the lock")
+            problems.append(
+                "the role and the probe were not checked: a provisioning run holds the lock"
+            )
         else:
             deployment = await pg_profile.deployment_id()
+            # As Postgres holds it now: an admin may have changed it since `loom migrate`.
+            role = surface_pg.role_name(deployment)
+            if problem := await _role_problem(conn, role, await store.version_num(conn)):
+                problems.append(problem)
             result = await probe(ch, deployment, analyst=analyst)
             if result.failed:
                 problems.append(f"a SQL user could not read the views: {result.failed}")
