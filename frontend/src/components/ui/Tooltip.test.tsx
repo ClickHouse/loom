@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import { act, fireEvent, render, screen } from "../../test/rtl";
+import { act, fireEvent, render, screen, waitFor } from "../../test/rtl";
 import { Tip } from "./Tooltip";
 
 describe("Tip", () => {
@@ -119,6 +119,23 @@ describe("Tip, while off", () => {
     fireEvent.pointerMove(screen.getByRole("button", { name: "Collapse" }));
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
+
+  it("leaves the next tip its delay after a hover longer than the delay", async () => {
+    render(
+      <>
+        <Tip content="Memories" disabled>
+          <button type="button">Memories</button>
+        </Tip>
+        <Tip content="Collapse sidebar">
+          <button type="button">Collapse</button>
+        </Tip>
+      </>,
+    );
+    fireEvent.pointerMove(screen.getByRole("button", { name: "Memories" }), { pointerType: "mouse" });
+    await act(() => new Promise((r) => setTimeout(r, 400)));
+    fireEvent.pointerMove(screen.getByRole("button", { name: "Collapse" }), { pointerType: "mouse" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });
 
 describe("TipTarget", () => {
@@ -153,6 +170,18 @@ describe("Tip, before it is first reached", () => {
     expect(screen.getByRole("button", { name: "2h ago" })).not.toHaveAttribute("data-state");
   });
 
+  it("draws nothing for a pointer that leaves before it moves, as under a scrolled list", () => {
+    render(
+      <Tip content="2 December 2026, 10:00">
+        <button type="button">2h ago</button>
+      </Tip>,
+    );
+    const button = screen.getByRole("button", { name: "2h ago" });
+    fireEvent.pointerLeave(button, { pointerType: "mouse" });
+    fireEvent.blur(button);
+    expect(button).not.toHaveAttribute("data-state");
+  });
+
   it("opens on the first pointer move and keeps the same element", async () => {
     render(
       <Tip content="2 December 2026, 10:00">
@@ -166,6 +195,21 @@ describe("Tip, before it is first reached", () => {
     await delay();
     expect(screen.getByRole("tooltip")).toHaveTextContent("2 December 2026, 10:00");
     expect(button).toHaveAttribute("aria-describedby");
+  });
+
+  it("hands Radix the control, so a scroll under it closes the tooltip", async () => {
+    const { container } = render(
+      <div>
+        <Tip content="2 December 2026, 10:00">
+          <button type="button">2h ago</button>
+        </Tip>
+      </div>,
+    );
+    fireEvent.pointerMove(screen.getByRole("button", { name: "2h ago" }), { pointerType: "mouse" });
+    await delay();
+    expect(screen.getByRole("tooltip")).toHaveTextContent("2 December 2026, 10:00");
+    fireEvent.scroll(container.firstElementChild as HTMLElement);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
 
   it("opens on the first keyboard focus and keeps the focus", async () => {
