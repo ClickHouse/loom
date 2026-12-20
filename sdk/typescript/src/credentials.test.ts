@@ -1579,6 +1579,8 @@ describe("a server address in the sign-in's texts", () => {
     ["https:ci:made-up%40git.example", ""],
     // A value with %40 that is no http(s) address.
     ["ci:made-up%40git.example", ""],
+    // `URL` drops every tab and line break before it parses: it reads this escape as %40.
+    ["https://ci:made-up%4\t0git.example", ""],
   ])("login takes the server's address alone: %s sends no request and stores nothing", async (given, named) => {
     const srv = fakeServer();
     expect((await refusedLogin(srv, given)).message).toBe(`${REFUSAL}${named}`);
@@ -1668,6 +1670,12 @@ describe("a server address in the sign-in's texts", () => {
       "https:ci:made-up%40git.example",
       "'<server-url>'",
       ["ci:", "made-up", "%40"],
+    ],
+    [
+      "%40 in its host part with a tab inside the escape",
+      "https://ci:made-up%4\t0git.example",
+      "'<server-url>'",
+      ["ci:", "made-up", "%4"],
     ],
   ])(
     "a session stored under an address with %s names the sign-in command and is asked nothing",

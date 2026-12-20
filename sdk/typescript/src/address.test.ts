@@ -54,6 +54,8 @@ describe("serverShown", () => {
     "https:ci:made-up%40git.example",
     // A value with %40 that is no http(s) address.
     "ci:made-up%40git.example",
+    // `URL` drops every tab and line break before it parses: it reads this escape as %40.
+    "https://ci:made-up%4\t0git.example",
   ])("shows the placeholder for %s, which it cannot tell an address in", (given) => {
     expect(serverShown(given)).toBe(SERVER_PLACEHOLDER);
   });
@@ -68,6 +70,7 @@ describe("serverShown", () => {
       // What is left of it once its query is cut holds %40 in a path `URL` reads.
       "https:/git.example//a%40b?x",
       "https://me%40corp:made-up@loom.example/%40team?x",
+      // A value `URL` does not read: the placeholder is its own answer.
       "https:\\\\ci:made-up%40git.example",
     ])
       expect(serverShown(serverShown(given))).toBe(serverShown(given));
