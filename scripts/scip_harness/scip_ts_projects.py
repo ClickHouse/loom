@@ -1,49 +1,43 @@
 #!/usr/bin/env python3
-"""Discover and narrow TypeScript projects for scip-typescript, through the
-TypeScript compiler's own parser.
+"""Discover TypeScript projects for scip-typescript, through the TypeScript
+compiler's own parser, and narrow them for a delta pass as main does.
 
 Membership is never reimplemented here: `tsconfig_files.mjs` runs one node
 process over every tsconfig of the checkout and returns, per config, the
 `fileNames`, `projectReferences` and parse diagnostics the compiler itself
-produces. This module turns that oracle into the tier's three questions:
+produces. Without that compiler there is no index at all, so a pass that
+cannot read it fails with a message. This module turns the oracle into:
 
-* `discover` — an umbrella (solution-style) root — references with no files of
-  its own, or an ancestor whose parsed files are covered by member configs
-  beneath it — expands to those members, plus a generated root member listing
-  only its own residual files, if any. scip-typescript loads every referenced
-  project in one process and can exhaust the heap on such a root, so the
-  harness indexes the members instead.
-* `filter` — a changed path selects the projects whose parsed `fileNames` hold
-  it. A config change selects its owning project and the projects that
-  reference it; a change to a config that was an umbrella at BASE, or one no
-  project owns, keeps the full set, as does a shared config or lockfile.
-* `plan` — each project of the members' reference closures runs once; a
+* `discover`: an umbrella (solution-style) root, or an ancestor whose parsed
+  files are covered by member configs beneath it, expands to those members,
+  plus a generated root member listing only its own residual files, if any.
+  scip-typescript loads every referenced project in one process and can
+  exhaust the heap on such a root, so the harness indexes the members instead.
+* `filter`: the members to reindex. The rule is main's, by directory: a
+  changed path selects the member whose directory holds it, a shared config
+  or lockfile keeps the full set. What to reindex after a change is issue
+  #1961 and not decided here. One addition: a changed source that lies in no
+  member's directory still selects the members whose compiler file list holds
+  it.
+* `plan`: each project of the members' reference closures runs once; a
   project with references runs through a generated config that extends it
   without them, and the merge is told which members' walks reached each run.
-
-When node or the typescript package cannot be read, the oracle falls back
-conservatively and logs: discovery reads the raw JSON for references and
-treats the root as a regular project, and the filter selects by directory
-scope — the shape the tree shows, never a guess at the compiler's include
-semantics.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, NoReturn
 
 _HERE = Path(__file__).resolve().parent
 _ORACLE = _HERE / "tsconfig_files.mjs"
@@ -70,16 +64,11 @@ ROOT_SHARED_NAMES = {
 NO_REFERENCES_PREFIX = ".scip-norefs."
 ROOT_MEMBER_PREFIX = ".scip-root."
 
-_TRAILING_COMMA = re.compile(r",(\s*[}\]])")  # string-blind; see strip_trailing_commas
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 
 
 def _log(message: str) -> None:
     print(f">> ts oracle: {message}", file=sys.stderr)
-
-
-# ---------------------------------------------------------------------------
-# the conservative reader (used only when the oracle cannot run)
-# ---------------------------------------------------------------------------
 
 
 def strip_jsonc(text: str) -> str:
@@ -123,60 +112,17 @@ def strip_jsonc(text: str) -> str:
     return "".join(out)
 
 
-def strip_trailing_commas(text: str) -> str:
-    """Drop the commas TypeScript's JSONC reader allows before a closer, keeping
-    commas inside strings: `"@/*",` ends an entry, `"a,b"` is one path."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == '"':
-            j = i + 1
-            while j < n:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j] == '"':
-                    break
-                j += 1
-            out.append(text[i : j + 1])
-            i = j + 1
-            continue
-        if ch == ",":
-            j = i + 1
-            while j < n and text[j] in " \t\r\n":
-                j += 1
-            if j < n and text[j] in "}]":
-                i += 1
-                continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def parse_tsconfig_text(text: str) -> dict[str, Any]:
-    """A tsconfig's text as a mapping — the conservative reading, used only
-    where the oracle cannot run. Raises ValueError when it is not one."""
-    data = json.loads(strip_trailing_commas(strip_jsonc(text.removeprefix("\ufeff"))))
-    if not isinstance(data, dict):
-        raise ValueError("tsconfig is not a JSON object")
-    return data
-
-
-def load_tsconfig(path: Path) -> dict[str, Any]:
-    return parse_tsconfig_text(path.read_text(encoding="utf-8-sig"))
-
-
-def is_umbrella_tsconfig(data: dict[str, Any]) -> bool:
-    """The shape of a solution-style config, read from its text alone: the
-    conservative check a BASE config gets when the oracle cannot parse it."""
+def is_umbrella_tsconfig(data: dict) -> bool:
     references = data.get("references")
     if not isinstance(references, list) or not references:
         return False
     files = data.get("files")
     include = data.get("include")
-    return (files == [] and include in (None, [])) or (files is None and include == [])
+    if files == [] and include in (None, []):
+        return True
+    if files is None and include == []:
+        return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -197,17 +143,17 @@ def _toolchain_typescript_dir() -> str | None:
     return installed if os.path.isdir(installed) else None
 
 
-def run_oracle(
-    checkout: Path, configs: list[str], typescript: str | None = None
-) -> dict[str, Any] | None:
-    """The oracle's JSON for every config, or None when node or the typescript
-    package could not be read at all — the conservative fallback."""
+def run_oracle(checkout: Path, configs: list[str]) -> dict[str, Any]:
+    """The oracle's JSON for every config. scip-typescript ships the compiler
+    this reads, so a pass that cannot read it has no index to build: it stops."""
+
+    def unreadable(why: str) -> NoReturn:
+        raise SystemExit(f"scip_ts_projects: cannot read the TypeScript projects: {why}")
+
     node = os.environ.get("SCIP_TS_NODE") or shutil.which("node")
     if not node:
-        _log("node is not on PATH — reading the tree conservatively")
-        return None
-    if typescript is None:
-        typescript = _toolchain_typescript_dir()
+        unreadable("node is not on PATH")
+    typescript = _toolchain_typescript_dir()
     argv = [node, str(_ORACLE), "--configs-from-stdin"]
     if typescript:
         argv += ["--typescript", typescript]
@@ -216,8 +162,7 @@ def run_oracle(
     try:
         proc = subprocess.run(argv, input=payload_in, capture_output=True, check=False, timeout=900)
     except (OSError, subprocess.TimeoutExpired) as err:
-        _log(f"the oracle could not run ({err}) — reading the tree conservatively")
-        return None
+        unreadable(f"the oracle could not run ({err})")
     if proc.stderr:
         for line in proc.stderr.decode("utf-8", "replace").splitlines():
             if line:
@@ -225,11 +170,9 @@ def run_oracle(
     try:
         payload: dict[str, Any] = json.loads(proc.stdout.decode("utf-8", "replace"))
     except ValueError:
-        _log("the oracle returned no JSON — reading the tree conservatively")
-        return None
+        unreadable("the oracle returned no JSON")
     if payload.get("fallback"):
-        _log(f"{payload['fallback']} — reading the tree conservatively")
-        return None
+        unreadable(str(payload["fallback"]))
     return payload
 
 
@@ -296,22 +239,8 @@ def _tsconfig_paths(checkout: Path) -> list[str]:
 class _Tree:
     """The oracle's answer for one checkout, keyed by config path."""
 
-    def __init__(
-        self,
-        configs: dict[str, dict[str, Any]],
-        fallback: str | None = None,
-        typescript: str | None = None,
-        members: list[str] | None = None,
-        expanded: set[str] | None = None,
-        fingerprint: list[list[Any]] | None = None,
-    ) -> None:
+    def __init__(self, configs: dict[str, dict[str, Any]]) -> None:
         self.configs = configs
-        self.fallback = fallback
-        self.typescript = typescript
-        self.rev: str | None = None
-        self.members = members
-        self.expanded = expanded
-        self.fingerprint = fingerprint
         self._ownership_cache: dict[tuple[str, tuple[str, ...]], dict[str, str]] = {}
         self._extended_cache: set[str] | None = None
         self._referenced_cache: set[str] | None = None
@@ -320,13 +249,8 @@ class _Tree:
         return self.configs.get(posix_path(rel))
 
 
-def load_tree(
-    checkout: Path,
-    typescript: str | None = None,
-    extra_configs: list[str] | None = None,
-) -> _Tree:
-    """Parse every tsconfig of the checkout once. A tree with `fallback` set is
-    the conservative reading: raw JSON for references, empty file sets. A
+def load_tree(checkout: Path, extra_configs: list[str] | None = None) -> _Tree:
+    """Parse every tsconfig of the checkout once. A
     reference or an extends chain may name a config no tsconfig is named
     (`app/hub/build.json`, `packages/base.json`): the parsed paths name those
     files, and a second pass reads them too, so discovery and delta selection
@@ -341,9 +265,7 @@ def load_tree(
         if rel.endswith(".json") and (checkout / rel).is_file() and rel not in paths:
             paths.append(rel)
     paths = sorted(set(paths))
-    payload = run_oracle(checkout, paths, typescript)
-    if payload is None:
-        return _Tree(configs={}, fallback="the oracle could not read the tree")
+    payload = run_oracle(checkout, paths)
     configs: dict[str, dict[str, Any]] = {}
 
     def absorb(records: list[Any]) -> None:
@@ -362,228 +284,28 @@ def load_tree(
         }
         if not named:
             break
-        extra = run_oracle(checkout, sorted(named), typescript)
-        if extra is None or not extra.get("configs"):
-            break
         before = len(configs)
-        absorb(extra["configs"])
+        absorb(run_oracle(checkout, sorted(named)).get("configs") or [])
         if len(configs) == before:
             break
-    return _Tree(configs=configs, typescript=payload.get("typescript"))
-
-
-def _tree_fingerprint(checkout: Path, tree: _Tree) -> list[list[Any]]:
-    """Config paths and file contents the tree was read from; a persisted tree
-    is rebuilt when the checkout's configs changed between steps of the pass."""
-    base = Path(os.path.realpath(checkout))
-    paths = set(_tsconfig_paths(base)) | set(tree.configs)
-    out: list[list[Any]] = []
-    for rel in sorted(paths):
-        try:
-            digest = hashlib.sha256((base / rel).read_bytes()).hexdigest()
-        except OSError:
-            digest = None
-        out.append([rel, digest])
-    return out
-
-
-def _tree_document(tree: _Tree) -> dict[str, Any]:
-    return {
-        "typescript": tree.typescript,
-        "fallback": tree.fallback,
-        "configs": list(tree.configs.values()),
-        "members": tree.members,
-        "expanded": sorted(tree.expanded) if tree.expanded is not None else None,
-        "fingerprint": tree.fingerprint,
-    }
-
-
-def save_tree(tree: _Tree, path: Path) -> None:
-    """Persist one oracle tree so later steps of the pass read it, not node."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_text(json.dumps(_tree_document(tree)), encoding="utf-8")
-    tmp.replace(path)
-
-
-def read_tree_file(path: Path) -> _Tree | None:
-    """The persisted tree at `path`, or None when it is absent or unreadable."""
-    try:
-        payload = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict) or not isinstance(payload.get("configs"), list):
-        return None
-    configs: dict[str, dict[str, Any]] = {}
-    for entry in payload["configs"]:
-        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-            configs[posix_path(entry["path"])] = _normalize_entry(entry)
-    members = payload.get("members")
-    expanded = payload.get("expanded")
-    fingerprint = payload.get("fingerprint")
-    return _Tree(
-        configs=configs,
-        fallback=payload.get("fallback") if isinstance(payload.get("fallback"), str) else None,
-        typescript=payload.get("typescript"),
-        members=[posix_path(str(m)) for m in members] if isinstance(members, list) else None,
-        expanded={posix_path(str(p)) for p in expanded} if isinstance(expanded, list) else None,
-        fingerprint=fingerprint if isinstance(fingerprint, list) else None,
-    )
+    return _Tree(configs)
 
 
 def load_or_build_tree(
     checkout: Path,
     tree_path: Path | None = None,
-    typescript: str | None = None,
     extra_configs: list[str] | None = None,
 ) -> _Tree:
-    """Read the pass's persisted tree, or run the oracle once and persist it.
-    A tree whose config fingerprint no longer matches the checkout (a config
-    changed between steps) is rebuilt rather than reused stale."""
+    """The pass's persisted tree, or one oracle run, persisted so the pass's
+    later steps read it instead of running node again."""
+    if tree_path is not None and tree_path.is_file():
+        payload = json.loads(tree_path.read_text(encoding="utf-8"))
+        return _Tree({entry["path"]: entry for entry in payload})
+    tree = load_tree(checkout, extra_configs)
     if tree_path is not None:
-        saved = read_tree_file(tree_path)
-        if (
-            saved is not None
-            and saved.fingerprint is not None
-            and saved.fingerprint == _tree_fingerprint(checkout, saved)
-        ):
-            return saved
-    tree = load_tree(checkout, typescript, extra_configs)
-    tree.fingerprint = _tree_fingerprint(checkout, tree)
-    if tree_path is not None:
-        save_tree(tree, tree_path)
+        tree_path.parent.mkdir(parents=True, exist_ok=True)
+        tree_path.write_text(json.dumps(list(tree.configs.values())), encoding="utf-8")
     return tree
-
-
-def _base_archive_paths(checkout: Path, base_rev: str) -> list[str] | None:
-    """Archive pathspecs for what the BASE reading needs, computed from the
-    BASE tree's own `ls-tree` (a suffix present only at BASE still gets its
-    pattern): suffixes BASE tracks (git archive fails on a matching-less
-    pattern), plus tracked symlinks so includes through a link resolve as they
-    did in the checkout. Reads objects only; writes nothing in `.git`."""
-    try:
-        out = subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.quotePath=false",
-                "-C",
-                str(checkout),
-                "ls-tree",
-                "-r",
-                "-z",
-                base_rev,
-            ],
-            capture_output=True,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    patterns: set[str] = set()
-    for record in out.split(b"\0"):
-        if not record or b"\t" not in record:
-            continue
-        meta, _, name = record.partition(b"\t")
-        mode = meta.split(b" ", 1)[0]
-        decoded = os.fsdecode(name)
-        if mode == b"120000":
-            patterns.add(decoded)
-            continue
-        if decoded.endswith(".json"):
-            patterns.add("*.json")
-        for suffix in TS_SUFFIXES:
-            if decoded.endswith(suffix):
-                patterns.add(f"*{suffix}")
-        if decoded == "pnpm-workspace.yaml":
-            patterns.add("pnpm-workspace.yaml")
-    return sorted(patterns)
-
-
-def _extract_base_archive(checkout: Path, base_rev: str, temp: Path) -> tuple[bool, str]:
-    """`git archive <base>` piped through Python's tar reader into `temp`: reads
-    git objects only, never creates worktrees or index files under `.git`."""
-    patterns = _base_archive_paths(checkout, base_rev)
-    if patterns is None:
-        return False, "git ls-tree failed"
-    if not patterns:
-        return True, ""
-    argv = [
-        "git",
-        "-C",
-        str(checkout),
-        "archive",
-        "--format=tar",
-        base_rev,
-        "--",
-        *patterns,
-    ]
-    try:
-        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    except OSError as err:
-        return False, str(err)
-    try:
-        assert proc.stdout is not None
-        skipped: list[str] = []
-
-        def base_tar_filter(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo | None:
-            try:
-                return tarfile.data_filter(member, dest)
-            except tarfile.FilterError:
-                skipped.append(member.name)
-                return None
-
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
-            archive.extractall(path=temp, filter=base_tar_filter)
-        # Git pads past the end marker the reader stops at; a closed pipe would kill it.
-        while proc.stdout.read(1 << 16):
-            pass
-        if skipped:
-            _log("the BASE archive skipped unsafe link(s): " + ", ".join(sorted(skipped)))
-    except (tarfile.TarError, OSError, EOFError, ValueError) as err:
-        if proc.stdout is not None:
-            proc.stdout.close()
-        stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
-        proc.wait()
-        return False, str(err) if not stderr.strip() else stderr.strip()
-    if proc.stdout is not None:
-        proc.stdout.close()
-    stderr = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
-    rc = proc.wait()
-    if rc != 0:
-        return False, stderr.strip() or f"git archive exited {rc}"
-    return True, ""
-
-
-def build_base_tree(
-    checkout: Path,
-    base_rev: str,
-    typescript: str | None = None,
-    extra_configs: list[str] | None = None,
-) -> _Tree:
-    """Parse the BASE revision of the checkout from a `git archive` extraction,
-    so the delta reads the compiler's own BASE file sets without writing `.git`
-    (production mounts it read-only). The temp tree is removed before
-    returning; a failure is logged and returns a fallback tree so a config
-    change fails closed to the full selection."""
-    checkout = checkout.resolve()
-    temp = tempfile.mkdtemp(prefix="scip-ts-base-")
-    try:
-        ok, detail = _extract_base_archive(checkout, base_rev, Path(temp))
-        if not ok:
-            _log(f"the BASE tree could not be built from {base_rev}: {detail}")
-            return _Tree(configs={}, fallback="the BASE tree could not be built")
-        base_checkout = Path(temp)
-        tree = load_tree(base_checkout, typescript, extra_configs)
-        tree.rev = base_rev
-        if not tree.fallback:
-            expanded: set[str] = set()
-            members = discover_umbrella_projects(base_checkout, tree=tree, expanded=expanded)
-            tree.members = members
-            tree.expanded = expanded
-        return tree
-    finally:
-        shutil.rmtree(temp, ignore_errors=True)
 
 
 def _normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
@@ -593,7 +315,6 @@ def _normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
         value = entry.get(key)
         return [posix_path(str(item)) for item in value] if isinstance(value, list) else []
 
-    outputs = entry.get("outputs")
     return {
         "path": posix_path(str(entry.get("path") or "")),
         "fileNames": names("fileNames"),
@@ -602,9 +323,6 @@ def _normalize_entry(entry: dict[str, Any]) -> dict[str, Any]:
         "wildcardDirectories": names("wildcardDirectories"),
         "declaresFiles": bool(entry.get("declaresFiles", True)),
         "parsed": bool(entry.get("parsed", False)),
-        "outputs": {str(k): posix_path(str(v)) for k, v in outputs.items()}
-        if isinstance(outputs, dict)
-        else {},
         "errors": [str(item) for item in entry.get("errors") or []],
     }
 
@@ -620,19 +338,9 @@ def _under(directory: str, rel: str) -> bool:
     return path == directory or path.startswith(directory + "/")
 
 
-def _resolve_reference(config: str, ref: str) -> str:
-    """The project a raw reference of `config` names, checkout-relative and
-    normalized: `../b/tsconfig.build.json` beside `configs/a/x.json` is the
-    member `b` names by `b/tsconfig.build.json`, not `configs/../b/...`."""
-    resolved = os.path.normpath(posix_path(str(PurePosixPath(_config_dir(config), ref))))
-    return posix_path(resolved) if resolved != "." else "."
-
-
 def _reference_project(config: str, ref: str) -> str:
-    """The project a reference of `config` names, checkout-relative. The
-    oracle returns its references already resolved; the conservative reader
-    resolved them through `_resolve_reference`, so one shape reaches every
-    caller."""
+    """The project a reference of `config` names, checkout-relative: the oracle
+    returns its references already resolved."""
     return posix_path(ref)
 
 
@@ -697,19 +405,6 @@ def project_owns(project: str, relpath: str) -> bool:
     return path == proj or path.startswith(proj + "/")
 
 
-def _is_generated_member(project: str, checkout: Path | None) -> bool:
-    """A directory member the harness indexes through a generated
-    `dir/tsconfig.scip.json`: no tracked `tsconfig.json` exists at HEAD.
-    The checkout root ('.') is handled like any other explicit directory."""
-    if checkout is None:
-        return False
-    path = posix_path(project).rstrip("/")
-    if not path or path.endswith(".json"):
-        return False
-    directory = checkout if path == "." else checkout / path
-    return directory.is_dir() and not (directory / "tsconfig.json").is_file()
-
-
 def scope_specificity(project: str) -> int:
     """Longer directory scopes win. The root scope '.' has length 1, which
     would otherwise tie a one-character member directory such as 'a'."""
@@ -724,7 +419,7 @@ def is_typescript_path(relpath: str) -> bool:
 
 def is_shared_change(relpath: str) -> bool:
     path = posix_path(relpath)
-    name = PurePosixPath(path).name
+    name = Path(path).name
     if name in LOCKFILE_NAMES:
         return True
     if "/" in path:
@@ -736,7 +431,7 @@ def is_shared_change(relpath: str) -> bool:
 
 def is_project_config_change(relpath: str) -> bool:
     """A package manifest, lockfile, or tsconfig that can change resolution."""
-    name = PurePosixPath(posix_path(relpath)).name
+    name = Path(posix_path(relpath)).name
     if name in LOCKFILE_NAMES or name in ROOT_SHARED_NAMES:
         return True
     return name.startswith("tsconfig") and name.endswith(".json")
@@ -752,19 +447,22 @@ def _member_stop_config(project: str) -> str:
     file a member named by a config is, or the directory member's own
     `tsconfig.json`."""
     path = posix_path(project)
-    if path in (".", ""):
-        return "tsconfig.json"
     return path if path.endswith(".json") else f"{path.rstrip('/')}/tsconfig.json"
 
 
 def is_member_config_change(
     relpath: str, projects: list[str], expanded: set[str] | None = None
 ) -> bool:
-    """A change that can rebuild a member: `is_project_config_change` or an
+    """A change that can rebuild a member: `is_project_config_change`, an
     explicit member's own config whatever it is named (`app/build.json`,
     `web/jsconfig.json`), or a config `discover` expanded through at HEAD
-    (`expanded`). A member *directory* named `x.json` cannot collide: its
-    changes ride under `x.json/`, never as the bare path."""
+    (`expanded`) — the same set the selector treats as a member's own or a
+    walked change, deleted cases included: a deleted member config is that
+    member's own change, and the member survives discovery as a phantom (a
+    reference to a missing target is still a member), so the pass reindexes
+    it, the indexer fails it, and its rows stay as skipped — as for a
+    deleted `tsconfig.json`. A member *directory* named `x.json` cannot
+    collide: its changes ride under `x.json/`, never as the bare path."""
     return (
         is_project_config_change(relpath)
         or posix_path(relpath) in {_member_stop_config(project) for project in projects}
@@ -906,45 +604,15 @@ def _owners_for_pool(tree: _Tree, checkout: Path | None, names: dict[str, str]) 
 
 def ownership_of(
     tree: _Tree, checkout: Path | None = None, extra_projects: list[str] | tuple[str, ...] = ()
-) -> dict[str, str] | None:
+) -> dict[str, str]:
     """`owner(file)`: the emitting project chosen deterministically among the
     candidate projects whose parsed fileNames hold the file, preferring an
     error-free holder (a config with a non-TS18003 diagnostic indexes nothing),
     then the most specific in-scope member. Candidates are exactly the member
     set plus its transitive projectReferences closure (`_ownership_pool`). Files that
     resolve to one physical path through symlinks form one ownership group; the
-    chosen owner is recorded under every spelling and the canonical path. None
-    when the oracle did not read the tree."""
-    if tree.fallback:
-        return None
+    chosen owner is recorded under every spelling and the canonical path."""
     return _owners_for_pool(tree, checkout, _ownership_pool(tree, checkout, extra_projects))
-
-
-def _membership(
-    tree: _Tree, projects: list[str], checkout: Path | None = None
-) -> dict[str, list[str]] | None:
-    """Each member's owned file set (its residual when another member owns part
-    of its parsed files), or None when the oracle could not read the tree."""
-    if tree.fallback:
-        return None
-    owners = ownership_of(tree, checkout, projects) or {}
-    out: dict[str, list[str]] = {}
-    for project in projects:
-        ident = project_identity(project, checkout)
-        entry = tree.entry(_member_config(project, checkout))
-        if entry is None or not entry["parsed"]:
-            out[project] = []
-            continue
-        seen: set[str] = set()
-        owned: list[str] = []
-        for name in entry["fileNames"]:
-            if name in seen:
-                continue
-            seen.add(name)
-            if owners.get(name) == ident:
-                owned.append(name)
-        out[project] = owned
-    return out
 
 
 def _scope_beneath(scope: str, other: str) -> bool:
@@ -965,11 +633,9 @@ def _residual_files(
     tree: _Tree, checkout: Path, known: list[str], member: str
 ) -> tuple[str, ...] | None:
     """The files a covered umbrella member keeps for itself: the files its
-    parsed fileNames hold that owner(file) assigns to it. None when the oracle
-    cannot tell, when the member has no child members (and is not the checkout
-    root), or when nothing is left for a non-root member."""
-    if tree.fallback:
-        return None
+    parsed fileNames hold that owner(file) assigns to it. None when the member
+    has no child members (and is not the checkout root), or when nothing is left
+    for a non-root member."""
     entry = tree.entry(_checkout_rel(checkout, _indexer_config(checkout, member)))
     if entry is None or not entry["parsed"] or not entry["fileNames"]:
         return None
@@ -977,7 +643,7 @@ def _residual_files(
     others = [other for other in known if other != member and _scope_beneath(scope, other)]
     if not others and not _is_root_member(member):
         return None
-    owners = ownership_of(tree, checkout, known) or {}
+    owners = ownership_of(tree, checkout, known)
     ident = project_identity(member, checkout)
     other_ids = {project_identity(other, checkout) for other in others}
     seen_any = False
@@ -1013,11 +679,6 @@ def _emitting_project(checkout: Path, config: Path, root: str) -> str:
     return posix_path(str(rel))
 
 
-# ---------------------------------------------------------------------------
-# the conservative tree reader (used only when the oracle cannot run)
-# ---------------------------------------------------------------------------
-
-
 def _is_workspace(root: Path) -> bool:
     if (root / "pnpm-workspace.yaml").is_file():
         return True
@@ -1041,74 +702,6 @@ def _workspace_package_dirs(root: Path) -> list[str]:
             dirs.add(posix_path(str(directory.relative_to(root))) or ".")
     dirs.discard(".")
     return sorted(dirs, key=lambda d: (d.count("/"), d))
-
-
-def _fallback_config_paths(checkout: Path) -> list[str]:
-    paths = set(_tsconfig_paths(checkout))
-    named = set(paths)
-    for _round in range(4):
-        fresh: set[str] = set()
-        for rel in named:
-            try:
-                data = load_tsconfig(checkout / rel)
-            except (OSError, ValueError):
-                continue
-            for ref in data.get("references") or []:
-                if not isinstance(ref, dict) or not isinstance(ref.get("path"), str):
-                    continue
-                target = _resolve_reference(rel, posix_path(str(ref["path"])))
-                if (
-                    target.endswith(".json")
-                    and target not in paths
-                    and (checkout / target).is_file()
-                ):
-                    fresh.add(target)
-        if not fresh:
-            break
-        paths |= fresh
-        named = fresh
-    return sorted(paths)
-
-
-def _fallback_entries(checkout: Path, configs: list[str]) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
-    for rel in configs:
-        path = checkout / rel
-        try:
-            data = load_tsconfig(path)
-        except (OSError, ValueError):
-            out[rel] = {
-                "path": rel,
-                "fileNames": [],
-                "projectReferences": [],
-                "extendedSourceFiles": [],
-                "wildcardDirectories": [],
-                "declaresFiles": False,
-                "parsed": False,
-                "outputs": {},
-                "errors": ["the config could not be read"],
-            }
-            continue
-        refs = [
-            _resolve_reference(rel, posix_path(str(entry["path"])))
-            for entry in data.get("references") or []
-            if isinstance(entry, dict) and isinstance(entry.get("path"), str)
-        ]
-        out[rel] = {
-            "path": rel,
-            "fileNames": [],
-            "projectReferences": refs,
-            "extendedSourceFiles": [],
-            "wildcardDirectories": [],
-            "declaresFiles": not (
-                (data.get("files") == [] and data.get("include") in (None, []))
-                or (data.get("files") is None and data.get("include") == [])
-            ),
-            "parsed": True,
-            "outputs": {},
-            "errors": [],
-        }
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1149,8 +742,6 @@ class _Discovery:
 
 def _member_file_names(tree: _Tree, checkout: Path | None, member: str) -> set[str] | None:
     """The parsed file set of the config a member names; None when unknown."""
-    if tree.fallback:
-        return None
     entry = tree.entry(_member_config(member, checkout))
     if entry is None or not entry["parsed"] or not entry["fileNames"]:
         return None
@@ -1260,7 +851,7 @@ def _expand_references(disc: _Discovery, config: str, seen: set[str]) -> None:
                 disc.expanded.add(member_config)
                 for member_path in covered:
                     disc.add(member_path)
-                owners = ownership_of(disc.tree, disc.checkout, [project, *covered]) or {}
+                owners = ownership_of(disc.tree, disc.checkout, [project, *covered])
                 project_id = project_identity(project, disc.checkout)
                 parent_added = False
                 if any(owners.get(name) == project_id for name in member["fileNames"]):
@@ -1279,7 +870,7 @@ def discover_umbrella_projects(
     checkout: Path,
     tsconfig: Path | None = None,
     expanded: set[str] | None = None,
-    tree: _Tree | None = None,
+    tree_path: Path | None = None,
 ) -> list[str]:
     """Member project directories or explicit tsconfig files of an umbrella
     root — its references, or the member configs covering its include — plus
@@ -1290,12 +881,7 @@ def discover_umbrella_projects(
     root = tsconfig or checkout / "tsconfig.json"
     if not root.is_file():
         return []
-    if tree is None:
-        tree = load_tree(checkout)
-    if tree.fallback:
-        if not tree.configs:
-            tree.configs = _fallback_entries(checkout, _fallback_config_paths(checkout))
-        return _fallback_discover(checkout, root, tree, expanded)
+    tree = load_or_build_tree(checkout, tree_path)
     try:
         root_rel = posix_path(str(root.resolve().relative_to(checkout)))
     except ValueError:
@@ -1324,57 +910,13 @@ def discover_umbrella_projects(
     return disc.members
 
 
-def _fallback_discover(
-    checkout: Path, root: Path, tree: _Tree, expanded: set[str] | None
-) -> list[str]:
-    """Conservative discovery: the raw references of a solution-shaped root,
-    nested umbrellas expanded, and no member for the root's own files — the
-    oracle could not tell which files those are, and a wrong member would
-    drop documents the root pass used to keep."""
-    try:
-        root_rel = posix_path(str(root.resolve().relative_to(checkout)))
-    except ValueError:
-        return []
-    entry = tree.entry(root_rel)
-    if entry is None or not entry["parsed"] or not _is_solution_entry(entry):
-        return []
-    disc = _Discovery(checkout, tree)
-    _expand_references(disc, root_rel, set())
-    for directory in _workspace_package_dirs(checkout):
-        disc.add(directory, scope_dedupe=True)
-    if expanded is not None:
-        expanded.update(disc.expanded)
-    return disc.members
-
-
-def expanded_config_paths(checkout: Path, tree: _Tree | None = None) -> set[str]:
-    checkout = checkout.resolve()
+def expanded_config_paths(checkout: Path, tree_path: Path | None = None) -> set[str]:
+    """The checkout-relative configs `discover` reads and expands through at
+    HEAD: umbrellas a reference named, absent from the member list it returns.
+    A change to one adds or removes members."""
     expanded: set[str] = set()
-    discover_umbrella_projects(checkout, expanded=expanded, tree=tree)
+    discover_umbrella_projects(checkout, expanded=expanded, tree_path=tree_path)
     return expanded
-
-
-def _config_like_paths(
-    tree: _Tree | None,
-    projects: list[str],
-    checkout: Path | None,
-    expanded: set[str] | None,
-    base_tree: _Tree | None = None,
-) -> set[str]:
-    """Paths whose change can alter a project's config reading: member stop
-    configs, configs discovered/expanded through, every parsed tree config and
-    every config another config extends."""
-    out: set[str] = set(expanded or ())
-    for project in projects:
-        out.add(_member_config(project, checkout))
-        out.add(_member_stop_config(project))
-    for tree_item in (tree, base_tree):
-        if tree_item is None or tree_item.fallback:
-            continue
-        for path, entry in tree_item.configs.items():
-            out.add(posix_path(path))
-            out.update(posix_path(base) for base in entry["extendedSourceFiles"])
-    return out
 
 
 def _closure_configs(tree: _Tree, project: str, checkout: Path | None) -> set[str]:
@@ -1397,47 +939,16 @@ def _closure_configs(tree: _Tree, project: str, checkout: Path | None) -> set[st
     return out
 
 
-def _select_owner_members(
-    tree: _Tree | None,
-    owner: str,
-    projects: list[str],
-    checkout: Path | None,
-) -> list[str]:
-    """The member targets whose run covers the project identity `owner`: the
-    member itself, or every member whose reference closure reaches it."""
-    if tree is None or tree.fallback:
-        return []
-    identities = {project_identity(project, checkout): project for project in projects}
-    if owner in identities:
-        return [identities[owner]]
-    target_config = None
-    for path in tree.configs:
-        if _config_project_name(path) == owner:
-            target_config = path
-            break
-    if target_config is None:
-        target_config = _member_config(owner, checkout)
-    return [
-        project
-        for project in projects
-        if target_config in _closure_configs(tree, project, checkout)
-    ]
-
-
-def _scope_owners(projects: list[str], path: str) -> list[str]:
-    owners = [project for project in projects if project_owns(project, path)]
-    if not owners:
-        return []
-    best = max(scope_specificity(project) for project in owners)
-    return [project for project in owners if scope_specificity(project) == best]
-
-
 # ---------------------------------------------------------------------------
 # the delta filter
 # ---------------------------------------------------------------------------
 
 
 def _read_lines(path: Path | None) -> list[str]:
+    """A `git_paths` list: NUL-separated names. A name may hold a newline, so the list is
+    split on NUL only and nothing is stripped. A name that is not UTF-8 is dropped with a
+    warning, as the converter drops it (`utf8_names`): no tier holds a row under one, so
+    it selects no member."""
     if path is None or not path.is_file():
         return []
     if str(_HERE) not in sys.path:
@@ -1447,284 +958,156 @@ def _read_lines(path: Path | None) -> list[str]:
     return list(utf8_names(name for name in path.read_bytes().split(b"\0") if name))
 
 
-_MANIFEST_STEERING_FIELDS = (
-    "imports",
-    "exports",
-    "type",
-    "main",
-    "module",
-    "browser",
-    "types",
-    "typings",
-    "bin",
-    "name",
-    "typesVersions",
-    "workspaces",
-)
-
-
-def _steering_fields(raw: bytes | None) -> dict[str, Any] | None:
-    """The fields of a package.json that steer resolution; None when the file
-    is absent or does not parse."""
-    if raw is None:
-        return None
-    try:
-        data = json.loads(raw.decode("utf-8-sig"))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    return {key: data[key] for key in _MANIFEST_STEERING_FIELDS if key in data}
-
-
-def _manifest_steers(checkout: Path, base_rev: str, path: str) -> bool:
-    """Whether the window added, deleted or broke a package.json, or changed
-    one of the fields resolution reads."""
-    shown = subprocess.run(
-        ["git", "-C", str(checkout), "show", f"{base_rev}:{path}"],
-        capture_output=True,
-        check=False,
+def _walked_config_change(
+    projects: list[str],
+    relpath: str,
+    base_configs: dict[str, dict] | None = None,
+    expanded: set[str] | None = None,
+) -> bool:
+    """A tsconfig `discover` may have walked, whose change adds or removes
+    members, so it counts as shared. Discovery reads every config a reference
+    names and expands each umbrella it finds, and a reference may name a config
+    beside or below a member: a root config may reference `configs/tsconfig.json`
+    whose own references name sibling directories, or `app/hub` inside the
+    member `app`, whose references name members outside `app`. Without the tree
+    the selector cannot tell an umbrella from a leaf, so any config below a
+    member's scope is a walked one unless it is exactly the config discovery
+    stopped at for some member — the member's own `tsconfig.json`, or the
+    explicit file a member named by a config is (any `.json`: discovery names
+    a member by whatever explicit reference it holds). A config below no member's
+    scope is a walked one too: a nested umbrella in a member's ancestor
+    directory or a sibling umbrella beside the members. A config `discover`
+    expanded through at HEAD — `expanded`, its paths — is one by name: it is
+    absent from the member list, its name may be no tsconfig, and its change
+    swaps the members it expands. A stop config selects
+    only its member: it is a leaf now (a member's own config is the config
+    discovery stopped at, never one it expanded through), so its change adds
+    and removes no member — unless it was an umbrella at BASE, the collapse
+    case: the change retired the members it expanded there, and only the full
+    set retires their rows. `base_configs` holds each changed config's parsed
+    content at BASE; without it the selector cannot tell a collapsed hub from
+    a leaf that always was one, so it falls back to the tree shape: a stop
+    config below another member's scope (a nested hub that collapsed) stays a
+    walked one, and a stop config at the root or in its own member's directory
+    stays narrow."""
+    path = posix_path(relpath)
+    name = Path(path).name
+    stop = next((p for p in projects if path == _member_stop_config(p)), None)
+    if stop is None:
+        if expanded is not None and path in expanded:
+            return True
+        if base_configs is not None and is_umbrella_tsconfig(base_configs.get(path, {})):
+            # a hub the window deleted: it expanded members at BASE, and the
+            # pass that drops it retires their rows as a full pass
+            return True
+        return "/" in path and name.startswith("tsconfig") and name.endswith(".json")
+    if base_configs is not None:
+        base = base_configs.get(path)
+        # absent at BASE: the member existed there too (a reference to a
+        # directory without a tsconfig is still a member), so its change
+        # retires no member; a leaf at BASE was a member there too.
+        return base is not None and is_umbrella_tsconfig(base)
+    if "/" not in path:
+        return False  # a root tsconfig is shared already; without BASE the
+        # selector cannot tell a root member that collapsed from one that
+        # always was a leaf
+    directory = posix_path(str(PurePosixPath(path).parent))
+    return any(
+        (scope := project_scope(project)) not in ("", ".")
+        and project != stop
+        and (directory == scope or directory.startswith(scope + "/"))
+        for project in projects
     )
-    head = checkout / path
-    before = _steering_fields(shown.stdout if shown.returncode == 0 else None)
-    after = _steering_fields(head.read_bytes() if head.is_file() else None)
-    # Compared as text: the compiler reads conditional imports and exports in order.
-    return before is None or after is None or json.dumps(before) != json.dumps(after)
 
 
-def _window_has_symlink(checkout: Path, base_rev: str, head_rev: str) -> bool:
-    """Whether the window adds, removes or retargets a symlink (mode 120000 on
-    either side). A window git cannot diff counts as one."""
+def _base_config(checkout: Path, base_rev: str, relpath: str) -> dict | None:
+    """The config's parsed content at BASE, or None when BASE holds no
+    readable copy of it (the file is new, git cannot read the rev, or it is
+    not a JSON object — a fixture like `[1, 2]` is no config, as
+    `load_tsconfig` also refuses)."""
     proc = subprocess.run(
-        ["git", "-C", str(checkout), "diff-tree", "-r", "--raw", "-z", "--no-renames"]
-        + [base_rev, head_rev],
+        ["git", "-C", str(checkout), "show", f"{base_rev}:{relpath}"],
         capture_output=True,
         check=False,
     )
     if proc.returncode != 0:
-        return True
-    for record in proc.stdout.split(b"\0"):
-        if record.startswith(b":") and b"120000" in record[1:].split(b" ")[:2]:
-            return True
-    return False
-
-
-def files_of_members(
-    tree: _Tree,
-    checkout: Path | None,
-    projects: list[str],
-    members: list[str],
-    paths: list[str],
-) -> set[str]:
-    """The `paths` one of `members` indexes: those it owns and, where no config the tree
-    read holds the path (a member with a generated config, a config that did not parse, no
-    compiler), those in its directory."""
-    owners = ownership_of(tree, checkout, projects) or {}
-    theirs = {
-        owner
-        for owner in set(owners.values())
-        if not set(members).isdisjoint(_select_owner_members(tree, owner, projects, checkout))
-    }
-    scopes = {project_scope(member) for member in members}
-    return {
-        path
-        for path in paths
-        if (
-            owners[path] in theirs
-            if path in owners
-            else any(project_scope(p) in scopes for p in _scope_owners(projects, path))
-        )
-    }
-
-
-def tracked_links(checkout: Path) -> list[str]:
-    """The symlinks the commit holds."""
-    listed = subprocess.run(
-        ["git", "-C", str(checkout), "ls-files", "-s", "-z"],
-        capture_output=True,
-        check=False,
-    )
-    return [
-        os.fsdecode(record.partition(b"\t")[2])
-        for record in listed.stdout.split(b"\0")
-        if record.startswith(b"120000")
-    ]
-
-
-def directory_links(checkout: Path) -> list[str]:
-    """The tracked symlinks of the checkout that lead to a directory."""
-    return [link for link in tracked_links(checkout) if (checkout / link).is_dir()]
-
-
-def _window_reaches_link(checkout: Path, paths: list[str]) -> bool:
-    """Whether a tracked symlink leads to a changed source or JSON file, or to a directory
-    above one. A compiler may read the file under the link's name, which the window does
-    not hold, so the link alone decides: no list of compiled files is complete here. A
-    config may have any name, so every JSON file counts."""
-
-    def steers(path: str) -> bool:
-        return is_typescript_path(path) or path.endswith(".json")
-
-    changed = set(paths)
-    above = {str(up) for path in paths if steers(path) for up in PurePosixPath(path).parents}
-    base = os.path.realpath(str(checkout))
-    for link in tracked_links(checkout):
-        target = _canonical_in(base, link)
-        if target in above or (target in changed and steers(link)):
-            return True
-    return False
-
-
-def _names_config(path: str, projects: list[str], expanded: set[str] | None) -> bool:
-    """Whether `path` is a config by its name, a member's own config or one discovery
-    expanded: all there is to go by when no tree lists the configs."""
-    name = PurePosixPath(path).name
-    return (
-        (name.startswith("tsconfig") and name.endswith(".json"))
-        or path in {_member_stop_config(project) for project in projects}
-        or path in (expanded or ())
-    )
-
-
-def reindex_everything(
-    projects: list[str],
-    paths: list[str],
-    tree: _Tree,
-    base_tree: _Tree | None,
-    checkout: Path | None,
-    expanded: set[str] | None = None,
-    head_rev: str = "HEAD",
-) -> bool:
-    """Whether the window must reindex every member through the full-run path,
-    retirement included: a shared file, a symlink or a file behind one, a package.json moved in a
-    field that steers resolution, a config in either revision's trees, or a
-    revision the trees cannot answer for. Finer selection is not attempted."""
-    if any(is_shared_change(path) and PurePosixPath(path).name != "package.json" for path in paths):
-        return True
-    if checkout is not None and base_tree is not None:
-        rev = base_tree.rev
-        if not rev:
-            _log("the BASE tree is unavailable — reindexing every member")
-            return True
-        # Git alone answers these, so they hold without the compiler too.
-        manifests = [path for path in paths if PurePosixPath(path).name == "package.json"]
-        if (
-            any(_manifest_steers(checkout, rev, path) for path in manifests)
-            or _window_has_symlink(checkout, rev, head_rev)
-            or _window_reaches_link(checkout, paths)
-        ):
-            return True
-        if tree.fallback and any(
-            _names_config(path, projects, expanded)
-            or (is_typescript_path(path) and not _scope_owners(projects, path))
-            for path in paths
-        ):
-            # No owner map: a config may reach any member, and a source outside every
-            # member's directory may be any member's.
-            return True
-    if tree.fallback:
-        return False
-    if base_tree is None or base_tree.fallback or checkout is None:
-        _log("the BASE tree is unavailable — reindexing every member")
-        return True
-    configs = _config_like_paths(tree, projects, checkout, expanded, base_tree)
-    configs |= base_tree.expanded or set()
-    return any(path in configs for path in paths)
+        return None
+    try:
+        data = json.loads(_TRAILING_COMMA.sub(r"\1", strip_jsonc(proc.stdout.decode("utf-8"))))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def select_projects_for_delta(
     projects: list[str],
     changed_paths: list[str],
+    base_configs: dict[str, dict] | None = None,
     expanded: set[str] | None = None,
-    tree: _Tree | None = None,
-    checkout: Path | None = None,
-    base_tree: _Tree | None = None,
-    head_rev: str = "HEAD",
 ) -> list[str]:
-    """The members a window reindexes: all of them where `reindex_everything`
-    says so, else the members that own each changed source file at HEAD and at
-    BASE."""
+    """Projects to index for this window. Shared config/lockfile changes keep
+    the full set, and so does a config `discover` walked, however it was
+    reached, one it expanded through at HEAD (`expanded`, see
+    `_walked_config_change`), or one that was an umbrella at BASE (see
+    `_walked_config_change`; `base_configs` is their content at BASE, keyed by
+    normalized path). A TypeScript path that no named
+    project owns keeps the full set when the window also selects a project or
+    changes a manifest or
+    lockfile, and selects none when the window holds nothing else: the merge
+    would drop it from every member's index.
+
+    A non-TypeScript, non-config change inside a member (a README, for
+    example) does not select that member.
+    """
     if not projects:
         return []
-    paths = [posix_path(path) for path in changed_paths]
-    if tree is None:
-        tree = (
-            load_tree(checkout) if checkout is not None else _Tree(configs={}, fallback="no tree")
-        )
-    if reindex_everything(projects, paths, tree, base_tree, checkout, expanded, head_rev):
-        return list(projects)
-    if tree.fallback:
-        return _select_fallback(projects, paths, expanded)
-    assert base_tree is not None
-    head_owners = ownership_of(tree, checkout, projects) or {}
-    base_owners = ownership_of(base_tree, checkout, projects) or {}
-    # A generated config, one that did not parse, or one the tree did not reach: only the
-    # member's directory says which files are its own.
-    unread = [
-        project
-        for project in projects
-        if not ((entry := tree.entry(_member_config(project, checkout))) and entry["parsed"])
-    ]
-    selected: list[str] = []
-
-    def add(project: str) -> None:
-        if project in projects and project not in selected:
-            selected.append(project)
-
-    for path in paths:
-        if is_typescript_path(path):
-            for owners, owner_tree in ((head_owners, tree), (base_owners, base_tree)):
-                owner = owners.get(path)
-                if owner is not None:
-                    for project in _select_owner_members(owner_tree, owner, projects, checkout):
-                        add(project)
-            if path not in head_owners and path not in base_owners:
-                for project in unread:
-                    if project_owns(project, path):
-                        add(project)
-        elif is_shared_change(path):
-            # a root manifest that steers nothing
-            for project in projects:
-                add(project)
-        elif is_project_config_change(path):
-            # a nested manifest that steers nothing, or a config no tree reads
-            for project in _scope_owners(projects, path):
-                add(project)
-    return [project for project in projects if project in selected]
-
-
-def _select_fallback(projects: list[str], paths: list[str], expanded: set[str] | None) -> list[str]:
-    """No-oracle selection: directory-prefix scope stays the fallback shape."""
-    if any(is_shared_change(path) for path in paths):
-        return list(projects)
-    selected: set[str] = set()
-    stop_configs = {_member_stop_config(project): project for project in projects}
-    for path in paths:
-        stop = stop_configs.get(path)
-        if stop is not None:
-            directory = _config_dir(path)
-            if "/" in path and any(
-                (scope := project_scope(project)) not in ("", ".")
-                and project != stop
-                and _under(scope, directory)
-                for project in projects
-            ):
-                return list(projects)
-            selected.add(stop)
-        elif _names_config(path, projects, expanded):
-            return list(projects)
-        elif is_index_trigger(path):
-            selected.update(project for project in projects if project_owns(project, path))
-    unowned_ts = [
-        path
-        for path in paths
-        if is_typescript_path(path) and not any(project_owns(p, path) for p in projects)
-    ]
-    if unowned_ts and (
-        selected or any(is_member_config_change(path, projects, expanded) for path in paths)
+    if any(is_shared_change(path) for path in changed_paths) or any(
+        _walked_config_change(projects, path, base_configs, expanded) for path in changed_paths
     ):
         return list(projects)
-    return [project for project in projects if project in selected]
+    selected = [
+        project
+        for project in projects
+        if any(
+            (project_owns(project, path) and is_index_trigger(path))
+            # a member named by a config file: its own change is its own,
+            # whatever the file is named — discovery made it a member
+            or posix_path(path) == _member_stop_config(project)
+            for path in changed_paths
+        )
+    ]
+    unowned_ts = [
+        path
+        for path in changed_paths
+        if is_typescript_path(path) and not any(project_owns(project, path) for project in projects)
+    ]
+    if unowned_ts and (
+        selected or any(is_member_config_change(path, projects, expanded) for path in changed_paths)
+    ):
+        # The converter reads definition kinds from the members it is given, so a
+        # narrower set would write fewer `calls` edges for the owned files than the
+        # full set does; an unowned manifest rebuilds every member, as before.
+        return list(projects)
+    return selected
+
+
+def members_listing(
+    tree: _Tree, checkout: Path, projects: list[str], changed_paths: list[str]
+) -> list[str]:
+    """The members whose compiler file list at HEAD holds a changed source that
+    lies in no member's directory: `select_projects_for_delta` looks only at
+    directories, and a config may list a file from anywhere."""
+    outside = {
+        path
+        for path in map(posix_path, changed_paths)
+        if is_typescript_path(path) and not any(project_owns(p, path) for p in projects)
+    }
+    listed = []
+    for project in projects:
+        entry = tree.entry(_member_config(project, checkout))
+        if entry is not None and not outside.isdisjoint(entry["fileNames"]):
+            listed.append(project)
+    return listed
 
 
 # ---------------------------------------------------------------------------
@@ -1780,72 +1163,26 @@ def _walk_references(
 ) -> Iterator[tuple[str, bool]]:
     """Yield (project, has references) in the order scip-typescript 0.4.0
     indexes them for one target: references first, depth first, each argument
-    string once per process. The oracle's parsed references drive the walk;
-    without it the raw JSON does, the one field `extends` never rewrites."""
+    string once per process. The oracle's parsed references drive the walk."""
     if root in seen:
         return
     seen.add(root)
     config = _indexer_config(checkout, root)
     rel = _checkout_rel(checkout, config)
     entry = tree.entry(rel)
-    if entry is not None and not entry["parsed"]:
-        yield root, False
-        return
-    if entry is not None:
-        references = [_reference_project(rel, ref) for ref in entry["projectReferences"]]
-        has_files = entry["declaresFiles"]
-        has_references = bool(entry["projectReferences"])
-    else:
-        if not config.is_file():
-            return
-        try:
-            data: dict[str, Any] = load_tsconfig(config)
-        except (OSError, ValueError):
+    if entry is None or not entry["parsed"]:
+        # a config the oracle did not read is run as it is, one that is absent is skipped
+        if entry is not None or config.is_file():
             yield root, False
-            return
-        references = []
-        for ref in data.get("references") or []:
-            if isinstance(ref, dict) and isinstance(ref.get("path"), str):
-                references.append(_resolve_reference(rel, posix_path(str(ref["path"]))))
-        files, include = data.get("files"), data.get("include")
-        has_files = not (
-            (files == [] and include in (None, [])) or (files is None and include == [])
-        )
-        has_references = bool(data.get("references"))
+        return
+    references = [_reference_project(rel, ref) for ref in entry["projectReferences"]]
     for reference in references:
         yield from _walk_references(checkout, tree, os.path.join(str(checkout), reference), seen)
-    if has_files or not references:
-        yield root, has_references
-
-
-_GLOB_CHARS = re.compile(r"[*?]")
-
-
-def _raw_files_stay_in(config: Path) -> bool:
-    try:
-        data = load_tsconfig(config)
-    except (OSError, ValueError):
-        return False
-    if data.get("extends"):
-        return False
-    directory = str(config.parent)
-    for entry in [*(data.get("files") or []), *(data.get("include") or [])]:
-        if not isinstance(entry, str):
-            return False
-        if "${configdir}" in entry.lower():
-            if not entry.lower().startswith("${configdir}"):
-                return False
-            entry = str(config.parent) + "/" + entry[len("${configDir}") :].lstrip("/\\")
-        fixed = _GLOB_CHARS.split(entry, maxsplit=1)[0]
-        path = os.path.normpath(os.path.join(config.parent, fixed))
-        if path != directory and not path.startswith(directory + os.sep):
-            return False
-    return True
+    if entry["declaresFiles"] or not references:
+        yield root, bool(references)
 
 
 def _files_stay_in(tree: _Tree, checkout: Path, config: Path) -> bool:
-    if tree.fallback:
-        return _raw_files_stay_in(config)
     entry = tree.entry(_checkout_rel(checkout, config))
     if entry is None or not entry["parsed"] or entry["errors"]:
         return False
@@ -2073,9 +1410,8 @@ def write_plan(
 # ---------------------------------------------------------------------------
 
 
-def _write_projects(projects: list[str]) -> None:
-    for project in projects:
-        sys.stdout.buffer.write(os.fsencode(project) + b"\0")
+def _explicit_configs(names: list[str]) -> list[str]:
+    return [posix_path(name) for name in names if posix_path(name).endswith(".json")]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2084,21 +1420,18 @@ def main(argv: list[str] | None = None) -> int:
 
     discover = sub.add_parser("discover", help="print umbrella member directories")
     discover.add_argument("checkout", type=Path)
-    discover.add_argument("--tree", type=Path, help="persisted oracle tree to read or write")
+    discover.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
 
     filt = sub.add_parser("filter", help="narrow projects to the delta's changed paths")
     filt.add_argument("--changed-file-list", type=Path)
     filt.add_argument("--deleted-file-list", type=Path)
-    filt.add_argument("--base-rev", help="read the BASE tree from this rev's git archive")
-    filt.add_argument("--base-tree", type=Path, help="persisted BASE oracle tree")
-    filt.add_argument("--tree", type=Path, help="persisted HEAD oracle tree")
-    filt.add_argument("--checkout", type=Path, help="checkout to parse and read BASE configs from")
-    filt.add_argument("--head-rev", default="HEAD", help="the window's head revision")
     filt.add_argument(
-        "--full-flag",
-        type=Path,
-        help="written when the window must reindex everything through the full-run path",
+        "--base-rev",
+        help="read each changed tsconfig's content at this rev, so a config that "
+        "was an umbrella there (a hub that collapsed to a leaf) keeps every member",
     )
+    filt.add_argument("--checkout", type=Path, help="checkout to read BASE configs from")
+    filt.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
     filt.add_argument("projects", nargs="*")
 
     shared = sub.add_parser(
@@ -2113,7 +1446,7 @@ def main(argv: list[str] | None = None) -> int:
         help="write the generated configs and print the indexer runs for member targets",
     )
     plan.add_argument("checkout", type=Path)
-    plan.add_argument("--tree", type=Path, help="persisted oracle tree")
+    plan.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
     plan.add_argument(
         "--known-project",
         action="append",
@@ -2129,33 +1462,29 @@ def main(argv: list[str] | None = None) -> int:
     )
     config.add_argument("--changed-file-list", type=Path)
     config.add_argument("--deleted-file-list", type=Path)
-    config.add_argument("--checkout", type=Path)
-    config.add_argument("--tree", type=Path)
-    config.add_argument("--base-tree", type=Path)
-    config.add_argument("projects", nargs="*")
+    config.add_argument(
+        "--checkout",
+        type=Path,
+        help="checkout to discover expanded configs from, so a hub change that "
+        "is no member's own config still sets the config-only rebuild",
+    )
+    config.add_argument("--tree", type=Path, help="oracle tree of the pass, read or written")
+    config.add_argument(
+        "projects",
+        nargs="*",
+        help="discovered members, so an explicit member config named something "
+        "but tsconfig* (build.json, jsconfig.json) counts as its member's change",
+    )
 
     args = parser.parse_args(argv)
-
-    def explicit_configs(names: list[str]) -> list[str]:
-        # A member named by a config file is a config the tree scan may never
-        # see: seed both oracle trees with it so its owner map names it.
-        return [posix_path(name) for name in names if posix_path(name).endswith(".json")]
-
     if args.cmd == "discover":
-        tree = load_or_build_tree(args.checkout, args.tree)
-        expanded: set[str] = set()
-        projects = discover_umbrella_projects(args.checkout, tree=tree, expanded=expanded)
-        tree.members = projects
-        tree.expanded = expanded
-        if args.tree is not None:
-            save_tree(tree, args.tree)
+        projects = discover_umbrella_projects(args.checkout, tree_path=args.tree)
     elif args.cmd == "plan":
-        extra = explicit_configs(list(args.targets) + list(args.known_project))
-        tree = (
-            load_or_build_tree(args.checkout, args.tree, extra_configs=extra)
-            if args.tree is not None
-            else load_tree(args.checkout, extra_configs=extra)
+        # A member named by a config file is one the tree scan may never see.
+        tree = load_or_build_tree(
+            args.checkout, args.tree, _explicit_configs(list(args.targets) + args.known_project)
         )
+        # The plan's fields are NUL-terminated: see `write_plan`.
         for record in write_plan(
             args.checkout, list(args.targets), args.known_project or None, tree
         ):
@@ -2167,60 +1496,46 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if any(is_shared_change(path) for path in changed) else 1
     elif args.cmd == "has-config":
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        projects = [posix_path(project) for project in args.projects]
-        extra = explicit_configs(projects)
-        tree = None
-        base_tree = None
-        expanded = None
-        if args.checkout is not None:
-            tree = load_or_build_tree(args.checkout, args.tree, extra_configs=extra)
-            expanded = expanded_config_paths(args.checkout, tree=tree)
-            if args.base_tree is not None:
-                base_tree = read_tree_file(args.base_tree)
-        config_paths = _config_like_paths(tree, projects, args.checkout, expanded, base_tree)
+        projects = list(args.projects)
+        expanded = expanded_config_paths(args.checkout, args.tree) if args.checkout else set()
         return (
-            0
-            if any(
-                posix_path(path) in config_paths
-                or is_member_config_change(path, projects, expanded)
-                for path in changed
-            )
-            else 1
+            0 if any(is_member_config_change(path, projects, expanded) for path in changed) else 1
         )
     else:
         changed = _read_lines(args.changed_file_list) + _read_lines(args.deleted_file_list)
-        changed = [posix_path(path) for path in changed]
-        # `./` and `.` name the same member: one spelling reaches ownership,
-        # generated membership and the project scope.
-        projects = [posix_path(project) for project in args.projects]
-        extra = explicit_configs(projects)
         if args.checkout is not None:
-            tree = load_or_build_tree(args.checkout, args.tree, extra_configs=extra)
-            expanded = expanded_config_paths(args.checkout, tree=tree)
-        else:
-            tree = _Tree(configs={}, fallback="no tree")
-            expanded = None
-        base_tree = None
+            # read once, with the members a config names: `expanded` and the lookup below reuse it
+            tree = load_or_build_tree(args.checkout, args.tree, _explicit_configs(args.projects))
+        expanded = expanded_config_paths(args.checkout, args.tree) if args.checkout else None
+        base_configs: dict[str, dict] | None = None
         if args.base_rev and args.checkout is not None:
-            base_tree = read_tree_file(args.base_tree) if args.base_tree is not None else None
-            if base_tree is None:
-                base_tree = build_base_tree(args.checkout, args.base_rev, None, extra)
-                if args.base_tree is not None:
-                    save_tree(base_tree, args.base_tree)
-        if args.full_flag is not None and reindex_everything(
-            projects, changed, tree, base_tree, args.checkout, expanded, args.head_rev
-        ):
-            args.full_flag.write_bytes(b"")
-        projects = select_projects_for_delta(
-            projects,
-            changed,
-            expanded,
-            tree,
-            args.checkout,
-            base_tree,
-            args.head_rev,
-        )
-    _write_projects(projects)
+            # A config that was an umbrella at BASE and is a member's stop
+            # config now collapsed the hub; one that is no config of any
+            # member now was an expanded hub the window deleted. Either way
+            # only the full set retires the members it expanded at BASE.
+            base_configs = {}
+            stop_configs = {_member_stop_config(p) for p in args.projects}
+            for path in changed:
+                path = posix_path(path)
+                name = Path(path).name
+                # only configs: a JSON fixture in the window is not one, and
+                # loading it would hand a list to the umbrella test
+                if (name.startswith("tsconfig") and name.endswith(".json")) or (
+                    name.endswith(".json") and (path in stop_configs or path in expanded)
+                ):
+                    parsed = _base_config(args.checkout, args.base_rev, path)
+                    if parsed is not None:
+                        base_configs[path] = parsed
+        projects = select_projects_for_delta(list(args.projects), changed, base_configs, expanded)
+        if args.checkout is not None:
+            # main's rule looks only at directories; see `members_listing`
+            listed = members_listing(tree, args.checkout, list(args.projects), changed)
+            projects = [p for p in args.projects if p in projects or p in listed]
+    # One NUL-terminated path per record: a member directory is a path, so a space, a
+    # tab or a newline in it is a byte of the name, not a record break. The shell loads
+    # the list with `mapfile -t -d ''`.
+    for project in projects:
+        sys.stdout.buffer.write(os.fsencode(project) + b"\0")
     return 0
 
 

@@ -2709,3 +2709,24 @@ def memory_insert_keeper(monkeypatch):
     # A forget's ordered take refuses a zero wait; uncontended it never waits.
     monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
     return keeper
+
+
+@pytest.fixture
+def ts_compiler(monkeypatch: pytest.MonkeyPatch) -> str:
+    """The TypeScript compiler `tsconfig_files.mjs` reads project file lists with.
+
+    The TypeScript tier's harness stops without it, as it has no index to build,
+    so the tests that discover, plan or merge projects run it for real. A tree
+    without node or the `typescript` package skips them.
+    """
+    if not shutil.which("node"):
+        pytest.skip("node is absent")
+    for candidate in (
+        os.environ.get("SCIP_TS_ORACLE_TYPESCRIPT"),
+        _REPO / "frontend" / "node_modules",
+        _REPO / "sdk" / "typescript" / "node_modules",
+    ):
+        if candidate and (Path(candidate) / "typescript" / "package.json").is_file():
+            monkeypatch.setenv("SCIP_TS_ORACLE_TYPESCRIPT", str(candidate))
+            return str(candidate)
+    pytest.skip("the typescript package is absent")

@@ -182,12 +182,7 @@ def test_merge_drops_unowned_references_when_the_owner_is_absent(tmp_path: Path)
         )
     )
     out = tmp_path / "merged.scip"
-    _MOD.merge_indexes(
-        [dependent],
-        out,
-        projects=["packages/app"],
-        known_projects=["packages/app", "packages/lib"],
-    )
+    _MOD.merge_indexes([dependent], out, projects=["packages/app"])
     scip_pb2 = _scip_pb2()
     merged = scip_pb2.Index()
     merged.ParseFromString(out.read_bytes())
@@ -337,15 +332,14 @@ def test_merge_prefers_a_one_character_member_over_a_root_tsconfig(tmp_path: Pat
     assert docs == {"src/main.ts": "from-root", "a/src/a.ts": "from-a"}
 
 
-def test_failed_paths_keeps_what_exists_and_no_part_replaced(tmp_path: Path) -> None:
-    """With a failed member, every candidate that still exists and that no part
-    replaced keeps its rows; a path gone from the checkout is retired."""
-    (tmp_path / "a.ts").write_text("")
-    (tmp_path / "b.ts").write_text("")
-    paths = ["a.ts", "b.ts", "gone.ts"]
-    assert _MOD.failed_paths(paths, {b"b.ts"}, tmp_path) == ["a.ts"]
-    # no checkout to ask: every candidate no part replaced
-    assert _MOD.failed_paths(paths, {b"b.ts"}) == ["a.ts", "gone.ts"]
+def test_a_failed_member_owns_the_paths_the_merge_would_take_from_it() -> None:
+    """A nested member that indexed keeps its own paths; a generated target names
+    its directory's scope."""
+    known = ["src", "src/infra", "pkg", "tsconfig.repo.json"]
+    paths = ["src/main.ts", "src/infra/net.ts", "pkg/a.ts", "eslint.config.mjs", "x/y.ts"]
+    assert _MOD.owned_by(paths, ["src"], known) == ["src/main.ts"]
+    assert _MOD.owned_by(paths, ["pkg/tsconfig.scip.json"], known) == ["pkg/a.ts"]
+    assert _MOD.owned_by(paths, ["tsconfig.repo.json"], known) == ["eslint.config.mjs", "x/y.ts"]
 
 
 def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) -> list[str]:
@@ -358,7 +352,7 @@ def _failed_paths(tmp_path: Path, indexed: str, failed: str, docs: list[str]) ->
     out = tmp_path / "failed.txt"
     args = ["--output", str(tmp_path / "merged.scip"), "--project", indexed]
     args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
-    args += ["--paths", str(candidates), "--failed-paths", str(out)]
+    args += ["--failed-project", failed, "--paths", str(candidates), "--failed-paths", str(out)]
     assert _MOD.main([*args, str(part)]) == 0
     return [part for part in out.read_bytes().decode("utf-8").split("\0") if part]
 
@@ -391,7 +385,7 @@ def test_a_failed_path_with_a_tab_in_its_name_is_written_back_intact(
     out = tmp_path / "failed.txt"
     args = ["--output", str(tmp_path / "merged.scip"), "--project", "tsconfig.node.json"]
     args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
-    args += ["--paths", str(candidates)]
+    args += ["--failed-project", "tsconfig.app.json", "--paths", str(candidates)]
     args += ["--failed-paths", str(out)]
     assert _MOD.main([*args, str(part)]) == 0
     assert [p for p in out.read_bytes().decode("utf-8").split("\0") if p] == [
@@ -415,7 +409,7 @@ def test_a_path_a_sibling_indexed_is_not_failed_in_any_spelling(tmp_path: Path) 
     out = tmp_path / "failed.txt"
     args = ["--output", str(tmp_path / "merged.scip"), "--project", "tsconfig.node.json"]
     args += ["--known-project", "tsconfig.app.json", "--known-project", "tsconfig.node.json"]
-    args += ["--paths", str(candidates)]
+    args += ["--failed-project", "tsconfig.app.json", "--paths", str(candidates)]
     args += ["--failed-paths", str(out)]
     assert _MOD.main([*args, str(part)]) == 0
     assert [p for p in out.read_bytes().split(b"\0") if p] == [
@@ -896,60 +890,3 @@ def test_merge_keys_external_symbols_on_the_payload_bytes(tmp_path: Path, monkey
         "scip-typescript npm lodash 1.0.0 `index.d.ts`/",
         "scip-typescript npm react 1.0.0 `index.d.ts`/",
     ]
-
-
-def test_merge_keeps_a_child_excluded_root_residual_document(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    """The root's residual member owns sub/excluded.ts by parsed membership,
-    even though sub's longer directory scope would claim it."""
-    (tmp_path / "sub").mkdir()
-    monkeypatch.setattr(
-        _MOD._ts_projects,
-        "run_oracle",
-        lambda checkout, configs, typescript=None: {
-            "typescript": "stub",
-            "fallback": None,
-            "configs": [
-                {
-                    "path": "tsconfig.json",
-                    "fileNames": ["sub/compiled.ts", "sub/excluded.ts"],
-                    "projectReferences": [],
-                    "wildcardDirectories": [],
-                    "declaresFiles": True,
-                    "parsed": True,
-                    "outputs": {},
-                    "errors": [],
-                },
-                {
-                    "path": "sub/tsconfig.json",
-                    "fileNames": ["sub/compiled.ts"],
-                    "projectReferences": [],
-                    "wildcardDirectories": [],
-                    "declaresFiles": True,
-                    "parsed": True,
-                    "outputs": {},
-                    "errors": [],
-                },
-            ],
-        },
-    )
-    sub_part = tmp_path / "sub.scip"
-    sub_part.write_bytes(_index_with_docs(["sub/compiled.ts"], ["from-sub"]))
-    root_part = tmp_path / "root.scip"
-    root_part.write_bytes(_index_with_docs(["sub/excluded.ts"], ["from-root"]))
-    out = tmp_path / "merged.scip"
-    _MOD.merge_indexes(
-        [sub_part, root_part],
-        out,
-        projects=["sub", "."],
-        known_projects=["sub", "."],
-        checkout=tmp_path,
-    )
-    scip_pb2 = _scip_pb2()
-    merged = scip_pb2.Index()
-    merged.ParseFromString(out.read_bytes())
-    assert {d.relative_path: d.text for d in merged.documents} == {
-        "sub/compiled.ts": "from-sub",
-        "sub/excluded.ts": "from-root",
-    }

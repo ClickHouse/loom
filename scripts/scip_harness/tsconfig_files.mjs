@@ -17,14 +17,12 @@
 //                    "projectReferences": ["<checkout-relative project>", ...],
 //                    "extendedSourceFiles": ["<checkout-relative base config>", ...],
 //                    "wildcardDirectories": ["<path>", ...],
-//                    "outputs": {"outDir": "<path>"?, "declarationDir": "<path>"?},
 //                    "declaresFiles": true | false,
 //                    "parsed": true | false,
 //                    "errors": ["<diagnostic>", ...]}]}
 //
 // A `fallback` is fatal for the whole run: node or a TypeScript package with
-// the compiler API could not be found or loaded, and the caller must fall back
-// to its own conservative reading of the tree. A per-config `errors` list
+// the compiler API could not be found or loaded, and the caller stops. A per-config `errors` list
 // holds the compiler's non-TS18003 diagnostics for a config it parsed anyway;
 // `parsed` is false only when the config could not be read as a config object
 // or parsing threw, and its fileNames stay empty.
@@ -151,7 +149,6 @@ function readConfig(ts, checkout, file) {
       wildcardDirectories: [],
       declaresFiles: true,
       parsed: false,
-      outputs: {},
       errors: [text],
     };
   }
@@ -188,18 +185,12 @@ function readConfig(ts, checkout, file) {
       wildcardDirectories: [],
       declaresFiles: !declaresNoFiles,
       parsed: false,
-      outputs: {},
       errors: [String(failure && failure.message ? failure.message : failure)],
     };
   }
   const diagnostics = (parsed.errors || [])
     .filter((d) => d.code !== 18003)
     .map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
-  const options = parsed.options || {};
-  const outputs = {};
-  for (const key of ["outDir", "declarationDir"]) {
-    if (typeof options[key] === "string") outputs[key] = rel(ts.combinePaths(dirname(absolute), options[key]));
-  }
   return {
     path: rel(absolute),
     fileNames: (parsed.fileNames || []).map(rel),
@@ -215,7 +206,6 @@ function readConfig(ts, checkout, file) {
     // A config that inherits its include lists files whatever its own `files` says.
     declaresFiles: !declaresNoFiles || (parsed.fileNames || []).length > 0,
     parsed: true,
-    outputs,
     errors: diagnostics,
   };
 }
@@ -265,7 +255,6 @@ function main(argv) {
         wildcardDirectories: [],
         declaresFiles: true,
         parsed: false,
-        outputs: {},
         errors: [String(failure && failure.message ? failure.message : failure)],
       });
     }
