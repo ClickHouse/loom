@@ -350,7 +350,14 @@ async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatc
     copies: list[str] = []
 
     async def copy_and_write(
-        self: Any, t: Any, org: str, base_ns: str, target: str, head: str, paths: list[str]
+        self: Any,
+        t: Any,
+        org: str,
+        base_ns: str,
+        target: str,
+        head: str,
+        paths: list[str],
+        ceiling: int,
     ) -> int:
         copies.append(t.table)
         if t.table == "loom.code_symbols" and copies.count(t.table) == 1:
@@ -365,7 +372,7 @@ async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatc
                 embedding_model=get_embedder().model_name,
                 embedder=get_embedder(),
             )
-        return await real_copy(self, t, org, base_ns, target, head, paths)
+        return await real_copy(self, t, org, base_ns, target, head, paths, ceiling)
 
     monkeypatch.setattr(CodeRepo, "seed_copy_table", copy_and_write)
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
@@ -387,6 +394,68 @@ async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatc
     assert ("src/lib.py",) in await _rows(
         ch, "code_symbols", seeded, "path", "AND qualified_name LIKE '%late'"
     )
+
+
+async def test_a_commit_of_the_base_after_the_manifest_is_compared_is_not_copied_under_the_branch(
+    env, monkeypatch
+) -> None:
+    from server.code.app.index import gitrepo, seed, seed_state
+    from server.code.app.index.ingest import ingest_file
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+    from server.embedding.embedder import get_embedder
+
+    repo, entries, work = env
+    base, seeded = entries["base"], entries["seeded"]
+    main_sha = _commit(work, _BASE)
+    await _build_full(repo, base, main_sha)
+    _git(work, "checkout", "-q", "-b", "feat")
+    head = _commit(work, {"src/new.py": _BRANCH["src/new.py"]})
+    _git(work, "checkout", "-q", "main")
+    newer = _commit(work, {"src/lib.py": _BASE["src/lib.py"] + b"\n\ndef later():\n    return 5\n"})
+    newer_blob = _git(work, "rev-parse", f"{newer}:src/lib.py")
+    real_copy = CodeRepo.seed_copy_table
+    seen: list[tuple[str, list[str], list[str]]] = []
+    written = False
+
+    async def copy_after_a_write(self: Any, t: Any, *args: Any) -> int:
+        nonlocal written
+        if not written:
+            written = True  # the base takes a commit after the files were compared
+            await ingest_file(
+                repo,
+                base.org,
+                base.namespace,
+                path="src/lib.py",
+                source=await gitrepo.show_file(base.git_dir, newer, "src/lib.py"),
+                commit_sha=newer,
+                embedding_model=get_embedder().model_name,
+                embedder=get_embedder(),
+            )
+        copied = await real_copy(self, t, *args)
+        ch = get_client()
+        blobs = [r[0] for r in await _rows(ch, "code_files", seeded, "blob_sha")]
+        texts = [r[0] for r in await _rows(ch, "code_chunks", seeded, "content")]
+        seen.append((t.table, blobs, texts))
+        return copied
+
+    monkeypatch.setattr(CodeRepo, "seed_copy_table", copy_after_a_write)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    await seed_state.advance(
+        seeded.org,
+        seeded.namespace,
+        seed.COPY,
+        expect=(seed.CHOOSE,),
+        head=head,
+        base=base.namespace,
+        chunk_id_seed=base.namespace,
+    )
+    assert await seed.copy(repo, seeded, base, head) == ""
+
+    assert seen
+    for table, blobs, texts in seen:
+        assert newer_blob not in blobs, table
+        assert not any("def later" in text for text in texts), table
 
 
 async def test_a_base_that_has_no_index_yet_is_refused_then_built_in_full(env, monkeypatch) -> None:

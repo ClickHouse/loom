@@ -466,6 +466,7 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
         )
 
     before = await base_now()
+    ceilings = dict(zip((t.table for t in seed_tables()), before[1], strict=True))
     await repo.seed_discard(org, ns)
     held = {p: b for p, _c, b in await repo.file_identities(org, base_ns)}
     same = sorted(p for p, b in held.items() if b and wanted.get(p) == b)
@@ -473,7 +474,9 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     try:
         for t in seed_tables():
             check_held()
-            copied[t.table] = await repo.seed_copy_table(t, org, base_ns, ns, head, same)
+            copied[t.table] = await repo.seed_copy_table(
+                t, org, base_ns, ns, head, same, ceilings[t.table]
+            )
     except SeedCopyMismatch as e:
         logger.info("seed: %s: the base moved during the copy: %s", cfg.label, e)
         return "moved"

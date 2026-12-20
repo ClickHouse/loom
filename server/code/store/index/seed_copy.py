@@ -88,11 +88,17 @@ _UNBOUND = (
 
 def _live_rows_sql(t: SeedTable) -> str:
     """The base's live rows of `t` the copy takes: the newest version of each key, not
-    tombstoned. The manifest names its files, a batch at a time, and leaves out one whose
+    tombstoned, and not newer than the `ceiling` (the base's write mark of `t` at the start
+    of the try: a path written since is left out, not copied under the branch). The manifest names its files, a batch at a time, and leaves out one whose
     last ingest recorded an error (the branch tries it again, as a full build would); every
     other table takes the files the branch's manifest then holds, and a `bound` one leaves
     out the files with an edge to a file that stays out (`_UNBOUND`)."""
-    where = ["org = {org:String}", "namespace = {base:String}", "tombstoned_at IS NULL"]
+    where = [
+        "org = {org:String}",
+        "namespace = {base:String}",
+        "tombstoned_at IS NULL",
+        "version <= {ceiling:UInt64}",
+    ]
     if t.where:
         where.append(t.where)
     if t == MANIFEST:
@@ -109,10 +115,18 @@ class SeedCopyMixin(CodeRepoBase):
     discard of a copy."""
 
     async def seed_copy_table(
-        self, t: SeedTable, org: str, base: str, target: str, head: str, paths: list[str]
+        self,
+        t: SeedTable,
+        org: str,
+        base: str,
+        target: str,
+        head: str,
+        paths: list[str],
+        ceiling: int,
     ) -> int:
         """Copy the base's live rows of `t` for `paths` into `target`, every row under one
-        new `version` and at `head`, where the file holds the same bytes. Returns the rows
+        new `version` and at `head`, where the file holds the same bytes, and was not written
+        to the base after `ceiling`. Returns the rows
         copied; raises `SeedCopyMismatch` when the rows that landed under that version are
         not the rows the base held (a write to the base between the count and the copy)."""
         inner = _live_rows_sql(t)
@@ -128,6 +142,7 @@ class SeedCopyMixin(CodeRepoBase):
                     "v": version,
                     "head": head,
                     "paths": batch,
+                    "ceiling": ceiling,
                 }
                 row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
                 if not (n := int(row["n"]) if row else 0):
