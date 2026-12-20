@@ -76,7 +76,10 @@ class NamespaceClient:
         attribution opt-out list: a call that sends `attribution_opt_out_add`
         or `attribution_opt_out_remove` without `preview_sha256`, or with
         `dry_run=True`, writes nothing and answers `attribution_preview`; the
-        same call with that answer's `preview_sha256` writes the list.
+        same call without `dry_run`, with that answer's `preview_sha256`,
+        writes the list. An answer without `attribution_preview` comes from a
+        server that ignores these fields: it names them in `ignored_args`
+        and changed no list.
 
         `retrieval_defaults` — what an unpinned memory.search on this
         namespace runs ({search_mode, top_k, auto_touch, include_tags,
