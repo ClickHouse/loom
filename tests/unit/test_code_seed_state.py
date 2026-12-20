@@ -143,6 +143,21 @@ async def test_count_and_forget_org_seed_documents(seed_control: Any) -> None:
     assert seed_control.doc("other", "code-a")
 
 
+async def test_an_org_whose_name_holds_the_separator_keeps_its_neighbours_documents(
+    seed_control: Any,
+) -> None:
+    await seed_state.offer("acme", "code-a", ["code-main"])
+    await seed_state.offer("acme:eu", "code-a", ["code-main"])
+    await seed_state.offer("acme:eu", "code-b", ["code-main"])
+    assert await seed_state.count_org("acme") == 1
+    assert await seed_state.count_org("acme:eu") == 2
+    assert await seed_state.count_namespaces("acme", ["code-a", "code-b"]) == 1
+    assert await seed_state.forget_org("acme") == 1
+    assert await seed_state.count_org("acme:eu") == 2
+    assert seed_control.doc("acme:eu", "code-b")
+    assert await seed_state.forget_org("acme:eu") == 2
+
+
 async def test_an_erasure_after_the_move_to_postgres_takes_the_documents_the_boot_left(
     seed_control: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -173,7 +188,7 @@ async def test_an_erasure_after_the_move_to_postgres_takes_the_documents_the_boo
 
 
 async def test_the_erasure_census_counts_seed_documents_and_reopens_the_purge_step() -> None:
-    from server.code.app.index import seed_state as state
+    from server.code.domain.index.seed_document import key_for
     from server.erasure.store import census as erasure_census
 
     key = erasure_census.SEED_DOCUMENTS
@@ -181,7 +196,7 @@ async def test_the_erasure_census_counts_seed_documents_and_reopens_the_purge_st
     assert key not in erasure_census.census_tables("user_id")
     assert key in erasure_census.step_owners("namespace")["code_index.purge"]
     assert "code_index.purge" in erasure_census.steps_to_reopen({key: 1}, "namespace")
-    assert key == "control_state.seed_documents" and state.PREFIX == "seed/"
+    assert key == "control_state.seed_documents" and key_for("o", "n") == "seed/o:n"
 
 
 async def test_offer_does_not_move_a_running_build_back_to_choose(seed_control: Any) -> None:

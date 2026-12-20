@@ -1,7 +1,8 @@
 """The control state of a build from a base: one document per namespace.
 
 A new branch built from a base keeps what it knows about the build in one control-state
-document (`server/core/control_state.py`), key `seed/<org>:<namespace>`, version `rev`:
+document (`server/core/control_state.py`), key `seed/<org>:<namespace>` (`seed_document.key_for`
+encodes each component), version `rev`:
 
     phase         offered at `choose`, then `copy`, `repair`, and `done` once the build
                   ended or was given up; `giving_up` while a give-up discards the copy
@@ -32,7 +33,7 @@ import time
 from collections.abc import Iterator
 from typing import Any
 
-from server.code.domain.index.seed_document import PREFIX, key_for, split_key
+from server.code.domain.index.seed_document import key_for, org_prefix, split_key
 from server.core import control_state as cs
 from server.core.listed_names import quoted_name
 
@@ -226,7 +227,7 @@ async def forget_org(org: str) -> int:
     """Delete every seed document of `org` in every store; the number deleted."""
     n = 0
     for state in cs.stores():
-        docs = await state.read_prefix(f"{PREFIX}{org}:")
+        docs = await state.read_prefix(org_prefix(org))
         for doc in docs:
             await _delete_verified(state, doc.key, doc.rev, doc.gen)
         n += len(docs)
@@ -235,7 +236,7 @@ async def forget_org(org: str) -> int:
 
 async def count_org(org: str) -> int:
     """How many seed documents `org` still has."""
-    return sum([len(await s.read_prefix(f"{PREFIX}{org}:")) for s in cs.stores()])
+    return sum([len(await s.read_prefix(org_prefix(org))) for s in cs.stores()])
 
 
 async def count_namespaces(
@@ -245,6 +246,6 @@ async def count_namespaces(
     wanted = set(namespaces)
     n = 0
     for state in cs.stores(ch):
-        docs = await state.read_prefix(f"{PREFIX}{org}:")
+        docs = await state.read_prefix(org_prefix(org))
         n += sum(1 for doc in docs if split_key(doc.key)[1] in wanted)
     return n
