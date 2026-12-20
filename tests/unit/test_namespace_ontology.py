@@ -381,7 +381,7 @@ async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
         return rows
 
     monkeypatch.setattr(store, "read_snapshot", register_after_first)
-    assert await onto.load_relation_cardinality("acme", "eng") == {}
+    assert await onto.load_ontology("acme", "eng") == ()
     assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
 
 
