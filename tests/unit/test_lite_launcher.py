@@ -134,11 +134,12 @@ def started_from_a_terminal() -> Iterator[None]:
     """Each test starts with neither Ctrl-C nor the hangup ignored, as a start from a
     terminal has them, whatever this test run started with (a script's background job
     starts out ignoring Ctrl-C, `nohup` the hangup), and leaves the stop signals'
-    handlers as it found them. The hangup gets a handler that does nothing: its default
-    action would end a test run whose terminal closes."""
+    handlers as it found them. The termination signals get a handler that does nothing:
+    their default action would end the test run, at a signal a start did not take or
+    when the run's terminal closes."""
     before = {s: signal.getsignal(s) for s in (signal.SIGINT, *lite._TERMINATION)}
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    for signum in lite._TERMINATION[1:]:
+    for signum in lite._TERMINATION:
         signal.signal(signum, lambda signum, frame: None)
     yield
     for signum, handler in before.items():
@@ -863,9 +864,9 @@ def test_a_stop_request_during_the_model_fetch_ends_the_download_and_the_start(
 ) -> None:
     """An ephemeral start has its handlers in, which raise nothing, so the fetch looks
     for the signal as it waits, and once more when the download has ended: a terminal's
-    Ctrl-C reaches both. A start that keeps its data has Python's own Ctrl-C. The
-    download gets a moment to remove its unfinished file and is then killed, whatever
-    ends that moment."""
+    Ctrl-C reaches both. A start that keeps its data has Python's own Ctrl-C. A
+    download that still runs gets a moment to remove its unfinished file and is then
+    killed, whatever ends that moment."""
 
     class Download(_Download):
         returncode = None
@@ -886,15 +887,15 @@ def test_a_stop_request_during_the_model_fetch_ends_the_download_and_the_start(
             return self.returncode
 
         def wait(self, timeout: float) -> int:
+            if self.returncode is not None:
+                return self.returncode
             self.waited.append(timeout)
             if then == "a second Ctrl-C":
                 raise KeyboardInterrupt
-            if self.returncode is None:
-                raise subprocess.TimeoutExpired("fetch", timeout)
-            return self.returncode
+            raise subprocess.TimeoutExpired("fetch", timeout)
 
         def kill(self) -> None:
-            self.killed = True
+            self.killed = self.returncode is None  # nothing for one that ended, as `Popen.kill`
 
     made: list[Download] = []
     monkeypatch.setattr(
@@ -912,7 +913,9 @@ def test_a_stop_request_during_the_model_fetch_ends_the_download_and_the_start(
             lite._fetch_model(settings, {})
     finally:
         lite._STOPPING.clear()
-    assert [(d.killed, d.waited, d.looks) for d in made] == [(True, [lite._DOWNLOAD_EXIT_S], 3)]
+    running = then != "the download ends too"
+    waited = [lite._DOWNLOAD_EXIT_S] if running else []
+    assert [(d.killed, d.waited, d.looks) for d in made] == [(running, waited, 3)]
 
 
 def test_the_local_model_is_fetched_before_the_server_only_when_missing(
