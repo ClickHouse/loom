@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 from typing import Any, cast
 
+from server.llm import endpoint_posture
 from server.memory.app.ask.result import MemoryAskResult
 from server.observability import degradations
 
@@ -29,6 +30,8 @@ async def _append_tracker_facts(
 
         tracker_ns = await authorized_tracker_namespace(code_org, code_ns, hides_answer=False)
         facts = await tracker_facts_for_numbers(code_org, tracker_ns, numbers) if tracker_ns else {}
+        if facts:  # the answer quotes them (`endpoint_posture.quotes`)
+            endpoint_posture.quotes(code_org, tracker_ns)
         for num in numbers:
             line = tracker_fact_line(num, facts.get(num) or {})
             if line:
@@ -119,6 +122,8 @@ async def _gh_items_fallback_answer(
         keys.append(f"gh_item:{code_ns}:{num}")
     if not lines:
         return None
+    # The answer quotes the code namespace's items and PRs (`endpoint_posture.quotes`).
+    endpoint_posture.quotes(code_org, code_ns)
     await _append_tracker_facts(lines, keys, code_org, code_ns, numbers)
     return MemoryAskResult(
         answer="\n".join(lines),

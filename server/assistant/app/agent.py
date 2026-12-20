@@ -247,7 +247,22 @@ async def _call(
             state.spent += budget.cost_usd
     if receipt.op.startswith("code."):
         state.carried.add(tools.code_scope())
+    # What the result holds of other namespaces' stored text, noted where the call read it
+    # or handed it to a model: records with none noted are of no single namespace.
+    state.carried |= receipt.quoted
+    if not receipt.quoted and _holds_records(receipt):
+        state.carried.add((tools.org, endpoint_posture.UNNAMED))
     return receipt
+
+
+def _holds_records(receipt: Receipt) -> bool:
+    """Whether a result holds records another namespace stores beside the answer's own
+    rows: a code search's history items with the tracker's, a memory.ask answered from a
+    record (the code namespace's items, the tracker's)."""
+    if receipt.op == "code.search":
+        items = (receipt.result.get("history") or {}).get("items") or []
+        return any(isinstance(it, dict) and it.get("tracker") for it in items)
+    return receipt.op == "memory.ask" and receipt.result.get("source") == "record"
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:

@@ -3368,7 +3368,13 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   judge the code namespace whose code it sends. The retrieval judge names the namespace
   storing each excerpt it grades, and knowledge search's span narrowing the namespace
   storing each hit. An assistant answer's turns name the code namespace once a code
-  read's result is among their messages, and an answer whose token reads mirrored sources
+  read's result is among their messages, and each namespace whose stored text a tool's
+  result holds, noted inside the tool call where it was read or handed to a model
+  (`endpoint_posture.watch_quotes`): the tracker a code search's history records were
+  read from, the code namespace and the trackers a `memory.ask` record answer quotes,
+  the namespaces of a code read's lessons, and what the call's own model calls carried.
+  A code search's tracker records or a record answer with no namespace noted count as no
+  single namespace. An answer whose token reads mirrored sources
   (a namespace with them, asked under session protection) counts as carrying a mirror's
   text from its first turn: its tools serve those documents under the namespace. The
   stored text a search embeds beside its query is named too: the profile section of

@@ -240,8 +240,8 @@ async def _grounded_answer(
     memory = await _inject_memory_context(question, _asking_org(org))
     try:
         # Judged by the namespace of each unit a search over several namespaces served, by
-        # the bound memory namespace its excerpts come from, and by the bound tracker whose
-        # records the history lines quote.
+        # the bound memory namespace its excerpts come from, and by the tracker the history
+        # lines' records were read from.
         with (
             endpoint_posture.carrying(u.namespace for u in units),
             endpoint_posture.carrying([(memory.org, memory.namespace)] if memory.items else []),
@@ -489,7 +489,7 @@ def _tracker_scope(org: str, retrieval: CodeSearchResult) -> list[tuple[str, str
     items = (getattr(retrieval, "history", None) or {}).get("items") or []
     if not any(isinstance(it.get("tracker"), dict) and it["tracker"] for it in items):
         return []
-    return [(org, getattr(retrieval, "history_tracker", "") or endpoint_posture.UNNAMED)]
+    return [(org, retrieval.history_tracker or endpoint_posture.UNNAMED)]
 
 
 class _SynthesisResult(NamedTuple):

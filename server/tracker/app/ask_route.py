@@ -28,6 +28,7 @@ import logging
 import re
 from typing import Any
 
+from server.llm import endpoint_posture
 from server.observability import degradations
 from server.tracker.domain.current import counted_text
 
@@ -98,10 +99,11 @@ async def qa_route_answer(
         if not tracker_ns:
             return None
         source = tracker_source(code_org, tracker_ns)
-        if shape == "flaky":
-            lines, key = await _flaky(source, code_org, tracker_ns, subject)
-        elif shape == "release":
-            lines, key = await _release(source, code_org, tracker_ns, subject)
+        if shape in ("flaky", "release"):
+            read = _flaky if shape == "flaky" else _release
+            lines, key = await read(source, code_org, tracker_ns, subject)
+            if lines:  # the answer quotes the tracker's records (`endpoint_posture.quotes`)
+                endpoint_posture.quotes(code_org, tracker_ns)
         else:
             lines, key = await _searched_everywhere(
                 shape, question, code_org, code_ns, tracker_ns, subject
@@ -157,6 +159,7 @@ async def _searched_everywhere(
             continue
         if not got:
             continue
+        endpoint_posture.quotes(org, t)
         lines.extend(got if t == primary else [f"{t}:"] + got)
         key = key or k
     if lines and unread:

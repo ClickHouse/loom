@@ -80,6 +80,9 @@ _seen: TtlCache[tuple[str, Posture], bool] = TtlCache(
 _carried: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
     "loom_posture_carried", default=frozenset()
 )
+# The (org, namespace) pairs whose stored text the answers of the requests made inside
+# `watch_quotes` may hold; None outside a watch.
+_quoted: ContextVar[set[tuple[str, str]] | None] = ContextVar("loom_posture_quoted", default=None)
 
 # An Authorization header that names its scheme and no credential carries no key.
 _BARE_SCHEMES = frozenset({"basic", "bearer"})
@@ -119,13 +122,45 @@ def carrying(scopes: Iterable[str | tuple[str, str]]) -> Iterator[None]:
     namespace of the call's own org or an (org, namespace) pair: a rerank's candidates or
     an answer's hits from a search across namespaces, a mirror or another org's bound
     index. Each call is judged by those as well as by the namespace it is for. A blank
-    name is the call's own."""
+    name is the call's own. The answer of a request watched (`watch_quotes`) may quote
+    that text too, so the watch notes them."""
     pairs = (scope if isinstance(scope, tuple) else ("", scope) for scope in scopes)
-    token = _carried.set(_carried.get() | {(org, ns) for org, ns in pairs if ns})
+    named = {(org, ns) for org, ns in pairs if ns}
+    _note_quoted(named)
+    token = _carried.set(_carried.get() | named)
     try:
         yield
     finally:
         _carried.reset(token)
+
+
+@contextlib.contextmanager
+def watch_quotes() -> Iterator[set[tuple[str, str]]]:
+    """The (org, namespace) pairs whose stored text the answers of the requests made
+    inside may hold beyond the namespace each is addressed to: what their model calls
+    carried (`carrying`) and what they return as read (`quotes`). For a caller that hands
+    those answers to a model later, as an assistant answer's turns do its tool results."""
+    seen: set[tuple[str, str]] = set()
+    token = _quoted.set(seen)
+    try:
+        yield seen
+    finally:
+        _quoted.reset(token)
+
+
+def quotes(org: str, namespace: str) -> None:
+    """Note that this request's answer holds text `namespace` of `org` stores, as read (a
+    tracker's records beside a code search's history items), for the caller watching it
+    (`watch_quotes`); nothing outside a watch. A blank namespace is `UNNAMED`."""
+    _note_quoted([(org, namespace or UNNAMED)])
+
+
+def _note_quoted(scopes: Iterable[tuple[str, str]]) -> None:
+    seen = _quoted.get()
+    if seen is None:
+        return
+    own = customer.attribution().org  # a blank org is the call's own, as `_held` reads it
+    seen.update((org or own, ns) for org, ns in scopes)
 
 
 async def _restricted_scope(scopes: Iterable[tuple[str, str]]) -> tuple[str, str] | None:

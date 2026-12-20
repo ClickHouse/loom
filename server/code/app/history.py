@@ -41,6 +41,7 @@ from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core import bm25
 from server.embedding.normalize import normalize_whitespace
+from server.llm import endpoint_posture
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -230,7 +231,10 @@ async def _tracker_facts(
         tracker_ns = await authorized_tracker_namespace(org, ns, hides_answer=False)
         if not tracker_ns:
             return "", {}
-        return tracker_ns, await tracker_facts_for_numbers(org, tracker_ns, nums)
+        facts = await tracker_facts_for_numbers(org, tracker_ns, nums)
+        if facts:  # the section quotes them: a model it is handed to is judged by the tracker
+            endpoint_posture.quotes(org, tracker_ns)
+        return tracker_ns, facts
     except Exception as e:  # noqa: BLE001 — additive
         degradations.partial("tracker", "history_facts_dropped", e)
         logger.debug("qa history enrichment skipped: %s", e)
