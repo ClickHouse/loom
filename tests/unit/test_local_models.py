@@ -328,6 +328,29 @@ def test_fetch_reranker_refuses_an_alias_that_is_not_pinned(
     assert "jina-v1-tiny" in capsys.readouterr().err
 
 
+def test_the_embedder_check_names_the_models_directory_as_the_librarys_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Left to choose, fastembed makes a cache directory under the temporary directory,
+    also for a model it only reads."""
+    made: list[dict[str, str]] = []
+    hf_id, dim = LOCAL_EMBEDDING_MODELS["bge-small"]
+
+    class Embedding:
+        def __init__(self, model_name: str, **paths: str) -> None:
+            assert model_name == hf_id
+            made.append(paths)
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            return [[0.0] * dim for _ in texts]
+
+    fastembed = types.ModuleType("fastembed")
+    fastembed.TextEmbedding = Embedding  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    local_models._embeds("bge-small", tmp_path)
+    assert made == [{"specific_model_path": str(tmp_path), "cache_dir": str(tmp_path)}]
+
+
 class _CrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: records how it is built and the batch
     size of each call, and scores a passage 1 when it names the model file."""
@@ -335,9 +358,16 @@ class _CrossEncoder:
     made: list[dict[str, object]] = []
     batch_sizes: list[int] = []
 
-    def __init__(self, model_name: str, specific_model_path: str, threads: int) -> None:
+    def __init__(
+        self, model_name: str, specific_model_path: str, cache_dir: str, threads: int
+    ) -> None:
         _CrossEncoder.made.append(
-            {"model_name": model_name, "path": specific_model_path, "threads": threads}
+            {
+                "model_name": model_name,
+                "path": specific_model_path,
+                "cache": cache_dir,
+                "threads": threads,
+            }
         )
 
     def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
@@ -364,6 +394,7 @@ def test_fetch_reranker_scores_as_a_server_on_the_hosts_threads(
         {
             "model_name": LOCAL_RERANK_MODELS["jina-v1-tiny"],
             "path": str(tmp_path),
+            "cache": str(tmp_path),
             "threads": threads,
         }
     ]
