@@ -451,12 +451,13 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   relation through such a grant option. Postgres keeps a grant to the role that another role
   made, and the setup names that role. A revoke of a grant option on a table does not reach
   a column grant the role made through it, so the setup refuses a role that made any grant
-  on a column; the role revokes such a grant while it still holds the option it used. The
-  setup refuses any other difference, or an admin's role that differs, and closes the
-  surface, leaving a role Loom owns unaltered when it holds what the setup cannot reset or
-  made a grant on a column. The doctor names `loom migrate` only when that run would open
-  the surface; otherwise it asks an admin to fix the role first, and it does so for a sound
-  role too once Loom's own role may no longer set it up.
+  on a column; the role revokes such a grant only while it holds the option on the table, so
+  when it no longer does, the table's owner first grants it the privilege
+  `WITH GRANT OPTION` again. The setup refuses any other difference, or an admin's role that
+  differs, and closes the surface, leaving a role Loom owns unaltered when it holds what the
+  setup cannot reset or made a grant on a column. The doctor names `loom migrate` only when
+  that run would open the surface; otherwise it asks an admin to fix the role first, and it
+  does so for a sound role too once Loom's own role may no longer set it up.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper
