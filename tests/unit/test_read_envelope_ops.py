@@ -259,6 +259,7 @@ def test_knowledge_hits_below_the_floor_are_trimmed_apart_from_weak_memory_hits(
             ]
         },
         0.5,
+        literal="off",
     )
     knowledge[fanout.BELOW_FLOOR_DROPPED] = dropped
     payload = {"memory": {"results": []}, "knowledge": knowledge}

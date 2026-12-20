@@ -1,6 +1,7 @@
 """knowledge.search over one namespace or the caller's namespaces, the addressed one
 and the private ones first: in hybrid mode the vector, BM25 and exact-key legs fused
-by reciprocal rank, each under the request's filters.
+by reciprocal rank, each under the request's filters, and under `literal: "auto"` the
+literal leg, whose matches rank first.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from server.embedding.bound import bounded_embed
 from server.embedding.documents import fit_inputs
 from server.identity.app import namespace_visibility
 from server.identity.app.namespace_lifecycle import reach_of
+from server.knowledge.api.models_docset import LiteralOutcome
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -128,6 +130,8 @@ class _SearchRenderer:
     lexical: lexical_leg.Report = dataclasses.field(default_factory=lexical_leg.Report)
     # Whether a render that answers nothing records a miss (`_missed`).
     gaps: bool = True
+    # The literal leg's terms the search ran (`literal_terms_for`); () for none.
+    literals: tuple[str, ...] = ()
 
     async def render(
         self,
@@ -153,7 +157,10 @@ class _SearchRenderer:
             all_hits = _newest_first([_as_search_hits([group], literal=literal) for group in rows])
         else:
             all_hits = _as_search_hits(rows, literal=literal)
-            all_hits.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
+            all_hits.sort(
+                key=lambda hit: ("literal" in hit.matched_by, hit.score, hit.similarity),
+                reverse=True,
+            )
         option = self.input.lifecycle
         reach = reach_of(self.input.org)
         # Another option reads the archives of every hit before ranking them; the default
@@ -164,7 +171,7 @@ class _SearchRenderer:
         all_hits, reranked_by, archived, applied = await self._ranked(all_hits, lmap, proofs)
         if self.input.collapse_sections:
             all_hits = _collapse_by_section(all_hits)
-        top, next_cursor = _page(self.input, noise_last(all_hits), edge)
+        top, next_cursor = _page(self.input, literal_first(noise_last(all_hits)), edge)
         if self.input.narrow_spans and top:
             await _narrow_spans(self.embedder, self.query_vec, top, proofs=proofs)
         found: dict[Key, PageDocument] = {}
@@ -222,9 +229,10 @@ class _SearchRenderer:
             ],
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
-            applied=applied,
+            applied=[*applied, *_literal_applied(self.input)],
         )
         output._lexical = self.lexical.lexical_path()
+        output._literal = self._literal_outcome()
         output._archived_trimmed = archived
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
@@ -232,6 +240,14 @@ class _SearchRenderer:
             output.next_cursor = next_cursor
         output._query_vec, output._missed = self.query_vec, missed
         return output
+
+    def _literal_outcome(self) -> LiteralOutcome | None:
+        """What the search's literal passes did (`KnowledgeSearchOutput._literal`)."""
+        if self.input.contains is not None:
+            return "filter"
+        if not self.literals:
+            return None
+        return "dropped" if self.lexical.literal_dropped else "ran"
 
     async def _ranked(
         self,
@@ -287,7 +303,8 @@ def knowledge_leg(
     `lexical_capped`) or when its source states could not be read (`sources_unread`),
     the first that holds; else searched. It names how the keyword ranking scored
     (`lexical`, of the searches merged into the answer the one that read least:
-    `lexical_leg.first_path`)."""
+    `lexical_leg.first_path`); its caller names what the literal passes did once the
+    answer is final (`literal_coverage`)."""
     leg = fanout_leg("knowledge", unread, hits=hits)
     if leg.state == "searched" and lexical == "capped":
         leg = LegCoverage(leg="knowledge", state="partial", reason="lexical_capped", hits=hits)
@@ -295,6 +312,47 @@ def knowledge_leg(
         leg = LegCoverage(leg="knowledge", state="partial", reason="sources_unread", hits=hits)
     leg.lexical = lexical
     return leg
+
+
+def literal_coverage(outcome: LiteralOutcome | None, first_matched_by: Sequence[str]) -> str | None:
+    """The documents leg's `literal`, from what the passes did and how the first hit
+    served matched: `filter` (every hit holds the request's `contains`), `first` (the
+    passes ran and a literal match leads), `none` (they ran and none leads), `dropped`
+    (they failed); None when no literal applied."""
+    if outcome != "ran":
+        return outcome
+    return "first" if "literal" in first_matched_by else "none"
+
+
+def literal_terms_for(input: KnowledgeSearchInput) -> tuple[str, ...]:
+    """The literal leg's terms for `input`: the query's identifiers (`literal_terms`)
+    under `literal: "auto"` in a hybrid search ranked by relevance; () in one mode, by
+    date, and with `contains`, which every hit already holds."""
+    if input.literal != "auto" or input.contains is not None:
+        return ()
+    if input.search_mode != "hybrid" or input.order != "relevance":
+        return ()
+    from server.knowledge.app.literal_terms import literal_terms
+
+    return literal_terms(input.query)
+
+
+def _literal_applied(input: KnowledgeSearchInput) -> list[Applied]:
+    """`literal: "auto"` served as `off` where no literal leg runs: one mode alone, or an
+    order by date."""
+    if input.literal == "auto" and (input.search_mode != "hybrid" or input.order != "relevance"):
+        return [Applied(field="literal", requested="auto", served="off")]
+    return []
+
+
+def literal_first(hits: list[_SearchHit]) -> list[_SearchHit]:
+    """`hits` with the literal matches first, each group in its order, so a reranker or
+    the noise filter moves none below another hit; as given when none or every hit is
+    one."""
+    first = [h for h in hits if "literal" in h.matched_by]
+    if not first or len(first) == len(hits):
+        return hits
+    return first + [h for h in hits if "literal" not in h.matched_by]
 
 
 def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Coverage:
@@ -307,6 +365,9 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         output.namespaces_skipped,
         sources_unread=output._sources_unread,
         hits=len(output.results),
+    )
+    leg.literal = literal_coverage(
+        output._literal, output.results[0].matched_by if output.results else ()
     )
     live = output.live.results if output.live is not None else []
     return present_coverage(
@@ -463,6 +524,13 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
                     requested=input.lifecycle,
                     served="include",
                     reason="known_as_of",
+                )
+            )
+        if input.literal != "off":
+            # A read at another time runs no literal leg.
+            past.applied.append(
+                Applied(
+                    field="literal", requested=input.literal, served="off", reason="known_as_of"
                 )
             )
         return past
@@ -737,18 +805,28 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
     endpoint = "" if recent else _rerank_endpoint(input)
     pool = _rerank_pool(endpoint)
     dropped = _Dropped()
+    literals = literal_terms_for(input)
     search = _namespaces_search(
-        input, embedder, query_vec, pool, dropped, checked=checked, after=request.after
+        input,
+        embedder,
+        query_vec,
+        pool,
+        dropped,
+        checked=checked,
+        after=request.after,
+        literals=literals,
     )
     proofs: SearchProofs | None = None
     with vector_index_read.reporting() as vector, lexical_leg.reporting() as lexical:
         if checked is not None:
             results_per_ns, ordinary, ordinary_dropped = await _search_marked(
-                input, namespaces, search, checked, dropped
+                input, namespaces, search, checked, dropped, literals=literals
             )
             proofs = checked.proofs if checked.proofs.mirrored else None
         else:
-            results_per_ns = await _search_private_first(input, namespaces, search)
+            results_per_ns = await _search_private_first(
+                input, namespaces, search, literals=literals
+            )
             ordinary, ordinary_dropped = results_per_ns, dropped.count
     if lexical.lexical_path() == "capped":
         # Once a request: its passes record their pages in one report, and the other
@@ -771,6 +849,7 @@ async def _run_search(request: SearchRequest, plan: ReadPlan) -> CheckedSearch:
         vector,
         lexical,
         gaps=request.gaps,
+        literals=literals,
     )
     lost = False
     try:
@@ -864,10 +943,10 @@ def _missed(
 
 
 def answered(hits: Sequence[_SearchHit]) -> bool:
-    """Whether a hit answers its query: one as close as the noise filter's threshold, or
-    an exact-key match."""
+    """Whether a hit answers its query: one as close as the noise filter's threshold, an
+    exact-key match or a literal match."""
     close = _close()
-    return any(h.similarity >= close or h.keys_matched for h in hits)
+    return any(h.similarity >= close or h.keys_matched or "literal" in h.matched_by for h in hits)
 
 
 def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:
@@ -1020,6 +1099,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # none reads the same on a build without these fields.
     exact = tuple(name for name in ("match", "contains", "exclude_tags") if _narrows(input, name))
     exact += ("contains_whole",) if docset_of(input).contains_whole else ()
+    exact += ("literal",) if input.literal != "off" else ()
     exact += ("include_hidden",) if input.include_hidden else ()
     return filters_digest(
         {
@@ -1105,10 +1185,12 @@ def _namespaces_search(
     *,
     checked: SearchPasses | None = None,
     after: Position | None = None,
+    literals: tuple[str, ...] = (),
 ) -> Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]]:
     """A search over several namespaces in the requested mode, one statement per leg
     whatever their number: the vector leg alone (semantic), the lexical leg alone
-    (lexical), or in hybrid mode the vector, lexical and exact-key legs fused. The hits
+    (lexical), or in hybrid mode the vector, lexical and exact-key legs fused, with the
+    literal leg over the query's identifiers `literals` (`literal_terms_for`). The hits
     come back grouped per namespace, each one its source's head serves
     (`pg_serving.served_search`), and what is left out is counted in `dropped`. A fused
     search reads the rows of its lexical hits after that check, for the hits of the page
@@ -1149,6 +1231,7 @@ def _namespaces_search(
             block_types=list(input.block_types),
             every_token=words if input.match == "all" else [],
             docset=docset_of(input),
+            literals=literals,
             tokens=tokens,
             keys=keys,
             recent=recent,
@@ -1209,12 +1292,14 @@ async def _search_marked(
     search: Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]],
     checked: SearchPasses,
     dropped: _Dropped,
+    *,
+    literals: tuple[str, ...] = (),
 ) -> tuple[list[tuple[str, list[ChunkHit]]], list[tuple[str, list[ChunkHit]]], int]:
     from server.core.ch import set_query_tag
     from server.core.vectors.private_first import best_similarity, private_first_passes
 
     possible = [namespaces]
-    if _private_first(input) and len(namespaces) > 1:
+    if _private_first(input, literals) and len(namespaces) > 1:
         visibility = await namespace_visibility.visibility_map(input.org, namespaces)
         split = private_first_passes(input.namespace, namespaces, visibility)
         if split is not None:
@@ -1246,17 +1331,19 @@ async def _search_marked(
     return final, ordinary, ordinary_dropped
 
 
-def _private_first(input: KnowledgeSearchInput) -> bool:
+def _private_first(input: KnowledgeSearchInput, literals: tuple[str, ...]) -> bool:
     """Whether an `all_mine` search reads the addressed and private namespaces first, and
     the public ones only when no hit of that pass answers the query. A search ordered by
     date has no similarity to end the first pass on. A `lifecycle` other than `include`
     could end it on an archived hit it then leaves out or ranks lower, so the public
-    namespaces that replace an archived one would go unread. Both read every namespace
-    in one pass."""
+    namespaces that replace an archived one would go unread. A search with literal terms
+    (`literals`) could end it on a close hit that holds none of them, so a public
+    document that holds one would go unread. Each reads every namespace in one pass."""
     return (
         input.namespace_scope == "all_mine"
         and input.order != "recent"
         and input.lifecycle == "include"
+        and not literals
     )
 
 
@@ -1264,6 +1351,8 @@ async def _search_private_first(
     input: KnowledgeSearchInput,
     namespaces: list[str],
     search: Callable[[list[str]], Awaitable[list[tuple[str, list[ChunkHit]]]]],
+    *,
+    literals: tuple[str, ...] = (),
 ) -> list[tuple[str, list[ChunkHit]]]:
     from server.observability.otel import traced
 
@@ -1273,7 +1362,7 @@ async def _search_private_first(
         search,
         visibility=(
             functools.partial(namespace_visibility.visibility_map, input.org)
-            if _private_first(input)
+            if _private_first(input, literals)
             else None
         ),
         threshold=PRIVATE_HIT_THRESHOLD,

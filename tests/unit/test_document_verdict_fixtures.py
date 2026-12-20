@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any, get_args
 
 import pytest
 
@@ -106,9 +106,9 @@ async def test_release_leg_rows_carry_the_fixture_keys(
     assert _key_sets(event_type, reason="legal_hold_released") == {frozenset(subject)}
 
 
-@pytest.mark.parametrize("cause", ["erasure", "retention"])
+@pytest.mark.parametrize("cause", get_args(speaker_documents.RewriteCause))
 async def test_rewritten_rows_carry_the_fixture_keys(
-    emitted: list[tuple[str, dict[str, Any]]], cause: Literal["erasure", "retention"]
+    emitted: list[tuple[str, dict[str, Any]]], cause: speaker_documents.RewriteCause
 ) -> None:
     d = SimpleNamespace(source_uri=ADDRESS)
     r = SimpleNamespace(turns_removed=2, participants_removed=0, retitled=False)

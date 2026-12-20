@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -473,13 +474,19 @@ def test_a_failed_resolution_follows_nothing_new_and_retires_nothing(
     if failure == "past_the_pages":
         pages = _requests_of(world, "users.conversations")
         assert len(pages) == source_sync_slack.FOLLOW_CHANNEL_PAGES
-    # One warning says why, with no response text.
+    # One warning says why, with no response text. Warnings alone are counted: the earlier
+    # turns' INFO lines name the follow item too, and are captured once a module collected
+    # in the same process sets the root logger to INFO at import (server.main does).
     said = {
         "refused": "follow listing failed: ",
         "no_notice": "follow notice not built",
         "past_the_pages": f"follow listing past {source_sync_slack.FOLLOW_CHANNEL_PAGES} pages",
     }
-    [warned] = [r.getMessage() for r in caplog.records if "follow" in r.getMessage()]
+    [warned] = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING and "follow" in r.getMessage()
+    ]
     assert said[failure] in warned
 
 

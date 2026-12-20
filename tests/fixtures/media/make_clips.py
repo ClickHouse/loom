@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import re
 from fractions import Fraction
 from pathlib import Path
@@ -20,6 +21,11 @@ from typing import Any
 
 import av
 import numpy as np
+
+# The speech library bundles its own ONNX Runtime, which has no usage reporter at the
+# locked release. One that has reads this as it loads, and this script imports no
+# Loom package that sets it.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 HERE = Path(__file__).resolve().parent
 BUNDLED = HERE.parents[2] / "extractor" / "loom_extractor" / "stt" / "fixtures"

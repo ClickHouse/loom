@@ -117,7 +117,7 @@ export interface AssistantCitation {
   source_kind?: string;
   /** The item's tags, at most 20. */
   tags?: string[];
-  /** The start of the cited item's text, at most 200 characters. */
+  /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
   snippet?: string;
   /** For sql: the digest of the statement the read ran. */
   sql_digest?: string;
@@ -3594,7 +3594,7 @@ export interface CollectionSettingsSetInput {
   archived_down_rank_factor?: number | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
   attribution_opt_out_add?: string[] | null;
-  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
   /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
   dry_run?: boolean;
@@ -9623,6 +9623,7 @@ export interface KnowledgeSearchInput {
   contains?: string | null;
   /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
   contains_whole?: boolean;
+  literal?: "auto" | "off";
   lexical_weight?: number;
   narrow_spans?: boolean;
   include_turns?: boolean;
@@ -17467,7 +17468,7 @@ export interface NamespaceRegisterInput {
   archived_down_rank_factor?: number | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
   attribution_opt_out_add?: string[] | null;
-  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
   /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
   dry_run?: boolean;
@@ -20053,7 +20054,13 @@ export interface SearchQueryInput {
   namespace: string;
   agent?: string;
   query: string;
-  phrase?: string | null;
+  contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
+  match?: "any" | "all";
+  uri_prefix?: string[];
+  literal?: "auto" | "off";
+  min_similarity?: number | null;
   top_k?: number;
   tags?: string[];
   tags_every?: boolean;
@@ -23505,7 +23512,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "since": "", "tags_every": "", "until": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "since": "", "tags_every": "", "until": "", "uri_prefix": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

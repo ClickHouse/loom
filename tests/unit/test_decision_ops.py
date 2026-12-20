@@ -383,6 +383,142 @@ def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, post
     assert len(calls.get("tombstone", [])) == (0 if postgres else 1)
 
 
+def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
+    """Under Postgres: memory.set stores the row, then answers its publication pending, as
+    for a 'high' row the lanes have not published by its lease's end, and the head of a
+    writer's key reads `heads` (by key, its row as dumped). Returns the keys the head read
+    asked."""
+    from server.core import pg_lease
+    from server.memory.app import write as write_mod
+
+    stored = write_mod.handle_memory_set
+
+    async def pending_set(inp):
+        await stored(inp)
+        raise pg_lease.PublicationPending()
+
+    asked: list[Any] = []
+
+    async def rows_by_identity(idents):
+        asked.extend(idents)
+        return {
+            ident: SimpleNamespace(model_dump=lambda key=ident[5]: dict(heads[key]))
+            for ident in idents
+            if ident[5] in heads
+        }
+
+    monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(write_mod, "handle_memory_set", pending_set)
+    monkeypatch.setattr(h, "memory_rows_by_identity_keys", rows_by_identity)
+    return asked
+
+
+def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, monkeypatch) -> None:
+    """Fails when memory.set's PublicationPending skips the record, the edges or the
+    supersede, or the call answers anything but the pending naming its key and record once
+    they are written: the row is committed, and the supersede retires behind it as Postgres
+    holds it."""
+    from server.core import pg_lease
+    from server.memory.app.decision_supersede import SupersedeResult
+
+    ch, calls, h = env
+    key = svc.decision_key("Deploy", "Roll back or hotfix the 26.5 image?")
+    old = svc.decision_key("Deploy", "Ship on Fridays?")
+    held = {"memory_id": "held-row", "status": "active"}
+    asked = _publication_pending(monkeypatch, h, {key: held})
+    behind: list[Any] = []
+
+    async def supersede_keys(supersession, *, new_key, new_row, follows):
+        behind.append((list(supersession.supersedes), new_key, dict(new_row)))
+        return SupersedeResult([old], [])
+
+    monkeypatch.setattr(h, "supersede_keys", supersede_keys)
+    monkeypatch.setattr(h, "follow_beside_response", lambda **kw: None)
+    with pytest.raises(pg_lease.PublicationPending) as pending:
+        asyncio.run(h.handle_decision_record(record_input(supersedes=[old])))
+    assert pending.value.code == "PUBLICATION_PENDING" and pending.value.extra["committed"]
+    assert (pending.value.extra["memory_key"], pending.value.extra["record_id"]) == (key, "rec-1")
+    assert [r.memory_key for r in calls["record"]] == [key]
+    assert calls["flags"] == [(True, False)] and "tombstone" not in calls
+    assert [ln.relation for ln in calls["link"]] == ["caused", "influenced"]
+    assert asked == [("o", "n", "claude", "-", "-", key)]
+    assert behind == [([old], key, held)]
+    assert calls["resting"] == []  # read only for an answer
+
+
+def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:
+    """Fails when a pending row deleted before its head is read skips its record (which the
+    record write retires), links and supersedes behind no row, or answers anything but a
+    409: a pending would tell its caller that the decision stands."""
+    from fastapi import HTTPException
+
+    ch, calls, h = env
+    _publication_pending(monkeypatch, h, {})
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(h.handle_decision_record(record_input(supersedes=["decision:" + "a" * 32])))
+    assert refused.value.status_code == 409
+    assert refused.value.detail["code"] == "PRECONDITION_FAILED"
+    assert refused.value.detail["message"].endswith("send the call again")
+    assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
+    assert calls["link"] == []
+
+
+def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited(
+    env, monkeypatch
+) -> None:
+    """Fails when memory.set's PublicationPending skips the outcome's record or the run's
+    credit, or the call answers anything else once they are written."""
+    from server.core import pg_lease
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    _publication_pending(monkeypatch, h, {d.memory_key: {"memory_id": "held-row"}})
+    ch.run_used = ["ci:flaky-runner"]
+    outcome = DecisionOutcomeInput(
+        org="o",
+        namespace="n",
+        memory_key=d.memory_key,
+        realized_outcome="rollback took 90s; no user impact",
+        success=True,
+    )
+    with pytest.raises(pg_lease.PublicationPending) as pending:
+        asyncio.run(h.handle_decision_outcome(outcome))
+    assert pending.value.extra["memory_key"] == d.memory_key
+    rec = calls["record"][-1]
+    assert len(calls["record"]) == 2 and rec.fields["success"].value is True
+    assert [c.memory_keys for c in calls["outcome_run"]] == [["ci:flaky-runner"]]
+
+
+def test_under_postgres_an_outcome_whose_pending_row_was_deleted_answers_404(
+    env, monkeypatch
+) -> None:
+    """Fails when an outcome whose pending row was deleted before its head was read answers
+    anything but the 404 of a decision gone, as for a delete memory.set's fence sees, or
+    credits the run: its record, written, was retired."""
+    from server.core.errors import NotFoundError
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    _publication_pending(monkeypatch, h, {})
+    read = h.get_by_key
+
+    async def deleted_by_the_write(identity, memory_key, **kw):
+        # The row reads live until the outcome's write, which the delete overtakes.
+        return None if len(calls["set"]) > 1 else await read(identity, memory_key, **kw)
+
+    monkeypatch.setattr(h, "get_by_key", deleted_by_the_write)
+    ch.run_used = ["ci:flaky-runner"]
+    outcome = DecisionOutcomeInput(
+        org="o", namespace="n", memory_key=d.memory_key, realized_outcome="x", success=True
+    )
+    with pytest.raises(NotFoundError) as gone:
+        asyncio.run(h.handle_decision_outcome(outcome))
+    assert str(gone.value).startswith(f"no active decision {d.memory_key!r}")
+    assert len(calls["record"]) == 2 and calls["outcome_run"] == []
+
+
 def test_a_scenario_without_latin_letters_records_under_its_own_key(env) -> None:
     ch, calls, h = env
     out = asyncio.run(

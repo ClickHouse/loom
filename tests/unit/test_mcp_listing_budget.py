@@ -695,11 +695,12 @@ def test_roster_sizes_derive_from_the_registry():
 # compact tokens count inside them, and so do the 12 that memory.set's `pinned` field
 # description adds net on coding: the text that tells a client how to keep a standing fact,
 # the 118 of the sentence on unconfirmed meeting and chat decisions, the 44 of the
-# `proposed` and `namespace` field descriptions of memory.set, and the 25 of `loom_search`'s
-# sentences on what its coverage says of an empty answer.
+# `proposed` and `namespace` field descriptions of memory.set, the 25 of `loom_search`'s
+# sentences on what its coverage says of an empty answer, and the 9 of the clause that ends
+# its `contains` description.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_453
+CODING_CEILING = 10_462
 COMPACT_CEILING = 4_034
 
 
@@ -760,13 +761,16 @@ def test_listing_budget_chars_over_four():
     # two tags, and one told to leave out `wip` or `deprecated` rows needs them gone
     # before they fill its window. The coding listing, at its end-state ceiling, and the
     # tasks listing, at its own (tests/unit/test_mcp_tasks_toolset.py), leave them out.
-    assert _tok({"tools": _listing("core", True)}) <= 8_612
+    # `loom_search`'s `contains` description ends with the clause that the sections which
+    # cannot match text are skipped (9 tokens), on every listing here: an agent must tell
+    # that `contains` leaves out the memory, profile, tracker and live sections.
+    assert _tok({"tools": _listing("core", True)}) <= 8_621
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
     # The update tool's `entities` field (13 tokens) is on every listing that has the tool.
     # `loom_op` and `loom_code_read` carry `anthropic/maxResultSizeChars` (about 12
     # tokens each where listed): a capped reply with its note must reach the model inline.
-    assert _tok({"tools": _listing("core", False)}) <= 5_144
+    assert _tok({"tools": _listing("core", False)}) <= 5_153
     # `repo_group` on code.search, code.grep and code.symbol, with the clause in each
     # coding text that says which mode takes it and the op its names come from
     # (82 tokens).
@@ -788,7 +792,7 @@ def test_listing_budget_chars_over_four():
     # hidden.
     # memory.set's `pinned` field description (26 tokens): how a client keeps a standing
     # fact.
-    assert _tok({"tools": _listing("atomic", False)}) <= 5_541
+    assert _tok({"tools": _listing("atomic", False)}) <= 5_550
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1147,7 +1151,8 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
     # The sentence on unconfirmed meeting and chat decisions (118 tokens).
     # memory.set's `proposed` and `namespace` field descriptions (44 tokens).
     # `loom_search`'s sentences on what its coverage says of an empty answer (25 tokens).
-    assert _tok({"tools": union}) <= 13_233
+    # The clause that ends `loom_search`'s `contains` description (9 tokens).
+    assert _tok({"tools": union}) <= 13_242
     assert "tracker.answer" not in _MCP_CORE_OPS
     assert _tok({"tools": _listing("tracker", False)}) <= 9_000
 
