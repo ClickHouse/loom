@@ -269,7 +269,7 @@ class _Turns:
         if (seated := self.seat) is not None:
             # Kept from a release until the waiter it woke runs (no holder), when held by
             # another org than the holder's, and from the holder's org.
-            if self.holder is None or seated.org != self.holder or org == self.holder:
+            if seated.org != self.holder or org == self.holder:
                 raise Busy(alias)
             seated.displaced = True
             if seated.slice is not None and not seated.slice.expired():

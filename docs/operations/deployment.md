@@ -1024,18 +1024,18 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   inference should end at its alias's last rate, so a search that would fit were the
   running inference faster can still keep its order; waiting on that chance, it would
   keep other searches from the wait. A search whose rerank timeout ends before the
-  running inference should end keeps its order at once too, with no rate for its own
-  alias: with both aliases served, the first search of one can keep its order as `busy`
-  while the other's inference runs. A search of another org than the running inference's
-  keeps its order before its wait too when that inference should end later than 500 ms
-  before its `search.query` section deadline, which only the search's own waits on
-  providers or live sources move: waiting on that chance, it would keep out the next
-  search of the inference's org, which cannot take the wait from it. The wait goes to
-  another org than the running inference's when one asks: a search of another org takes
-  it from a waiting search of the inference's org (a `search.query` section waiting for
-  its other section's inference included), and the search it displaced keeps its fused
-  order as `busy` at once. So one org's steady stream of reranked searches keeps another
-  org's waiting for one inference at most; a wait held by a third org is kept, so with
+  running inference should end keeps its order at once too, even when its own alias has
+  no rate yet: with both aliases served, the first search of one can answer `busy` while
+  the other's inference runs. A search of another org than the running inference's keeps
+  its order before its wait too when that inference should end later than 500 ms before
+  its `search.query` section deadline, which only the search's own waits on providers or
+  live sources move: waiting on that chance, it would keep out the next search of the
+  inference's org, which cannot take the wait from it. The wait goes to another org than
+  the running inference's when one asks: a search of another org takes it from a waiting
+  search of the inference's org (a `search.query` section waiting for its other section's
+  inference included), and the search it displaced keeps its fused order as `busy` at
+  once. So one org's steady stream of reranked searches keeps another org's searches
+  waiting for one inference at most; a wait held by a third org is kept, so with
   three orgs reranking at once one can still keep its order as `busy`. In `code.search`
   the head fits the rerank timeout or what `deadline_ms` leaves the stage, whichever ends
   first, and that deadline cuts the rerank as it cuts any stage, named in
@@ -1049,10 +1049,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   about one and a half times as long (9.4 s at that limit), and four threads under a
   third of the time. So on one thread `jina-v1-turbo` cannot score 30 mostly dense
   excerpts within knowledge.search's 8 s rerank timeout: the first search after the alias
-  loads stops short of it with about 25 scored, and later ones score the head the last
-  inference's rate fits; either names `partly_reranked` in `degraded`. To score every
-  candidate, give each web process more threads (fewer web workers per pod, or more CPUs)
-  or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+  loads stops short of it with as few as about 25 scored, and later ones score the head
+  the last inference's rate fits; either names `partly_reranked` in `degraded`. To score
+  every candidate, give each web process more threads (fewer web workers per pod, or more
+  CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then

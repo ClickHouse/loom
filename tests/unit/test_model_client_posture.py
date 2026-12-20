@@ -222,9 +222,9 @@ async def test_a_knowledge_rerank_is_judged_by_the_namespace_storing_each_hit(re
 
     mirrored = [_hit("open"), _hit("open", stored_in=ep.naming.new_mirror_name())]
     with customer.for_org(ORG, namespace="open"):
-        assert await _rerank("lab", "q", mirrored, 2, org="o") == (mirrored, False)
+        assert await _rerank("lab", "q", mirrored, 2, org=ORG) == (mirrored, False)
         assert reranker == []
-        await _rerank("lab", "q", [_hit("open"), _hit("open")], 2, org="o")
+        await _rerank("lab", "q", [_hit("open"), _hit("open")], 2, org=ORG)
     assert len(reranker) == 1  # only the request's own namespace's text went
 
 
@@ -321,11 +321,11 @@ async def test_a_code_search_rerank_is_judged_by_the_namespace_of_each_unit(rera
     units = [_unit("a", "open"), _unit("b", "secret")]
     with customer.for_org(ORG, namespace="open"):
         ranked, ordered = await _rerank_stage(
-            ("lab", 50, 300, None), "q", units, {}, result(), org="o"
+            ("lab", 50, 300, None), "q", units, {}, result(), org=ORG
         )
         assert (ranked, ordered) == (units, frozenset()) and reranker == []
         mine = [_unit("a"), _unit("b")]
-        await _rerank_stage(("lab", 50, 300, None), "q", mine, {}, result(), org="o")
+        await _rerank_stage(("lab", 50, 300, None), "q", mine, {}, result(), org=ORG)
     assert len(reranker) == 1
 
 
@@ -343,11 +343,11 @@ async def test_a_code_search_pick_is_judged_by_the_namespace_of_each_unit_it_sen
     with customer.for_org(ORG, namespace="open"):
         units = [*head, same_lines, _unit("last", "secret")]
         ranked, ordered = await rerank._rerank_stage(
-            plan, "a crash report", units, {}, result(), org="o"
+            plan, "a crash report", units, {}, result(), org=ORG
         )
         assert (ranked, ordered, sent) == (units, frozenset(), [])  # held unsent: order kept
         units = [*head, same_lines, _unit("last")]
-        await rerank._rerank_stage(plan, "a crash report", units, {}, result(), org="o")
+        await rerank._rerank_stage(plan, "a crash report", units, {}, result(), org=ORG)
     assert len(sent) == 1
 
 

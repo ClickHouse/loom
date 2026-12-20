@@ -1222,19 +1222,19 @@ async def test_a_search_is_judged_on_arrival_by_the_last_finished_inference_not_
     try:
         held = asyncio.create_task(reranker.scores("q", [long], 30, org="a"))
         await _until(lambda: len(stub_model.calls) == 1)
-        turns.rate[alias] = 0.01  # the inference before: "o 1" against "q" takes about 1 s
+        turns.rate[alias] = 0.1  # the inference before: "o 1" against "q" takes 10.4 s
         with pytest.raises(local_rerank.Busy):
-            await asyncio.wait_for(reranker.scores("q", ["o 1"], 0.5, org="b"), 0.1)
+            await asyncio.wait_for(reranker.scores("q", ["o 1"], 5, org="b"), 0.1)
         assert turns.seat is None
     finally:
         stub_model.hold.set()
     assert await held == [1.0]
-    assert turns.rate[alias] * (len("q") + len("o 1") + local_rerank.PAIR_CHARS) < 0.5
+    assert turns.rate[alias] * (len("q") + len("o 1") + local_rerank.PAIR_CHARS) < 5
     stub_model.hold = threading.Event()
     try:
         held = asyncio.create_task(reranker.scores("q", [long], 30, org="a"))
         await _until(lambda: len(stub_model.calls) == 2)
-        waiting = asyncio.create_task(reranker.scores("q", ["o 1"], 0.5, org="b"))
+        waiting = asyncio.create_task(reranker.scores("q", ["o 1"], 5, org="b"))
         await _until(lambda: turns.seat is not None)
     finally:
         stub_model.hold.set()
