@@ -334,9 +334,10 @@ whether or not anything was admitted. These mark it:
 - an operation on a connected, crawl or worker source that checks its owner or operator,
   such as adding, checking, updating, rotating, pausing, removing or syncing it;
 - `knowledge.source.list` and `knowledge.source.inspect` when a source they show is
-  connected or a crawl source, when they show a worker registration to its owner or an
-  administrator, or when they show an administrator a shared or crawl source's
-  permission evidence;
+  connected or a crawl source, whatever the caller's role, or when they show a worker
+  registration to its owner or an administrator, and `knowledge.source.inspect` of a
+  shared source whose readers are checked against its permissions, whatever the caller's
+  role, on a deployment that requires sign-in;
 - the native assistant's admission of an answer on a namespace that holds an active
   mirrored source, or whose sources cannot be checked.
 

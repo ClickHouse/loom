@@ -129,7 +129,6 @@ async def test_a_bucket_call_while_diagnostics_are_not_public_is_not_observed_on
     from botocore.awsrequest import AWSResponse
     from botocore.config import Config
 
-    import server.wiring  # noqa: F401 — registers the observer
     from server.core import object_store
 
     counter, _ = world
@@ -187,8 +186,6 @@ def test_metric_hosts_past_the_bound_are_other(
 def test_the_check_reaches_the_observer_once_wired(
     world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import server.wiring  # noqa: F401 — registers the observer
-
     counter, _ = world
     assert egress.observe in hosts._observers
     monkeypatch.setattr(settings, "outbound_hosts_allowlist", "api.example.com")
