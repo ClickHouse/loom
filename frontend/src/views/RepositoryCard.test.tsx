@@ -2037,6 +2037,7 @@ describe("RepositoryCard — sources", () => {
       "Sync now",
       "Push notifications",
       "Rotate credential",
+      "Rate…",
       "Privacy and retention…",
       "Retire",
     ]);
