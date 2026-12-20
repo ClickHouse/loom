@@ -302,10 +302,10 @@ memory connect to one Loom server.
 holds the bundle:
 
 1. Copy it into that repository as `.github/workflows/okf-lint.yml`.
-2. Set `LOOM_REF` to a 40-character Loom commit SHA, of the release this page comes from
-   or a later one (older ones name the command `loom okf-lint`). The job refuses any other
-   value (the file ships with it empty): the rules are versioned with Loom, and a branch or
-   tag can move under a green check.
+2. Set `LOOM_REF` to a 40-character Loom commit SHA of a release that has `loom lint`: the
+   one this page comes from or a later one. The job refuses any other value (the file
+   ships with it empty): the rules are versioned with Loom, and a branch or tag can move
+   under a green check.
 3. Set `OKF_ROOT` to the bundle directory, the one holding the root `index.md` (default
    `.`): one namespace's bundle, or a matrix over the namespaces the repository holds.
 

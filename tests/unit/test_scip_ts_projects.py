@@ -18,10 +18,12 @@ _SPEC.loader.exec_module(_MOD)
 discover_umbrella_projects = _MOD.discover_umbrella_projects
 expanded_config_paths = _MOD.expanded_config_paths
 is_umbrella_tsconfig = _MOD.is_umbrella_tsconfig
-load_tsconfig = _MOD.load_tsconfig
 plan_project_runs = _MOD.plan_project_runs
 write_plan = _MOD.write_plan
 select_projects_for_delta = _MOD.select_projects_for_delta
+
+# Discovery, plan and merge read project file lists with the TypeScript compiler.
+pytestmark = pytest.mark.usefixtures("ts_compiler")
 
 
 def _write(root: Path, rel: str, text: str) -> None:
@@ -38,23 +40,6 @@ def test_solution_style_root_is_an_umbrella() -> None:
     )
     assert not is_umbrella_tsconfig({"compilerOptions": {}, "include": ["src"]})
     assert not is_umbrella_tsconfig({"references": [{"path": "packages/app"}]})
-
-
-def test_load_tsconfig_tolerates_comments_and_trailing_commas(tmp_path: Path) -> None:
-    path = tmp_path / "tsconfig.json"
-    path.write_text(
-        """{
-  // solution-style root
-  "files": [],
-  "references": [
-    { "path": "packages/app" },
-  ],
-}
-"""
-    )
-    data = load_tsconfig(path)
-    assert data["files"] == []
-    assert data["references"][0]["path"] == "packages/app"
 
 
 def test_discover_expands_umbrella_and_nested_umbrellas(tmp_path: Path) -> None:
@@ -111,26 +96,6 @@ def test_shared_config_or_lockfile_keeps_the_full_set() -> None:
 def test_non_typescript_changes_do_not_force_a_full_set() -> None:
     projects = ["packages/app", "packages/lib"]
     assert select_projects_for_delta(projects, ["README.md"]) == []
-
-
-def test_load_tsconfig_accepts_inline_comments_and_paths_globs(tmp_path: Path) -> None:
-    path = tmp_path / "tsconfig.json"
-    path.write_text(
-        """{
-  "files": [], // umbrella root
-  "compilerOptions": {
-    "paths": { "@/*": ["./src/*"] }
-  },
-  "references": [
-    { "path": "packages/app" }, /* app */
-  ],
-}
-"""
-    )
-    data = load_tsconfig(path)
-    assert data["files"] == []
-    assert data["compilerOptions"]["paths"]["@/*"] == ["./src/*"]
-    assert data["references"][0]["path"] == "packages/app"
 
 
 def test_discover_preserves_explicit_tsconfig_file_references(tmp_path: Path) -> None:

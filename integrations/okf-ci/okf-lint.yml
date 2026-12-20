@@ -5,10 +5,10 @@
 #   exit 1  warnings only: the job passes and keeps the JSON report
 #   exit 0  clean
 #   other   the lint did not run: the job fails, as on any exit with no report
-# Before the first run set LOOM_REF to a 40-character Loom commit SHA, of the
-# release this file comes from or a later one (older ones name the command
-# `loom okf-lint`); the job refuses anything else, because the rules are
-# versioned with Loom and a moving ref changes what a green check means.
+# Before the first run set LOOM_REF to a 40-character Loom commit SHA of a
+# release that has `loom lint`: the one this file comes from or a later one.
+# The job refuses anything else, because the rules are versioned with Loom and
+# a moving ref changes what a green check means.
 # Loom's dependencies install from its own uv.lock (--frozen), so one LOOM_REF
 # is one set of rules and one set of packages. Set OKF_ROOT when the bundle is
 # not at the repository root. README.md next to this file has the checks and

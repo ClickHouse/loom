@@ -79,6 +79,13 @@ class Fetch(_Model):
     revision_path: _Path | None = None
     # The list of the document's tags in a JSON result.
     tags_path: _Path | None = None
+    # The document's access list in a JSON result: who may read it upstream, as lists of
+    # strings and a boolean for every signed-in reader. A document whose result lacks a
+    # value at a named path fails, so none is read without its list.
+    access_emails_path: _Path | None = None
+    access_groups_path: _Path | None = None
+    access_domains_path: _Path | None = None
+    access_anyone_path: _Path | None = None
     text_frame: TextFrame | None = None
     title_regex: str | None = None
     link_template: str | None = None
@@ -97,6 +104,7 @@ class Fetch(_Model):
             self.link_path,
             self.revision_path,
             self.tags_path,
+            *self.access_paths(),
         )
         if self.result == "text":
             if any(path is not None for path in paths):
@@ -113,6 +121,15 @@ class Fetch(_Model):
         if self.link_template is not None and self.link_template.count("{id}") != 1:
             raise ValueError("the link template names the id once")
         return self
+
+    def access_paths(self) -> tuple[_Path | None, ...]:
+        """The paths of the access list's emails, groups, domains and `anyone`."""
+        return (
+            self.access_emails_path,
+            self.access_groups_path,
+            self.access_domains_path,
+            self.access_anyone_path,
+        )
 
 
 class Listing(_Model):
@@ -201,13 +218,25 @@ def load(raw: bytes) -> Mapping:
     return Mapping.model_validate_json(raw)
 
 
+# The fetch keys a mapping is hashed without when it does not name them, so a mapping
+# that reads no tags and no access list keeps the digest its sources are approved on.
+_UNHASHED_WHEN_UNSET = (
+    "tags_path",
+    "access_emails_path",
+    "access_groups_path",
+    "access_domains_path",
+    "access_anyone_path",
+)
+
+
 def digest(mapping: Mapping) -> str:
-    """The mapping's identity: equal for every spelling of the same mapping. A fetch
-    that names no `tags_path` is hashed without the key, so a mapping that reads no
-    tags keeps the digest its sources are approved on."""
+    """The mapping's identity: equal for every spelling of the same mapping. A fetch key
+    of `_UNHASHED_WHEN_UNSET` that is not named is left out of the hash."""
     dumped = mapping.model_dump(mode="json", by_alias=True)
-    if dumped["fetch"]["tags_path"] is None:
-        del dumped["fetch"]["tags_path"]
+    fetch = dumped["fetch"]
+    for key in _UNHASHED_WHEN_UNSET:
+        if fetch[key] is None:
+            del fetch[key]
     return hashlib.sha256(canonical(dumped)).hexdigest()
 
 

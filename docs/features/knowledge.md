@@ -1207,16 +1207,23 @@ nothing was written." and exits 2.
   worker read upstream, and a copy is read only by the namespace's readers its list
   admits, while the list is younger than `permission_lag_bound_s`
   (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
-  least twice the sync interval and at most
-  `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`): `access_rule` answers
-  `source_permission_checked`, and a group admits nobody (`groups_not_expanded`). The
-  preview answers the deployment's limits on the bound. A source keeps the access it
-  was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
+  least twice the sync interval and at most the cap
+  `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, 6 hours unless it is raised):
+  `access_rule` answers `source_permission_checked`, and a group admits nobody
+  (`groups_not_expanded`). The preview answers the deployment's limits on the bound, and
+  a bound above the cap answers `BAD_CONFIG` (422) with reason `bound_above_cap`, naming
+  the setting and its value. Inspect answers the bound reads apply as
+  `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
+  above the cap: reads apply the cap until it is raised. At runtime a platform admin
+  changes the cap, and the governance journal records each change. A source keeps the
+  access it was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
   `changed_since` on a mirrored source, which lists every document each turn. Until every
   process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
   (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).
-  No source worker release sends a list yet, so such a source stores no copy until one
-  does.
+  The source worker reads a list through its mapping's access paths and sends it only on
+  a mirrored turn of a server that stores lists; a document that carries a list is not
+  uploaded to any other server, and the turn counts it `withheld_n1`
+  ([the engine's access lists](../architecture/source-mapping.md#access-lists)).
 - The worker subject does not assign a source to itself
   (`SOURCE_WORKER_SELF_ASSIGNED`, 403), and only the subject that assigned a source
   changes it (`SOURCE_MANAGED_BY_REGISTRANT`, 403).
@@ -6881,5 +6888,7 @@ a decision's **More** menu.
   place.
 - [Plans and handoffs with Loom](./plans-and-handoffs.md) — where work in progress
   goes instead of a document.
+- [Bring a document corpus from another search system](../guides/bring-a-document-corpus.md)
+  — which source, filter and check serves each part of a move.
 - [Memory architecture](../architecture/memory-architecture.md) — the chunk and
   document tables from the inside.

@@ -6,6 +6,15 @@ configuration has one committed predecessor; stale saves are rejected. Dashboard
 take precedence over the server's startup environment. Resetting to the environment restores
 that startup snapshot, not a newly edited dotenv file.
 
+Omitting `llm` from `POST /v1/admin/models` saves the embedder and keeps the LLM at
+each process's startup settings. Applying the row restores those settings even if a
+prior dashboard save selected another LLM. The connection check skips the inherited
+LLM. Its local API root follows live changes to `LOOM_LOCAL_LLM_BASE_URL`.
+Status reports `llm_source` separately from the configuration's `source`.
+An explicit `local` LLM stores its model and API root. The probe uses that root on
+its own client. Save and load both check the proposed root against the deployment's
+allowed hosts and inference gateway.
+
 Every process refreshes the rows every 3 s. Under the Postgres authority a write applies
 only above the stored row's version and bumps the `providers` generation in its transaction,
 and a refresh reads that one row and reads the configurations again only when it moved; the

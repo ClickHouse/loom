@@ -1192,6 +1192,30 @@ def _paused(config_json: str) -> bool:
     return isinstance(inner, dict) and inner.get("paused") is True
 
 
+# A stored bound counts only in the shape the reader takes (`assigned_config`): a JSON
+# integer in the assignment's JSON text. One stored in any other shape makes the source
+# unreadable, not read at the cap. `pg_sources.count_bound_above` reads the same rows.
+_BOUND_ABOVE = f"""
+WITH JSONExtractString(config_json, {{key:String}}) AS assignment
+SELECT count() AS n FROM {TABLE} FINAL
+WHERE active AND credential_mode = 'worker' AND access = '{MIRRORED_ACCESS}'
+  AND worker_subject != '' AND JSONType(config_json, {{key:String}}) = 'String'
+  AND JSONType(assignment, 'permission_lag_bound_s') = 'Int64'
+  AND JSONExtractInt(assignment, 'permission_lag_bound_s') > {{cap:UInt32}}
+"""
+
+
+async def count_bound_above(cap_s: int, *, ch: _CHClient | None = None) -> int:
+    """How many active mirrored sources assigned to a worker subject, of every org, store a
+    `permission_lag_bound_s` above `cap_s`: the sources every read holds to the cap."""
+    if pg.enabled():
+        return await pg_sources.count_bound_above(cap_s)
+    row = await (ch or _default_client()).query_one(
+        _BOUND_ABOVE, params={"key": ASSIGNMENT, "cap": cap_s}
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def _assigned_sources_page(
     after: tuple[str, str, str], ch: _CHClient | None
 ) -> list[dict[str, Any]]:

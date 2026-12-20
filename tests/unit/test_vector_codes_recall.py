@@ -376,6 +376,22 @@ def test_with_no_committed_row_the_environment_serves(capsys: Any) -> None:
     assert rc == 0
 
 
+def test_saved_local_server_uses_the_stored_host_permission(monkeypatch, capsys):
+    ch = FakeCH(dim=1536)
+    config = _setup().model_dump()
+    config["llm"] = {"provider": "local", "model": "custom", "base_url": "http://models.example/v1"}
+    saved = seal_configuration(ProviderSetupInput.model_validate(config), {})
+    ch.configs = [{**committed(), "envelope": saved}]
+    counting(ch)
+    monkeypatch.setattr(
+        runtime_overrides,
+        "load",
+        _snapshot({"model_endpoint_insecure_allowed": '{"models.example":"model server"}'}),
+    )
+    rc, out = run(ch, capsys=capsys)
+    assert rc == 0, out
+
+
 def test_served_settings_equal_what_the_server_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock
 

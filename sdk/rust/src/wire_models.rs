@@ -49476,6 +49476,10 @@ pub struct KnowledgeSourceAccessRule {
     pub later_matches: Option<bool>,
     #[serde(default = "default_knowledge_source_access_rule_limits")]
     pub limits: Vec<String>,
+    #[serde(default = "default_knowledge_source_access_rule_permission_lag_bound_s")]
+    pub permission_lag_bound_s: Option<Integer>,
+    #[serde(default = "default_knowledge_source_access_rule_capped")]
+    pub capped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -116105,6 +116109,12 @@ fn default_knowledge_source_access_rule_later_matches() -> Option<bool> {
 }
 fn default_knowledge_source_access_rule_limits() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_access_rule_permission_lag_bound_s() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_access_rule_capped() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_source_add_output_access_rule() -> Option<KnowledgeSourceAccessRule> {
     serde_json::from_str("null").expect("schema default")

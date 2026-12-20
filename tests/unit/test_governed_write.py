@@ -313,6 +313,109 @@ async def test_a_statement_field_must_be_ordinary(journal: Journal, strict_guard
         )
 
 
+# -- values a rule does not list ----------------------------------------------------------
+
+
+def _source(**kw: Any) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "namespace": "team",
+        "name": "drive",
+        "access": "namespace",
+        "active": True,
+        "version": 1,
+        **kw,
+    }
+
+
+async def test_a_value_its_rule_does_not_list_is_counted_and_raises_under_strict(
+    journal: Journal, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_source()]))
+    with (
+        ch.query_tag("worker.example_pass"),
+        pytest.raises(KeyError, match="access value 'elsewhere' is not listed"),
+    ):
+        await governance_journal.governed_write(
+            "loom.knowledge_sources", [_source(access="elsewhere", version=2)], journal.write()
+        )
+    assert journal.effects() == []
+    assert governance_journal.bypasses() == [
+        {
+            "kind": "unclassified",
+            "table": "loom.knowledge_sources",
+            "field": "access",
+            "value": "elsewhere",
+            "site": "worker.example_pass",
+            "count": 1,
+        }
+    ]
+
+
+async def test_outside_strict_a_value_its_rule_does_not_list_is_written_with_no_record(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The guard never refuses: the write commits, the field writes no record, the others
+    of the change record as ever, and the value is counted."""
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_source()]))
+    changed = _source(access="elsewhere", active=False, version=2)
+    out = await governance_journal.governed_write(
+        "loom.knowledge_sources", [changed], journal.write()
+    )
+    assert out == "written" and journal.effects() == ["restrictive", "write"]
+    assert _entry(journal.changes("restrictive")[0])["fields"] == {"active": {"new": False}}
+    assert [(e["field"], e["value"], e["count"]) for e in governance_journal.bypasses()] == [
+        ("access", "elsewhere", 1)
+    ]
+
+
+async def test_a_value_listed_with_none_records_and_counts_nothing(
+    journal: Journal, strict_guard: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    invite = {
+        "org": "acme",
+        "namespace": "team",
+        "invite_id": "inv-1",
+        "email": "ada@example.com",
+        "role": "viewer",
+        "state": "open",
+        "expires_at": NOW,
+        "version": 1,
+    }
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored([invite]))
+    accepted = {**invite, "state": "accepted", "version": 2}
+    await governance_journal.governed_write("loom.namespace_invites", [accepted], journal.write())
+    assert journal.effects() == ["write"] and not governance_journal.bypasses()
+
+
+async def test_an_unclassified_field_is_counted_with_no_value(
+    journal: Journal, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A field in neither list and a write-once column changed in place name no value."""
+    entry = {
+        "org": "acme",
+        "namespace": "team",
+        "entry_id": "e-1",
+        "email_sha256": "ab" * 32,
+        "state": "active",
+        "version": 1,
+    }
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored([_grant()]))
+    await governance_journal.governed_write(
+        "loom.namespace_grants", [_grant(surprise=1, version=2)], journal.write()
+    )
+    monkeypatch.setattr(governance_journal, "_stored", journal.stored([entry]))
+    await governance_journal.governed_write(
+        "loom.speaker_suppressions",
+        [{**entry, "email_sha256": "cd" * 32, "version": 2}],
+        journal.write(),
+    )
+    assert [(e["table"], e["field"], e["value"]) for e in governance_journal.bypasses()] == [
+        ("loom.namespace_grants", "surprise", ""),
+        ("loom.speaker_suppressions", "email_sha256", ""),
+    ]
+
+
 # -- bounded bodies -----------------------------------------------------------------------
 
 

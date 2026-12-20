@@ -1977,6 +1977,18 @@ settings:
   # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
   # code_shard_forming_s: 300
 
+  # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+  # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+  # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+  # lower-case letters, digits, `.`, `_` or `-`. Restart-only. [restart]
+  # code_shard_group: ""
+
+  # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+  # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace
+  # no group lists is in the default group; one listed twice, or a bad group name, is
+  # refused at startup. Restart-only. [restart]
+  # code_shard_group_namespaces: ""
+
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
   # with lifecycle scripts disabled; needs Node 22+ and the toolchain from
@@ -3991,8 +4003,11 @@ settings:
 
   # Most seconds a source assigned to a worker with mirrored access may trust a copy's
   # access list after the worker read it. A larger permission_lag_bound_s is refused,
-  # and one stored before this was lowered is read as this value. [live]
-  # knowledge_source_permission_lag_max_seconds: 604800
+  # and one stored above this is read as this value until it is raised again. Below
+  # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+  # refused. A runtime override of it is set by a platform admin and journalled: raising
+  # it widens. [live]
+  # knowledge_source_permission_lag_max_seconds: 21600
 
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]

@@ -3,13 +3,13 @@ no org-wide scope or export lists one (docs/architecture/document-sources.md, Th
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import json
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -29,7 +29,7 @@ from server.insights.app.admin_models import AuditSummaryInput, EventsTailInput
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, migration_client
 from tests.unit.clickhouse_local import ddl as local_ddl
 
 if TYPE_CHECKING:
@@ -204,27 +204,12 @@ async def test_restore_refuses_a_mirror_as_its_target() -> None:
         await namespace_snapshot.handle_namespace_restore(restore)
 
 
-class _Result:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.result_rows = [tuple(r.values()) for r in rows]
-
-
-class _LocalServer:
-    """The migration client's `query`, run on a clickhouse-local fake."""
-
-    def __init__(self, local: LocalCH) -> None:
-        self.local = local
-
-    def query(self, sql: str, parameters: Any = None) -> _Result:
-        return _Result(asyncio.run(self.local.query_all(sql, parameters or {})))
-
-
 def _server(*rows: str, tables: Iterable[str] = tuple(prechecks._LIVE_ROWS)) -> Client:
     """The tables the check reads (every one by default, so each liveness condition
     runs) holding `rows`, as the migration client the checks take."""
     made = [local_ddl(t) for t in tables]
     local = LocalCH("SET enable_quantized_codec = 1", *made, *rows)
-    return cast("Client", _LocalServer(local))
+    return migration_client(local)
 
 
 def _live_row(table: str, ns: str) -> str:
@@ -316,7 +301,7 @@ class _Runner:
         self.commands: list[str] = []
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> Any:
-        return _Result([])
+        return SimpleNamespace(result_rows=[])
 
     def command(self, sql: str, settings: Any = None) -> None:
         self.commands.append(sql)

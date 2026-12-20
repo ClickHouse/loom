@@ -92,7 +92,13 @@ class ValidationError(LoomServerError):
     `namespace_source` for an access list sent to a source every reader of its namespace
     reads, and `knowledge.bulk_add` with `field` `source` and `reason`
     `access_needs_source` for an entry that carries an access list, which only a mirrored
-    source's upload stores; nothing was written.
+    source's upload stores; nothing was written. Any document write answers it with
+    `reason` `access_list_not_in_mirror` for a row that would store an access list
+    outside a mirror, where every reader of the namespace would read it; nothing was
+    written. `knowledge.source.worker_assign` and its preview answer `BAD_CONFIG` with
+    `reason` `bound_above_cap`, `setting` and `limit` for a `permission_lag_bound_s`
+    above the deployment's cap: send a bound within `limit` seconds, or have a platform
+    admin raise the setting.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not
