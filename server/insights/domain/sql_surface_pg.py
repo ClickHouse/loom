@@ -182,11 +182,13 @@ def password_role_sql(role: str, verifier: str) -> str:
 
 
 class Entry(NamedTuple):
-    """A grant the setup checks: an ACL entry that names the role as grantee or grantor, or
-    whose grantor holds a grant option the role passed on, on that relation, schema or
-    database; an entry of a surface relation's ACL to PUBLIC or by a grantor other than its
-    owner; or a membership of the role or in it. Without a grantor, what Postgres records as
-    no grant: an object the role owns, or an attribute of the role."""
+    """A grant the setup checks. An ACL entry, an owner's own aside, that names the role as
+    grantee or grantor, or that a role made through a grant option the role passed on,
+    directly or down a chain, and loses with the role's: in the same ACL, or on a column of
+    a table it loses the option on while it holds none on the column. One on a surface
+    relation to PUBLIC or by a grantor other than its owner. A membership of the role, or a
+    member that inherits it or may SET it but Loom's own role. Without a grantor, what
+    Postgres records as no grant: an object the role owns, or an attribute of the role."""
 
     object: str
     privilege: str
@@ -200,6 +202,10 @@ class Entry(NamedTuple):
     # A column grant whose grantor holds no grant option for it: Postgres refuses the
     # grantor's own revoke of it.
     orphan: bool = False
+    # The grantor, a role down a chain of grant options the role started, also holds this
+    # privilege's option in this ACL by grants that do not start at the role, so the setup's
+    # cascade leaves it the option.
+    held: bool = False
 
     def line(self) -> str:
         if not self.grantor:
@@ -279,16 +285,18 @@ def _taken(role: str, entries: Sequence[Entry]) -> set[Entry]:
     """The entries the setup's revokes take back, as Postgres runs them. As the owner of
     schema loom and of its relations, they take each grant the owner made the role there, on
     a column too. Their CASCADE then takes, in the same ACL, each grant made by a role that so
-    lost its last grant option for that privilege, and so on down the chain. A column grant
-    made through an option on the table stays: the column's ACL holds no option to take."""
+    lost its last grant option for that privilege, and so on down the chain, past none that
+    holds it by grants that do not start at the role too (`Entry.held`). A column grant made
+    through an option on the table stays: the column's ACL holds no option to take."""
     taken = {e for e in entries if e.ours and e.grantee == role and e.by_owner}
+    held = {(e.object, e.grantor, e.privilege.removesuffix(_OPTION)) for e in entries if e.held}
     while True:
         kept = {(e.object, e.grantee, e.privilege) for e in entries if e not in taken}
         lost = {
             (e.object, e.grantee, e.privilege.removesuffix(_OPTION))
             for e in taken
             if e.privilege.endswith(_OPTION) and (e.object, e.grantee, e.privilege) not in kept
-        }
+        } - held
         more = {
             e for e in entries if (e.object, e.grantor, e.privilege.removesuffix(_OPTION)) in lost
         }
@@ -319,7 +327,7 @@ def setup_problem(
     member: str,
     superuser: bool,
     createrole: bool,
-    unreachable: Sequence[str] = (),
+    unreachable: Sequence[str],
 ) -> tuple[str, str]:
     """Why Loom's Postgres role `member` may not set the role up as `loom migrate` does, and
     the grants an admin runs so that it may, or '' for each. A superuser may. A role with

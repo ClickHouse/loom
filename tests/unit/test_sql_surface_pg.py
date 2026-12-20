@@ -42,6 +42,7 @@ def _grant(
     *,
     ours: bool = True,
     orphan: bool = False,
+    held: bool = False,
 ) -> dict[str, Any]:
     """An entry as the store reads it: by default the owner's grant to the role on an object
     of schema loom that Loom's Postgres role owns."""
@@ -53,6 +54,7 @@ def _grant(
         "ours": ours,
         "by_owner": grantor == "loom",
         "orphan": orphan,
+        "held": held,
     }
 
 
@@ -1115,6 +1117,24 @@ def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
             ),
             "table column loom.namespaces.org: SELECT to PUBLIC granted by x",
         ),
+        # A role the role passed its option to that holds it from a grantor outside the
+        # chain too keeps it, and the grants it made, on a surface relation or another.
+        (
+            (
+                SCOPE_OPTION,
+                _grant(SCOPE_VIEW, "SELECT WITH GRANT OPTION", "x", ROLE),
+                _grant(SCOPE_VIEW, "SELECT", "PUBLIC", "x", held=True),
+            ),
+            f"{SCOPE_VIEW}: SELECT to PUBLIC granted by x",
+        ),
+        (
+            (
+                _grant("table loom.namespaces", "SELECT WITH GRANT OPTION"),
+                _grant("table loom.namespaces", "SELECT WITH GRANT OPTION", "x", ROLE),
+                _grant("table loom.namespaces", "SELECT", ROLE, "x", held=True),
+            ),
+            f"table loom.namespaces: SELECT to {ROLE} granted by x",
+        ),
         # Another grantor's grant, to the role or on a surface relation.
         (
             (_grant("table loom.sql_access", "SELECT", grantor="g"),),
@@ -1188,7 +1208,7 @@ def test_loom_sets_the_role_up_as_postgres_lets_it(
     superuser: bool, createrole: bool, state: surface_pg.RoleState, why: str, grant: str
 ) -> None:
     found = surface_pg.setup_problem(
-        ROLE, state, member="loom", superuser=superuser, createrole=createrole
+        ROLE, state, member="loom", superuser=superuser, createrole=createrole, unreachable=()
     )
     assert found == (why, grant)
 

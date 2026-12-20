@@ -612,12 +612,13 @@ async def test_a_grant_another_role_made_is_left_to_an_admin(
     assert "the Postgres role" not in text
 
 
-@pytest.mark.parametrize("hops", ["direct", "two hops"])
+@pytest.mark.parametrize("hops", ["direct", "two hops", "two hops, held"])
 async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, hops: str) -> None:
     """A surface view's ACL names no one but its owner and the role. A direct grant to
-    PUBLIC, and a column grant to PUBLIC by a second role that holds the option the role
-    passed on, are refused by the setup and named by the doctor with their grantor; once
-    the grantor revokes it, `loom migrate` takes the rest of the chain and opens."""
+    PUBLIC, and a grant to PUBLIC by a second role that holds the option the role passed on,
+    on a column, or on the view when that role holds the owner's option too, which the
+    cascade leaves it, are refused by the setup and named by the doctor with their grantor;
+    once the grantor revokes it, `loom migrate` takes the rest of the chain and opens."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role, me = await _names()
     other = f"loom_test_grantee_{uuid.uuid4().hex[:12]}"
@@ -627,7 +628,9 @@ async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, 
         lines, grantor = [public], me
         revoke = f"REVOKE SELECT ON {scope} FROM PUBLIC"
     else:
-        public = f"view column {scope}.user_name: SELECT to PUBLIC granted by {other}"
+        columns = " (user_name)" if hops == "two hops" else ""
+        on = f"view column {scope}.user_name" if columns else f"view {scope}"
+        public = f"{on}: SELECT to PUBLIC granted by {other}"
         lines, grantor = (
             [
                 f"view {scope}: SELECT WITH GRANT OPTION to {role} granted by {me}",
@@ -636,7 +639,7 @@ async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, 
             ],
             other,
         )
-        revoke = f"REVOKE SELECT (user_name) ON {scope} FROM PUBLIC"
+        revoke = f"REVOKE SELECT{columns} ON {scope} FROM PUBLIC"
     found = _found(role, lines, [public])
     async with pg.dedicated() as conn:
         await conn.execute(f"CREATE ROLE {other} NOLOGIN")
@@ -644,13 +647,15 @@ async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, 
             await conn.execute(f"GRANT SELECT ON {scope} TO PUBLIC")
         else:
             await conn.execute(f"GRANT USAGE ON SCHEMA loom TO {other}")
+            if hops == "two hops, held":
+                await conn.execute(f"GRANT SELECT ON {scope} TO {other} WITH GRANT OPTION")
             await conn.execute(f"GRANT SELECT ON {scope} TO {role} WITH GRANT OPTION")
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL ROLE {role}")
                 await conn.execute(f"GRANT SELECT ON {scope} TO {other} WITH GRANT OPTION")
             async with conn.transaction():
                 await conn.execute(f"SET LOCAL ROLE {other}")
-                await conn.execute(f"GRANT SELECT (user_name) ON {scope} TO PUBLIC")
+                await conn.execute(f"GRANT SELECT{columns} ON {scope} TO PUBLIC")
     try:
         name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
         assert (name, grade) == ("sql_surface", "FAIL")
@@ -667,6 +672,7 @@ async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, 
         async with pg.dedicated() as conn:
             await conn.execute(f"REVOKE SELECT ON {scope} FROM PUBLIC")
             await conn.execute(f"REVOKE GRANT OPTION FOR SELECT ON {scope} FROM {role} CASCADE")
+            await conn.execute(f"REVOKE ALL ON {scope} FROM {other} CASCADE")
             # The owner's step, for a column grant the cascade above left.
             await conn.execute(f"GRANT SELECT (user_name) ON {scope} TO {other} WITH GRANT OPTION")
             await conn.execute(f"REVOKE SELECT (user_name) ON {scope} FROM {other} CASCADE")
@@ -726,6 +732,69 @@ async def test_a_column_grant_down_a_chain_the_role_started_is_left_to_an_admin(
             await conn.execute(f"GRANT SELECT (org) ON {table} TO {other} WITH GRANT OPTION")
             await conn.execute(f"REVOKE SELECT (org) ON {table} FROM {other} CASCADE")
             await conn.execute(f"REVOKE ALL ON SCHEMA loom FROM {other}")
+            await conn.execute(f"DROP ROLE {other}")
+    text = (await sql_surface_pg.doctor_checks(ch))[0][2]
+    assert "the Postgres role" not in text
+
+
+@pytest.mark.parametrize(
+    ("owners", "made"),
+    [
+        # The owner's option for another privilege.
+        ("GRANT UPDATE ON {table} TO {other} WITH GRANT OPTION", "GRANT UPDATE ON {table} TO {to}"),
+        # The owner's option for the same one, with which a column grant stays valid.
+        (
+            "GRANT SELECT ON {table} TO {other} WITH GRANT OPTION",
+            "GRANT SELECT (org) ON {table} TO {to}",
+        ),
+    ],
+)
+async def test_a_role_down_the_chain_keeps_the_grants_it_makes_through_its_own_option(
+    ch: Any, owners: str, made: str
+) -> None:
+    """The setup's cascade follows one privilege, and stops at a role that holds the option
+    from a grantor outside the chain too: a grant such a role makes through the owner's
+    option stays its own after `loom migrate`, so the doctor leaves it out and names
+    `loom migrate`, which opens the surface and leaves the grant."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role, me = await _names()
+    suffix = uuid.uuid4().hex[:12]
+    other, to = f"loom_test_grantee_{suffix}", f"loom_test_reader_{suffix}"
+    table = "loom.namespaces"
+    names = {"table": table, "other": other, "to": to}
+    lines = [
+        f"table {table}: SELECT WITH GRANT OPTION to {role} granted by {me}",
+        f"table {table}: SELECT WITH GRANT OPTION to {other} granted by {role}",
+    ]
+    async with pg.dedicated() as conn:
+        await conn.execute(f"CREATE ROLE {other} NOLOGIN")
+        await conn.execute(f"CREATE ROLE {to} NOLOGIN")
+        await conn.execute(f"GRANT USAGE ON SCHEMA loom TO {other}")
+        await conn.execute(owners.format(**names))
+        await conn.execute(f"GRANT SELECT ON {table} TO {role} WITH GRANT OPTION")
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL ROLE {role}")
+            await conn.execute(f"GRANT SELECT ON {table} TO {other} WITH GRANT OPTION")
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL ROLE {other}")
+            await conn.execute(made.format(**names))
+    try:
+        name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert _found(role, lines, []) in text
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        async with pg.dedicated() as conn:
+            assert await conn.fetchval(_GRANTS_BY, role) == 0
+            assert await conn.fetchval(_GRANTS_BY, other) == 1
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"REVOKE GRANT OPTION FOR SELECT ON {table} FROM {role} CASCADE")
+            await conn.execute(f"REVOKE ALL ON {table} FROM {other} CASCADE")
+            # The owner's step, for a column grant the cascade above left.
+            await conn.execute(f"GRANT SELECT (org) ON {table} TO {other} WITH GRANT OPTION")
+            await conn.execute(f"REVOKE SELECT (org) ON {table} FROM {other} CASCADE")
+            await conn.execute(f"REVOKE ALL ON SCHEMA loom FROM {other}")
+            await conn.execute(f"DROP ROLE {to}")
             await conn.execute(f"DROP ROLE {other}")
     text = (await sql_surface_pg.doctor_checks(ch))[0][2]
     assert "the Postgres role" not in text
