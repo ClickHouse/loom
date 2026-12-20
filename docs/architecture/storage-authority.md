@@ -1225,8 +1225,7 @@ rows that could be its peers on their stored vectors, adds the ones within reach
 rows (`pg_admission.absorb`) and reaches its verdict again on them, without reading its
 peers anew; `memory.bulk_set` starts over at once when the gap changed one of its verdicts'
 peers, else measures the rows that could be an entry's peer the same way and starts over if
-one is within that entry's reach or holds no live vector of the embedder's model to measure
-(deleted since, or not embedded yet under it).
+one is within that entry's reach or has no vector to measure (a placeholder hash, below).
 
 A key is measured by the search document its newest gap revision serves: its own, or for a
 revision that copies its key's content (an unpin, a status change) the one before it. While
@@ -1242,13 +1241,17 @@ or whose stage row is a stub, waits for its documents. Nothing else is waited fo
 copy's memory row, as the measure reads none, and not a retirement of older vectors, which
 tombstones only the versions below its own, never a newer document's vectors. ClickHouse's
 copy measures a key only on a vector of its newest gap revision's text, told by content hash
-(`embeddings.published_vectors`). A key whose live row is a stub, or holds another text, has
-no vector of that text and is no peer, as a check reading ClickHouse finds: a revision
-committed with no search document, such as a `namespace.restore`'s rows, leaves the replaced
-text's vector live until its send writes the stub that queues it for the embedding worker. A
-placeholder hash proves neither a shared text nor another, so its key counts as one with no
-vector to measure. Other keys' revisions are not waited for, so another writer's unpublished
-write to another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the
+(`embeddings.published_vectors`). A key with no live row of the model, or whose live row is
+a stub or holds another text, has no vector of that text and is no peer, as a check reading
+ClickHouse finds. A revision committed with no search document, such as a
+`namespace.restore`'s rows, leaves its key as it was until its send writes the stub that
+queues it for the embedding worker: the replaced text's vector live, or no live row for a
+key deleted since or new to the namespace. A key deleted after the gap holds no live row
+either, and its delete moved the generation, so the commit writes nothing and judges the
+delete in the next gap. A placeholder hash, on the revision or the live row, proves neither
+a shared text nor another, so its key has no vector to measure and `memory.set` reads its
+peers anew. Other keys' revisions are not waited for, so another writer's unpublished write
+to another key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the
 write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from
 a batch's first commit).
 

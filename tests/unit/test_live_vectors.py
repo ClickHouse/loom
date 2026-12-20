@@ -86,9 +86,9 @@ async def test_a_gap_row_is_measured_by_its_newest_version_and_a_deleted_one_by_
 @pytest.mark.asyncio
 async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> None:
     """A key's live vector measures a revision only when both carry the same real content
-    hash. A live vector of another text and a stub of the revision's own (no vector of its
-    text yet) read as empty, so the revision is no peer. A placeholder hash on either side
-    and a key with no live row read as None: nothing to measure."""
+    hash. A live vector of another text, a stub of the revision's own (no vector of its text
+    yet) and no live row (a key deleted since, or never held) read as empty, so the revision
+    is no peer. A placeholder hash on either side reads as None: nothing to measure."""
     from server.memory.store import embeddings
 
     a, b = "a" * 64, "b" * 64
@@ -96,6 +96,7 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
         _row("k1", "m1", 1, sha=a),
         _row("k2", "m1", 2),  # stored before hashes
         _row("k3", "m1", 0, sha=a, dim=0),
+        _row("k5", "m1", 5, sha=a, deleted=True),
     )
 
     def revision(key: str, sha: str) -> dict[str, str]:
@@ -117,8 +118,19 @@ async def test_a_published_vector_measures_only_a_revision_of_its_own_text() -> 
             revision("k2", a),
             revision("k3", a),
             revision("k4", a),
+            revision("k4", ""),
+            revision("k5", a),
         ],
         model="m1",
         ch=ch,  # type: ignore[arg-type]
     )
-    assert [None if v is None else set(v) for v in got] == [{1.0}, set(), None, None, set(), None]
+    assert [None if v is None else set(v) for v in got] == [
+        {1.0},
+        set(),
+        None,
+        None,
+        set(),
+        set(),
+        None,
+        set(),
+    ]

@@ -10733,14 +10733,17 @@ async def test_a_gap_key_whose_newest_revision_cannot_be_a_peer_is_not_measured(
     assert await clear(peer) is None
 
 
-async def test_a_gap_key_whose_live_vector_holds_another_text_is_no_peer(
+async def test_a_gap_key_with_no_live_vector_of_its_text_is_no_peer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A restore commits its rows with no search document. Until its send writes the stub
     that queues a restored row for the embedding worker, ClickHouse's live vector of the key
-    is the one of the text the restore replaced, here within reach. Neither that vector nor
-    the stub measures the restored text, so the key is no peer: `memory.set` keeps no peer
-    for it and a batch clears. A live vector of the restored text within reach is a peer."""
+    is the one of the text the restore replaced, here within reach, or there is none for a
+    key deleted since or new to the namespace. Neither the replaced text's vector, the stub
+    nor a missing row measures the restored text, so the key is no peer: `memory.set` keeps
+    no peer for it and a batch clears. A live vector of the restored text within reach is a
+    peer. A placeholder hash tells no text apart: `memory.set` reads its peers anew and a
+    batch starts over."""
     from server.memory.store import embeddings
 
     replaced_sha, restored_sha = "a" * 64, "b" * 64
@@ -10758,11 +10761,12 @@ async def test_a_gap_key_whose_live_vector_holds_another_text_is_no_peer(
         "embedding_dim": 2,
         "embedding": [1.0, 0.0],
     }
+    held = [live]
     ident = {"agent": "a", "user_id": "u", "session_id": "s", "memory_key": "restored"}
 
     class _ClickHouse:
         async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-            return [{**ident, **live}]
+            return [{**ident, **row} for row in held]
 
     monkeypatch.setattr(embeddings, "_default_client", _ClickHouse)
     entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
@@ -10788,6 +10792,12 @@ async def test_a_gap_key_whose_live_vector_holds_another_text_is_no_peer(
     absorbed = await _absorb_gap(time.monotonic() + 0.5)
     assert absorbed is not None
     assert [p["memory_key"] for p in absorbed[1]] == ["restored"]
+    assert await clear() is None
+    held.clear()  # deleted since the snapshot, or new to the namespace
+    assert await _absorb_gap(time.monotonic() + 0.5) == ({("o", "n"): 12}, [])
+    assert await clear() == {("o", "n"): 12}
+    restored["content_sha256"] = ""  # a row written before hashes
+    assert await _absorb_gap(time.monotonic() + 0.5) is None
     assert await clear() is None
 
 

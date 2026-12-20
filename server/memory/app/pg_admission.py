@@ -431,7 +431,7 @@ async def absorb(
         stored = distances(measured, embedding)
         for r, d in zip(candidates, stored, strict=True):
             if d is None:
-                return None  # published, yet no vector: read the peers anew
+                return None  # a placeholder hash tells no text apart: read the peers anew
             if d <= max_distance:
                 kept.append({**peer_row(r), "dist": d})
     return {**captured, (org, namespace): through}, trim_peers(kept, user_id, write_scope)
