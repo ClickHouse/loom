@@ -2,15 +2,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.auth import authz, login, machines, scim
-from server.core import cell, ch
+from server.auth import (
+    authz,
+    login,
+    machines,
+    org_scim_tokens,
+    pg_machines,
+    pg_scim,
+    pg_service_accounts,
+    scim,
+    scim_people,
+)
+from server.core import cell, ch, mode_steps, pg
 from server.settings import settings
 
 _DEACTIVATED = scim.deactivated
@@ -22,19 +32,31 @@ class People:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     services: dict[str, dict[str, Any]] = field(default_factory=dict)
     bots: dict[str, bool] = field(default_factory=dict)
+    tokens: set[str] = field(default_factory=set)  # the orgs that hold a live SCIM token
     reads: list[dict[str, Any]] = field(default_factory=list)
+    heads: list[str] = field(default_factory=list)  # the Postgres statements `fetch` took
     unavailable: bool = False
     on_read: Callable[[], None] | None = None
 
-    def provision(self, email: str, *, active=True, deleted=False, work=()):
+    def provision(self, email: str, *, org: str = "", active=True, deleted=False, work=()):
+        """A SCIM user of the cell, or with `org` one of that org's own."""
         email = scim.normalized(email)
-        self.users[scim.user_id(email)] = {
-            "id": scim.user_id(email),
+        self.users[scim.user_id(email, org)] = {
+            "id": scim.user_id(email, org),
+            "org": org,
             "email": email,
             "active": active,
             "deleted": deleted,
             "work_addresses": set(work),
         }
+
+    def held(self, p: dict[str, Any]) -> list[dict[str, Any]]:
+        """The cell's users among the `ids` of a read and, where it names an org, that
+        org's own among its `org_ids`."""
+        wanted = [("", uid) for uid in p["ids"]]
+        wanted += [(p["org"], uid) for uid in p.get("org_ids", ())]
+        rows = [(org, self.users.get(uid)) for org, uid in wanted]
+        return [row for org, row in rows if row and row.get("org", "") == org]
 
     async def query_all(self, sql, params=None):
         p = params or {}
@@ -48,7 +70,12 @@ class People:
                 owner.lower()
                 for org, owner, email, verified in self.accounts
                 if org == p["org"]
-                and (owner.lower() == p["sub"] or (email.lower() == p["sub"] and verified))
+                and (
+                    # The owners of the org that hold one of the addresses verified.
+                    (email.lower() in p["addresses"] and verified)
+                    if "addresses" in p
+                    else (owner.lower() == p["sub"] or (email.lower() == p["sub"] and verified))
+                )
             }
             return [
                 {
@@ -58,7 +85,7 @@ class People:
                 for o in sorted(owners)[:2]
             ]
         if "loom.scim_users" in sql and "missing" not in p:
-            return [self.users[uid] for uid in p["ids"] if uid in self.users]
+            return self.held(p)
         raise AssertionError(sql)
 
     async def query_one(self, sql, params=None):
@@ -101,14 +128,71 @@ class People:
             }
         if "loom.scim_users" in sql and "missing" in p:
             qualified = set()
-            for uid in p["ids"]:
-                row = self.users.get(uid)
-                if row and row["active"] and not row["deleted"] and row["email"] in p["witnesses"]:
+            for row in self.held(p):
+                if row["active"] and not row["deleted"] and row["email"] in p["witnesses"]:
                     qualified.update(row["work_addresses"] & set(p["missing"]))
             return {"qualified": sorted(qualified)}
         if "loom.scim_users" in sql:
             rows = [self.users.get(uid) for uid in p["ids"]]
             return {"x": 1} if any(row and not row["active"] for row in rows) else None
+        raise AssertionError(sql)
+
+    async def fetch(self, sql, *args):
+        """The decision's statements on the Postgres heads (`pg.fetch`), answered from the
+        same rows and recorded in `reads` under the names the ClickHouse statements bind; a
+        read of an org's own users records that org and their ids too. The orgs that hold a
+        live SCIM token are answered from `tokens`."""
+        self.heads.append(sql)
+        if sql == org_scim_tokens._LIVE_ORGS:
+            if self.unavailable:
+                raise ConnectionError("identity store unavailable")
+            return [{"org": org} for org in sorted(self.tokens)]
+        if sql in (scim_people._PG_OWNER, scim_people._PG_HOLDER):
+            named = "sub" if sql == scim_people._PG_OWNER else "addresses"
+            return await self.query_all(sql, {"org": args[0], named: args[1], "bytes": args[2]})
+        if sql == scim_people._PG_CONTACTS:
+            org, owner, items, size = args
+            row = await self.query_one(
+                sql, {"org": org, "owner": owner, "items": items, "bytes": size}
+            )
+            # Past a bound, and with no row, the head's arrays are NULL.
+            return [
+                {
+                    "account_count": row["account_count"],
+                    "account_bytes": row["account_bytes"],
+                    "emails": [email for email, _ in row["accounts"]] or None,
+                    "verified": [verified for _, verified in row["accounts"]] or None,
+                }
+            ]
+        if "unnest(work_addresses)" in sql:
+            if pg_scim._BOTH in sql:  # the cell's users and the org's own
+                ids, org, org_ids, witnesses, missing, _ = args
+                users = {"ids": ids, "org": org, "org_ids": org_ids}
+            else:
+                _, ids, witnesses, missing, _ = args
+                users = {"ids": ids}
+            names = {"witnesses": witnesses, "missing": missing}
+            texts = {name: [pg.unescape_text(v) for v in held] for name, held in names.items()}
+            row = await self.query_one(sql, {**users, **texts})
+            return [{"a": pg.escape_text(address)} for address in row["qualified"]]
+        if "FROM loom.scim_users" in sql:
+            if pg_scim._BOTH in sql:  # the cell's users and the org's own
+                ids, org, org_ids, _ = args
+                return await self.query_all(sql, {"ids": ids, "org": org, "org_ids": org_ids})
+            return await self.query_all(sql, {"ids": args[1]})
+        if "FROM loom.machine_identities" in sql:
+            row = await self.query_one(sql, {"name": args[0]})
+            return [row] if row else []
+        if "FROM loom.service_accounts" in sql:
+            org, subject, items, size = args
+            row = await self.query_one(
+                sql, {"org": org, "sub": subject, "items": items, "bytes": size}
+            )
+            if row is None:
+                return []
+            row["created_by"] = row.pop("bounded_creator")
+            row["lineage"] = row.pop("bounded_lineage")
+            return [row]
         raise AssertionError(sql)
 
 
@@ -125,6 +209,45 @@ def people(monkeypatch):
     monkeypatch.setattr(machines, "get_client", lambda: world)
     authz._ENDED.clear()
     return world
+
+
+class _OtherStore:
+    """The store the authority does not read: a statement sent to it is recorded and
+    fails, so a test under one authority sends the other none."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.sent: list[str] = []
+
+    async def refuse(self, sql: str, *_a: Any, **_k: Any) -> Any:
+        self.sent.append(sql)
+        raise AssertionError(f"a {self.name} statement under the other authority: {sql}")
+
+    query_all = query_one = refuse
+
+
+@pytest.fixture(params=["clickhouse", "postgres"])
+def arm(request: pytest.FixtureRequest, people: People, monkeypatch) -> Iterator[str]:
+    """The authority a decision reads under, each in turn. Under ClickHouse `people`
+    answers the ClickHouse statements; under Postgres it answers the heads' statements
+    from the same rows, and the orgs that hold a live SCIM token are read from it anew.
+    A statement sent to the other store fails the test."""
+    org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+    if request.param == "postgres":
+        other = _OtherStore("ClickHouse")
+        monkeypatch.setattr(settings, "storage_authority", "postgres")
+        # The copies of the bots and the service accounts have passed.
+        monkeypatch.setattr(mode_steps, "_passed", {pg_machines.STEP, pg_service_accounts.STEP})
+        monkeypatch.setattr(pg, "fetch", people.fetch)
+        for module in (ch, scim, machines):
+            monkeypatch.setattr(module, "get_client", lambda: other)
+    else:
+        other = _OtherStore("Postgres")
+        monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+        monkeypatch.setattr(pg, "fetch", other.refuse)
+    yield request.param
+    org_scim_tokens._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+    assert other.sent == []
 
 
 @pytest.mark.parametrize(
@@ -520,14 +643,16 @@ async def test_standalone_read_failure_retains_the_sign_in_exception(people, mon
         await scim.refuses_subject("alice@example.test", org="acme")
 
 
-@pytest.mark.parametrize("answer", ["refused", "provisioned", "unreadable"])
+@pytest.mark.parametrize("answer", ["refused", "provisioned", "another person's", "unreadable"])
 async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
-    people, monkeypatch, answer
+    people, arm, monkeypatch, answer
 ):
     """A platform admin whose subject is not an email, unlinking in another org, passes the
-    real SCIM decision there only with a verified account SCIM provisions: refused, it gets
-    a 403 before the cell is checked or anything is unlinked, and an unreadable decision
-    is a retryable 503."""
+    real SCIM decision there only through an account of that org that holds, verified, the
+    address their own account holds verified, with every address of both provisioned. An
+    account there that holds the address unverified, or one of the same name with another
+    person's address, gets a 403 before the cell is checked or anything is unlinked, and
+    an unreadable decision is a retryable 503."""
     from unittest.mock import AsyncMock
 
     from fastapi import HTTPException
@@ -539,8 +664,11 @@ async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
     from server.operations.base import Role
     from tests.unit.principals import principal
 
-    people.accounts.append(("beta", "ops", "ops@example.test", answer != "refused"))
+    theirs = "sam@example.test" if answer == "another person's" else "ops@example.test"
+    people.accounts.append(("acme", "ops", "ops@example.test", True))
+    people.accounts.append(("beta", "ops", theirs, answer != "refused"))
     people.provision("ops@example.test")
+    people.provision(theirs)
     people.unavailable = answer == "unreadable"
     held = AsyncMock()
     monkeypatch.setattr(tenancy, "ensure_held", held)
@@ -550,7 +678,7 @@ async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
     call = routes.sso_unlink(routes.EmailInput(email="lee@example.test", org="beta"), admin)
     if answer == "provisioned":
         assert await call == {"unlinked": []}
-    elif answer == "refused":
+    elif answer in ("refused", "another person's"):
         with pytest.raises(HTTPException) as e:
             await call
         assert e.value.status_code == 403
@@ -559,3 +687,443 @@ async def test_an_admin_route_reads_the_scim_decision_in_the_org_it_acts_in(
         with pytest.raises(BackendUnavailableError, match="SCIM provisioning cannot be checked"):
             await call
     assert held.await_count == unlinked.await_count == int(answer == "provisioned")
+
+
+# ---- a token's names in an org other than its own ----------------------------------
+
+_PAT = "pat@corp.test"
+
+
+def _person(subject: str = "pat", org: str = "acme", **fields: Any) -> Any:
+    """A person's own token of `org`, with no creator, parent or bearer behind it but
+    the ones `fields` names."""
+    from server.operations.base import Role
+    from tests.unit.principals import principal
+
+    return principal(
+        Role.PLATFORM_ADMIN,
+        org=org,
+        namespaces=("*",),
+        subject=subject,
+        service_account=subject.startswith("sa:"),
+        **fields,
+    )
+
+
+async def test_an_account_that_shares_only_the_name_admits_no_one(people, arm):
+    """`globex` holds the name `q` for one person and `acme` for another. A token of
+    `acme/q` is its own person's in `acme`; `globex` refuses it, whichever of the two
+    is provisioned."""
+    people.accounts.append(("acme", "q", _PAT, True))
+    people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    people.provision(_PAT)
+    people.provision("quinn@corp.test")
+    token = _person("q")
+    assert not await scim.refuses_auth(token)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert await scim.refuses_auth(token, org="globex")
+    # The token's person deactivated, the other account's active: neither org admits it.
+    people.provision(_PAT, active=False)
+    authz.forget_ended("scim", _PAT)
+    assert await scim.refuses_auth(token, org="globex")
+    assert await scim.refuses_auth(token, org="acme")
+
+
+async def test_a_kept_decision_answers_only_for_its_tokens_org(people, arm):
+    """`globex` admits its own `q`; that kept decision does not answer for `acme/q`."""
+    people.accounts.append(("acme", "q", _PAT, True))
+    people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    people.provision(_PAT)
+    people.provision("quinn@corp.test")
+    assert not await scim.refuses_auth(_person("q", org="globex"))
+    assert await scim.refuses_auth(_person("q"), org="globex")
+
+
+@pytest.mark.parametrize(
+    "behind",
+    [{"creator": "q"}, {"parent_subjects": ("q",)}, {"impersonated_by": "q"}],
+    ids=["creator", "parent", "bearer"],
+)
+async def test_a_name_behind_a_token_is_decided_by_its_account_in_another_org(people, arm, behind):
+    """The names behind a token are names of its org too. `globex` admits `acme/pat`
+    through their shared address and holds the name `q` for another person than `acme`
+    does, so it refuses a token of `pat` with `acme/q` behind it."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", _PAT, True))
+    people.accounts.append(("acme", "q", "quentin@corp.test", True))
+    people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    for address in (_PAT, "quentin@corp.test", "quinn@corp.test"):
+        people.provision(address)
+    assert not await scim.refuses_auth(_person(), org="globex")
+    token = _person(**behind)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert await scim.refuses_auth(token, org="globex")
+
+
+# id -> (accounts beside acme/pat, provisioned beside the person, deactivated, refused)
+_TIES: dict[
+    str, tuple[list[tuple[str, str, str, bool]], tuple[str, ...], tuple[str, ...], bool]
+] = {
+    "one address, one name": ([("globex", "pat", _PAT, True)], (), (), False),
+    "one address, two names": ([("globex", "patricia", _PAT, True)], (), (), False),
+    "one name, two addresses": (
+        [("globex", "pat", "pat@home.test", True)],
+        ("pat@home.test",),
+        (),
+        True,
+    ),
+    "the address unverified there": ([("globex", "pat", _PAT, False)], (), (), True),
+    "their second address not provisioned": (
+        [("globex", "pat", _PAT, True), ("globex", "pat", "more@corp.test", True)],
+        (),
+        (),
+        True,
+    ),
+    "the person's second address not provisioned": (
+        [("acme", "pat", "more@corp.test", False), ("globex", "pat", _PAT, True)],
+        (),
+        (),
+        True,
+    ),
+    "two owners there": (
+        [("globex", "pat", _PAT, True), ("globex", "lee", _PAT, True)],
+        (),
+        (),
+        True,
+    ),
+    "an address-named owner not provisioned": (
+        [("globex", "old@corp.test", _PAT, True)],
+        (),
+        (),
+        True,
+    ),
+    "an address-named owner deactivated": (
+        [("globex", "old@corp.test", _PAT, True)],
+        (),
+        ("old@corp.test",),
+        True,
+    ),
+    "an address-named owner provisioned": (
+        [("globex", "old@corp.test", _PAT, True)],
+        ("old@corp.test",),
+        (),
+        False,
+    ),
+    "an owner there longer than the byte budget": (
+        [("globex", "p" * 65537, _PAT, True)],
+        (),
+        (),
+        True,
+    ),
+}
+
+
+@pytest.mark.parametrize("tie", _TIES, ids=list(_TIES))
+async def test_another_org_admits_a_person_through_the_account_that_holds_their_address(
+    people, arm, tie
+):
+    """`acme/pat` holds one verified, provisioned address. `globex` admits the token
+    through one owner of its own that holds that address verified, under any name, and
+    only while every address of both owners is provisioned; an owner there that is
+    itself an address is one of those addresses."""
+    accounts, provisioned, deactivated, refused = _TIES[tie]
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.extend(accounts)
+    for address in (_PAT, *provisioned):
+        people.provision(address)
+    for address in deactivated:
+        people.provision(address, active=False)
+    assert await scim.refuses_auth(_person(), org="globex") is refused
+
+
+async def test_a_subject_that_is_an_address_is_decided_by_the_address_in_every_org(people, arm):
+    """An address is the person in every org, with the account of the org asked that
+    holds it. `acme` and `globex` hold none and admit the provisioned address; `initech`
+    holds it verified for an owner whose second address is not provisioned and refuses."""
+    people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    people.accounts.append(("initech", "patricia", _PAT, True))
+    people.accounts.append(("initech", "patricia", "more@corp.test", True))
+    people.provision(_PAT)
+    token = _person(_PAT)
+    assert not await scim.refuses_auth(token, org="acme")
+    assert not await scim.refuses_auth(token, org="globex")
+    assert await scim.refuses_auth(token, org="initech")
+
+
+@pytest.mark.parametrize(("bot", "refused"), [(True, False), (False, True)])
+async def test_a_bot_subject_is_decided_alike_in_every_org(people, arm, bot, refused):
+    """A registered active bot is refused in no org; `sa:` naming no bot and no
+    personal service account in every org."""
+    if bot:
+        people.bots["ci"] = True
+    token = _person("sa:ci")
+    assert await scim.refuses_auth(token, org="acme") is refused
+    assert await scim.refuses_auth(token, org="globex") is refused
+
+
+@pytest.mark.parametrize("org", ["*", ""])
+async def test_a_token_of_no_one_org_is_decided_by_the_name_in_each_org(people, arm, org):
+    people.accounts.append(("acme", "q", _PAT, True))
+    people.accounts.append(("globex", "q", "quinn@corp.test", True))
+    people.accounts.append(("acme", "pat", "pat@home.test", True))
+    for address in (_PAT, "quinn@corp.test", "pat@home.test"):
+        people.provision(address)
+    shared = _person("q", org=org)
+    assert not await scim.refuses_auth(shared, org="acme")
+    assert not await scim.refuses_auth(shared, org="globex")
+    alone = _person("pat", org=org)
+    assert not await scim.refuses_auth(alone, org="acme")
+    assert await scim.refuses_auth(alone, org="globex")
+
+
+async def test_off_a_provisioning_cell_another_org_reads_no_account(people, arm, monkeypatch):
+    monkeypatch.setattr(settings, "cell", "")
+    people.accounts.append(("acme", "q", _PAT, True))
+    assert not await scim.refuses_auth(_person("q"), org="globex")
+    assert not people.reads
+
+
+async def test_a_personal_service_account_is_read_in_the_tokens_org(people, arm):
+    """Asked in another org, a personal service account's row is the token's org's, and
+    its creator is decided as that org's name."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "patricia", _PAT, True))
+    people.provision(_PAT)
+    people.services["sa:personal:one"] = {"created_by": "pat", "lineage": []}
+    assert not await scim.refuses_subject("sa:personal:one", org="globex", home="acme")
+    rows = [p["org"] for p in people.reads if p.get("sub") == "sa:personal:one"]
+    assert rows == ["acme"]
+
+
+async def test_a_personal_service_account_asked_of_no_one_org_is_read_there(people, arm):
+    """A decision asked of no one org names no token org: the row is read under the org
+    asked, and its creator, a name with no account to hold it, is refused."""
+    people.services["sa:personal:one"] = {"created_by": "pat", "lineage": []}
+    assert await scim.refuses_subject("sa:personal:one", org="*", home="acme")
+    rows = [p["org"] for p in people.reads if p.get("sub") == "sa:personal:one"]
+    assert rows == ["*"]
+
+
+async def test_an_identity_write_of_the_tokens_org_drops_another_orgs_decision(people, arm):
+    """`globex` admitted `acme/pat` through their shared address. Once `acme` points the
+    account at another address, `globex` holds no account of the person."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", _PAT, True))
+    people.provision(_PAT)
+    people.provision("new@corp.test")
+    token = _person()
+    assert not await scim.refuses_auth(token, org="globex")
+    with authz.identity_write("acme"):
+        people.accounts[0] = ("acme", "pat", "new@corp.test", True)
+    assert await scim.refuses_auth(token, org="globex")
+
+
+@pytest.mark.parametrize("written", ["acme", "globex"], ids=["the token's org", "the org asked"])
+async def test_an_identity_write_of_either_org_overtakes_another_orgs_read(people, arm, written):
+    """A decision of `globex` for a token of `acme`, read while either org is written, is
+    not kept: the next check reads again."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", _PAT, True))
+    people.provision(_PAT)
+    people.on_read = lambda: authz._forget_orgs((written,))
+    assert not await scim.refuses_auth(_person(), org="globex")
+    people.on_read = None
+    assert _decision_keys() == []
+    people.provision(_PAT, active=False)
+    assert await scim.refuses_auth(_person(), org="globex")
+
+
+@pytest.mark.parametrize("failing", range(1, 6))
+async def test_a_decision_in_another_org_with_a_statement_unread_admits_no_one(
+    people, arm, failing
+):
+    """Whichever of its five statements cannot be read, the decision answers that
+    sign-in is unavailable, reads no further and is not kept."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", _PAT, True))
+    people.provision(_PAT)
+
+    def fail() -> None:
+        if len(people.reads) == failing:
+            raise ConnectionError("identity store unavailable")
+
+    people.on_read = fail
+    with pytest.raises(login.SignInUnavailable):
+        await scim.refuses_auth(_person(), org="globex")
+    assert len(people.reads) == failing
+    assert _decision_keys() == []
+
+
+async def test_an_identity_write_of_the_empty_org_overtakes_a_read_asked_of_it(people, arm):
+    """The empty org is counted as any other: its decision read while it is written is
+    not kept."""
+    people.provision("alice@example.test")
+    people.on_read = lambda: authz._forget_orgs(("",))
+    assert not await scim.refuses_subject("alice@example.test", org="")
+    people.on_read = None
+    assert _decision_keys() == []
+
+
+async def test_an_identity_write_of_the_empty_org_leaves_another_orgs_own_decision(people, arm):
+    """A decision in the token's own org names that org alone, so a write of the empty
+    org does not drop it."""
+    people.provision("alice@example.test")
+    assert not await scim.refuses_subject("alice@example.test", org="org-a")
+    with authz.identity_write(""):
+        pass
+    assert {k[3] for k in _decision_keys()} == {"org-a"}
+
+
+@pytest.mark.parametrize(
+    ("theirs", "refused", "statements"), [(_PAT, False, 5), ("q@corp.test", True, 3)]
+)
+async def test_a_decision_in_another_org_reads_a_bounded_number_of_statements(
+    people, arm, theirs, refused, statements
+):
+    """Cold, an admission reads the person's account (two statements), the owner that
+    holds their address, that owner's accounts and the provisioned users; a refusal for
+    want of such an owner stops after the third. A repeat reads nothing."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "pat", theirs, True))
+    people.provision(_PAT)
+    people.provision(theirs)
+    token = _person()
+    assert await scim.refuses_auth(token, org="globex") is refused
+    assert len(people.reads) == statements
+    for _ in range(3):
+        assert await scim.refuses_auth(token, org="globex") is refused
+    assert len(people.reads) == statements
+
+
+async def test_each_account_read_of_another_orgs_decision_names_the_org_it_reads(people, arm):
+    """The person's account is read in the token's org, the owner that holds their address
+    and that owner's accounts in the org asked. Under the Postgres authority the four
+    reads are the statements on the registry's head, and ClickHouse is sent none."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "patricia", _PAT, True))
+    people.provision(_PAT)
+    assert not await scim.refuses_auth(_person(), org="globex")
+    asked = [(p["org"], p.get("sub") or p.get("owner") or p["addresses"]) for p in people.reads[:4]]
+    assert asked == [("acme", "pat"), ("acme", "pat"), ("globex", [_PAT]), ("globex", "patricia")]
+    # The owner read of the org asked is bounded by the bytes the person's account left.
+    assert people.reads[2]["bytes"] == scim_people.MAX_BYTES - len("pat") - len(_PAT)
+    heads = [
+        scim_people._PG_OWNER,
+        scim_people._PG_CONTACTS,
+        scim_people._PG_HOLDER,
+        scim_people._PG_CONTACTS,
+    ]
+    assert people.heads[:4] == (heads if arm == "postgres" else [])
+
+
+async def test_the_persons_addresses_past_the_parameter_bound_refuse_before_the_read(people, arm):
+    """The verified addresses of the person's account are the parameters of the read of
+    the org asked. Past the decision's parameter bound it refuses and sends no statement."""
+    addresses = [f"{n:04d}-{'x' * 50}@corp.test" for n in range(1000)]
+    people.accounts.extend(("acme", "pat", address, True) for address in addresses)
+    people.accounts.append(("globex", "pat", addresses[0], True))
+    assert await scim.refuses_auth(_person(), org="globex")
+    assert [sorted(p) for p in people.reads] == [
+        ["bytes", "org", "sub"],
+        ["bytes", "items", "org", "owner"],
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "length", "refused"),
+    [(400, 0, False), (600, 0, True), (20, 800, False), (20, 1800, True)],
+    ids=["items within", "items past", "bytes within", "bytes past"],
+)
+async def test_the_accounts_of_both_orgs_share_one_decisions_bounds(
+    people, arm, rows, length, refused
+):
+    """The account rows and the address bytes of the person's own owner and of the owner
+    in the org asked count against one decision's 1,024 items and 65,536 bytes: each
+    owner alone is within them, and the two together refuse once they are past."""
+    for org, name in (("acme", "pat"), ("globex", "patricia")):
+        people.accounts.append((org, name, _PAT, True))
+        for n in range(rows - 1):
+            more = f"{org}-{n}-{'x' * length}@corp.test" if length else _PAT
+            people.accounts.append((org, name, more, True))
+            people.provision(more)
+    people.provision(_PAT)
+    assert await scim.refuses_auth(_person(), org="globex") is refused
+
+
+# ---- the SCIM users of the org asked, for a token of another org -------------------
+
+# An address beside the shared one, and the account that holds it.
+_BESIDE = pytest.mark.parametrize(
+    ("account", "address"),
+    [(("acme", "pat"), "pat@home.test"), (("globex", "patricia"), "patricia@corp.test")],
+    ids=["an address of the person's own account", "an address of the account there"],
+)
+
+
+def _tied(people: People, account: tuple[str, str], address: str) -> None:
+    """`acme/pat` and `globex/patricia` hold one verified address, which the cell
+    provisions, and `account` holds `address` too."""
+    people.accounts.append(("acme", "pat", _PAT, True))
+    people.accounts.append(("globex", "patricia", _PAT, True))
+    people.accounts.append((*account, address, True))
+    people.provision(_PAT)
+
+
+@_BESIDE
+@pytest.mark.parametrize("holds", [False, True], ids=["no live token", "a live token"])
+async def test_an_inactive_user_of_the_org_asked_refuses_an_address_of_either_owner(
+    people, arm, account, address, holds
+):
+    """Under the Postgres authority the org asked reads its own SCIM users for every
+    address of both owners, and an inactive one refuses, whether or not the org holds a
+    live SCIM token. With ClickHouse alone no org holds users of its own, and the cell's
+    users decide."""
+    _tied(people, account, address)
+    people.provision(address)
+    people.provision(address, org="globex", active=False)
+    if holds:
+        people.tokens.add("globex")
+    assert await scim.refuses_auth(_person(), org="globex") is (arm == "postgres")
+
+
+@_BESIDE
+@pytest.mark.parametrize(
+    "holder", ["", "acme", "globex"], ids=["no org", "the token's org", "the org asked"]
+)
+async def test_an_active_user_of_the_org_asked_provisions_only_while_it_holds_a_live_token(
+    people, arm, account, address, holder
+):
+    """An address of either owner that the cell does not provision counts as provisioned
+    by an active SCIM user of the org asked while that org holds a live SCIM token of its
+    own. A live token of the token's org does not count for the org asked."""
+    _tied(people, account, address)
+    people.provision(address, org="globex")
+    if holder:
+        people.tokens.add(holder)
+    admitted = arm == "postgres" and holder == "globex"
+    assert await scim.refuses_auth(_person(), org="globex") is not admitted
+
+
+@pytest.mark.parametrize("theirs", ["inactive", "active"])
+async def test_the_users_of_the_tokens_org_are_not_read_for_another_org(people, arm, theirs):
+    """A decision in another org reads the cell's users and that org's own, and names that
+    org in both reads. A SCIM user of the token's org decides in the token's org alone:
+    an inactive one refuses the person there and not in the org asked, and an active one
+    whose work address is an address the cell does not provision admits there and not in
+    the org asked. Both orgs hold a live SCIM token."""
+    _tied(people, ("acme", "pat"), "pat@home.test")
+    people.tokens.update({"acme", "globex"})
+    if theirs == "inactive":
+        people.provision("pat@home.test")
+        people.provision(_PAT, org="acme", active=False)
+    else:
+        people.provision(_PAT, org="acme", work=("pat@home.test",))
+    token = _person()
+    assert await scim.refuses_auth(token, org="globex") is (theirs == "active")
+    # The states read, and the work-address read of an address that is still missing.
+    named = [p["org"] for p in people.reads if "org_ids" in p]
+    assert named == ([] if arm == "clickhouse" else ["globex"] * (1 + (theirs == "active")))
+    sent = {uid for p in people.reads for uid in (*p.get("ids", ()), *p.get("org_ids", ()))}
+    assert scim.user_id(_PAT, "acme") not in sent
+    # The same rows decide in the token's own org.
+    assert await scim.refuses_auth(token) is ((theirs == "inactive") == (arm == "postgres"))

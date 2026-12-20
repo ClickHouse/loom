@@ -3,7 +3,10 @@
 
 Every check reads the instance rows of every deployment beating into this cell's Postgres,
 stopped rows included (`instances.read_recent`), and their cell rows
-(`instances.read_cell_rows`), and judges in one order:
+(`instances.read_cell_rows`), and the provider participants writing this ClickHouse that no
+cell row there carries (`cell_participants`): a live one is waited on as a booting process
+is, a stopped one is judged as a stopped process with no cell row. The rows are judged in
+one order:
 
 - `cell` first: a live process whose `LOOM_CELL` is unset or another cell refuses at once;
   a stopped one, or a row with no cell row that is no longer live, may still be writing
@@ -31,9 +34,9 @@ import json
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
 from typing import Any, Literal
 
+from server.cli import cell_participants
 from server.cli.cell_attach_pg import Wait
 from server.core import cell, instances
 from server.core.cell_ch import Refusal, Refused
@@ -54,7 +57,8 @@ def widened_window_s() -> float:
 class Beat:
     """One process: its instance row (`live`: inside the live window and not stopped;
     `booted`: started more than `instances.boot_allowance_s()` ago) and its cell row
-    (`cell` None when it wrote none), the fingerprint JSON decoded."""
+    (`cell` None when it wrote none), the fingerprint JSON decoded; or one provider
+    participant (`participant`, its id as `instance_id`), with no instance row."""
 
     instance_id: str
     live: bool
@@ -66,10 +70,19 @@ class Beat:
     cell: str | None = None
     mode: str = ""
     value: dict[str, Any] | None = None
+    participant: cell_participants.Participant | None = None
+
+    @property
+    def who(self) -> str:
+        return str(self.participant) if self.participant else f"process {self.instance_id}"
 
 
-async def read_beats(*, since: datetime | None = None) -> list[Beat]:
-    rows = await instances.read_recent(window_s=widened_window_s(), since=since)
+async def read_beats(ch: Any, *, since: cell_participants.Since | None = None) -> list[Beat]:
+    """The processes beating into this cell's Postgres and the participants writing this
+    ClickHouse, from `since` or now."""
+    rows = await instances.read_recent(
+        window_s=widened_window_s(), since=None if since is None else since.postgres
+    )
     by_id = await instances.read_cell_rows([str(r["instance_id"]) for r in rows])
     out = []
     for r in rows:
@@ -87,6 +100,18 @@ async def read_beats(*, since: datetime | None = None) -> list[Beat]:
             value=None if found is None else _decoded(str(found["fingerprint"])),
         )
         out.append(beat)
+    participants = await cell_participants.counted(ch, window_s=widened_window_s(), since=since)
+    out += [
+        Beat(
+            instance_id=p.participant_id,
+            live=p.live,
+            stopped=False,
+            keys_fp="",
+            last_beat=p.last_beat,
+            participant=p,
+        )
+        for p in participants
+    ]
     return out
 
 
@@ -110,6 +135,14 @@ STOPPED_NO_ROW = (
     "stopped with no cell row (booting, under the ClickHouse authority, or with a "
     "LOOM_PG_DSN that is not this cell's Postgres)"
 )
+# A participant writing this ClickHouse that no cell row of this Postgres carries.
+UNACCOUNTED = (
+    "writes this ClickHouse with no cell row in this cell's Postgres at the end of {until} "
+    f"({cell_participants.CAUSES}): stop it or let it finish"
+)
+UNACCOUNTED_STOPPED = (
+    f"stopped beating with no cell row in this cell's Postgres ({cell_participants.STOPPED_CAUSES})"
+)
 STALE_OPEN = (
     "still reports cell state 'open', a read from before prepare, at the end of {until}: "
     "check its log for 'cell state: read failed' or 'cell heartbeat failed' and that its "
@@ -129,6 +162,8 @@ class Verdict:
     refusals: list[Refusal] = field(default_factory=list)
     # Id to its refusal at the deadline, a template on `until`.
     booting: dict[str, str] = field(default_factory=dict)
+    # Id to what a refusal names, for an id not a process's instance id (a participant).
+    named: dict[str, str] = field(default_factory=dict)
     # Still reporting `recording` after the commit.
     recording: list[str] = field(default_factory=list)
     # A stopped process with `LOOM_CELL` unset or another cell, or with no cell row: id
@@ -154,7 +189,10 @@ def judge(
     values = [v for v in accepted if v is not None]
     out = Verdict()
     for b in beats:
-        who = f"process {b.instance_id}"
+        who = b.who
+        if b.participant is not None:
+            _participant(out, b, stopped_unset)
+            continue
         if b.cell is None:
             _no_cell_row(out, b, stopped_unset)
             continue
@@ -225,6 +263,17 @@ def judge(
     return out
 
 
+def _participant(out: Verdict, b: Beat, stopped_unset: StoppedUnset) -> None:
+    """A participant a cell row here carries is judged by that row's process."""
+    if b.participant is None or b.participant.accounted:
+        return
+    out.named[b.instance_id] = b.who
+    if b.live:
+        out.booting[b.instance_id] = UNACCOUNTED
+    else:
+        _stopped(out, b, UNACCOUNTED_STOPPED, stopped_unset)
+
+
 def _no_cell_row(out: Verdict, b: Beat, stopped_unset: StoppedUnset) -> None:
     if not b.live:
         _stopped(out, b, STOPPED_NO_ROW, stopped_unset)
@@ -248,7 +297,7 @@ def _stopped(out: Verdict, b: Beat, what: str, stopped_unset: StoppedUnset) -> N
         return
     out.refusals.append(
         Refusal(
-            f"process {b.instance_id}",
+            b.who,
             f"{what} at {b.last_beat}, and may still be writing (its drain and retirement "
             "after its stop beat)",
         )
@@ -317,11 +366,15 @@ async def _settle(
 
 def waited_refusals(verdict: Verdict, until: str) -> list[Refusal]:
     """The refusals for what `verdict` waits on once `until`, the wait's name, runs out."""
+
+    def who(i: str) -> str:
+        return verdict.named.get(i, f"process {i}")
+
     return (
-        [Refusal(f"process {i}", why.format(until=until)) for i, why in verdict.booting.items()]
-        + [Refusal(f"process {i}", STALE_RECORDING.format(until=until)) for i in verdict.recording]
+        [Refusal(who(i), why.format(until=until)) for i, why in verdict.booting.items()]
+        + [Refusal(who(i), STALE_RECORDING.format(until=until)) for i in verdict.recording]
         + [
-            Refusal(f"process {i}", f"{what}, and not aged out within {until}")
+            Refusal(who(i), f"{what}, and not aged out within {until}")
             for i, what in verdict.aging.items()
         ]
     )
@@ -355,19 +408,30 @@ def prune_window_refusals() -> list[Refusal]:
 
 class Watch:
     """The processes seen during step 4's rescan, read every `T' / 2` from the rescan's
-    start (`since`), so a process that ran during it with `LOOM_CELL` unset or another
-    cell, or with no cell row and not live at the last read (stopped, killed, or swept),
-    is refused at the end even once the leader swept its rows. A process seen with no cell
-    row and live at the last read is left to the final checks' judgment."""
+    start (`since`), so a process that ran during it with `LOOM_CELL` unset or another cell,
+    or with no cell row and not live at the last read (stopped, killed, or swept), is
+    refused at the end even once the leader swept its rows. A process seen with no cell row
+    and live at the last read is left to the final checks' judgment. A participant seen with
+    no cell row carrying it, one retired after `since` included, is judged the same way,
+    unless a read found a cell row that carries it (`accounted`). One seen before its first
+    cell beat is still read once it writes one, retired or not, unless its last participant
+    beat came before `since` and another process proves its death: that retirement keeps the
+    last beat, so attach refuses it and a rerun passes."""
 
     def __init__(
-        self, since: datetime | None, name: str, clock: Callable[[], float] = time.monotonic
+        self,
+        ch: Any,
+        since: cell_participants.Since | None,
+        name: str,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self.since, self.name = since, name
+        self.ch, self.since, self.name = ch, since, name
         self._clock = clock
         self.cell_ids: set[str] = set()
         self.unset: dict[str, str] = {}
         self.no_cell: dict[str, str] = {}
+        self.unaccounted: dict[str, Beat] = {}
+        self.accounted: set[str] = set()
         self.live: set[str] = set()
         self.gap = False
         self._good = clock()
@@ -375,14 +439,19 @@ class Watch:
     async def read_once(self) -> list[Beat]:
         try:
             async with asyncio.timeout(_READ_TIMEOUT_S):
-                beats = await read_beats(since=self.since)
+                beats = await read_beats(self.ch, since=self.since)
         except Exception:  # A failed read still checks whether the heartbeat watch has a gap.
             self._check_gap()
             raise
         self._check_gap()
         self._good = self._clock()
         for b in beats:
-            if b.cell == self.name:
+            if b.participant is not None:
+                if b.participant.accounted:
+                    self.accounted.add(b.instance_id)
+                else:
+                    self.unaccounted[b.instance_id] = b
+            elif b.cell == self.name:
                 self.cell_ids.add(b.instance_id)
             elif b.cell is not None:
                 self.unset[b.instance_id] = b.last_beat
@@ -424,6 +493,15 @@ class Watch:
             )
             for i, at in sorted(self.no_cell.items())
             if i not in self.cell_ids and i not in self.live
+        ]
+        out += [
+            Refusal(
+                b.who,
+                "wrote this ClickHouse during the rescan with no cell row in this cell's "
+                f"Postgres (last seen {b.last_beat}; {cell_participants.STOPPED_CAUSES})",
+            )
+            for i, b in sorted(self.unaccounted.items())
+            if i not in self.accounted and i not in self.live
         ]
         if self.gap:
             out.append(

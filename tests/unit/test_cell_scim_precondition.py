@@ -111,7 +111,7 @@ def provisioned_run(monkeypatch):
         ]
     )
 
-    async def read_beats():
+    async def read_beats(_client):
         return [_beat(value={**_value(), **run.own_fp[0]})]
 
     @asynccontextmanager
