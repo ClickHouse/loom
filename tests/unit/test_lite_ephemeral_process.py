@@ -8,9 +8,10 @@ Each case takes a few seconds, most of it the supervisor's imports. They stay in
 unit job: they need this tree alone, no ClickHouse and no Loom server, and no other
 test runs the supervisor as a process of its own.
 
-No process is in the test run's session, so the end of the run stops none. The process
-ID of each is recorded as it starts, and when a case ends, passed or failed, what was
-recorded is killed."""
+No process is in the test run's session, so the terminal's Ctrl-C and hangup reach
+none, and only a Lite started with `--stop-on-stdin-close` on a pipe from the run
+notices the run's end. The process ID of each is recorded as it starts, and when a
+case ends, passed or failed, what was recorded is killed."""
 
 from __future__ import annotations
 
@@ -23,7 +24,8 @@ import subprocess
 import sys
 import time
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -81,9 +83,10 @@ server.serve_forever()
 # goes to the file named), once the start returned, before an ephemeral directory's
 # removal, or inside a destructor once it serves. Ctrl-C and the hangup reach it as they
 # do a start from a terminal, whatever the test run itself started with; told to, it
-# starts out ignoring the hangup, as under `nohup`.
+# starts out ignoring the hangup, as under `nohup`. Told to, the first port it picks
+# has another listener by the time its server binds.
 _LITE = """
-import os, signal, subprocess, sys
+import os, signal, socket, subprocess, sys
 from server.cli import app, lite
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -127,7 +130,16 @@ def banner(*args, said=lite._banner, **kwargs):
     Signalled()
 
 
+def taken(extractor, pick=lite._server_port, held=[]):
+    port = pick(extractor)
+    if not held:  # the first one picked
+        held.append(socket.create_server(("127.0.0.1", port)))
+    return port
+
+
 lite._child = child
+if os.environ.get("STAND_IN_FIRST_PORT_IS_TAKEN"):
+    lite._server_port = taken
 if os.environ.get("STAND_IN_SIGNAL_BEFORE_REMOVAL"):
     lite._start = start
 if os.environ.get("STAND_IN_SIGNAL_IN_DESTRUCTOR"):
@@ -280,13 +292,22 @@ def _runs(pid: int) -> bool:
     return True
 
 
+def _still_running(file: Path) -> list[int]:
+    """The processes `file` records that still answer a signal, in the order they
+    started. A server whose port went to another process is recorded too: it has
+    exited, and its supervisor has waited for it before the next one serves."""
+    return [pid for pid in _recorded(file) if _runs(pid)]
+
+
 def _stop_recorded(file: Path) -> None:
     """Kill every process `file` records, and wait until each is gone. One that starts
     another is recorded before it, so it is killed before it can start one more.
 
-    A killed process answers a signal until it is reaped, and one whose parent is gone
-    is reaped by the first process of the system. That process has to be an init: in a
-    container whose first process reaps nothing, the wait runs to its deadline."""
+    A killed process answers a signal until its parent waits for it. For a process the
+    test run started, the parent is the run: the case that holds the process waits
+    (`_end`). An orphan's parent is the nearest ancestor that is a subreaper, else the
+    first process of the system. Where the parent does not wait, a case without `_end`
+    or a container whose first process is no init, the wait here runs to its deadline."""
     pids = _recorded(file)
     for pid in pids:
         with contextlib.suppress(ProcessLookupError):
@@ -295,18 +316,30 @@ def _stop_recorded(file: Path) -> None:
     while left := [pid for pid in pids if _runs(pid)]:
         assert time.monotonic() < deadline, (
             f"killed, and still answering a signal after {_WAIT_S:g} s: {left}. A dead "
-            "process answers until it is reaped, an orphan by the first process of the "
-            "system, which has to be an init"
+            "process answers until its parent waits for it: the case, for one the test run "
+            "started (`_end`); for an orphan, the first process of the system, which has to "
+            "be an init"
         )
         time.sleep(0.05)
 
 
-@pytest.fixture(autouse=True)
-def _stand_ins_stopped(tmp_path: Path) -> Iterator[None]:
-    """No process outlives its case: one that failed before it stopped its own, or
-    whose supervisor left a server, would leave them running on the machine."""
+@pytest.fixture
+def none_left_running(tmp_path: Path) -> Iterator[None]:
+    """Ends after `stop_stand_ins`, which asks for it: a case that leaves a recorded
+    process running fails here unless that fixture stopped it."""
     yield
-    _stop_recorded(tmp_path / _PIDS)
+    left = _still_running(tmp_path / _PIDS)
+    assert not left, f"recorded, and running after the cleanup: {left}"
+
+
+@pytest.fixture(autouse=True)
+def stop_stand_ins(tmp_path: Path, none_left_running: None) -> Iterator[Callable[[], None]]:
+    """No process outlives its case: one that failed before it stopped its own, or
+    whose supervisor left a server, would leave them running on the machine. What this
+    yields is what runs as the case ends, for a case to call sooner."""
+    stop = partial(_stop_recorded, tmp_path / _PIDS)
+    yield stop
+    stop()
 
 
 _STOPS = ["its pipe closes", "its pipe and its output close", "a termination signal"]
@@ -478,21 +511,23 @@ def test_a_hangup_does_not_stop_a_lite_that_started_out_ignoring_it(tmp_path: Pa
         _end(lite)
 
 
-def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(tmp_path: Path) -> None:
-    """`_stop_recorded` is what ends every case. Here the supervisor is killed, so
-    nothing else stops its server, whose process ID the case reads from the ready
-    file, not from the record."""
+def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(
+    tmp_path: Path, stop_stand_ins: Callable[[], None]
+) -> None:
+    """What ends every case, called here. The supervisor is killed, so nothing else
+    stops its server, whose process ID the case reads from the ready file, not from
+    the record."""
     run = _Run(tmp_path)
     ready = tmp_path / "ready.json"
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
     try:
         known = run.until("Lite did not serve", lambda: _serving(ready), lite)
         # The supervisor by itself, then the server by the supervisor.
-        assert _recorded(run.pids) == [lite.pid, known["server_pid"]]
+        assert _still_running(run.pids) == [lite.pid, known["server_pid"]]
         lite.kill()  # no stop of the server runs
         lite.wait()
         os.kill(known["server_pid"], 0)  # still running
-        _stop_recorded(run.pids)
+        stop_stand_ins()
         with pytest.raises(ProcessLookupError):
             os.kill(known["server_pid"], 0)
     finally:
@@ -502,7 +537,26 @@ def test_a_server_left_with_no_supervisor_is_stopped_from_the_record(tmp_path: P
 def test_a_case_gets_the_cleanup_without_asking_for_it(request: pytest.FixtureRequest) -> None:
     """A case that had to ask for it would leave its stand-ins once it forgot. This
     one starts none, and the cleanup then finds no record."""
-    assert "_stand_ins_stopped" in request.fixturenames
+    assert "stop_stand_ins" in request.fixturenames
+
+
+def test_a_server_whose_port_was_taken_is_recorded_and_runs_no_more(tmp_path: Path) -> None:
+    """The supervisor picks again when its port went to another process. The record
+    names the server it started first too, which has exited by the time Lite serves."""
+    run = _Run(tmp_path)
+    run.env["STAND_IN_FIRST_PORT_IS_TAKEN"] = "1"
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        assert "went to another process" in run.said()
+        supervisor, lost, serving = _recorded(run.pids)
+        assert (supervisor, serving) == (lite.pid, known["server_pid"]) and not _runs(lost)
+        assert _still_running(run.pids) == [supervisor, serving]
+        lite.send_signal(signal.SIGTERM)
+        assert run.stopped(lite) == 0, run.said()
+    finally:
+        _end(lite)
 
 
 def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path) -> None:
@@ -514,7 +568,7 @@ def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path
         known = run.until("Lite did not serve", lambda: _serving(ready), launched)
         assert known["pid"] != launched.pid and _answers(known["url"])
         # The launcher, the Lite it started and that Lite's server: a starter comes first.
-        assert _recorded(run.pids) == [launched.pid, known["pid"], known["server_pid"]]
+        assert _still_running(run.pids) == [launched.pid, known["pid"], known["server_pid"]]
         assert launched.stdin is not None
         launched.stdin.close()
         assert run.stopped(launched) == 0, run.said()
@@ -548,7 +602,7 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
                 )
             )
             started.append(forked)  # nothing but the record stops it
-        assert _recorded(run.pids) == started
+        assert _still_running(run.pids) == started
         holder.kill()  # no `finally` of the application runs
         holder.wait()
         run.until("Lite outlived the application", lambda: not run.directories())
@@ -557,6 +611,7 @@ def test_an_ephemeral_lite_stops_when_the_application_holding_it_is_killed(
         # What stays is the application's own: the directory that holds Lite's output.
         assert [p.name for p in run.tmp.glob("*/*")] == ["lite.log"]
         if forks:
-            os.kill(forked, 0)  # still running
+            # Still running. The cleanup stops it, which `none_left_running` checks.
+            os.kill(forked, 0)
     finally:
         _end(holder)
