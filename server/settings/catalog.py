@@ -1633,11 +1633,6 @@ class CodeSettings(BaseModel):
     # deadline) the commit phase leaves to the walk (reconcile heal,
     # extractor re-chunk). 0 = commits may take it all.
     code_ingest_walk_budget_share: float = 0.3
-    # Share of the time the pass has left once its commits are done that the first-index
-    # (bootstrap) legs leave to the walk and the documents leg, while an entry owes either.
-    # Each first index also takes an equal part of what its leg has, so the first entry's
-    # hours of work never starve the next or the walk. 0 = the bootstrap legs may take it all.
-    code_ingest_walk_leg_share: float = Field(default=0.5, ge=0.0, lt=1.0)
     # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking) running in
     # threads at once on one running event loop (one gate per loop; workers multiply that
     # number across processes). More threads do not make a file faster, they only queue the

@@ -270,6 +270,7 @@ async def test_a_branch_built_from_its_base_answers_as_the_same_head_built_in_fu
             "copy and the heal's fixed costs show)"
         )
 
+    assert len(steps) == 1, "a few files differ: the build is one call of the pass"
     assert steps[-1]["stage"] in ("ready", "embedding")
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
     assert (await seed_state.body(seeded.org, seeded.namespace)).get("base", "") == base.namespace
@@ -459,6 +460,38 @@ async def _assert_parity(repo: Any, seeded: Any, full: Any) -> None:
     for name in ("helper", "other", "fresh", "retired", "other_k"):
         assert await _callers(seeded, name) == await _callers(full, name), name
     assert await dependents.read_owed(repo, seeded.org, seeded.namespace) == {}
+
+
+async def test_a_base_with_an_old_row_without_a_blob_gives_a_branch_the_full_build(
+    env, monkeypatch
+) -> None:
+    """A copied row that recorded no blob is judged by a diff of its commit, which cannot
+    tell a copied row the branch does not have from one it does: the branch takes the full
+    build, and what it serves equals the same head built in full."""
+    from server.code.app.index import seed
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.store.index import CodeRepo
+
+    repo, entries, work = env
+    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
+    main_sha = _commit(work, _BASE)
+    _git(work, "checkout", "-q", "-b", "feat")
+    feat_sha = _commit(work, _BRANCH, gone=("src/old.py",))
+    await _build_full(repo, base, main_sha)
+    live = await repo.live_files_for_path(base.org, base.namespace, "src/c.py")
+    await repo.insert_rows("code_files", [CodeRepo.moved_of("code_files", live[0], blob_sha="")])
+    assert ("src/c.py", "") in [
+        (p, b) for p, _c, b in await repo.file_identities(base.org, base.namespace)
+    ]
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    with git_text_source(seeded.git_dir, feat_sha):
+        step = await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
+    assert step is None, "the branch takes the full build"
+    doc = await seed_state.body(seeded.org, seeded.namespace)
+    assert doc["full"] == "a copied row has no blob"
+    await _build_full(repo, seeded, feat_sha)
+    await _build_full(repo, full, feat_sha)
+    await _assert_parity(repo, seeded, full)
 
 
 async def test_a_build_killed_between_a_heal_and_its_dependents_runs_them_on_its_next_call(
@@ -1112,7 +1145,7 @@ async def test_a_branch_whose_source_advances_during_its_build_is_published_at_o
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     with git_text_source(seeded.git_dir, first):
         step = await seed.build_step(seeded, repo, first, result=CodeIngestResult())
-    assert step is not None and step.get("partial")
+    assert step is not None and step["stage"] == "indexing"
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == ""
 
     second = _commit(

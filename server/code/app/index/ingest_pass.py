@@ -348,16 +348,9 @@ async def _run_legs(
 
     for plan in plans:
         await finish_leased(plan, "")
-    later_legs_owed = any(p.walk or p.documents for p in plans)
     for leg, run, owing in legs:
-        first_index = leg == "bootstrap"
-        leg_budget = budget
-        if first_index and later_legs_owed:
-            leg_budget = budget.leave(settings.code_ingest_walk_leg_share)
         ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
-        await _run_leg(
-            result, leg_budget, ordered, leg, run, finish_leased, equal_parts=first_index
-        )
+        await _run_leg(result, budget, ordered, leg, run, finish_leased)
     # The rest: every entry without a lease, and a leased one a budget cut left a leg.
     for plan in plans:
         if (plan.cfg.org, plan.cfg.namespace) not in finished:
@@ -415,14 +408,10 @@ async def _run_leg(
     leg: str,
     run: Any,
     after: Callable[[RepoPass, str], Awaitable[None]] | None = None,
-    *,
-    equal_parts: bool = False,
 ) -> None:
     """One leg over the entries that owe it, the budget checked before each;
     an entry's failure is recorded, never fatal. `after(plan, leg)` follows each entry's
-    turn, whatever its outcome. With `equal_parts` each entry runs under an equal part of
-    the time the leg has left (`PassBudget.part`), so one entry's long work leaves the
-    entries behind it their turn."""
+    turn, whatever its outcome."""
     for i, plan in enumerate(plans):
         if budget.exhausted():
             for unserved in plans[i:]:
@@ -446,7 +435,7 @@ async def _run_leg(
                     plan.cfg.org, namespace=plan.cfg.namespace, subject=current_caller()[0]
                 ),
             ):
-                await run(plan, result, budget.part(len(plans) - i) if equal_parts else budget)
+                await run(plan, result, budget)
         except customer.HOLDS:
             # a held call is no failure: the leg runs once the org is back
             result.held(plan.cfg)

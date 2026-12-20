@@ -79,6 +79,12 @@ class _Repo:
         self.written: list[tuple[str, str, str, str]] = []
         self.discarded: list[str] = []
 
+    async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+        return []
+
+    async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+        pass
+
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         return self.state.get(ns, {})
 
@@ -245,6 +251,10 @@ async def test_choosing_a_base_mid_commit_waits_for_the_next_pass(
     assert gave_up == ["code-main: it has no index yet"]
 
 
+def _ROOM() -> list[int]:
+    return [400]
+
+
 class _HealRepo(_Repo):
     """The manifest's live paths, tombstoned here, and the heal's batches."""
 
@@ -284,7 +294,14 @@ async def _heal_world(
         )
 
     async def heal_batch(
-        repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
+        repo_: Any,
+        cfg: Any,
+        head: str,
+        paths: Any,
+        owed: Any,
+        result: Any,
+        stop_after: Any,
+        room: Any,
     ) -> tuple[list[str], dict[str, str]]:
         stale, missing, _gone = paths
         if stale:
@@ -432,14 +449,12 @@ async def test_a_finish_stopped_before_its_later_writes_keeps_the_last_slice_cur
     assert "git_head" not in repo.state.get("code-feat", {})
 
 
-async def test_a_heal_retires_a_copied_row_the_head_tree_lacks(
+async def test_a_copied_row_without_a_blob_takes_the_full_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The review round's heal scenario: ten unchanged rows recorded their blob,
-    a copied `src/legacy.py` recorded none, and its indexed commit cannot be diffed.
-    The tree read SUCCEEDS and lists only the ten. The heal must retire the absent
-    path — never treat the empty diff result as nothing owed and publish all eleven
-    rows under the branch head."""
+    """Ten unchanged rows recorded their blob, a copied `src/legacy.py` recorded none, and
+    its indexed commit cannot be diffed. A diff cannot tell the copied row the head lacks
+    from one it has, so the build does not heal it: the branch takes the full build."""
     import importlib
     from types import SimpleNamespace
 
@@ -479,7 +494,14 @@ async def test_a_heal_retires_a_copied_row_the_head_tree_lacks(
     batches: list[list[str]] = []
 
     async def retiring_batch(
-        repo_: Any, cfg_: Any, head_: str, paths: Any, owed_: Any, result_: Any, stop_: Any
+        repo_: Any,
+        cfg_: Any,
+        head_: str,
+        paths: Any,
+        owed_: Any,
+        result_: Any,
+        stop_: Any,
+        room_: Any,
     ) -> tuple[list[str], dict[str, str], int]:
         _stale, _missing, gone = paths
         batches.append(list(gone))
@@ -501,14 +523,9 @@ async def test_a_heal_retires_a_copied_row_the_head_tree_lacks(
         head,
         result=SimpleNamespace(errors=[], new=[], updated=[], removed=[], skipped=0),
     )
-    assert progress["partial"], "the pass stopped at the moved document"
-    assert batches == [["src/legacy.py"]], (
-        "a successful tree listing retires the copied row it lacks, failed diff or not"
-    )
-    assert repo.retired == [("src/legacy.py", False)], "the absent path's payload goes"
-    assert all(key != "git_head" for (_ns, key, _v, _d) in repo.written), (
-        "the branch never publishes a file the head tree no longer holds"
-    )
+    assert progress is None, "the branch takes the full build"
+    assert batches == [], "no batch healed over the row"
+    assert all(key != "git_head" for (_ns, key, _v, _d) in repo.written), "nothing is published"
 
 
 async def test_a_dropped_dependents_caller_takes_the_full_build(
@@ -527,7 +544,14 @@ async def test_a_dropped_dependents_caller_takes_the_full_build(
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
 
     async def dropping_batch(
-        repo_: Any, cfg_: Any, head_: str, paths: Any, owed_: Any, result_: Any, stop_: Any
+        repo_: Any,
+        cfg_: Any,
+        head_: str,
+        paths: Any,
+        owed_: Any,
+        result_: Any,
+        stop_: Any,
+        room_: Any,
     ) -> tuple[list[str], dict[str, str], int]:
         return ["src/a.py"], {}, 1  # the third caller was dropped
 
@@ -569,7 +593,9 @@ async def test_a_truncated_history_scan_takes_the_full_build(
 
     monkeypatch.setattr(reconcile, "find_stale_paths", truncated)
     monkeypatch.setattr(seed, "_heal_batch", batch)
-    progress = await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None)
+    progress = await seed._heal_phase(
+        repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None, _ROOM()
+    )
     assert progress is None, "a truncated history scan takes the full build"
     assert batches == [], "no partial heal published over unchecked commits"
     assert _doc()["phase"] == seed_state.DONE and "truncated" in str(_doc().get("full") or "")
@@ -712,6 +738,7 @@ async def test_a_restart_with_mixed_chunk_versions_retires_only_the_empty_file(
         {},
         None,
         None,
+        _ROOM(),
     )
     assert retired == [("src/empty.rb", True)], "only the no-payload file is retired"
 
@@ -927,6 +954,7 @@ async def test_payload_verdicts_outlive_a_rewind_and_leave_with_the_settle(
         {},
         None,
         None,
+        _ROOM(),
     )
     assert retired == [], "a degraded file keeps its payload"
     assert _doc()["payload_empty"] == {"src/mixed.rb": 0}
@@ -1038,6 +1066,7 @@ async def test_a_degraded_heal_error_keeps_the_payload_it_wrote(
         {},
         None,
         None,
+        _ROOM(),
     )
     assert tried == ["src/a.rb", "src/b.rb"]
     assert retired == [("src/b.rb", True)], "only the file that wrote no payload is retired"
@@ -1109,7 +1138,9 @@ async def test_a_file_the_heal_cannot_index_does_not_abandon_the_seed(
     is sound and stays, which is what the seed is for."""
     repo = _HealRepo(["src/a.py"])
     await _heal_world(monkeypatch, repo, failing={"src/a.py"})
-    owed = await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None)
+    owed = await seed._heal_phase(
+        repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None, _ROOM()
+    )
     assert owed == 0
     assert repo.discarded == [], "one file's error does not throw the copy away"
     assert repo.retired == [("src/a.py", True)], "its payload goes, the error row stands"
@@ -1125,13 +1156,13 @@ async def test_a_spent_path_is_tombstoned_once_and_its_callers_are_owed(
     repo = _HealRepo(["src/a.py"])
     await _heal_world(monkeypatch, repo)
     detail = {"base": "code-main", "tries": {"src/a.py": seed._HEAL_TRIES - 1}}
-    assert await seed._heal_phase(repo, _cfg(), head, detail, None, None) == 0
+    assert await seed._heal_phase(repo, _cfg(), head, detail, None, None, _ROOM()) == 0
     assert repo.retired == [("src/a.py", False)]
     assert repo.chunk_retires == [["src/a.py"]], "every model's chunks go with the file"
     assert repo.owed == [["src/a.py"]]
     # A second call reads the detail the first one wrote, and retires nothing again.
     again = _doc()
-    assert await seed._heal_phase(repo, _cfg(), head, again, None, None) == 0
+    assert await seed._heal_phase(repo, _cfg(), head, again, None, None, _ROOM()) == 0
     assert repo.tombstoned == ["src/a.py"]
 
 
@@ -1152,7 +1183,14 @@ async def test_an_ignore_rule_added_between_two_calls_retires_the_copied_file(
         return reconcile.ReconcileResult(head=head, indexed=live, tree_ok=True)
 
     async def heal_batch(
-        repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
+        repo_: Any,
+        cfg: Any,
+        head: str,
+        paths: Any,
+        owed: Any,
+        result: Any,
+        stop_after: Any,
+        room: Any,
     ) -> tuple[list[str], dict[str, str]]:
         for p in paths[2]:
             repo.owed.append([p])
@@ -1166,10 +1204,12 @@ async def test_an_ignore_rule_added_between_two_calls_retires_the_copied_file(
     monkeypatch.setattr(seed, "_heal_batch", heal_batch)
     monkeypatch.setattr(seed, "_scope", scope)
     head = "c" * 40
-    assert await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None) == 0
+    assert (
+        await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None, _ROOM()) == 0
+    )
     assert repo.tombstoned == []
     taken.discard("src/b.py")  # an ignore rule lands between the two calls
-    await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None)
+    await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None, _ROOM())
     assert repo.tombstoned == ["src/b.py"]
     assert repo.owed == [["src/b.py"]]
 
@@ -1188,6 +1228,7 @@ async def test_a_stale_path_past_its_tries_is_tombstoned_not_published(
         {"base": "code-main", "tries": {"src/a.py": seed._HEAL_TRIES - 1}},
         None,
         None,
+        _ROOM(),
     )
     assert repo.tombstoned == ["src/a.py"]
     assert owed == 0
@@ -1206,6 +1247,7 @@ async def test_a_moved_head_starts_the_heal_tries_afresh(monkeypatch: pytest.Mon
         {"base": "code-main", "head": "d" * 40, "tries": {"src/a.py": seed._HEAL_TRIES}},
         None,
         None,
+        _ROOM(),
     )
     assert repo.attempted[0] == "src/a.py"  # healed again, its old head's tries not spent
     assert len(repo.attempted) == seed._HEAL_TRIES  # and tried afresh
@@ -1232,7 +1274,14 @@ async def test_a_failed_tree_listing_keeps_the_build_in_heal_until_it_recovers(
         return reconcile.ReconcileResult(head=head, missing=missing, tree_ok=True)
 
     async def heal_batch(
-        repo_: Any, cfg: Any, head: str, paths: Any, owed: Any, result: Any, stop_after: Any
+        repo_: Any,
+        cfg: Any,
+        head: str,
+        paths: Any,
+        owed: Any,
+        result: Any,
+        stop_after: Any,
+        room: Any,
     ) -> tuple[list[str], dict[str, str]]:
         _stale, missing, _gone = paths
         if missing:
@@ -1244,12 +1293,12 @@ async def test_a_failed_tree_listing_keeps_the_build_in_heal_until_it_recovers(
     monkeypatch.setattr(reconcile, "find_stale_paths", find_stale)
     monkeypatch.setattr(seed, "_heal_batch", heal_batch)
     head = "c" * 40
-    owed = await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None)
+    owed = await seed._heal_phase(repo, _cfg(), head, {"base": "code-main"}, None, None, _ROOM())
     assert owed > 0, "a failed listing is not zero work"
     assert _doc()["phase"] == seed.HEAL
     assert state["calls"] == 1
 
-    owed = await seed._heal_phase(repo, _cfg(), head, _doc(), None, None)
+    owed = await seed._heal_phase(repo, _cfg(), head, _doc(), None, None, _ROOM())
     assert owed == 0
     assert repo.attempted == ["src/new.py"], "the listing recovered and the added file was healed"
 
@@ -1388,7 +1437,7 @@ async def test_the_heal_batch_returns_no_value_its_caller_never_reads(
 
     _hold(seed.HEAL, base="code-main", copy_mark=100)
     tried, refused, _dropped = await seed._heal_batch(
-        _HealRepo(["src/a.py"]), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None
+        _HealRepo(["src/a.py"]), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None, _ROOM()
     )
     assert tried == ["src/a.py"]
     assert refused == {}
@@ -1444,7 +1493,7 @@ async def test_the_edge_pass_covers_the_rows_written_after_the_copy(
     )
     seen: list[str] = []
     await _edge_world(monkeypatch, seen)
-    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None)
+    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None, _ROOM())
     assert seen == ["src/healed.py"]
 
 
@@ -1467,7 +1516,7 @@ async def test_the_edge_pass_advances_past_a_failed_path_under_a_cut_budget(
     seen: list[str] = []
     await _edge_world(monkeypatch, seen)
     monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
-    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0)
+    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0, _ROOM())
     assert _doc()["phase"] == seed.EDGES and _doc()["through"] == "src/a.py"
 
 
@@ -1498,7 +1547,7 @@ async def test_a_failed_edge_pass_path_is_queued_for_the_drain_and_the_reconcile
     await _edge_world(monkeypatch, seen)
     monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
     monkeypatch.setattr(dependents, "enqueue_pending", enqueue_pending)
-    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None)
+    await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None, _ROOM())
     assert queued == [["src/a.py"]]
 
 
@@ -1529,7 +1578,6 @@ async def _failing_edge_world(
 
     monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
     monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 2)
-    monkeypatch.setattr(seed, "raised_dependents_cap", lambda: 10)
 
 
 async def test_the_seed_takes_the_full_build_when_the_dependents_queue_is_full(
@@ -1571,7 +1619,7 @@ async def test_the_edge_pass_queues_a_failed_path_the_queue_has_room_for(
     _full_queue(repo, ["x/1.py"])
     seen: list[str] = []
     await _failing_edge_world(monkeypatch, seen, {"src/b.py"})
-    assert await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None) == 0
+    assert await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, None, _ROOM()) == 0
     held = json.loads(repo.state["code-feat"][dependents.PENDING_KEY]["detail"])
     assert held["paths"] == ["src/b.py", "x/1.py"]
 
@@ -1603,8 +1651,7 @@ async def test_a_budget_that_expires_on_a_batch_boundary_runs_no_further_batch(
     repo = _EdgeRepo({f"src/{c}.py": (200, head) for c in "abc"}, mark=150, head=head)
     seen: list[str] = []
     await _edge_world(monkeypatch, seen)
-    monkeypatch.setattr(seed, "raised_dependents_cap", lambda: 1)
-    assert await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0) == 2
+    assert await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0, [1]) == 2
     assert seen == ["src/a.py"]
     assert _doc()["through"] == "src/a.py"
 
@@ -1675,7 +1722,7 @@ async def test_a_drain_whose_budget_ran_out_returns_the_remaining_count(
     assert out is not None and out.get("partial") is True
     assert finished == [], "the branch is not published past the queued dependents"
     assert _doc()["phase"] == seed.DEPENDENTS
-    assert await seed._drain_phase(repo, _cfg(), head, "code-main", 0.0) == 2
+    assert await seed._drain_phase(repo, _cfg(), head, "code-main", 0.0, _ROOM()) == 2
 
 
 async def test_the_copy_leaves_the_cards_to_the_branch_worker() -> None:
@@ -2257,6 +2304,12 @@ async def test_a_retire_that_stops_after_the_chunk_tables_resumes_from_the_live_
             self.manifest = {"src/a.py"}
             self.fail = True
 
+        async def live_facets_for_path(self, org: str, ns: str, path: str) -> list[dict[str, Any]]:
+            return []
+
+        async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
+            pass
+
         async def seed_retire_chunks(self, org: str, ns: str, paths: list[str], **kw: Any) -> int:
             events.append(("retire_chunks", list(paths), kw.get("max_version")))
             for k in list(self.chunks):
@@ -2372,7 +2425,9 @@ async def test_a_changed_file_heal_retires_copied_other_model_rows_and_keeps_fre
     )
     _hold(seed.HEAL, base="code-main", copy_mark=100)
     try:
-        await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
+        await seed._heal_batch(
+            repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None, _ROOM()
+        )
     finally:
         code_tables.reset()
     assert events == [("retire", ["src/a.py"], 100, False), ("heal", ["src/a.py"])]
@@ -2491,13 +2546,13 @@ async def test_other_model_rows_are_retired_before_the_heal_can_move_the_manifes
     _hold(seed.HEAL, base="code-main", copy_mark=100)
     with pytest.raises(RuntimeError, match="entry lease lost"):
         await seed._heal_batch(
-            repo := _Repo(), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None
+            repo := _Repo(), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None, _ROOM()
         )
     assert events == [("retire", ["src/a.py"]), ("heal", ["src/a.py"])]
     assert rows[("loom.code_chunks_second", "src/a.py", 50)] is True
 
     failing = False
-    await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
+    await seed._heal_batch(repo, _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None, _ROOM())
     assert events == [
         ("retire", ["src/a.py"]),
         ("heal", ["src/a.py"]),
@@ -2542,14 +2597,14 @@ async def test_a_step_cannot_overwrite_a_later_running_phase(
 
     _hold(seed.FINISH, base="code-main")
     with pytest.raises(seed_state.SeedMoved):
-        await seed._drain_phase(_Repo(), _cfg(), "c" * 40, "code-main", None)
+        await seed._drain_phase(_Repo(), _cfg(), "c" * 40, "code-main", None, _ROOM())
     assert _doc()["phase"] == "finish", "a stale dependents step does not write over finish"
 
     repo = _HealRepo(["src/a.py"])
     await _heal_world(monkeypatch, repo)
     _hold(seed.EDGES, base="code-main")
     with pytest.raises(seed_state.SeedMoved):
-        await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None)
+        await seed._heal_phase(repo, _cfg(), "c" * 40, {"base": "code-main"}, None, None, _ROOM())
     assert _doc()["phase"] == "edges", "a stale heal record does not write over edges"
 
 
@@ -2651,7 +2706,9 @@ async def test_a_changed_file_heal_without_a_copy_mark_does_not_retire_all_model
     monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
     _hold(seed.HEAL, base="code-main")
     with pytest.raises(seed_state.SeedMoved):
-        await seed._heal_batch(_Repo(), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None)
+        await seed._heal_batch(
+            _Repo(), _cfg(), "c" * 40, (["src/a.py"], {}, []), {}, None, None, _ROOM()
+        )
     assert calls == [], "no retirement ran without a copy mark"
 
 
@@ -2974,7 +3031,7 @@ async def test_a_retire_of_error_payloads_without_a_copy_mark_stops(seed_control
 async def test_the_edge_pass_without_a_copy_mark_stops(seed_control: Any) -> None:
     _hold(seed.HEAL, base="code-main")
     with pytest.raises(seed_state.SeedMoved):
-        await seed._edges_phase(_Repo(), _cfg(), "c" * 40, {"base": "code-main"}, None)
+        await seed._edges_phase(_Repo(), _cfg(), "c" * 40, {"base": "code-main"}, None, _ROOM())
 
 
 @pytest.mark.parametrize("phase", ["", seed_state.DONE])
@@ -3066,7 +3123,7 @@ async def test_the_unsettled_error_payload_holds_the_heal_and_its_tries_survive_
     monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
     head = "c" * 40
     _hold(seed.HEAL, base="code-main", copy_mark=100, head=head)
-    owed = await seed._heal_phase(_Crashed({}), _cfg(), head, _doc(), None, None)
+    owed = await seed._heal_phase(_Crashed({}), _cfg(), head, _doc(), None, None, _ROOM())
     assert owed == 1, "the path is owed, so the build neither advances nor publishes"
     assert _doc()[seed._ERROR_TRIES] == {"src/boom.rb": 1}
     assert _doc()["phase"] == seed.HEAL
@@ -3102,7 +3159,14 @@ async def test_a_verdict_of_an_earlier_ingest_does_not_stand_for_the_next_one(
     _hold(seed.HEAL, base="code-main", copy_mark=100, payload_empty={"src/a.rb": 0, "src/z.rb": 0})
     with pytest.raises(_StoppedBeforeTheVerdict):
         await seed._heal_batch(
-            _HealRepo(["src/a.rb"]), _cfg(), "d" * 40, (["src/a.rb"], {}, []), {}, None, None
+            _HealRepo(["src/a.rb"]),
+            _cfg(),
+            "d" * 40,
+            (["src/a.rb"], {}, []),
+            {},
+            None,
+            None,
+            _ROOM(),
         )
     assert seen == [{"src/z.rb": 0}], "the ingest of a.rb ran with no verdict standing for it"
     assert _doc()[seed._PAYLOAD_EMPTY] == {"src/z.rb": 0}, (
@@ -3363,3 +3427,87 @@ async def test_a_branch_another_pass_is_publishing_waits(
     order, result = await _pass(monkeypatch, "code-feat")
     assert order == [] and (_ORG, "code-feat") in result.unserved
     assert _doc()["phase"] == seed.FINISH
+
+
+async def test_a_large_build_from_a_sibling_leaves_the_pass_to_the_other_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One pass, three entries: the first is a build from a sibling with a thousand files
+    owed, the second a first index, the third a walk. The build's call takes on at most
+    `code_bootstrap_files_per_pass` files, so the second entry's first index and the
+    third's walk both get their turn in the same pass (with the pass's budget never
+    spent by the build, however long a file takes)."""
+    import importlib
+    from contextlib import nullcontext
+
+    from server.code.app.index import ingest_pass as w
+    from server.code.app.index import pass_budget as budgets
+    from tests.unit.test_code_ingest_pass_budget import _Clock, _wire_run
+
+    reconcile = importlib.import_module("server.code.app.index.reconcile")
+    embedder = importlib.import_module("server.embedding.embedder")
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 400)
+    monkeypatch.setattr(settings, "code_ingest_max_pass_seconds", 1000)
+    monkeypatch.setattr(settings, "code_ingest_pass_budget_fraction", 0.4)  # 400 s
+    monkeypatch.setattr(settings, "code_ingest_walk_budget_share", 0.0)
+    from server.code.app.index import sandbox
+
+    monkeypatch.setattr(sandbox, "_available", True)
+    clock = _Clock()
+    big, first, walker = _cfg("code-big"), _cfg("code-first"), _cfg("code-walk")
+    repo = _Repo({"code-big": {}})
+    plans = {
+        "code-big": budgets.RepoPass(big, repo, "c" * 40, "", True, bootstrap=True),
+        "code-first": budgets.RepoPass(first, repo, "c" * 40, "", True, bootstrap=True),
+        "code-walk": budgets.RepoPass(walker, repo, "c" * 40, "w", True, walk=True),
+    }
+    real_bootstrap = w._bootstrap_leg
+    order = _wire_run(monkeypatch, [big, first, walker], plans, clock)
+    healed: list[str] = []
+    owed = [f"src/f{i:04d}.py" for i in range(1000)]
+
+    async def bootstrap(plan: Any, result: Any, budget: Any) -> None:
+        order.append(f"bootstrap:{plan.cfg.namespace}")
+        if plan.cfg.namespace == "code-big":
+            await real_bootstrap(plan, result, budget)
+
+    async def find_stale_paths(repo_: Any, git_dir: str, org: str, ns: str, head: str, **_kw: Any):
+        return reconcile.ReconcileResult(
+            head=head, stale=list(owed), tree_ok=True, paths_total=len(owed), by_tree=len(owed)
+        )
+
+    async def heal_batch(
+        repo_: Any, cfg: Any, head: str, paths: Any, owed_: Any, result: Any, stop: Any, room: Any
+    ) -> tuple[list[str], dict[str, str], int]:
+        took = paths[0][: room[0]]
+        for p in took:
+            owed.remove(p)
+            healed.append(p)
+            clock.now += 0.1  # a file takes a tenth of a second
+        room[0] -= len(took)
+        return list(took), {}, 0
+
+    async def scope(cfg: Any, head: str) -> Any:
+        return lambda path: True
+
+    async def no_owed(repo_: Any, cfg: Any) -> dict[str, Any]:
+        return {}
+
+    async def allowed(*_a: Any, **_k: Any) -> str:
+        return ""
+
+    _hold(seed.HEAL, "code-big", base="code-main", copy_mark=100, head="c" * 40)
+    monkeypatch.setattr(w, "_bootstrap_leg", bootstrap)
+    monkeypatch.setattr(w, "git_text_source", lambda *_a: nullcontext())
+    monkeypatch.setattr(reconcile, "find_stale_paths", find_stale_paths)
+    monkeypatch.setattr(seed, "_heal_batch", heal_batch)
+    monkeypatch.setattr(seed, "_scope", scope)
+    monkeypatch.setattr(seed, "_owed_record", no_owed)
+    monkeypatch.setattr(seed, "_barred", allowed)
+    monkeypatch.setattr(embedder, "get_embedder", lambda: type("E", (), {"model_name": "m"})())
+    monkeypatch.setattr(seed, "time", clock)
+    await w.run_pass()
+    assert len(healed) == 400, "the build's call took on its files and no more"
+    assert "bootstrap:code-first" in order and "walk:code-walk" in order, order

@@ -25,11 +25,14 @@ then the completion:
 3. heal: the copied manifest is reconciled at the branch head
    (`reconcile.find_stale_paths`): files whose blob differs are re-indexed, files only
    the branch has are indexed, files only the base has are retired, and each batch's
-   name changes re-resolve the files that depend on them, with the per-call cap raised
-   to the queue's size. As in the reconcile, each batch's symbols are recorded before
-   its writes (`reconcile.owe_dependents`) and the step takes its delta from the rows
-   against that record (`resolve_owed_dependents`), so a build that dies between the
-   writes and the step, or whose step fails, runs it on its next call.
+   name changes re-resolve the files that depend on them, as many as the call has room
+   left for (the rest is queued and drained by the dependents step). As in the reconcile,
+   each batch's symbols are recorded before its writes (`reconcile.owe_dependents`) and
+   the step takes its delta from the rows against that record
+   (`resolve_owed_dependents`), so a build that dies between the writes and the step, or
+   whose step fails, runs it on its next call. A copied row that recorded no blob is
+   judged by a diff only, which cannot tell a row the branch lacks: the branch takes the
+   full build.
 4. edges: the second edge pass, edges-only in path order from the document's `through`:
    over the whole manifest when the base owed it, otherwise over the files the heal
    indexed (the full build binds every file again once the name table is whole, and a
@@ -44,6 +47,11 @@ then the completion:
 The branch stays `indexing` with no `git_head` until the last step, and no reader sees its
 rows until the document says `done` (`common.seeding`). Compiler tiers are
 not copied: a branch built from a base runs them in full.
+
+A call takes on at most `code_bootstrap_files_per_pass` files over its phases together (the
+files it heals, the dependents it re-resolves, the files of the edge pass, the dependents it
+drains), as a slice of the first index does, and returns its progress; the next pass goes on
+from the document, so one build does not hold the pass from the other entries.
 
 A call runs under the branch's `code_seed` lease (`entry_lock.pass_lease`) on either store:
 one pass at a time builds a branch, and a pass that lost the lease writes nothing more. What
@@ -238,6 +246,10 @@ async def _build_step(
     phase = str(detail.get("phase") or "")
     if phase in ("", seed_state.DONE):
         return None
+    # As a slice of the first index: a call takes on at most `code_bootstrap_files_per_pass`
+    # files over its phases together, so one build does not hold the pass from the other
+    # entries. `room` is what is left of it.
+    room = [max(1, int(settings.code_bootstrap_files_per_pass))]
     # A process that read the document at `choose` and resumes at `heal` (another
     # process chose, copied and stopped) never saw the chooser's `remember`: bind the
     # seed from the current document before any step can ingest, so unchanged chunks
@@ -278,23 +290,23 @@ async def _build_step(
             return None if copied is _GAVE_UP else copied
         phase, detail = HEAL, {"base": base_ns}
     if phase == HEAL:
-        owed = await _heal_phase(repo, cfg, head, detail, result, stop_after)
+        owed = await _heal_phase(repo, cfg, head, detail, result, stop_after, room)
         if owed is None:
             return None
         if owed:
-            return await _progress(repo, cfg, HEAL, base_ns, partial=True, owed=owed)
+            return await _progress(repo, cfg, HEAL, base_ns, stop_after, owed=owed)
         phase, detail = EDGES, {"base": base_ns}
     if phase == EDGES:
-        left = await _edges_phase(repo, cfg, head, detail, stop_after)
+        left = await _edges_phase(repo, cfg, head, detail, stop_after, room)
         if left is None:
             return None
         if left:
-            return await _progress(repo, cfg, EDGES, base_ns, partial=True, owed=left)
+            return await _progress(repo, cfg, EDGES, base_ns, stop_after, owed=left)
         phase = DEPENDENTS
     if phase == DEPENDENTS:
-        queued = await _drain_phase(repo, cfg, head, base_ns, stop_after)
+        queued = await _drain_phase(repo, cfg, head, base_ns, stop_after, room)
         if queued:
-            return await _progress(repo, cfg, DEPENDENTS, base_ns, partial=True, owed=queued)
+            return await _progress(repo, cfg, DEPENDENTS, base_ns, stop_after, owed=queued)
     return await _finish(repo, cfg, head, base_ns)
 
 
@@ -359,7 +371,7 @@ async def _clear_watermark(repo: Any, org: str, ns: str) -> None:
 
 async def _wait_for_a_base(repo: Any, cfg: Any) -> dict[str, Any]:
     """The progress of a pass that chose nothing yet: the document stays in `choose`."""
-    return await _progress(repo, cfg, CHOOSE, "", partial=False, waiting="busy")
+    return await _progress(repo, cfg, CHOOSE, "", None, waiting="busy")
 
 
 async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str | None:
@@ -468,7 +480,7 @@ async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | Non
     base = repo_for_namespace(cfg.org, base_ns)
     outcome = "the base is no longer indexed here" if base is None else await copy(repo, cfg, base)
     if outcome in ("busy", "moved"):
-        return await _progress(repo, cfg, COPY, base_ns, partial=False, waiting=outcome)
+        return await _progress(repo, cfg, COPY, base_ns, None, waiting=outcome)
     if outcome:
         await _give_up(repo, cfg, outcome)
         return _GAVE_UP
@@ -590,9 +602,10 @@ async def _heal_phase(
     detail: dict[str, Any],
     result: Any,
     stop_after: float | None,
+    room: list[int],
 ) -> int | None:
     """Heal the copied manifest at the branch head, a batch at a time until nothing is
-    owed or `stop_after` passes; returns the paths still owed, counting those whose
+    owed, `room` is spent or `stop_after` passes; returns the paths still owed, counting those whose
     dependents step is still recorded (a call that died before it, or whose step
     failed, left them), or None when dropped dependents work took the full build. A
     file the heal could not index keeps its error row and loses the copy's payload for
@@ -653,12 +666,18 @@ async def _heal_phase(
             in_scope=in_scope,
             unindexable=unindexable,
         )
-        if found.truncated:
+        if found.truncated or (found.tree_ok and found.by_tree < found.paths_total):
             # Commits past `code_reconcile_max_commits` were never compared: the stale set
-            # is a floor, so zero owed here is not nothing owed — publishing would serve
-            # copied rows that do not match the head. Take the full build, which loses no
-            # path, before any batch or publication.
-            await _give_up(repo, cfg, "the history scan is truncated")
+            # is a floor, so zero owed here is not nothing owed. A row with no blob is
+            # judged by a diff of its commit, which cannot tell a copied row the branch
+            # does not have (a commit unknown to the clone, or a deleted file whose test
+            # facets stay). Publishing would serve copied rows that do not match the head:
+            # take the full build, which loses no path, before any batch or publication.
+            await _give_up(
+                repo,
+                cfg,
+                "the history scan is truncated" if found.truncated else "a copied row has no blob",
+            )
             return None
         given_up = {p for p, n in tries.items() if n >= _HEAL_TRIES}
         spent = sorted((given_up & (set(found.stale) | set(found.missing))) - retired)
@@ -685,10 +704,10 @@ async def _heal_phase(
                 # the next call to list the head again.
                 return 1 + len(record)
             break
-        if stop_after is not None and time.monotonic() >= stop_after:
+        if room[0] <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
             break
         attempted, refused, dropped = await _heal_batch(
-            repo, cfg, head, (stale, missing, gone), record, result, stop_after
+            repo, cfg, head, (stale, missing, gone), record, result, stop_after, room
         )
         if dropped:
             # The dependents step overflowed the queue and DROPPED paths the EDGES
@@ -726,12 +745,13 @@ async def _scope(cfg: Any, head: str) -> Any:
 
 async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bool = False) -> None:
     """Retire the branch's rows of `paths`: first the chunk rows of every model and table
-    the copy brought (`seed_retire_chunks`), then `ingest.tombstone_file` for the graph,
-    the facets, the served model's chunks and, unless `keep_row`, the manifest row. The
+    the copy brought (`seed_retire_chunks`), then the test facets, then `ingest.tombstone_file`
+    for the graph, the served model's chunks and, unless `keep_row`, the manifest row. The
     other models' rows go first so a retirement that stops leaves the live manifest for
     the next heal to find the path by; a manifest tombstoned first hides a path whose
     other-model rows are still live, which a search naming that model reads directly."""
     from server.code.app.index.ingest import tombstone_file
+    from server.code.store.index import CodeRepo
     from server.embedding.embedder import get_embedder
 
     if not paths:
@@ -739,6 +759,12 @@ async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bo
     model = get_embedder().model_name
     await repo.seed_retire_chunks(cfg.org, cfg.namespace, paths)
     for path in paths:
+        # The copy kept the base's test facets for the path, which an ordinary delete does
+        # not retire (they are not the manifest's): they go before the manifest row does.
+        facets = await repo.live_facets_for_path(cfg.org, cfg.namespace, path)
+        await repo.insert_rows(
+            "code_test_facets", [CodeRepo.tombstone_of("code_test_facets", r) for r in facets]
+        )
         # A seed retirement requires the copied call and guard rows to go before the
         # manifest: a swallowed failure would retire the manifest anyway, the next heal
         # could not find the path, and `code.callers` would count a copied row from a
@@ -893,8 +919,9 @@ async def _heal_batch(
     owed: dict[str, Any],
     result: Any,
     stop_after: float | None,
+    room: list[int],
 ) -> tuple[list[str], dict[str, str], int]:
-    """One batch of `code_bootstrap_files_per_pass` paths (`paths`: the stale, the
+    """One batch of at most `room` paths (`paths`: the stale, the
     missing and the gone): re-index the stale ones, index the missing ones, retire the
     gone ones, then re-resolve their dependents and those `owed` already holds. Each
     writer's paths are recorded first (`reconcile.owe_dependents`), and the step runs
@@ -906,7 +933,7 @@ async def _heal_batch(
     from server.embedding.embedder import get_embedder
 
     stale, missing, gone = paths
-    budget = max(1, int(settings.code_bootstrap_files_per_pass))
+    budget = max(1, room[0])
     embedder = get_embedder()
     # A verdict is the verdict of the ingest that recorded it: each ingest below starts
     # from none for its paths, so a call that stops after the error row and before its
@@ -970,6 +997,7 @@ async def _heal_batch(
     retire = gone[: max(0, budget - took)]
     await reconcile.owe_dependents(repo, cfg, owed, retire)
     await _retire_payload(repo, cfg, retire)
+    room[0] -= took + len(retire)
     deps = await reconcile.resolve_owed_dependents(
         repo,
         cfg,
@@ -977,8 +1005,10 @@ async def _heal_batch(
         owed,
         result=result,
         stop_after=stop_after,
-        max_files=raised_dependents_cap(),
+        max_files=max(1, room[0]),  # what goes over it is queued, and drained after
+        keep_on_drop=True,
     )
+    room[0] -= deps.reingested if deps is not None else 0
     attempted = (
         stale[: healed.attempted] + list(missing)[: backfilled.attempted if backfilled else 0]
     )
@@ -986,7 +1016,12 @@ async def _heal_batch(
 
 
 async def _edges_phase(
-    repo: Any, cfg: Any, head: str, detail: dict[str, Any], stop_after: float | None
+    repo: Any,
+    cfg: Any,
+    head: str,
+    detail: dict[str, Any],
+    stop_after: float | None,
+    room: list[int],
 ) -> int | None:
     """The second edge pass, over the branch's manifest at its head: every path
     edges-only, in path order from `detail["through"]`, against the name table the heal
@@ -1022,9 +1057,9 @@ async def _edges_phase(
     through = str(detail.get("through") or "")
     rest = paths[bisect.bisect_right(paths, through) :]
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    cap = max(1, raised_dependents_cap())
-    while rest:
-        batch = rest[:cap]
+    while rest and room[0] > 0:
+        batch = rest[: room[0]]
+        room[0] -= len(batch)
         done = await reextract_paths(
             repo,
             org,
@@ -1051,14 +1086,17 @@ async def _edges_phase(
             if untried:
                 first = min(batch.index(p) for p in untried)
                 through = batch[first - 1] if first else through
-                rest = batch[first:] + rest[cap:]
+                rest = batch[first:] + rest[len(batch) :]
             else:
-                through, rest = batch[-1], rest[cap:]
+                through, rest = batch[-1], rest[len(batch) :]
             await seed_state.advance(
                 org, ns, EDGES, expect=(HEAL, EDGES), through=through, head=head
             )
             return len(rest)
-        through, rest = batch[-1], rest[cap:]
+        through, rest = batch[-1], rest[len(batch) :]
+    if rest:  # the call's files are spent: the next pass goes on from `through`
+        await seed_state.advance(org, ns, EDGES, expect=(HEAL, EDGES), through=through, head=head)
+        return len(rest)
     if owed:
         await repo.set_state(org, ns, _EDGES_OWED_KEY, "")
     return 0
@@ -1091,56 +1129,50 @@ async def _queue_failed(repo: Any, cfg: Any, head: str, failed: list[str]) -> li
     return refused
 
 
-def raised_dependents_cap() -> int:
-    """The dependents a build from a base re-resolves per batch: as many as the queue
-    holds, where a commit re-resolves `code_ingest_dependents_max_files`."""
-    return max(
-        int(settings.code_ingest_dependents_max_files),
-        int(settings.code_ingest_dependents_pending_max),
-    )
-
-
 async def _drain_phase(
-    repo: Any, cfg: Any, head: str, base_ns: str, stop_after: float | None
+    repo: Any, cfg: Any, head: str, base_ns: str, stop_after: float | None, room: list[int]
 ) -> int:
-    """Drain the dependents the batches queued; returns how many are still queued. A
-    drain that re-extracts nothing leaves the rest to the reconcile of the published
-    branch, as a commit's overflow is left."""
+    """Drain the dependents the batches queued, as many as `room` has left; returns how
+    many are still queued. A drain that re-extracts nothing leaves the rest to the
+    reconcile of the published branch, as a commit's overflow is left."""
+    from server.code.app.index.dependents import read_pending
     from server.code.app.index.reconcile import drain_dependents_pending
     from server.embedding.embedder import get_embedder
 
     await seed_state.advance(
         cfg.org, cfg.namespace, DEPENDENTS, expect=(HEAL, EDGES, DEPENDENTS), head=head
     )
-    while True:
-        drained = await drain_dependents_pending(
-            repo,
-            cfg,
-            head,
-            budget=raised_dependents_cap(),
-            embedding_model=get_embedder().model_name,
-            stop_after=stop_after,
-        )
-        if not drained.remaining:
-            return 0
-        if stop_after is not None and time.monotonic() >= stop_after:
-            # The budget ran out before the drain could try a path: the remaining count
-            # is owed, not zero work to publish.
-            return int(drained.remaining)
-        if not drained.files:
-            logger.warning(
-                "seed: %s: %d queued dependents re-extract nothing; the reconcile keeps them",
-                cfg.label,
-                drained.remaining,
-            )
-            return 0
+    if room[0] <= 0:
+        return len((await read_pending(repo, cfg.org, cfg.namespace))[0])
+    drained = await drain_dependents_pending(
+        repo,
+        cfg,
+        head,
+        budget=room[0],
+        embedding_model=get_embedder().model_name,
+        stop_after=stop_after,
+    )
+    room[0] -= drained.files
+    if not drained.remaining:
+        return 0
+    if (stop_after is not None and time.monotonic() >= stop_after) or drained.files:
+        # The budget or the call's files ran out: what remains is owed, not zero work to
+        # publish.
+        return int(drained.remaining)
+    logger.warning(
+        "seed: %s: %d queued dependents re-extract nothing; the reconcile keeps them",
+        cfg.label,
+        drained.remaining,
+    )
+    return 0
 
 
 async def _progress(
-    repo: Any, cfg: Any, phase: str, base_ns: str, *, partial: bool, **detail: Any
+    repo: Any, cfg: Any, phase: str, base_ns: str, stop_after: float | None, **detail: Any
 ) -> dict[str, Any]:
     """The stage the card shows while the build runs, and the leg's progress (`partial`:
-    the pass budget cut it)."""
+    the pass budget cut it; a call that spent its files is as a spent slice, not cut)."""
+    partial = stop_after is not None and time.monotonic() >= stop_after
     from server.code.app.index.bootstrap import set_stage
 
     await set_stage(

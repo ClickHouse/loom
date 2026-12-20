@@ -864,7 +864,7 @@ async def tombstone_file(
     strict_disclosure: bool = False,
 ) -> FileIngestStats:
     """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites, test facets, contract facts and the file row. `keep_row` retires the payload
+    sites, contract facts and the file row. `keep_row` retires the payload
     alone: the row that names the target's blob and its `index_error` stays, which is what
     a full build leaves for a file it cannot index. `strict_disclosure` is a seed
     retirement's: a failed read or tombstone of the copied call and guard rows fails the
@@ -888,15 +888,6 @@ async def tombstone_file(
     edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_edges", [CodeRepo.tombstone_of("code_edges", r) for r in edges])
     stats.edges_tombstoned = len(edges)
-    # `code_test_facets` is keyed (org, namespace, path, facet_kind, name, ordinal) on the
-    # file's own path, so a deleted file's facets are one keyed read. Without this the copy
-    # keeps the base's rows for a path the branch no longer has — what a full build of the
-    # same head never writes (`_reconcile_facets` runs only for a file the heal parsed).
-    facets = await repo.live_facets_for_path(org, ns, path)
-    await repo.insert_rows(
-        "code_test_facets", [CodeRepo.tombstone_of("code_test_facets", r) for r in facets]
-    )
-    stats.facets_tombstoned = len(facets)
     # Caller-guard rows of a deleted file go with its edges (a namespace the writer
     # never ran on has none; one keyed probe)
     try:

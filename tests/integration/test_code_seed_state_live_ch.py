@@ -226,6 +226,7 @@ async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_
         return await real_heal(*args)
 
     monkeypatch.setattr(seed, "_heal_batch", one_batch)
+    await _step(repo, seeded, feat_sha)  # one file's batch spends the call's files
     with pytest.raises(_Killed):
         await _step(repo, seeded, feat_sha)
 
