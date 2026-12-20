@@ -2,7 +2,8 @@
 """A role refusal an operation words itself names the org and namespace of the check that
 refused as one quoted name, a namespace alone and the caller each as a quoted name, and a
 pair or a name that cannot be listed as `(name not shown)`: on HTTP and MCP and through
-`loom_op`. The error line (`args.error`) of the ledger row of such a call shows a
+`loom_op`. A call that names a namespace longer than a call may send is refused for the
+length before its handler runs, by the field's name. The error line (`args.error`) of the ledger row of such a call shows a
 placeholder where a name stood, and a row that keeps no error line keeps none; a row the
 gate placed keeps `from_namespace` by the ledger's identifier rule. The index refusal over
 MCP writes the token's subject the same way. The code fan-out lists the namespaces it
@@ -84,6 +85,8 @@ from tests.unit.test_refusal_scope_names import (
     _holds_nothing_unseen,
     _Named,
     _Out,
+    _refused_for_its_length,
+    _row_of_a_length_refusal,
 )
 
 ORG = "o"
@@ -149,6 +152,13 @@ _CALLS: dict[str, tuple[str, Callable[[str], dict[str, Any]], str, str]] = {
     ),
 }
 _EVERY_CALL = pytest.mark.parametrize("call", sorted(_CALLS))
+# The field in which each call sends the name its handler's check refuses.
+_FIELD = {
+    "copy-source": "from_namespace",
+    "copy-target": "to_namespace",
+    "cross-promote": "from_namespace",
+    "fork": "from_namespace",
+}
 
 
 def _row_line(message: str, *names: str) -> str:
@@ -259,15 +269,14 @@ def test_a_handlers_role_refusal_names_the_scope_quoted_or_not_shown(
     name = _NAMES[name_id]
     _, _, before, after = _CALLS[call]
     refused = env.over_http(call, name)
+    if _refused_for_its_length(name, refused, field=_FIELD[call]):
+        assert len(refused.content) < 2_000
+        return
     assert refused.status_code == 403
     detail = refused.json()["detail"]
     assert detail["code"] == "AUTH_INSUFFICIENT"
     assert detail["message"] == f"{before}{quoted_scope(ORG, name)}{after}"
     assert _holds_nothing_unseen(detail["message"])
-    if name_id in _UNLISTED:
-        assert NAME_NOT_SHOWN in detail["message"]
-        assert _holds_no_run_of(detail["message"], name, 32)
-        assert len(refused.content) < 2_000
 
 
 def test_a_plain_scope_gains_only_the_quotes(env: _Env) -> None:
@@ -286,17 +295,23 @@ def test_a_handlers_role_refusal_over_mcp_names_the_scope_the_same_way(
 ) -> None:
     """Fails when the MCP refusal of a handler's own role check differs from the HTTP
     message after its `AUTH_INSUFFICIENT: ` lead, or is larger than a refusal for a scope
-    that cannot be listed."""
+    that cannot be listed. A namespace longer than a call may send is refused over HTTP
+    for its length; the tool call run past `/mcp` reaches the handler, whose check hides
+    the scope."""
     name = _NAMES[name_id]
-    over_http = env.over_http(call, name).json()["detail"]["message"]
+    refused = env.over_http(call, name)
     result = env.over_mcp(call, name)
     body = result["structuredContent"]
     assert result["isError"] is True and body["code"] == "AUTH_INSUFFICIENT"
+    if _refused_for_its_length(name, refused, field=_FIELD[call]):
+        _, _, before, after = _CALLS[call]
+        assert body["message"] == f"{before}{NAME_NOT_SHOWN}{after}"
+        assert len(json.dumps(result)) < 2_000
+        return
+    over_http = refused.json()["detail"]["message"]
     assert body["message"] == over_http
     assert quoted_scope(ORG, name) in over_http and _holds_nothing_unseen(over_http)
     assert result["content"][0]["text"].removesuffix(_MCP_TAIL) == f"AUTH_INSUFFICIENT: {over_http}"
-    if name_id in _UNLISTED:
-        assert len(json.dumps(result)) < 2_000
 
 
 @_ALL
@@ -308,14 +323,18 @@ def test_a_fork_refused_through_the_mcp_endpoint_names_the_scope_the_same_way(
     `loom_op`, is not `AUTH_INSUFFICIENT: `, the HTTP message and the transport's own
     last line, or is larger than a refusal for a scope that cannot be listed."""
     name = _NAMES[name_id]
-    over_http = env.over_http("fork", name).json()["detail"]["message"]
+    refused = env.over_http("fork", name)
     result = env.over_mcp("fork", name, how)
+    if _refused_for_its_length(name, refused, field="from_namespace"):
+        assert _refused_for_its_length(name, result)
+        assert result["structuredContent"]["field"] == "from_namespace"
+        assert len(json.dumps(result)) < 2_000
+        return
+    over_http = refused.json()["detail"]["message"]
     assert result["isError"] is True
     assert result["structuredContent"]["message"] == over_http
     assert quoted_scope(ORG, name) in over_http and _holds_nothing_unseen(over_http)
     assert result["content"][0]["text"] == f"AUTH_INSUFFICIENT: {over_http}{_MCP_TAIL}"
-    if name_id in _UNLISTED:
-        assert len(json.dumps(result)) < 2_000
 
 
 # ------------------------------------------------------------------ the row's error line
@@ -331,7 +350,10 @@ def test_the_error_line_of_a_refused_forks_ledger_row_shows_a_placeholder(
     that can be listed reads `'…'`, one that cannot reads `(name not shown)`."""
     name = _NAMES[name_id]
     if over == "http":
-        assert env.over_http("fork", name).status_code == 403
+        refused = env.over_http("fork", name)
+        if _refused_for_its_length(name, refused, field="from_namespace"):
+            return _row_of_a_length_refusal(env.rows[0], name)
+        assert refused.status_code == 403
     else:
         assert env.over_mcp("fork", name)["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     (row,) = env.rows
@@ -346,10 +368,14 @@ def test_the_error_line_of_a_refused_forks_ledger_row_shows_a_placeholder(
 def test_a_refused_copy_keeps_no_error_line(env: _Env, name_id: str) -> None:
     """Fails when the row of a refused `memory.copy_to`, which no check placed in a
     namespace, keeps an error line: it keeps the class and no text."""
-    assert env.over_http("copy-source", _NAMES[name_id]).status_code == 403
+    name = _NAMES[name_id]
+    refused = env.over_http("copy-source", name)
     (row,) = env.rows
-    assert row.args["error_class"] == "AuthInsufficientError"
     assert "error" not in row.args
+    if _refused_for_its_length(name, refused, field="from_namespace"):
+        return _row_of_a_length_refusal(row, name)
+    assert refused.status_code == 403
+    assert row.args["error_class"] == "AuthInsufficientError"
 
 
 # ------------------------------------------------------------------ every other text

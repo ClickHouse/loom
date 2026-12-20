@@ -292,10 +292,12 @@ module ClickHouse
         "learnings.quality" => OpSpec.new("learnings.quality", "learnings", "quality", true, true, "viewer", "experimental", %w[org namespace source_kind].freeze, %w[org].freeze),
         "learnings.review" => OpSpec.new("learnings.review", "learnings", "review", true, false, "admin", "experimental", %w[org namespace candidate_id decision reason value destination approver approved_sha256].freeze, %w[org namespace candidate_id decision].freeze),
         "live.source.add" => OpSpec.new("live.source.add", "live", "source_add", false, false, "admin", "experimental", %w[org namespace name engine credential_mode host port secure database login credential objects replica_hosts cluster_reads limits attested_objects value_columns required_filters].freeze, %w[org namespace name].freeze),
+        "live.source.approve" => OpSpec.new("live.source.approve", "live", "source_approve", false, false, "admin", "experimental", %w[org namespace name digest].freeze, %w[org namespace name digest].freeze),
         "live.source.check" => OpSpec.new("live.source.check", "live", "source_check", false, false, "admin", "experimental", %w[org namespace name].freeze, %w[org namespace name].freeze),
         "live.source.list" => OpSpec.new("live.source.list", "live", "source_list", true, true, "viewer", "experimental", %w[fields org namespace limit].freeze, %w[org namespace].freeze),
         "live.source.remove" => OpSpec.new("live.source.remove", "live", "source_remove", false, false, "admin", "experimental", %w[org namespace name apply].freeze, %w[org namespace name].freeze),
         "live.source.rotate" => OpSpec.new("live.source.rotate", "live", "source_rotate", false, false, "admin", "experimental", %w[org namespace name credential login].freeze, %w[org namespace name credential].freeze),
+        "live.source.set_spec" => OpSpec.new("live.source.set_spec", "live", "source_set_spec", true, false, "admin", "experimental", %w[org namespace name spec].freeze, %w[org namespace name spec].freeze),
         "memory.agents_list" => OpSpec.new("memory.agents_list", "memory", "agents_list", true, true, "viewer", "stable", %w[org namespace agent user_id session_id run_id].freeze, %w[org namespace].freeze),
         "memory.aggregate" => OpSpec.new("memory.aggregate", "memory", "aggregate", true, true, "viewer", "experimental", %w[org namespace agent user_id session_id run_id agg_func agg_field group_by filter limit].freeze, %w[org namespace agent].freeze),
         "memory.amend" => OpSpec.new("memory.amend", "memory", "amend", false, false, "writer", "experimental", %w[org namespace memory_key value valid_from valid_to agent user_id session_id reason source_trace if_match_sha256].freeze, %w[org namespace memory_key value valid_from valid_to].freeze),
@@ -2623,6 +2625,13 @@ module ClickHouse
           call_op("live.source.add", body, fields, request_options)
         end
 
+        # `live.source.approve` (admin, experimental).
+        # Approve a live source's pending spec by its digest. Loom runs each operation with
+        # Required: org, namespace, name, digest.
+        def source_approve(body = nil, request_options: nil, **fields)
+          call_op("live.source.approve", body, fields, request_options)
+        end
+
         # `live.source.check` (admin, experimental).
         # Run a live source's checklist again with its stored credential, and store what it
         # Required: org, namespace, name.
@@ -2649,6 +2658,13 @@ module ClickHouse
         # Required: org, namespace, name, credential.
         def source_rotate(body = nil, request_options: nil, **fields)
           call_op("live.source.rotate", body, fields, request_options)
+        end
+
+        # `live.source.set_spec` (admin, Idempotency-Key, experimental).
+        # Set a live source's spec, its named operations, for approval. Loom checks each
+        # Required: org, namespace, name, spec.
+        def source_set_spec(body = nil, request_options: nil, **fields)
+          call_op("live.source.set_spec", body, fields, request_options)
         end
       end
 

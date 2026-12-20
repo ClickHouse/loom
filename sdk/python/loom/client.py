@@ -2685,6 +2685,14 @@ class LiveOps:
             "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
         )
 
+    async def source_approve(
+        self, body: _ops.LiveSourceApproveBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.approve`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.approve", body, **options)
+        )
+
     async def source_check(
         self, body: _ops.LiveSourceCheckBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceRow:
@@ -2716,6 +2724,15 @@ class LiveOps:
         """`live.source.rotate`."""
         return cast(
             "_ops.LiveSourceRow", await self._agent.call("live.source.rotate", body, **options)
+        )
+
+    async def source_set_spec(
+        self, body: _ops.LiveSourceSetSpecBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceSetSpecOutput:
+        """`live.source.set_spec`."""
+        return cast(
+            "_ops.LiveSourceSetSpecOutput",
+            await self._agent.call("live.source.set_spec", body, **options),
         )
 
 

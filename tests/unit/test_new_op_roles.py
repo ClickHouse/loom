@@ -172,6 +172,7 @@ CENSUS_OPS: dict[str, Literal["new", "changed"]] = {
             "namespace.register_ontology",
             "namespace.worklist",
             "ops.capabilities",
+            "ops.incidents",
             "org.issuers.set",
             "org.sso.set",
             "search.query",

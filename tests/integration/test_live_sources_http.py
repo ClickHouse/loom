@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -242,6 +243,47 @@ async def test_live_source_list_out_of_reach_answers_as_missing(
         {"org": org, "namespace": ns_a},
     )
     assert [s["name"] for s in own.json()["sources"]] == ["events"], own.text[:300]
+
+
+def _spec() -> dict[str, Any]:
+    """The fixture spec: its operations name a table only the test registration reads."""
+    path = Path(__file__).resolve().parents[1] / "fixtures/live/spec_events.json"
+    return json.loads(path.read_text())
+
+
+async def test_live_source_set_spec_out_of_reach_answers_as_missing(
+    served: Any, live_user: dict[str, Any], mint_test_token: Any
+) -> None:
+    """B's admin setting a spec on A's source is refused as for a name nobody registered
+    there, and A's registration stays as it was."""
+    org, ns_a, ns_b = await _registered(served, mint_test_token, live_user, "live-leak-spec")
+    body = {"org": org, "namespace": ns_a, "name": "events", "spec": _spec()}
+    await _same_as_missing(
+        served, _token(mint_test_token, org, ns_b, "admin"), "live.source.set_spec", body, org, ns_a
+    )
+
+
+async def test_live_source_approve_out_of_reach_answers_as_missing(
+    served: Any, live_user: dict[str, Any], mint_test_token: Any
+) -> None:
+    """B's admin approving A's pending digest is refused as for a name nobody registered
+    there, and A's spec stays pending."""
+    org, ns_a, ns_b = await _registered(served, mint_test_token, live_user, "live-leak-approve")
+    where = {"org": org, "namespace": ns_a, "name": "events"}
+    admin_a = _token(mint_test_token, org, ns_a, "admin")
+    pending = await _post(served, admin_a, "live.source.set_spec", {**where, "spec": _spec()})
+    assert pending.status_code == 200, pending.text[:300]
+    digest = pending.json()["digest"]
+    await _same_as_missing(
+        served,
+        _token(mint_test_token, org, ns_b, "admin"),
+        "live.source.approve",
+        {**where, "digest": digest},
+        org,
+        ns_a,
+    )
+    row = await _head(org, ns_a, "events")
+    assert row is not None and (row["pending_spec"], row["active_spec"]) == (digest, "")
 
 
 async def test_a_namespace_erasure_leaves_no_row_in_either_table(
