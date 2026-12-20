@@ -1623,6 +1623,47 @@ async def test_a_go_mod_change_in_a_workspace_builds_each_module_of_it_whole(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sibling", ["builds", "broken"])
+async def test_a_go_mod_change_a_workspace_uses_from_outside_builds_each_module_of_it_whole(
+    monkeypatch, tmp_path: Path, sibling: str
+) -> None:
+    """`w/go.work` uses `./a` and `../b`, and the window changes only the `replace` in
+    `b/go.mod`: the workspace's MVS reads it for `w/a` too, so `w/a` runs whole beside
+    `b`, and its delta applies each of its files, or, where `w/a` fails, each of its files
+    with rows stays marked with the run's base."""
+    b, c = "b" * 40, "c" * 40
+    state = {"git_head": c, "scip_commit_go": b}
+    tracked = ["b/go.mod", "b/y.go", "w/a/go.mod", "w/a/x.go", "w/a/z.go", "w/go.work"]
+    rows = {"b/y.go", "w/a/x.go", "w/a/z.go"}
+    outputs: dict[str, Any] = {
+        "b": {"files": ["b/y.go"]},
+        "w/a": {"files": ["w/a/x.go", "w/a/z.go"]},
+    }
+    if sibling == "broken":
+        outputs["w/a"] = "broken"
+    _, applies, calls = await _retiring_pass(
+        monkeypatch,
+        tmp_path,
+        state,
+        dirs=["b", "w/a"],
+        changed=["b/go.mod"],
+        tracked=tracked,
+        rows=rows,
+        outputs=outputs,
+        at_target=("w/go.work",),
+    )
+    assert calls == [(b, ["b", "w/a"])]
+    assert (c, ["b/y.go"], [], []) in applies
+    unbuilt = {k for k, v in _marks(state).items() if v.startswith("unbuilt:")}
+    if sibling == "builds":
+        assert (c, ["w/a/x.go", "w/a/z.go"], [], []) in applies
+        assert unbuilt == set()
+    else:
+        assert unbuilt == {"scip_stale:go:w/a/x.go", "scip_stale:go:w/a/z.go"}
+    assert state["scip_commit_go"] == c
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("clone", [True, False], ids=["clone holds the target", "clone lacks it"])
 async def test_a_full_run_marks_the_files_with_rows_a_module_it_built_does_not_index(
     monkeypatch, tmp_path: Path, clone: bool

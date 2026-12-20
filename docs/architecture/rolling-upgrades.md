@@ -11167,7 +11167,8 @@ in ClickHouse as before.
      harness builds a module whose own `go.mod` or `go.sum` a window changed and applies
      every file its index holds, and N runs and builds so each module in the directory of a
      `go.work` or `go.work.sum` the window changed or below it, and each one below a
-     `go.work` there whose window changed any `go.mod` or `go.sum` below it; N-1's skips the
+     `go.work` there whose window changed any `go.mod` or `go.sum`, wherever it is, as a
+     `go.work` can use a module outside its directory; N-1's skips the
      module when no Go file changed, and N-1 runs no module for a workspace file or for
      another module's `go.mod`, so its files keep the edges of the module's last build, as
      they do on N-1 alone. N's pass also marks a
@@ -11238,7 +11239,8 @@ in ClickHouse as before.
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
      538), and so does an uploaded Go batch for a file of a module whose `go.mod` changed,
-     or in the directory of a `go.work` that did or below it, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     or in the directory of a `go.work` that did or below it, or in that of any `go.work`
+     where any `go.mod` changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
      file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), and each N move but a JVM one, which reads no row, takes and gives up that
      fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no

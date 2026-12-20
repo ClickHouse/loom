@@ -2893,12 +2893,14 @@ below it, as a `go.work` can use a module outside its directory (every file belo
 directory where the namespace holds more `go.mod` files than the 4,000 the read of its
 layout takes), and every file of the
 tier for any other such change, as a manifest's `exports` or a tsconfig another project extends can
-retarget an import anywhere. For TypeScript, a window that adds or deletes a file with a
-TypeScript or JavaScript ending reaches every file too, as a package's export resolves to
-the first file of the forms its target can have (`src/index.ts` before
-`src/index/index.ts` for `./dist/index.js`, `src/api.ts` before `api.ts` for
-`./dist/api.js`), and the server reads no manifest to tell which files an export can
-resolve to; an edit of one does not. After a late move back,
+retarget an import anywhere. For TypeScript, a window that adds or deletes any path
+reaches every file too, where the tree at the window's head holds a `package.json` that
+can name a package: a package's export resolves to the first file of the forms its target
+can have (`src/index.ts` before `src/index/index.ts` for `./dist/index.js`, `src/api.ts`
+before `api.ts` for `./dist/api.js`), through a link on the way to it, and a pattern
+export to each entry of its source root, a file of any name or a directory, and the
+server reads no manifest to tell which paths an export can resolve through. An edit of a
+file does not. After a late move back,
 a file the late batch wrote at the watermark's commit counts every change since that
 commit, and any other file only a change since the kept commit; where the kept commit's
 build ran from the watermark's commit (`past_base`), the late batch's rows hold at both

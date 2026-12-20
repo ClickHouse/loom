@@ -904,8 +904,9 @@ async def _mark_unlisted(
     force stands. The reads see what the batches before this one wrote, or they would mark
     the files those applied. A file an earlier batch applied that the fast tier wrote
     again since is marked too, as is each file the batch does not list of a module whose
-    `go.mod` changed, or in the directory of a `go.work` that did or below it, whose newest
-    build read another `go.mod` or `go.work` than its commit holds
+    `go.mod` changed, or in the directory of a `go.work` that did or below it, or of any
+    `go.work` where any `go.mod` changed, whose newest build read another `go.mod` or
+    `go.work` than its commit holds
     (`_mark_unbuilt_modules`). A file
     whose module the branch removed while its bytes stayed is not in the read: the producer
     deletes each Go file no module holds in a batch of its own, before its modules'
