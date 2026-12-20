@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+
+import pytest
+
 from server.code.app.search.priors import (
     _COHERENCE_FRAC,
     _INTENT_HEAD_LEXEMES,
@@ -12,7 +16,9 @@ from server.code.app.search.priors import (
     asks_for_tests,
 )
 from server.code.domain.units import CodeUnit
+from server.core.diagnostics import public_log
 from server.settings import settings
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 # Plain words of one lexeme each: the text of a question of a chosen length.
 _WORDS = [c + v for c in "bdfghjklmn" for v in ("ala", "ele", "ili", "olo", "ulu", "ara")]
@@ -275,6 +281,31 @@ def test_a_glob_the_scope_parser_refuses_is_left_out(monkeypatch) -> None:
     )
     assert is_generated_file("clients/go/model_request.go")
     assert not is_generated_file("api/http.py")
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_refused_glob_met_where_diagnostics_are_not_public_is_logged_later(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: NotPublic
+) -> None:
+    """A code search under private work, or later in a marked request, that first compiles
+    a value holding a glob the scope parser refuses writes no line: the next ordinary
+    search logs it, once."""
+    from server.code.app.search import priors
+
+    value = f"gen/**,build/{{{kind}"
+    monkeypatch.setattr(settings, "code_search_generated_globs", value)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, priors.logger)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=priors.logger.name):
+        with not_public(kind):
+            assert priors.is_generated_file("gen/a.go")
+        assert lines == []
+        assert priors.is_generated_file("gen/a.go")
+        assert not priors.is_generated_file("api/http.py")
+    assert [r.getMessage() for r in caplog.records] == [
+        f"code_search_generated_globs: 'build/{{{kind}' left out: unbalanced braces in glob "
+        f"'build/{{{kind}'"
+    ]
 
 
 def test_a_brace_alternative_in_a_generated_glob_keeps_its_comma(monkeypatch) -> None:

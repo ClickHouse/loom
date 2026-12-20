@@ -349,7 +349,8 @@ Some of these are not private work themselves. From the mark on, the rest of tha
 request, a later entry of an MCP batch included, fails the check private work fails
 (`public_diagnostics`): its log lines are dropped, as are the metrics, egress rows and
 host labels that check gates, and a span that ends after the mark, the request's own
-included, is not exported. A log line or metric written before the mark is kept.
+included, is not exported, nor is a Langfuse score posted. A log line or metric written
+before the mark is kept.
 
 ## Fresh reads
 
