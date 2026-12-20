@@ -128,7 +128,9 @@ async def _authorized_namespaces(
         return named, []
     scope = await auth_context.every_namespace_scope(org)
     if (view_needed and view is None) or not scope.accessible:
-        raise AuthInsufficientError(f"cannot preview {org}: namespace classification unavailable")
+        raise AuthInsufficientError(
+            f"cannot preview {quoted_name(org)}: namespace classification unavailable"
+        )
     cap = settings.erasure_preview_org_max_namespaces
     found = await docs.discussion_namespaces(
         org, limit=cap + 1, where=scope.where, params=scope.params

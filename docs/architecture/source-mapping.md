@@ -33,7 +33,7 @@ mapping and no tool channel.
   the sync engine, one turn of one source a call.
 - `source_worker/loom_source_worker/sync_binding.py`: `SyncBinding`, the source a claim
   answered, and `SyncBackend`, which supplies its reader.
-- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the four turn ops, and
+- `source_worker/loom_source_worker/loom_client.py`: `LoomOps`, the five turn ops, and
   `ToolCallerLoom`, which sends them through the server's generic op tool.
 - `source_worker/loom_source_worker/host_backend.py` (`HostBackend`) and `host.py`
   (`run_once`, `HostLimits`, `RunSummary`): the backend and the run of a worker beside
@@ -323,8 +323,9 @@ last commit.
 
 **Removal.** `removed` answers `gone` for a page that answers 404 or 410, when this
 reader's listing read the sitemap before that answer and the sitemap answers again
-after it. A reader that listed nothing, any other status and every failure answer
-`unknown`, and a 200 answers `present`.
+after it. A reader that listed nothing, any other status and every failure but a rate
+limit answer `unknown`, and a 200 answers `present`. A rate limit of the page or of the
+sitemap raises `rate_limited`, which ends the turn as at any step.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. Any other 5xx
 but a page's or a Markdown source's 500 and any of the index's, a connection that fails,
@@ -430,8 +431,9 @@ put sets itself, and any tag after the 32nd.
 
 **Removal.** `removed` answers `gone` for a row the table marks deleted or private,
 when this reader's listing read a page before it. A row that is absent by its id
-answers `unknown`: only a complete listing shows absence. Every failure answers
-`unknown`.
+answers `unknown`: only a complete listing shows absence. Every failure but a rate
+limit answers `unknown`; a rate limit raises `rate_limited`, which ends the turn as at
+any step.
 
 **Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. A connection
 that fails, any other status that is not 200, a redirect, a compressed answer, an
@@ -592,7 +594,7 @@ uploaded before the stop is skipped from `stored`, or its `put` answers `unchang
 
 `source_worker/tests/test_sync_engine.py` runs the engine against a scripted reader and a
 scripted server, which checks every request against
-`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the four ops.
+`source_worker/tests/fixtures/worker_ops.json`: the JSON Schemas of the five ops.
 `tests/unit/test_source_worker_wire_fixture.py` fails when that file differs from the op
 models, and rewrites it when run with `LOOM_UPDATE_WORKER_OPS_FIXTURE=1`.
 

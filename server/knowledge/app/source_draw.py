@@ -15,7 +15,9 @@ holding copies of one credential have a budget each. A namespace administrator m
 declare a source's rate (`declared_of`), which replaces its client's documented rate for
 each method class it covers; every scope on the source's budget carries it, since each
 draw stores the limit it ran at. A class with neither runs at the unknown-limit rate
-until a response reports the upstream's own.
+until a response reports the upstream's own. A source assigned to a worker draws nothing
+here: its worker paces its own calls to a reservation on the budget of its connection
+(`source_worker_budget`).
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from typing import Any, Final
 
 from server.auth.single_user import acting_subject
 from server.clients import slack, upstream_draw
+from server.core import upstream_budget
 from server.core.errors import BadConfigError
 from server.core.upstream_budget import Declared
 from server.knowledge.domain import rate_budget
@@ -110,10 +113,14 @@ def _declared(kind: str, budget: Mapping[str, Any]) -> dict[str, Declared]:
 
 
 def key_parts(src: KnowledgeSource) -> tuple[str, str]:
-    """(credential id, upstream) of the budgets `src`'s calls draw from."""
-    credential = upstream_draw.credential_ref(
-        connection_id=src.connection_id, source_id=src.source_id
-    )
+    """(credential id, upstream) of the budgets `src`'s calls draw from. A source assigned
+    to a worker is read through the worker subject's own connection (`connection_id`, the
+    subject's id for it), so its subject names the connection too, by its digest: every
+    turn on one worker connection shares one budget, and no subject is stored in clear."""
+    connection = src.connection_id
+    if is_assigned(src):
+        connection = f"{upstream_budget.share_key(src.worker_subject)}/{connection}"
+    credential = upstream_draw.credential_ref(connection_id=connection, source_id=src.source_id)
     return credential, src.kind
 
 

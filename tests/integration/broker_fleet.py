@@ -7,15 +7,19 @@
 
 Each process is a `multiprocessing` spawn that sets the mode's environment before it
 imports the server's settings, so this module imports no server module at its top. A
-replica runs bot loops as principals `live:bot<i>` (draw, then `GET /call` on a grant and
-report the answer, sleeping the wait on a refusal) and, with `native_sync`, a loop as
-principal `sync`. With `via="draw"` each loop takes the clients' own path instead: a scope,
-`upstream_draw.draw` before each call (a refusal waited out inside it) and the answer
-through `upstream_draw.observed`. With `store_up` false the processes never connect, as to
-a store that is down. Every process writes its grants, with `Grant.at` on the store's
-clock (a draw's on the process's), to a JSON file the parent reads. `in_process` runs one
-of this module's operations in a process of its own, for a test that needs a process to
-end before the next reads.
+replica runs bot loops as principals `live:bot<i>` (draw, then `GET /call` on a grant
+and report the answer, sleeping the wait on a refusal) and, with `native_sync`, a loop
+as principal `sync`. With `via="draw"` each loop takes the clients' own path instead: a
+scope, `upstream_draw.draw` before each call (a refusal waited out inside it) and the
+answer through `upstream_draw.observed`. With `store_up` false the processes never
+connect, as to a store that is down. `workers` more processes each run a source worker's
+turn as principal `sync`: the worker package's `Pacer` paces its `GET /call`s to a
+reservation renewed on the store directly through the server's `TurnBudget`, as holder
+`turn-<j>`, and ends its turn at a 429, which the budget learns before the share is
+released. Every process writes its grants, with `Grant.at` on the store's clock (a
+draw's and a worker's call on the process's), to a JSON file the parent reads.
+`in_process` runs one of this module's operations in a process of its own, for a test
+that needs a process to end before the next reads.
 """
 
 from __future__ import annotations
@@ -59,6 +63,7 @@ class FleetPlan:
     seconds: float = 600.0
     via: Literal["acquire", "draw"] = "acquire"
     store_up: bool = True  # False: the processes never connect, as to a store that is down
+    workers: int = 0  # processes that each pace a worker turn to a renewed reservation
 
 
 @dataclass
@@ -205,6 +210,68 @@ async def _draw_loop(
             await asyncio.sleep(interval)
 
 
+async def _worker_turn(
+    key: Key,
+    holder: str,
+    declared: tuple[float, float | None] | None,
+    url: str,
+    end: float,
+    out: dict[str, Any],
+) -> None:
+    """One worker turn: the pacer's steps call the upstream, and each renewal is the
+    server's own (`TurnBudget`): it reserves on the store, as the turn's exchanges do. A
+    429 ends the turn, as the upstream's rate limit ends a real one, and the work of its
+    last commit follows: the budget learns the answer, then the share is released."""
+    import time
+
+    import httpx
+    from loom_source_worker.budget import FEATURE, Pacer, Step, observation
+
+    from server.core.upstream_budget import BudgetKey
+    from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerRateLimitAnswer
+    from server.knowledge.app.source_worker_budget import TurnBudget
+
+    budget = TurnBudget(BudgetKey(*key), holder, _declared(declared))
+    pacer = Pacer(now=time.monotonic, sleep=asyncio.sleep)
+    deadline = time.monotonic() + (end - time.time())
+
+    async def renew(want: float) -> dict[str, Any]:
+        return {"budget": (await budget.lease(want)).model_dump()}
+
+    pacer.take(await renew(pacer.want()), features=frozenset({FEATURE}))
+    headers = {"X-Test-Principal": f"sync:{holder}", "X-Test-Class": key[3]}
+    async with httpx.AsyncClient(timeout=10) as http:
+        while (step := await pacer.step(deadline)) is not Step.SPENT:
+            if step is Step.RENEW:
+                pacer.take(await renew(pacer.fields(renewal=True)["budget_want_rps"]))
+                continue
+            out["grants"].append((f"sync:{holder}", time.time()))
+            answer = await http.get(f"{url}/call", headers=headers)
+            if answer.status_code == 429:
+                pacer.report(observation(answer.status_code, answer.headers))
+                break
+    answers = pacer.fields(renewal=False).get("rate_limit_answers", [])
+    await budget.observe([KnowledgeSourceWorkerRateLimitAnswer(**one) for one in answers])
+    await budget.end()
+
+
+def _worker(
+    env: Mapping[str, str], plan: dict[str, Any], j: int, url: str, start: Any, path: str
+) -> None:
+    os.environ.update(env)
+
+    async def run() -> dict[str, Any]:
+        import time
+
+        out: dict[str, Any] = {"grants": [], "unavailable": 0}
+        await asyncio.to_thread(start.wait, 120)
+        end = time.time() + plan["seconds"]
+        await _worker_turn(plan["key"], f"turn-{j}", plan["declared"], url, end, out)
+        return out
+
+    Path(path).write_text(json.dumps(asyncio.run(_connected(run))))
+
+
 def _replica(
     env: Mapping[str, str],
     plan: dict[str, Any],
@@ -249,13 +316,14 @@ def run_fleet(plan: FleetPlan, upstream: UpstreamFake, env: Mapping[str, str]) -
     """Run `plan` in `plan.replicas` processes started together, bot i in replica
     i % replicas, all calling `upstream`."""
     ctx = mp.get_context("spawn")
-    start = ctx.Barrier(plan.replicas)
+    start = ctx.Barrier(plan.replicas + plan.workers)
     sent = asdict(plan) | {
         "key": list(plan.key),
         "declared": None if plan.declared is None else (plan.declared.rps, plan.declared.burst),
     }
     with tempfile.TemporaryDirectory(prefix="broker-fleet-") as tmp:
         paths = [str(Path(tmp) / f"replica-{r}.json") for r in range(plan.replicas)]
+        paths += [str(Path(tmp) / f"worker-{j}.json") for j in range(plan.workers)]
         processes = [
             ctx.Process(
                 target=_replica,
@@ -269,6 +337,13 @@ def run_fleet(plan: FleetPlan, upstream: UpstreamFake, env: Mapping[str, str]) -
                 ),
             )
             for r in range(plan.replicas)
+        ]
+        processes += [
+            ctx.Process(
+                target=_worker,
+                args=(dict(env), sent, j, upstream.url, start, paths[plan.replicas + j]),
+            )
+            for j in range(plan.workers)
         ]
         for p in processes:
             p.start()
@@ -347,7 +422,31 @@ async def _call_and_report(
     return await _state(key)
 
 
+async def _holds(key: Key) -> list[str]:
+    """The holders `key`'s state names: each live reservation, and each ended one that no
+    write has dropped yet. A release drops its holder at once."""
+    from server.core import upstream_budget
+    from server.core.upstream_budget import BudgetKey
+
+    state, _ = await upstream_budget._store().read(BudgetKey(*key))
+    return sorted(state.holds)
+
+
+async def _sync_draw(key: Key) -> dict[str, Any]:
+    """One draw of the principal `sync` on `key`, as a native sync turn's: whether it was
+    granted, and else why and for how long."""
+    from server.core import upstream_budget
+    from server.core.upstream_budget import BudgetKey, Deny
+
+    got = await upstream_budget.acquire(BudgetKey(*key), 1, "sync", principal="sync")
+    if isinstance(got, Deny):
+        return {"granted": False, "reason": got.reason, "retry_after_s": got.retry_after_s}
+    return {"granted": True, "reason": "", "retry_after_s": 0.0}
+
+
 _OPS: dict[str, Callable[..., Awaitable[Any]]] = {
     "state": _state,
     "call_and_report": _call_and_report,
+    "holds": _holds,
+    "sync_draw": _sync_draw,
 }

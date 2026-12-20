@@ -462,7 +462,10 @@ the namespace's decisions and of those quoting its documents, and
 edges are. The speaker scope does not count the table: a speaker erasure reaches a
 proposal only through its key, whose purge deletes the key's proposals. No writer stores
 a proposal yet, and one needs the speaker erasure to judge a proposal by its own quotes
-first.
+first. It also needs a privacy purge below a live revision to reach the proposals quoting
+a purged revision: a proposal stores no revision, so of the document purges only a whole
+one deletes it. Storing the quoted `doc_revision` and adding the table to the purge's
+floored tables (`_FLOORED` in `server/knowledge/store/document_purge.py`) would do that.
 
 `loom erasure-re-verify --completed-since <time> --resume` repairs an erasure that a
 build with no step for the table completed: it counts the edges the census would count
@@ -590,8 +593,9 @@ that fits one form field:
 4. A request that the document index drop its copies at its next rebuild (below).
 5. Parses (section paths hold transcript words), discussion turns, anchors, dataset rows
    and datasets.
-6. On a whole purge only, the tables without a revision column: ingestions, marks, links
-   and drafts. None of an address written since the read: one the Postgres transaction
+6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
+   drafts and the decision proposals that quote the document, whichever namespace holds
+   their decision. None of an address written since the read: one the Postgres transaction
    answered, or one with a `loom.documents` row step 0 did not see (checked just before,
    with sequential consistency). Of the ingestion jobs and drafts, which a new write at
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
@@ -865,11 +869,12 @@ its own; a caller that sets a status serialises its writes of the key. Under the
 memory authority the key's held head and the pending `record.publish` rows of the records
 are rewritten first, under the key's record lock, and a record the authority holds at
 another version than the one read, or one made active while the head is a record the call
-leaves, is left for its caller to read again. `decision_sources.stamp_versions` empties
-the quotes that support only some versions (a quote naming no version supports its edge's
-versions, or the key's active record on an edge that names none) and, on an edge left
-with no quote or supporting no other version, the speaker and its person keys; an edge
-the stamp would not change is not rewritten.
+leaves, is left for its caller to read again; a record made active on a key that holds no
+head becomes its head. `decision_sources.stamp_versions` empties the quotes that support
+only some versions (a quote naming no version supports its edge's versions, or the key's
+active record on an edge that names none) and, on an edge left with no quote or supporting
+no other version, the speaker and its person keys; an edge the stamp would not change is not
+rewritten.
 
 ## Storage and rolling upgrades
 

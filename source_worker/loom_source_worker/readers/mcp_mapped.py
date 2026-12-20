@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 from urllib.parse import quote
 
 from .._syntax import MAX_METADATA_BYTES
@@ -193,6 +193,8 @@ class MappedReader:
     ids, listed when the mapping has no listing; `scope` is the container a listing
     names; `now` is the wall clock. A reader lives for one turn: what it listed and
     read is its evidence."""
+
+    budgeted: ClassVar[bool] = True
 
     def __init__(
         self,

@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import errno
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -607,3 +608,13 @@ async def test_a_server_address_no_request_can_go_to_is_an_input_error(
             options=replay.ReplayOptions(k=3),
         )
     assert srv.requests == []
+
+
+def test_the_benchmark_page_lists_the_filters_the_replay_sends() -> None:
+    """Fails when the page that says which recorded filters a replay sends as recorded
+    leaves out one `FILTER_FIELDS` holds, or names one it does not: a query with that
+    filter would be measured or left out against what the page tells its reader."""
+    page = (ROOT / "docs" / "benchmarks" / "running.md").read_text()
+    listed = re.search(r"replay's list \(([^)]*)\)", page)
+    assert listed is not None
+    assert set(re.findall(r"`([a-z_]+)`", listed.group(1))) == replay.FILTER_FIELDS

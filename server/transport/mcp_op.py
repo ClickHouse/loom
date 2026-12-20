@@ -38,6 +38,7 @@ from server.core.listed_names import (
     bounded_json_string_size,
     names_fit,
     quoted_name,
+    quoted_names,
     shown_name,
 )
 from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
@@ -559,8 +560,8 @@ _PERSON_FIELD_INSTEAD = {
     ),
     "members_notified": (
         "A person confirms that channel members were told, in the dashboard or by running "
-        "`loom knowledge source add` (or `update`) `--namespace <ns> --name <source>` with "
-        "the change's flags and `--members-notified`. Show the person the notice the same "
+        "`loom knowledge source update --namespace <ns> --name <source>` with the change's "
+        "flags and `--members-notified`. Show the person the notice the same "
         f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
@@ -623,12 +624,15 @@ def hidden_refusal(
 
 
 def _envelope_refusal(keys: list[str], reads: str, hint: str) -> dict[str, Any]:
-    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. The keys
-    are named only when they can be listed (`names_fit`)."""
+    """The refusal of a `loom_op` call carrying `keys` beside the ones it `reads`. Its text
+    lists the keys together or names none (`quoted_names`), and `ignored_args` holds them
+    as sent when they can be listed (`names_fit`)."""
     body: dict[str, Any] = {"code": "UNKNOWN_ARGUMENT", "hint": hint}
     if names_fit(keys):
-        named = ", ".join(repr(k) for k in keys)
-        return {"error": f"{reads}, not {named}; nothing ran", **body, "ignored_args": keys}
+        body["ignored_args"] = keys
+    named = quoted_names(keys)
+    if named is not None:
+        return {"error": f"{reads}, not {named}; nothing ran", **body}
     return {
         "error": f"{reads}; a key beside them is too large or invalid to name; nothing ran",
         **body,

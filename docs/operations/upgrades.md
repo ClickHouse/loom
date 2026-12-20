@@ -1250,12 +1250,16 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    steps that copy the document sources' registry, their push setups and the mirrors
    ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 454) write one
    row per source name, push setup and mirror, and the steps of rule 460 write one row per
-   pending retirement and one per exclusion list. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
-   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
-   new build's fingerprint of its unchanged configuration, which no longer lists its
-   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
-   with the cell's settings and a file of `version: 1` alone ([rolling
+   pending retirement and one per exclusion list. The steps of rule 553 write the newest
+   active record of each typed record key, and of each writer of a requirement, hypothesis
+   or experiment key, as its head, then those records' field rows, measured at about 20,000
+   heads and 28,000 field rows a second: about two minutes for a million keyed records of
+   two fields each. A router runs `loom router migrate` and starts on the new build before
+   the cells ([the org registry](#the-org-registry)). Then, before any process of a cell
+   with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the new build's fingerprint of
+   its unchanged configuration, which no longer lists its end-user issuers: run the new
+   build's `loom cell update --cell <cell> --config <file>` with the cell's settings and a
+   file of `version: 1` alone ([rolling
    upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it the
    cell's processes stay unready, their reason naming that command. A platform end-user
    issuer's token for an org placed nowhere now goes to the first cell, which places the org
@@ -1768,7 +1772,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 552). A namespace erasure the previous build runs leaves the
+(rule 560). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

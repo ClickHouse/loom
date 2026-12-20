@@ -553,6 +553,9 @@ def _held(name: str, count: int, reason: HeldBackReason) -> LegCoverage:
         ({}, {**_EMPTY, "profile": {"results": [{}]}}, "", False),
         # Tags and a date window narrow the search; a later page was judged with the first.
         ({"tags": ["x"]}, _EMPTY, "", False),
+        ({"exclude_tags": ["x"]}, _EMPTY, "", False),
+        # The every-tag switch with no tag narrows nothing.
+        ({"tags_every": True}, _EMPTY, "", True),
         ({"since": datetime(2026, 11, 2, tzinfo=UTC)}, _EMPTY, "", False),
         ({"until": datetime(2026, 11, 9, tzinfo=UTC)}, _EMPTY, "", False),
         ({"page": "p2"}, _EMPTY, "", False),
@@ -883,7 +886,7 @@ def build(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(gaps_store, "delete_misses", delete_misses)
     monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", unfinished_reaching)
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
         return [subject]
 
     monkeypatch.setattr("server.auth.aliases.spellings", spellings)
@@ -1110,7 +1113,7 @@ async def test_a_miss_an_erasure_reaches_is_not_kept(
     async def same(org: str, subject: str) -> str:
         return subject
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
         # The directory ties both ways: alice's spellings name her email.
         return {"alice": ["alice", "Alice@x.io"]}.get(subject, [subject])
 
@@ -1492,7 +1495,7 @@ async def test_the_fence_reads_the_askers_spellings_once_however_many_erasures_a
     # A bulk deprovisioning leaves many user erasures open: the cost stays one read per asker.
     looked_up: list[str] = []
 
-    async def spellings(org: str, subject: str) -> list[str]:
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
         looked_up.append(subject)
         return [subject]
 
@@ -1520,7 +1523,7 @@ async def test_an_unreadable_directory_during_the_fence_keeps_no_miss(
     async def same(org: str, subject: str) -> str:
         return subject
 
-    async def broken(org: str, subject: str) -> list[str]:
+    async def broken(org: str, subject: str, *, conn: Any = None) -> list[str]:
         raise RuntimeError("directory down")
 
     async def open_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
@@ -1538,7 +1541,7 @@ async def test_the_fence_counts_an_unreadable_directory_as_reaching(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fail closed in the fence itself, so the read after the insert deletes the stored row.
-    async def broken(org: str, subject: str) -> list[str]:
+    async def broken(org: str, subject: str, *, conn: Any = None) -> list[str]:
         raise RuntimeError("directory down")
 
     async def open_erasure(*a: Any, **kw: Any) -> list[dict[str, Any]]:
@@ -1547,6 +1550,29 @@ async def test_the_fence_counts_an_unreadable_directory_as_reaching(
     monkeypatch.setattr("server.auth.aliases.spellings", broken)
     monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
     assert await gaps_app.erasure_since("o", "ns", 0, {"alice"}) is True
+
+
+async def test_inside_a_transaction_the_ledger_and_the_directory_are_read_on_its_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A second pooled connection would wait for a free one while the caller holds its locks.
+    read_on: list[Any] = []
+
+    async def spellings(org: str, subject: str, *, conn: Any = None) -> list[str]:
+        read_on.append(conn)
+        return [subject, "Alice@Example.com"]
+
+    async def open_erasure(*a: Any, conn: Any = None, **kw: Any) -> list[dict[str, Any]]:
+        read_on.append(conn)
+        return [{"scope_type": "user_id", "scope_value": "alice@example.com"}]
+
+    monkeypatch.setattr("server.auth.aliases.spellings", spellings)
+    monkeypatch.setattr("server.erasure.app.ledger_reads.unfinished_reaching", open_erasure)
+    assert await gaps_app.erasure_since("o", "ns", 0, {"Alice"}, conn="conn") is True
+    assert read_on == ["conn", "conn"]
+    read_on.clear()
+    assert await gaps_app.erasure_since("o", "ns", 0, {"Alice"}) is True
+    assert read_on == [None, None]
 
 
 @pytest.mark.parametrize(

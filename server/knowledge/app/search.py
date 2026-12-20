@@ -1,7 +1,7 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
-and the exact-key leg, each under the same filters (tags, recency, the document's
-date, URI prefix, session, class, format, block type, every word of the query, a
-literal string), and their reciprocal-rank fusion.
+and the exact-key leg, each under the same filters (tags required and excluded,
+recency, the document's date, URI prefix, session, class, format, block type, every
+word of the query, a literal string), and their reciprocal-rank fusion.
 A search ordered by date runs the lexical leg alone, newest document first. The vector
 leg of an unfiltered request reads a namespace's verified vector index where it has one
 (`vector_index_read`).
@@ -18,6 +18,7 @@ from typing import Any, Protocol, TypedDict
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
+from server.core.tag_sql import exact_tag_filter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.assigned_source import counted_columns
@@ -51,6 +52,8 @@ class HybridSearchQuery:
     tags: list[str] = field(default_factory=list)
     # Every one of `tags` must be on the chunk, not any one.
     tags_every: bool = False
+    # No chunk carrying any one of these tags; empty leaves none out.
+    exclude_tags: list[str] = field(default_factory=list)
     # Only chunks written in the last this many seconds (`ingested_at`).
     since_seconds: int | None = None
     # Only chunks of documents dated inside the range (`dated_at`); None = any date.
@@ -149,9 +152,13 @@ class ChunkHit:
     unread: bool = False
     # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
     hidden: str = ""
-    # Where the chunk's text starts in its document's text; -1 when the chunk records no
-    # place (only a chunk with a section path records one).
+    # Where the chunk's text starts in its document's text, -1 when its metadata records
+    # no `char_start`; and the line it starts on, None when it records no `line_start`.
     char_start: int = -1
+    line_start: int | None = None
+    # How the legs that ranked the chunk matched it (`MatchedBy` values): `words` for the
+    # lexical leg, `meaning` for the vector leg, `key` for the exact-key leg.
+    matched: tuple[str, ...] = ()
 
     @property
     def section(self) -> str:
@@ -159,6 +166,8 @@ class ChunkHit:
 
 
 RRF_K = 60.0
+# What a hit's place in each leg says matched it (`ChunkHit.matched`).
+_LEG_MATCH: dict[str, str] = {"semantic": "meaning", "lexical": "words", "keys": "key"}
 
 
 def key_of(hit: ChunkHit) -> source_candidates.VersionKey:
@@ -212,25 +221,42 @@ def fuse_rrf(
     fused: list[ChunkHit] = []
     for key, h in by_key.items():
         score = 0.0
+        matched: list[str] = []
         if key in sem_rank:
             score += 1.0 / (RRF_K + sem_rank[key])
+            matched.append("meaning")
         if key in lex_rank and h.lexical_score > 0:
             score += w_lex / (RRF_K + lex_rank[key])
+            matched.append("words")
         if key in key_rank:
             score += 1.0 / (RRF_K + key_rank[key])
-        fused.append(dataclasses.replace(h, score=score))
+            matched.append("key")
+        fused.append(dataclasses.replace(h, score=score, matched=tuple(matched)))
     fused.sort(key=fused_order)
     return fused[:top_k]
 
 
+def one_leg(leg: str, hits: list[ChunkHit]) -> list[ChunkHit]:
+    """`hits`, one leg's page served unfused, each marked with what the leg matched; a
+    leg that names no match kind (one ordered by date, whose reads mark their hits with
+    `recent_match`) leaves them as they are."""
+    match = _LEG_MATCH.get(leg)
+    return [dataclasses.replace(h, matched=(match,)) for h in hits] if match else hits
+
+
+def recent_match(q: HybridSearchQuery) -> tuple[str, ...]:
+    """What matched each hit of a search ordered by date: a query word, or with no word
+    the literal alone, which the served hit names (`_as_search_hits`)."""
+    return ("words",) if q.tokens else ()
+
+
 def _structure(row: dict[str, Any]) -> dict[str, Any]:
     """The ChunkHit fields of a chunk row beyond its key and provenance: what its
-    metadata records (`read_structure`) and why the original hid its text. A chunk
-    records its place in the document only with a section path; without one the 0
-    `read_structure` answers is no place."""
+    metadata records (`read_structure`) and why the original hid its text."""
     meta = read_structure(row.get("chunk_metadata"))
     return {
-        "char_start": meta.char_start if meta.section_path else -1,
+        "char_start": meta.start,
+        "line_start": meta.line_start,
         "section_path": meta.section_path,
         "revision": meta.revision,
         "format": meta.format,
@@ -426,10 +452,9 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     params: dict[str, Any] = {}
     if q.shared_only:
         where.append("user_id = '-'")
-    if q.tags:
-        match = "hasAll" if q.tags_every else "hasAny"
-        where.append(f"{match}(tags, {{tags:Array(String)}})")
-        params["tags"] = q.tags
+    tag_filter = exact_tag_filter(q.tags, every=q.tags_every, exclude=q.exclude_tags)
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
     if q.since_seconds is not None:
         # Counted back from the time a search at a past time reads at.
         read_at = datetime.now(UTC) if q.record_ns is None else bound_time(q.record_ns)
@@ -547,6 +572,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             int(last["doc_version"]),
         )
     keys = [source_candidates.chunk_key(r) for r in page]
+    matched = recent_match(q)
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):
         batch = keys[start : start + 64]
@@ -567,6 +593,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             **_structure(columns[key]),
             ingested_at=columns[key].get("ingested_at"),
             dated_at=parse_iso_dt(ordered["dated_at"]),
+            matched=matched,
             **_provenance(columns[key]),
         )
         for ordered, key in zip(page, keys, strict=True)

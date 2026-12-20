@@ -285,8 +285,11 @@ curl -sX POST "$LOOM/v1/memory.set" \
   key as a path (a key of 101 dot-separated parts is past the bound). A call with a
   deeper argument is refused before validation with 422 `VALIDATION_FAILED`, on every op,
   read or write, and for an argument the op has no field for too. The `message` and
-  `field` name the first such argument in sorted order, never its value; a name that
-  cannot be echoed is left out. Nothing is written and nothing runs. A write that builds
+  `field` name the first such argument in sorted order, never its value: the message
+  writes the name quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), `field` holds it as
+  sent, and a name the rule writes as `(name not shown)` is left out of both. Nothing is
+  written and nothing runs. A write that builds
   a memory value around its arguments, as `procedure.add` does around `metadata`, answers
   422 `VALIDATION_FAILED` when the value it would store nests deeper, and stores nothing.
 
@@ -387,9 +390,9 @@ each gate and the handler do.
 | request   | `X-Loom-Call-Origin` and the other invocation headers | Optional caller metadata (origin, caller type, hook, conversation, prompt, tool call, benchmark ids) for the call's trace; see [Loom call observations](../operations/monitoring.md#loom-call-observations). A supplied `traceparent` parents the request span; the call span links to both.                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | response  | `X-Request-Id`                                        | Quote it in a bug report; the SDK errors carry it as `request_id` / `requestId`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | response  | `X-Schema-Version`                                    | The data-plane schema version.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| response  | `Server-Timing`                                       | The request's time from the outermost ASGI layer (`app`), the handler's part of it, with the restricted-access audit row written after the handler (`handler`), its waits on model providers and live sources, which its budget leaves out (`provider`), plus ClickHouse time, statement count and bytes read (`ch`), and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)).                                                                                                                                                                                                                                                                                                                                     |
+| response  | `Server-Timing`                                       | The request's time from the outermost ASGI layer (`app`), the handler's part of it, with the restricted-access audit row written after the handler (`handler`), its waits on model providers and live sources, which its budget leaves out (`provider`) and, for a request that [reads the whole namespace](../concepts/identities-and-namespaces.md#read-scope-inside-a-namespace), ClickHouse time, statement count and bytes read (`ch`) and pooled Postgres time and statement count ([`pg`](../architecture/storage-authority.md#pooled-connections)). The ledger row has the store figures of every request.                                                                                                                                                        |
 | response  | `X-RateLimit-Limit` / `-Remaining` / `-Reset`         | Token-bucket state for the call's op class: of the [tiers](#rate-limits) the call drew, the bucket with the smallest share of its limit left, or on a 429 the one that refused.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| response  | `Retry-After`                                         | Seconds to wait, on `429 RATE_LIMITED`, `503 OVERLOADED`, `503 AUTH_UNAVAILABLE`, `503 IDEMPOTENT_IN_PROGRESS` and `503 BACKEND_UNAVAILABLE` with reason `idempotency_unavailable`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| response  | `Retry-After`                                         | Seconds to wait, on an error that names a wait. With 429: `RATE_LIMITED`, `SERVER_BUSY`. With 409: `DIRECTORY_RECONCILING`. With 503: `OVERLOADED`, `BACKEND_UNAVAILABLE` (reason `idempotency_unavailable` included), `POSTGRES_UNAVAILABLE`, `AUTH_UNAVAILABLE`, `IDEMPOTENT_IN_PROGRESS`, `IDEMPOTENT_TAKEN_OVER`, `ADMISSION_CONTENDED`, `GRANT_BUSY`, `HOLDS_UNREADABLE`, `MIRROR_BEHIND`, `PROJECTION_BEHIND`, `PUBLICATION_PENDING`, `RETRY_BUDGET_EXHAUSTED`, `MODEL_CALL_DEFERRED`, `MODEL_CHANGE_IN_PROGRESS`, `CONFIG_DRIFT`, `PROCESS_STOPPING`, `SIGNUP_UNAVAILABLE`, `ASSISTANT_UNAVAILABLE` and `ASSISTANT_UPSTREAM_FAILED`. Below the table: when one of them names none.                                                                                 |
 | response  | `X-Loom-Traffic-Class`                                | The traffic class the call ran as and where it came from, `<class>;source=<source>`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | response  | `X-Idempotent-Replay: true`                           | The body is a stored replay, not a fresh execution.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | response  | `X-Loom-Ignored-Args`                                 | What the call sent and Loom did not apply: request headers it did not honour, fields the op itself declined, then keys it does not read (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -401,6 +404,17 @@ policy exposes when `LOOM_CORS_ORIGINS` is set: `X-Request-Id`,
 `X-Schema-Version`, `Server-Timing`, the three `X-RateLimit-*` headers,
 `X-Loom-Traffic-Class` and `Retry-After` (`server/main.py`).
 
+`Retry-After` is the wait an error names. A typed error sets it from its
+`retry_after_s` (`LoomServerError.headers`, `server/core/errors.py`), so the two are
+the same number; the transports, the auth routes and the middleware in front of them
+set it on the refusals they build themselves. `ASSISTANT_UNAVAILABLE` and
+`ASSISTANT_UPSTREAM_FAILED` name a wait only for a reason that is retryable
+([retrying](./errors.md#retrying)). A route outside the op registry can answer
+`429 RATE_LIMITED` or `503 BACKEND_UNAVAILABLE` with no wait and no header: a sign-up
+past its attempt limit, a bot whose create may be half done. Answers with no `code`
+carry the header too: an HTML page of the sign-in flows, an OAuth error
+(`temporarily_unavailable`, `slow_down`) and a SCIM 503.
+
 ## Unknown and removed fields
 
 An op's input model ignores a top-level key it has no field for, so Loom names
@@ -410,13 +424,18 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   not apply) and, when one is a near miss for a real field, `did_you_mean`
   (`{"namepsace": "namespace"}`). A `422 VALIDATION_FAILED` carries the same two
   fields in `detail`, and its message names each guess: `memory.get` with `key`
-  is told `did you mean 'memory_key' for 'key'?`. The identity keys (`org`,
-  `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
+  is told `did you mean 'memory_key' for 'key'?`. That clause writes the key
+  quoted and escaped, as
+  [a refusal writes a name](errors.md#the-error-envelope-over-http), or as
+  `(name not shown)`; the two fields hold the key as sent. The identity keys
+  (`org`, `namespace`, `agent`, `user_id`, `session_id`, `run_id`), `consumer`,
   `traffic_class`, `explain` and the idempotency keys are never reported.
 - An op that **changes state** (role `writer` or higher, or a viewer op that
   is audited or records state: any op the catalogue does not mark read-only)
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
-  write it would have made is not the one asked for.
+  write it would have made is not the one asked for. Its message writes the key
+  as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
+  hold the key as sent.
 - A call is refused with `422 VALIDATION_FAILED` before it runs, on any op, when
   the keys the op has no field for cannot all be listed: one is empty or not
   valid UTF-8, or together they pass 2,048 bytes, each counted as the longer of
@@ -739,8 +758,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `knowledge.citations.check`,
 `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
-`source.worker.poll` (`knowledge.source.worker.claim` and
-`knowledge.source.worker.stored`), `source.worker.write`
+`source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
+and `knowledge.source.worker.renew`), `source.worker.write`
 (`knowledge.source.worker.commit` and `knowledge.source.worker.put`), `run.progress` and `default` (`server/core/ratelimit.py`,
 `DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
 

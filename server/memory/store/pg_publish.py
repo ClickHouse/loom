@@ -18,7 +18,7 @@ import contextlib
 import contextvars
 import logging
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
@@ -38,7 +38,7 @@ from server.core.usage_counts import older_build_margin_s
 from server.insights.domain.audit_verify import REQUEUE_EVENT
 from server.memory.domain import recheck
 from server.memory.domain.record_kinds import KINDS
-from server.memory.store import pg_memory, review_gate
+from server.memory.store import pg_memory, pg_records, review_gate
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import (
     AUDIT_ROW,
@@ -48,8 +48,7 @@ from server.memory.store.pg_memory import (
     AdmissionMoved,
     Committed,
 )
-from server.memory.store.records import tombstone_kind_records
-from server.memory.store.rows import identity_key, next_version
+from server.memory.store.rows import identity_key
 from server.observability import pg_pipeline
 from server.settings import settings
 
@@ -133,7 +132,7 @@ class RecheckRefusedFirstWrite(RecheckRolloutRefused):
 
 
 # Set once this process read every live process keeping recheck times; one below that
-# afterwards is a rollback, which rule 552 says loses the times.
+# afterwards is a rollback, which rule 560 says loses the times.
 _recheck_kept_everywhere = False
 
 
@@ -151,7 +150,7 @@ async def refuse_recheck_before_rollout(rows: Sequence[Mapping[str, Any]]) -> No
     a head that holds one. While a live process of any deployment beating into this
     Postgres runs such a build, a commit of a row with a recheck time is refused (503,
     retry in 30 s), whichever write it is: a set, an update, a restore, an import, a copy,
-    a worker's version (docs/architecture/rolling-upgrades.md, rule 552). The live
+    a worker's version (docs/architecture/rolling-upgrades.md, rule 560). The live
     processes are read here, whatever this process's own `LOOM_DEPLOYMENT` (a CLI run from
     a host `.env` has none); a read that fails, or finds no live process because none
     runs, refuses too, but an error the read raises with its own code (503
@@ -429,15 +428,18 @@ class OwedRecord(NamedTuple):
 
 
 async def retire_kind_records(
-    owing: Sequence[OwedRecord], *, deadline: float, ch: _CHClient
+    owing: Sequence[OwedRecord], *, send: Callable[[jobs.Job], Awaitable[None]]
 ) -> BaseException | None:
     """Retire the records of the deleted kind rows these deliveries owe, a namespace and
-    kind at a time (a kind's records are its type's schema), and clear each group's target
-    as it lands. Here the delete is committed, whatever its writer's answer was; the
-    retirement keeps a record whose writer the authority holds live, or written since. A
-    group that fails stays owed and the rest go on, but a Postgres outage stops the rest
-    (they stay owed); the first error is returned: the lane counts a refusal, and
-    releases its claims on an outage."""
+    kind at a time (a kind's records are its type's schema): in one transaction each, under
+    the keys' record locks, the heads whose writer has no live row of the kind deleted, their
+    retired versions in a held `record.publish` job, and the group's targets cleared
+    (`pg_records.retire`); then the job's `send`, whose failure leaves it to the publish
+    loop. Here the delete is committed, whatever its writer's answer was; the retirement
+    keeps a record whose writer the authority holds live, or written since. A group that
+    fails stays owed and the rest go on, but a Postgres outage stops the rest (they stay
+    owed); the first error is returned: the lane counts a refusal, and releases its claims
+    on an outage."""
     groups: dict[tuple[str, str, str], list[OwedRecord]] = {}
     for owed in owing:
         org, namespace, _ = owed.delivery
@@ -445,31 +447,18 @@ async def retire_kind_records(
     first: BaseException | None = None
     for (org, namespace, kind), group in groups.items():
         keys = sorted({str(o.row["memory_key"]) for o in group})
-        try:
-            # Drawn before the live read: a record written after it is above it, within
-            # the hosts' clock skew, as every `next_version` is.
-            version = next_version()
-            # Read durably: a writer's absence retires its record. A lease spent before the
-            # read counts as the send's; one the standby wait ended is an outage.
-            pg_lease.check_lease(deadline)
-            live = await pg_memory.live_kind_writers(
-                org, namespace, keys, memory_type=kind, durable=True
-            )
-            pg_lease.check_lease_after_durable_read(deadline)
-            with pg_lease.leased(deadline):
-                await tombstone_kind_records(
-                    org,
-                    namespace,
-                    keys,
-                    schema=KINDS[kind].schema,
-                    version=version,
-                    ch=ch,
-                    live=live,
-                )
-            await pg_memory.complete(
+
+        async def clear(conn: Any, group: list[OwedRecord] = group) -> None:
+            await pg_memory.complete_in(
+                conn,
                 [o.delivery for o in group],
                 pg_memory.DECISION_RECORD,
                 tokens=[o.token for o in group],
+            )
+
+        try:
+            job = await pg_records.retire(
+                org, namespace, kind=kind, schema_name=KINDS[kind].schema, keys=keys, then=clear
             )
         except Exception as e:  # noqa: BLE001 — the rows stand; the record stays owed
             log.warning(
@@ -481,7 +470,12 @@ async def retire_kind_records(
             )
             first = first or e
             if isinstance(e, pg.PostgresUnavailableError):
-                break  # each namespace's durable read would wait out the same outage
+                break  # each namespace's transaction would wait out the same outage
+            continue
+        if job is not None:
+            # Committed with the cleared target: a send that fails is the loop's to make.
+            with contextlib.suppress(pg_lease.PublicationPending):
+                await send(job)
     return first
 
 

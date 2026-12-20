@@ -286,7 +286,7 @@ server/knowledge/app/source_titles.py::collect::1                               
 server/knowledge/app/source_worker_turns.py::_record::1                                write  # the source's record of a put a required suite holds; the put answers its refusal or its status either way
 server/knowledge/app/source_worker_turns.py::_release::1                               write  # release of a turn lease after the commit's write or a lost claim; a failed one expires by its TTL
 server/knowledge/app/source_worker_turns.py::_retire_revoked::1                        write  # a revoked turn's own retirement of the source's copies; the entry is queued and the answer's retired counts what went
-server/knowledge/app/source_worker_turns.py::handle_knowledge_source_worker_put::refused::2  answer  # put answers status over_budget: nothing was written and the status says so
+server/knowledge/app/source_worker_turns.py::_put::refused::2                         answer  # put answers status over_budget: nothing was written and the status says so
 server/knowledge/app/sources.py::_Caller.owner::1                                      fail_closed  # an unverifiable caller owns nothing, as one that owns nothing
 server/knowledge/app/sources.py::_WorkerViewer._role::1                                fail_closed  # an unverifiable grant shows no worker binding, owner or listing state, as for a reader without the role
 server/knowledge/app/sources.py::_end_import_jobs::1                                   write  # ending a removed chat source's archive import jobs, after the removal is written; a job left open stalls after seven days and frees its parts
@@ -590,6 +590,8 @@ server/memory/app/read_batch.py::Table.send::1                                  
 server/memory/app/read_receipts.py::_never_fails.safe::1                               telemetry
 server/memory/app/read_receipts.py::_record::1                                         telemetry
 server/memory/app/recall_credit.py::consumer_closed_loop::1                            telemetry
+server/memory/app/record_publish.py::send_held::2                                      write  # a job whose release failed is due again once its lease ends
+server/memory/app/record_publish.py::send_held::3                                      write  # the rows are in; a job left undeleted is sent again once its lease ends
 server/memory/app/reextract.py::replay.one::1                                          logged_only_nonanswer
 server/memory/app/reminders.py::run::1                                                 logged_only_nonanswer  # the reminder worker's pass: the namespace gets no reminder in this pass, its failure is noted on the pass and counted in the pass's outcome
 server/memory/app/rerank.py::_host_of::1                                               telemetry

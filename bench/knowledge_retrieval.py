@@ -176,6 +176,7 @@ FIXED_FIELDS = (
     "contains_whole",
     "tags",
     "tags_every",
+    "exclude_tags",
     "uri_prefix",
     "since_seconds",
     "since",

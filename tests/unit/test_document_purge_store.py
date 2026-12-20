@@ -415,6 +415,74 @@ async def test_a_job_queued_since_the_removal_survives_the_purge_on_clickhouse(
     assert counting.statements(f"count() AS n FROM {table} ")
 
 
+def _proposal(
+    proposal_id: str, decided_in: str, quoted_in: str, uri: str, version: int
+) -> dict[str, Any]:
+    """A version of a decision proposal held in `decided_in` that quotes `uri` of
+    `quoted_in`."""
+    return {
+        "org": ORG,
+        "namespace": decided_in,
+        "memory_key": f"decision:{proposal_id}",
+        "proposal_id": proposal_id,
+        "said_at": REMOVED - timedelta(days=1),
+        "doc_namespace": quoted_in,
+        "source_uri": uri,
+        "quotes": '[{"text": "we keep the sessions in the store"}]',
+        "state": "pending",
+        "version": version,
+    }
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_whole_purge_deletes_the_proposals_quoting_the_document_on_clickhouse(
+    world: _World, tmp_path: Path
+) -> None:
+    """A proposal holds its source's quotes. The statement runs on clickhouse-local over
+    the production table: a whole purge deletes every version of each proposal quoting
+    the address, whichever namespace holds its decision, and keeps one quoting another
+    address, or the same address of another namespace; the residue then reads clean."""
+    table = "loom.decision_proposals"
+    proposals = KeptCH(tmp_path, ddl("decision_proposals"))
+    await proposals.insert(
+        table,
+        [
+            _proposal("p1", "decisions", NS, "a.md", 1),
+            _proposal("p1", "decisions", NS, "a.md", 2),
+            _proposal("p2", NS, NS, "a.md", 1),
+            _proposal("p3", NS, NS, "b.md", 1),
+            _proposal("p4", NS, "other", "a.md", 1),
+        ],
+    )
+    world.heads = {"a.md": _head(3, "A", live=False)}
+    ch = _client(world)
+    recorded = ch.execute
+
+    async def execute(sql: str, params: dict[str, Any] | None = None, **kw: Any) -> None:
+        if table in sql:
+            await proposals.execute(sql, params)
+        await recorded(sql, params, **kw)
+
+    ch.execute = execute  # type: ignore[method-assign]
+    await document_purge.purge_documents(
+        ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), vectors="window", ch=ch
+    )
+    left = await proposals.query_all(f"SELECT DISTINCT proposal_id FROM {table}")
+    assert sorted(str(r["proposal_id"]) for r in left) == ["p3", "p4"]
+
+    counting = RecordingCH().on("AS vfloor", []).on("AS pfloor", [])
+    counting.on(
+        f"count() AS n FROM {table} ",
+        lambda sql, params: clickhouse_local.run([], sql, params, path=tmp_path),
+    )
+    counting.on("count() AS n FROM", [])
+    assert (
+        await document_purge.residue(ORG, NS, ["a.md"], **_removed({"a.md": {"A"}}), ch=counting)
+        == {}
+    )
+    assert counting.statements(f"count() AS n FROM {table} ")
+
+
 async def test_an_address_the_postgres_lock_finds_written_keeps_its_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

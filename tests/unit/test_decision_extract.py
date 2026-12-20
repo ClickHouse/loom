@@ -2467,7 +2467,7 @@ async def test_a_held_model_call_stops_the_run_before_any_write(monkeypatch) -> 
     report = await _run(window_chars=len(BODY) + 1)
     # The first window's decision is not written and nothing is retired; no third call.
     assert isinstance(report.held, ModelCallRefused) and len(calls) == 2
-    assert report.error == "model calls for o are held (MODEL_CALL_REFUSED); try again later"
+    assert report.error == "model calls for 'o' are held (MODEL_CALL_REFUSED); try again later"
     assert world.recorded == [] and world.deletes == [] and world.audits == []
     assert cli.exit_code(report) == 1
 
@@ -2489,7 +2489,7 @@ async def test_a_hold_on_a_write_s_embedding_stops_the_run_as_a_hold(monkeypatch
     monkeypatch.setattr(search, "handle_memory_search", held_search)
     report = await _run()
     # A hold, not a refused write: nothing is counted refused and nothing is retired.
-    assert report.held is not None and report.error.startswith("model calls for o are held")
+    assert report.held is not None and report.error.startswith("model calls for 'o' are held")
     assert report.dropped == [] and report.refused == []
     assert world.recorded == [] and world.deletes == [] and report.retired == []
     assert cli.exit_code(report) == 1

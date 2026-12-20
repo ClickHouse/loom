@@ -1438,6 +1438,10 @@
               "body",
               "options"
             ],
+            "source_worker_renew": [
+              "body",
+              "options"
+            ],
             "source_worker_resources": [
               "body",
               "options"
@@ -3788,6 +3792,7 @@
           "top_k",
           "uri_prefix",
           "tags_every",
+          "exclude_tags",
           "since",
           "until",
           "order",
@@ -3807,6 +3812,7 @@
           "top_k",
           "uri_prefix",
           "tags_every",
+          "exclude_tags",
           "since",
           "until",
           "order",

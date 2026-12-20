@@ -754,7 +754,11 @@ the version: `memory.record.history` of that record returns nothing, and
 redacted version row stays as the marker. A record that states the redacted text is
 deleted whichever version of the key it was written with, the live head's aside. The
 key's other records keep every field; a conflict row that named the deleted record goes
-with it.
+with it, and so does a decision proposal built on it (`loom.decision_proposals`), which
+holds the record with the changes its source stated. A decision's lineage edges stay:
+their quotes are the source document's words, which the decision cascade empties once
+the document is removed for privacy, and so does an erasure of the document's writer or
+namespace.
 
 A record under a schema named `requirement`, `hypothesis`, `experiment` or `decision` is
 that kind's record here, whether Loom or a caller registered the schema

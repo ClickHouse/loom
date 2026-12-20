@@ -369,6 +369,7 @@ _NOT_A_FILTER = {
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
+    "exclude_tags": ["draft"],
     "since_seconds": 3600,
     "dated": DateRange(datetime(2020, 1, 1, tzinfo=UTC), None),
     "uri_prefixes": ["doc://a"],

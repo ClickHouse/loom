@@ -12,10 +12,19 @@ each page of the listing before anything else, so one costs no fetch and no uplo
 is in no count and no observation. The list is that claim's: the next turn reads its own.
 A listed document that moved to an excluded id is not uploaded either, and its listed
 copy is retired as for any move.
+
+Each call of the reader (a page of the listing, a fetch, a removal or move check) is a
+step the turn's share of its source's upstream budget allows first (`budget.Pacer`). The
+share counts a step once: a step that sends the upstream more than one request sends the
+rest at the reader's own pace. The exchanges with the server renew the share when it is
+due, and `renew` does when none is; a server that answers no share leaves the steps
+unpaced. A renewal the server does not answer, from a build without the op or over its
+rate limit, is a wait and never ends the turn.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
 import dataclasses
@@ -23,10 +32,12 @@ import gzip
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterator
+import random
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
+from .budget import Pacer, Step
 from .loom_client import ClaimLost, LoomError, LoomOps, OpsUnavailable, RateLimited
 from .sync_binding import SyncBackend, SyncBinding
 from .sync_types import (
@@ -169,9 +180,12 @@ async def run_turn(
     digests: list[str],
     limits: SyncLimits,
     now: Callable[[], float],
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    rand: random.Random | None = None,
 ) -> TurnReport:
     """Claim one source and run its turn. `readers` and `digests` are what this worker
-    runs and holds; `now` reads the clock a reader's deadline is measured on."""
+    runs and holds; `now` reads the clock a reader's deadline is measured on, and
+    `sleep` waits on it for the turn's upstream share, renewed at points `rand` draws."""
     global _unavailable_logged_at
     try:
         claimed = await loom.claim(readers, digests)
@@ -201,7 +215,7 @@ async def run_turn(
             ],
         )
     try:
-        turn = _Turn(loom, backend, claimed, limits, now)
+        turn = _Turn(loom, backend, claimed, limits, now, Pacer(now=now, sleep=sleep, rand=rand))
     except LoomError:
         return TurnReport("stopped")
     report = await turn.run()
@@ -216,6 +230,11 @@ async def run_turn(
         report.retired,
         report.reader_stats,
     )
+    pacer = turn.pacer
+    if pacer.active:  # a share paced the reader: no line for a turn nothing paced
+        log.info(
+            "budget: rps=%g renewals=%d paused=%.0fs", pacer.rps, pacer.renewals, pacer.paused_s
+        )
     return report
 
 
@@ -229,6 +248,7 @@ class _Turn:
         claimed: dict[str, Any],
         limits: SyncLimits,
         now: Callable[[], float],
+        pacer: Pacer,
     ) -> None:
         source = _read(claimed, "source", dict)
         items = _read(source, "items", list)
@@ -281,6 +301,17 @@ class _Turn:
         # The listed documents of a mover that hold no copy and got no put, in listing
         # order: where each lives is asked only when a full listing needs it.
         self._unlocated: list[str] = []
+        # The turn's share of the upstream budget, from a server that answers one.
+        features = claimed.get("server_features")
+        self.pacer = pacer
+        pacer.take(
+            claimed,
+            features=frozenset(
+                one
+                for one in (features if isinstance(features, list) else [])
+                if isinstance(one, str)
+            ),
+        )
 
     def _report(
         self, outcome: str, listing: str = "", error: str = "", retry_after_s: int = 0
@@ -299,6 +330,9 @@ class _Turn:
         listing, error, paced = "partial", "", 0
         try:
             reader = await self._backend.bind(self._binding)
+            if not reader.budgeted and not self.pacer.declared:
+                # An upstream that answers no rate limit is paced to a declared rate alone.
+                self.pacer.off()
             self._reports = reader if isinstance(reader, ReportsOptions) else None
             if isinstance(reader, FollowsMoves) and reader.follows_moves():
                 self._mover = reader
@@ -315,6 +349,10 @@ class _Turn:
             paced = e.retry_after_s or POLL_INTERVAL_S
         except ReaderError as e:
             error = e.code if e.code in _TURN_ERRORS else "protocol"
+            if e.observation is not None:
+                # The upstream's rate limit: the last commit reports it before the share
+                # is released.
+                self.pacer.report(e.observation)
         except LoomError:
             error = "internal"
         try:
@@ -328,6 +366,61 @@ class _Turn:
     def _scope(self) -> dict[str, Any]:
         binding = self._binding
         return {"namespace": binding.namespace, "name": binding.name, "claim": self._claim}
+
+    async def _exchange(
+        self,
+        send: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+        arguments: dict[str, Any],
+        *,
+        renewal: bool = True,
+        answers: bool = False,
+    ) -> dict[str, Any]:
+        """Send one op with the budget's fields: the renewal when one is due and
+        `renewal` allows it, and with `answers` the rate-limit answers queued, which
+        `commit`, `put` and `renew` take. A put carries none: its arguments were measured
+        against the channel's bound without them, and the only answer a turn queues, the
+        rate limit that ends it, rides on the last commit. An op that is not answered
+        queues its answers again; the share an answer carries is taken."""
+        pacer = self.pacer
+        fields = pacer.fields(renewal=renewal and pacer.renewal_due(), answers=answers)
+        try:
+            answer = await send({**arguments, **fields})
+        except LoomError:
+            pacer.unsent(fields)
+            raise
+        pacer.take(answer)
+        return answer
+
+    async def _step(self) -> None:
+        """Wait until the turn's share allows one more reader step, renewing it as it
+        asks; `_Spent` at the turn's deadline."""
+        while True:
+            match await self.pacer.step(self._deadline):
+                case Step.GO:
+                    return
+                case Step.SPENT:
+                    raise _Spent
+                case Step.RENEW:
+                    await self._renew()
+
+    async def _renew(self) -> None:
+        """Renew the share through `renew`. A build without the op, and a rate limit of
+        the server's, answer no share: the pacer holds for one share's length, or for
+        the wait asked, and renews again. The answers it carried are queued again."""
+        pacer = self.pacer
+        fields = pacer.fields(renewal=True)
+        try:
+            answer = await self._loom.renew({**self._scope(), **fields})
+        except (OpsUnavailable, RateLimited) as e:
+            pacer.unsent(fields)
+            wait = e.retry_after_s if isinstance(e, RateLimited) else 0
+            pacer.hold(wait or pacer.lease_s)
+            return
+        except LoomError:
+            pacer.unsent(fields)
+            raise
+        if not pacer.take(answer):
+            pacer.hold(pacer.lease_s)
 
     async def _commit(
         self,
@@ -365,7 +458,8 @@ class _Turn:
             arguments["reader_stats"] = self._reports.counters()
         if done and self._absence_cut:
             arguments["absence_cut"] = True
-        answer = await self._loom.commit(arguments)
+        # The last commit releases the share: it asks for none.
+        answer = await self._exchange(self._loom.commit, arguments, renewal=not done, answers=True)
         if answer.get("status") != "ok":
             raise LoomError("UNREADABLE")
         self._checkpoint = checkpoint
@@ -400,7 +494,9 @@ class _Turn:
         while True:
             if ids is None and self._now() >= self._deadline:
                 raise _Spent
-            page = await self._loom.stored({**self._scope(), "after": after, **named})
+            page = await self._exchange(
+                self._loom.stored, {**self._scope(), "after": after, **named}
+            )
             for item in _read(page, "items", list):
                 if not isinstance(item, dict):
                     raise LoomError("UNREADABLE")
@@ -457,7 +553,15 @@ class _Turn:
         )
         try:
             with self._bound():
-                async for listed in pages:
+                # A page is a step: the first, and each after a page with more.
+                asks = True
+                while True:
+                    if asks:
+                        await self._step()
+                    try:
+                        listed = await anext(pages)
+                    except StopAsyncIteration:
+                        break
                     page = self._kept(listed)
                     self._counts["listed"] += len(page.items)
                     complete, more = page.complete, page.more
@@ -477,6 +581,7 @@ class _Turn:
                     # Past the last page the deadline cuts only the absence check.
                     if more and self._now() >= self._deadline:
                         raise _Spent
+                    asks = more
         except _Spent:
             # The page that was cut is listed again by the next turn: its checkpoint is
             # not committed, what its documents showed is.
@@ -537,6 +642,7 @@ class _Turn:
                 return
             if self._now() >= self._deadline:
                 raise _Spent
+            await self._step()
             with self._bound():
                 try:
                     moved = await mover.locate(listed, deadline=self._deadline)
@@ -593,6 +699,7 @@ class _Turn:
             return "", ""
         if self._puts >= self._limits.documents_per_turn or self._now() >= self._deadline:
             raise _Spent
+        await self._step()
         try:
             document = await reader.fetch(item.id, deadline=self._deadline)
         except ReaderError as e:
@@ -607,6 +714,7 @@ class _Turn:
             if held and e.code == "protocol":
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone.
+                await self._step()
                 if await reader.removed(item.id, deadline=self._deadline) == "gone":
                     return "gone", moved
             counts["failed"] += 1
@@ -651,7 +759,9 @@ class _Turn:
             raise ReaderError("reconnect_required")
         self._puts += 1
         try:
-            answer = await self._loom.put(arguments)
+            # The bound above measured the document alone: the put carries no
+            # rate-limit answer (`_exchange`).
+            answer = await self._exchange(self._loom.put, arguments)
         except LoomError as e:
             if e.code == _PUT_TOO_LARGE:
                 counts["too_large"] += 1
