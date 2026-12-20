@@ -87,6 +87,40 @@ export interface AssistantCitation {
   reason?: string;
   ref?: string;
   anchor?: string;
+  /** The cited item's title. */
+  title?: string;
+  /** The item's https link at its source. */
+  link?: string;
+  /** The date to show, ISO UTC: the modified date, else the created one. */
+  date?: string;
+  /** Which date `date` is: created, modified, or '' for none. */
+  date_kind?: "created" | "modified" | "";
+  /** When the item last changed at its source, ISO UTC. */
+  modified_at?: string;
+  /** When the item was created at its source, ISO UTC. */
+  created_at?: string;
+  /** When its source last confirmed the copy current, ISO UTC. */
+  synced_at?: string;
+  /** The item's lifecycle status, such as current or archived. */
+  status?: string;
+  /** How far readers may rely on the item's source, as graded. */
+  authority?: string;
+  /** True when the read covered the cited item completely. */
+  complete?: boolean;
+  /** Where the cited passage sits in its item (its locator). */
+  origin?: Record<string, unknown> | null;
+  /** The namespace the read found the item in. */
+  namespace?: string;
+  /** The name of the source that wrote the item. */
+  source?: string;
+  /** The kind of that source, such as wiki. */
+  source_kind?: string;
+  /** The item's tags, at most 20. */
+  tags?: string[];
+  /** The start of the cited item's text, at most 200 characters. */
+  snippet?: string;
+  /** For sql: the digest of the statement the read ran. */
+  sql_digest?: string;
 }
 
 export interface AssistantAskOutput {
@@ -3560,7 +3594,7 @@ export interface CollectionSettingsSetInput {
   archived_down_rank_factor?: number | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
   attribution_opt_out_add?: string[] | null;
-  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
   /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
   dry_run?: boolean;
@@ -17433,7 +17467,7 @@ export interface NamespaceRegisterInput {
   archived_down_rank_factor?: number | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
   attribution_opt_out_add?: string[] | null;
-  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. Confirmed by `preview_sha256` like an addition. */
+  /** Emails to take off the attribution opt-out list. Maps already rewritten keep `Participant`. An admin's change, confirmed by `preview_sha256` like an addition. */
   attribution_opt_out_remove?: string[] | null;
   /** Answer the preview of the call's previewed changes (the attribution opt-out list) with its `preview_sha256`, and write nothing. */
   dry_run?: boolean;

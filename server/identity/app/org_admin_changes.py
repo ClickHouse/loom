@@ -18,6 +18,7 @@ from server.core.errors import (
     OrgRegistryUnavailableError,
     PreconditionFailedError,
 )
+from server.core.listed_names import quoted_name
 from server.identity.api.models_org_admins import OrgAdminChangeInput, OrgAdminChangeOutput
 from server.identity.app.org_admin import one_org, own_authority
 from server.identity.store import namespaces as namespaces_repo
@@ -86,8 +87,8 @@ async def org_here(org: str) -> dict[str, Any]:
     if row["cell"] != settings.cell:
         at = f" at {row['host']}" if row.get("host") else ""
         raise PreconditionFailedError(
-            f"org {org!r} is placed on cell {row['cell']!r}, which holds its org admins: "
-            f"send the change to that cell{at}",
+            f"org {quoted_name(org)} is placed on cell {row['cell']!r}, which holds its org "
+            f"admins: send the change to that cell{at}",
             reason="cell",
         )
     return row

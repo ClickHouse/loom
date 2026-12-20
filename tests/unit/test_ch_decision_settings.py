@@ -32,6 +32,7 @@ from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
 from server.identity.app import namespace_classification
+from server.identity.store import instance_transfers
 from server.knowledge.app import source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -363,6 +364,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    # A reconcile after a Postgres restore ends a transfer by this read.
+    "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(
         "acme",

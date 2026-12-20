@@ -118,7 +118,9 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const restricted = ns?.classification === "restricted";
   const misses = restricted ? restrictedMisses(whoami, rows, { org, namespace }) : [];
   const canManage = restricted ? misses.length === 0 : canUpdateNamespace(whoami, rows, { org, namespace }, ns);
-  const canDelete = restricted ? misses.length === 0 : isNamespaceAdmin(whoami, rows, namespace);
+  // An admin of the namespace: it deletes the namespace, and alone reads and changes its
+  // attribution opt-out list, which the owner completing the registration does not.
+  const admin = restricted ? misses.length === 0 : isNamespaceAdmin(whoami, rows, namespace);
 
   // Repository mode: a code index shows only what applies to read-only source —
   // description, the join rule, danger zone.
@@ -339,6 +341,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
           key={`governance:${openKey}`}
           subject={subject}
           info={info}
+          admin={admin}
           locked={locked}
           reread={reread}
           hold={hold}
@@ -354,7 +357,7 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         ns={info}
         isRepo={isRepo}
         canManage={canManage}
-        canDelete={canDelete}
+        canDelete={admin}
         saving={saving}
         locked={locked}
         lockedReason={lockedReason}

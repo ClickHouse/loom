@@ -34,6 +34,7 @@ from server.core import cell as cell_state
 from server.core import org_names, pg
 from server.core.background import retrieve_task
 from server.core.cell_identity import IDENTITY_BYTES
+from server.core.listed_names import quoted_name
 from server.core.paths import ROUTER_MIGRATIONS_DIR
 from server.router import cell_admin, fingerprints, restore
 from server.router.limits import (
@@ -1071,7 +1072,9 @@ async def place(
                     raise PlacementRefused(reason)
             if row is None:
                 if taken := await case_variant(conn, org):
-                    raise PlacementRefused(f"org {org!r} is another spelling of org {taken!r}")
+                    raise PlacementRefused(
+                        f"org {quoted_name(org)} is another spelling of org {quoted_name(taken)}"
+                    )
                 await place_one(conn, org, cell_name, candidate, refusal)
                 row = await conn.fetchrow(_WINNER, org)
         winner = str(row["cell"]), str(row["deployment_id"])
