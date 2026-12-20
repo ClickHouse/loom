@@ -2261,7 +2261,9 @@ by-id write is confirmed by its commit, which keeps the newer version: a row old
 head it was read from is overtaken. Every other write answers 503 `PUBLICATION_PENDING`. A
 decision or kind op, whose `memory.set` answers it only for a `high` row, still writes the
 row's record and the rest of the call, then answers it with the `memory_key` and
-`record_id`; `question.answer` closes its question on that decision first.
+`record_id`; `question.answer` closes its question on that decision first. A row deleted
+meanwhile retires its record: a kind op names it all the same, and a decision op answers 409
+`PRECONDITION_FAILED`.
 
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.

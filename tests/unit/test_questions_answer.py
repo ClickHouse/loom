@@ -246,15 +246,15 @@ async def test_a_pending_decision_deleted_since_leaves_the_question_open(
     world: World,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a pending decision whose row was deleted before its record, which names no
-    record, closes the question on it."""
+    """Fails when the 409 of a pending decision whose row was deleted while it was written
+    closes the question, or the call answers anything else: the answer can be sent again."""
     asked = await ask()
 
     async def deleted(input: Any, *, provenance: Any) -> Any:
-        raise PublicationPending()
+        raise PreconditionFailedError("decision 'k' was deleted while this call wrote it")
 
     monkeypatch.setattr(questions, "handle_decision_record", deleted)
-    with pytest.raises(PublicationPending):
+    with pytest.raises(PreconditionFailedError):
         await answer(asked.question_id, "a")
     assert world.fake.tasks[asked.question_id]["status"] == "blocked"
 

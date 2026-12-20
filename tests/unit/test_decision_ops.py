@@ -446,16 +446,17 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     assert calls["resting"] == []  # read only for an answer
 
 
-def test_under_postgres_a_pending_row_deleted_since_answers_once_recorded(env, monkeypatch) -> None:
+def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, monkeypatch) -> None:
     """Fails when a pending row deleted before its head is read skips its record (which the
-    record write retires), links and supersedes behind no row, or names the record."""
-    from server.core import pg_lease
+    record write retires), links and supersedes behind no row, or answers anything but a
+    409: a pending would tell its caller that the decision stands."""
+    from server.core.errors import PreconditionFailedError
 
     ch, calls, h = env
     _publication_pending(monkeypatch, h, {})
-    with pytest.raises(pg_lease.PublicationPending) as pending:
+    with pytest.raises(PreconditionFailedError) as refused:
         asyncio.run(h.handle_decision_record(record_input(supersedes=["decision:" + "a" * 32])))
-    assert "record_id" not in pending.value.extra
+    assert "was deleted while this call wrote it" in str(refused.value)
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == []
 

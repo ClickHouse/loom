@@ -340,9 +340,9 @@ async def _write_decision(
     otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
     checked again before the row and before the record are written. A row whose publication
-    is pending (`set_kind_row`) gets its record all the same, and is returned as Postgres
-    holds it with `WrittenDecision.pending`; one deleted since answers PUBLICATION_PENDING
-    naming no record once its record is written and retired.
+    is pending (`set_kind_row`) gets its record all the same, and is returned as a read of
+    its Postgres head answers it, with `WrittenDecision.pending`; one deleted before that
+    read refuses (409) once its record is written and retired.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -419,25 +419,27 @@ async def _write_decision(
             raise_pending=False,
         )
     record_id = str(rec_out.record_id)
-    if pg.enabled():
-        if stored is not None:
-            return WrittenDecision(record_id, stored._row)
+    if stored is None:
         # The row as Postgres holds it: ClickHouse does not yet.
         ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
         head = (await memory_rows_by_identity_keys([ident])).get(ident)
-        if head is None:  # deleted since: the record write retired its record
-            raise pg_lease.PublicationPending()
+        if head is None:
+            # Deleted meanwhile: the record write or the delete retired the record.
+            raise PreconditionFailedError(
+                f"decision {key!r} was deleted while this call wrote it, and its record "
+                "retired: nothing this call wrote stands"
+            )
         # What the call made, as memory.record.write's pending names its record.
         pending = pg_lease.PublicationPending(memory_key=key, record_id=record_id)
         return WrittenDecision(record_id, head.model_dump(), pending)
-    # Retire the record if the writer's row was deleted before the record landed.
-    try:
-        await tombstone_kind_records(
-            org, namespace, [key], schema=SCHEMA_NAME, version=next_version()
-        )
-    except Exception as e:  # noqa: BLE001 — the decision is written
-        log.warning("decision: closing record check failed for %s: %s", key, e)
-    assert stored is not None  # only the Postgres authority answers PublicationPending
+    if not pg.enabled():
+        # Retire the record if the writer's row was deleted before the record landed.
+        try:
+            await tombstone_kind_records(
+                org, namespace, [key], schema=SCHEMA_NAME, version=next_version()
+            )
+        except Exception as e:  # noqa: BLE001 — the decision is written
+            log.warning("decision: closing record check failed for %s: %s", key, e)
     return WrittenDecision(record_id, stored._row)
 
 

@@ -259,11 +259,10 @@ async def checked_text(
 
 
 async def set_kind_row(input: MemorySetInput) -> MemorySetOutput | None:
-    """memory.set of a decision's or kind's row; None when it answers PublicationPending.
-    Under Postgres it answers such a row at its commit unless the row is 'high' (declared,
-    or detected credentials or card numbers), which waits for its publication: one the lanes
-    did not publish by its lease's end is committed all the same, so its caller writes the
-    row's record and the rest of the call, then answers the pending."""
+    """memory.set for a decision or kind row. Returns None when it raised
+    PublicationPending: the row is committed but not yet published (under Postgres only a
+    'high' row waits for publication), so the caller still writes the record and the rest of
+    the call, then raises the pending."""
     from server.memory.app.write import handle_memory_set
 
     try:
@@ -466,7 +465,8 @@ async def record_kind(
     pending: pg_lease.PublicationPending | None = None
     kind_state: KindState | None = None
     if written is None:
-        # What the call made, as memory.record.write's pending names its record.
+        # What the call made, as memory.record.write's pending names its record: a retired
+        # one when the row was deleted meanwhile.
         pending = pg_lease.PublicationPending(memory_key=key, record_id=record.record_id)
     else:
         kind_state = await _written_state(org, namespace, key, identity, spec.kind)

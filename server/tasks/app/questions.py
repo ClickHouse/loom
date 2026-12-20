@@ -938,9 +938,7 @@ async def handle_question_answer(input: QuestionAnswerInput) -> QuestionAnswerOu
                 ),
             )
             key, record_id = decided.memory_key, decided.record_id
-        except PublicationPending as e:
-            if "record_id" not in e.extra:
-                raise  # its row was deleted since, and its record retired
+        except PublicationPending as e:  # it names the decision's key and record
             pending, key, record_id = e, e.extra["memory_key"], e.extra["record_id"]
         stored = {
             "choice": choice,
