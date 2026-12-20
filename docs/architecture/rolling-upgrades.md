@@ -466,7 +466,7 @@ in ClickHouse as before.
     them too; run that erasure again once N serves. `tests/unit/test_namespace_guide.py`
     checks the refusal; the mixed-version gate does not. The gate counts the
     deployment's processes (`loom.instances` of its kind): an older process outside it
-    on the same ClickHouse, such as a branch server, is not counted.
+    that beats into the same `loom.instances`, such as a branch server, is not counted.
 
 25. **Platform-admin bots** (`loom.machine_identities.platform_admin`, migration
     `076_machine_platform_admin.sql`): the column's `UInt8 DEFAULT 0` reads 0 for every
@@ -474,7 +474,8 @@ in ClickHouse as before.
     issued by N, and its SSO account routes lack the human-only check. Both OAuth admin
     exchanges and `loom mint-token --platform-admin` therefore refuse until a fresh,
     nonempty fleet view shows every replica at migration 76 or later, including processes
-    outside the deployment on the same ClickHouse. Neither path uses the kind-filtered
+    outside the deployment that beat into the same `loom.instances`. Neither path uses the
+    kind-filtered
     replica cache. OAuth answers 503
     `temporarily_unavailable`; the CLI refreshes the fleet before minting and prints no
     token when it is unreadable or contains an older replica. Register and use such bots
@@ -883,7 +884,7 @@ in ClickHouse as before.
     goes, write an inactive row whose new columns read empty. So `knowledge.source.add`
     and `knowledge.source.update` answer 503 `OVERLOADED` (`retry_after_s` 30) for a
     source they would store with `kind` empty while any live process of any deployment
-    on the ClickHouse service (`loom.instances`, `read_live(all_deployments=True)`)
+    that beats into the same `loom.instances` (`read_live(all_deployments=True)`)
     reports a schema version below 96, or none has been read. N reads `source_kind`
     first and `kind` when it is empty, and `items_json` first and `config_json` when it
     holds no item, so a row N-1 rewrote reads as it wrote it. N-1's `sync_now` without
@@ -1410,8 +1411,8 @@ in ClickHouse as before.
     and never writes it active: its only rewrite retires the row, which leaves
     `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
     `knowledge.source.worker_assign` answers 503 `OVERLOADED` (`retry_after_s` 30) while
-    any live process of any deployment on the ClickHouse service reports a schema
-    version below the migration, or no heartbeat has been read; the gate reads the
+    any live process of any deployment that beats into the same `loom.instances`
+    reports a schema version below the migration, or no heartbeat has been read; the gate reads the
     number from one constant, which `tests/unit/test_assigned_source.py` holds to the
     migration's file name. The gate covers the roll forward only. N-1's
     `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
@@ -1477,8 +1478,8 @@ in ClickHouse as before.
     migration `159_namespace_finding_counts.sql`): N's worker
     writes a row of `loom.agent_runs` for each pass, under the id `cur-` and ten digits
     ([the scheduled pass](curator.md#the-scheduled-pass)). N-1 has no such worker. A
-    tick makes no pass while any live process of any deployment on the ClickHouse
-    service reports a schema version below the migration that adds
+    tick makes no pass while any live process that beats into the same
+    `loom.instances` reports a schema version below the migration that adds
     `loom.namespaces.curator_mode`, or no heartbeat has been read: a build below it
     cannot read the column, and lets a caller's `run.begin`, `run.complete` and
     `run.grade` write under a pass's id. The gate reads the number from the constant
@@ -1504,7 +1505,8 @@ in ClickHouse as before.
     (rule 12), and a namespace erasure it runs has no step for `loom.skills`. So
     `skill.save` answers 503 `OVERLOADED` with `retry_after_s: 30` until a fresh,
     nonempty fleet view shows every live replica at migration 128 or later, processes
-    outside the deployment on the same ClickHouse included (`machines.fleet_at`): no
+    outside the deployment that beat into the same `loom.instances` included
+    (`machines.fleet_at`): no
     skill is written while an N-1 replica could erase its namespace. `loom skill save`
     asks `ops.capabilities` first and exits 2 on a replica without the op. A rollback to
     N-1 after skills exist leaves them in place and unread, and a namespace erasure N-1
@@ -6653,15 +6655,15 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
      487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
-     their field rows' copies (rule 553), `shared_copy` and `shared_unpartition`, which copy
-     each shared copy's newest `loom.shared` row into its Postgres head, then rebuild
-     `loom.shared` without its partition key, and `table_copied:instances`, which copies
-     every process's heartbeat row, stopped and old ones too, before the first beat and
-     keeps the KeeperMap. A step may be added only by a release whose upgrade is a full
-     stop: a process of the build before it would run sagas while the step copies. N is the
-     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
-     N's first boot. Under the ClickHouse authority N runs no step and reads no record. A
-     rollback is the full stop's restore; N-1 ignores the table.
+     their field rows' copies (rule 553), `table_copied:instances`, which copies every
+     process's heartbeat row, stopped and old ones too, before the first beat and keeps the
+     KeeperMap, and last `shared_copy` and `shared_unpartition`, which copy each shared
+     copy's newest `loom.shared` row into its Postgres head, then rebuild `loom.shared`
+     without its partition key. A step may be added only by a release whose upgrade is a
+     full stop: a process of the build before it would run sagas while the step copies. N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot. Under the ClickHouse authority N runs no step and reads no
+     record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -11629,7 +11631,19 @@ in ClickHouse as before.
      `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
      check N's side; the mixed-version gate does not check this rule.
 
-555. **An org other than a token's own admits only a token issued after the person's
+555. **`search.query`'s window reaches the scoped repository's documents** (no migration;
+     nothing stored). Under a code scope N searches the repository's documents with the
+     request's `since` and `until`, so its knowledge section serves only the documents
+     dated inside the window, a repository file by its last commit. N-1 searches them
+     without the window and merges those dated outside it into the knowledge section. No
+     field changes, so no `ignored_args` names the difference and no SDK raises: during
+     the rollout a windowed call answers as the build that serves it does, and a `page`
+     call, whose knowledge leg runs again, can answer otherwise than its first page. A
+     rollback restores N-1's answer. `tests/unit/test_search_date_window.py` and
+     `tests/integration/test_repo_documents.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+556. **An org other than a token's own admits only a token issued after the person's
      newest link, and a session ends at its refresh once its account names another
      address** (`scim.refuses_auth` and `scim.refuses_subject`, on a cell that requires
      SCIM provisioning; no migration, no stored form): on N an org other than a token's

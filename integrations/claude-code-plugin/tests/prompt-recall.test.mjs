@@ -23,6 +23,7 @@ import {
   renderRecall,
   RECALL_SECTIONS,
   SEEN_CAP,
+  subagentQuery,
 } from "../lib/prompt-recall.mjs";
 
 const PACK = {
@@ -1538,4 +1539,28 @@ test("the parts that explain who spoke and when stay while a kept line carries t
     ["memory:app/sync", named],
   ]);
   assert.deepEqual(recalled(renderRecall(one, []).text), [legend(SPEAKER_PART), named]);
+});
+
+test("subagentQuery: the pending calls of the subagent's type, sharing 2000 characters", () => {
+  const call = (id, name, prompt, type) => ({
+    message: { content: [{ type: "tool_use", id, name, input: { prompt, subagent_type: type } }] },
+  });
+  const done = (id) => ({ message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+  const objs = [
+    call("a1", "Agent", "an earlier task"),
+    done("a1"),
+    call("a2", "Agent", "x".repeat(1500)),
+    call("a3", "Task", "y".repeat(1500), "general-purpose"),
+    call("a4", "Agent", "review the diff", "loom-reviewer"),
+    call("a5", "Read", "not a subagent"),
+  ];
+  assert.equal(subagentQuery(objs, "general-purpose"), `${"x".repeat(999)}\n${"y".repeat(999)}`);
+  assert.equal(subagentQuery(objs, "loom-reviewer"), "review the diff");
+  assert.equal(subagentQuery(objs, "Explore"), "");
+  assert.equal(subagentQuery([null, { message: { content: "text" } }], "general-purpose"), "");
+  // A secret the cut would split is redacted whole first.
+  const secret = `ghp_${"a".repeat(36)}`;
+  const query = subagentQuery([call("a6", "Agent", `${"x".repeat(1990)} ${secret}`)], "general-purpose");
+  assert.equal(query.length, 2000);
+  assert.doesNotMatch(query, /ghp_/);
 });

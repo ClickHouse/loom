@@ -2766,9 +2766,10 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     source (S3m), the most common labels of the unchecked sources (S4t), the counts and
     samples of the labels kept (S4), the titles that name the person in one namespace and
     in several (S5, S5m), the heads a speaker erasure matches by hash past the preview,
-    page by page (S6), the map keys of the heads ClickHouse is still owed (S7), and the
-    labels of the documents an earlier answer listed, deleted ones included. S0 runs bare
-    and over an org admin's view, as an org-wide preview reads it."""
+    page by page (S6), the live heads whose older versions an attribution opt-out purges
+    (S6v), the map keys of the heads ClickHouse is still owed (S7), and the labels of the
+    documents an earlier answer listed, deleted ones included. S0 runs bare and over an
+    org admin's view, as an org-wide preview reads it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
@@ -2793,6 +2794,9 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
             after=after,
             ch=ch,
         )
+    await store.versions_naming(
+        ORG, NS, prefix="k1:", emails=hashed, names=hashed, limit=1000, ch=ch
+    )
     await store.candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.deleted_candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.candidate_count(ORG, NS, keys, deleted=False, ch=ch)
@@ -2806,6 +2810,23 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.titles_naming_org(ORG, [NS, "n2"], needles, limit_by=200, ch=ch)
     await store.owed_map_keys(ORG, NS, [("doc://a", 3), ("doc://b", 1)], ch=ch)
     await documents.head_labels(ORG, NS, ["doc://a"], include_superseded=True, ch=ch)
+
+
+async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The attribution opt-out reads: one namespace's stored list, a page of the namespaces
+    that hold one (its cursor is bound, so one page renders the statement), the governance
+    leg's state of namespaces across orgs, the org's lists a user erasure blanks the adder
+    in, and `collection.list`'s read-back of a page's lists. The case pins the ClickHouse
+    authority: under Postgres the registry reads go to its head and send no statement."""
+    from server.erasure.store import steps_principals
+    from server.identity.store import namespaces as namespaces_repo
+    from server.knowledge.store import attribution_optout as store
+
+    await store.read_list(ORG, NS, ch=ch)
+    await store.namespaces_with_lists(ch=ch)
+    await store.read_states([(ORG, NS), ("o2", "n2")], ch=ch)
+    await steps_principals.opt_out_lists(ORG, ch=ch)
+    await namespaces_repo.opt_out_lists(ORG, [NS, "n2"], ch=ch)
 
 
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -3920,6 +3941,14 @@ def cases() -> list[Case]:
             "server.knowledge.store.speaker_matches",
             _speaker_matches,
             {},
+        )
+    )
+    out.append(
+        Case(
+            "attribution_optout",
+            "server.knowledge.store.attribution_optout",
+            _attribution_optout,
+            {"storage_authority": ("clickhouse",)},
         )
     )
     out.append(

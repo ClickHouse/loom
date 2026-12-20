@@ -559,8 +559,8 @@ _PERSON_FIELD_INSTEAD = {
     ),
     "members_notified": (
         "A person confirms that channel members were told, in the dashboard or by running "
-        "`loom knowledge source add` (or `update`) `--namespace <ns> --name <source>` with "
-        "the change's flags and `--members-notified`. Show the person the notice the same "
+        "`loom knowledge source update --namespace <ns> --name <source>` with the change's "
+        "flags and `--members-notified`. Show the person the notice the same "
         f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
