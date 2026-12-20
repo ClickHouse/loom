@@ -22,6 +22,7 @@ import asyncio
 import base64
 import contextlib
 import hashlib
+import inspect
 import json
 import time
 import uuid
@@ -1387,7 +1388,9 @@ async def test_under_postgres_an_upload_record_written_while_the_users_step_runs
 
     async def recorded_count(conn: Any, table: str, *given: Any) -> int:
         if table == uploads:
-            counted.append(list(given[-1]))
+            # By name: the count takes more than the held originals after its scope.
+            bound = inspect.signature(count_originals).bind(conn, table, *given)
+            counted.append(list(bound.arguments["held_originals"]))
         return await count_originals(conn, table, *given)
 
     monkeypatch.setattr(steps_pg, "_delete_pages", delete_after_the_upload)
