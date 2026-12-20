@@ -1319,11 +1319,12 @@ class OverloadedError(LoomServerError):
     under the Postgres authority while a live process lacks the recheck columns or one that
     lacks them beat within the live window and the shutdown drain budget, or when no live
     process was read because the read failed with no code of its own or no server runs
-    (`reason: "rollout_incomplete"`, `retry_after_s` 30; a Postgres outage or a full
-    Postgres pool answers with its own error); `decision.review` while a live replica lacks
-    the review records table (`retry_after_s` 30), while another review of the decision is
-    being saved (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger
-    cannot be read when an attestation no record explains must be recorded first
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30; at that read a Postgres outage
+    answers 503 `POSTGRES_UNAVAILABLE`, and a full Postgres pool this code with no
+    `reason`); `decision.review` while a live replica lacks the review records table
+    (`retry_after_s` 30), while another review of the decision is being saved
+    (`retry_after_s` 1), or while a namespace erasure runs or the erasure ledger cannot be
+    read when an attestation no record explains must be recorded first
     (`retry_after_s` 2; nothing was written); `session.brief_save` while another save of the
     same session brief held its claim past the 10 s wait (`retry_after_s` 2; nothing was
     written); `code.repo.set_pr_decisions` while another save of the same trunk's switches
