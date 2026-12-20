@@ -16,17 +16,30 @@ from server.insights.store import sql_access
 from server.settings import settings
 
 _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
+# The role's privileges on every relation, column and schema of the database, spelled as
+# `RoleState.privileges` says, and the grantor of each one the object's owner did not
+# grant.
 _ROLE = """
+WITH objects AS (
+  SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS object,
+         c.relowner AS owner, c.relacl AS acl
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  UNION ALL
+  SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) || '.' || quote_ident(t.attname),
+         c.relowner, t.attacl
+  FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
+       JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE t.attacl IS NOT NULL AND NOT t.attisdropped
+  UNION ALL
+  SELECT quote_ident(n.nspname), n.nspowner, n.nspacl FROM pg_namespace n
+), held AS (
+  SELECT o.object || ' ' || a.privilege_type AS privilege, a.grantor, a.grantee, o.owner
+  FROM objects o, aclexplode(o.acl) a
+)
 SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
-  ARRAY(SELECT n.nspname || '.' || c.relname || ' ' || a.privilege_type
-        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
-             aclexplode(c.relacl) a
-        WHERE a.grantee = r.oid ORDER BY 1) AS privileges,
-  ARRAY(SELECT ARRAY[n.nspname || '.' || c.relname || ' ' || a.privilege_type,
-                     pg_get_userbyid(a.grantor)::text]
-        FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace,
-             aclexplode(c.relacl) a
-        WHERE a.grantee = r.oid AND a.grantor <> c.relowner ORDER BY 1) AS granted_by_others,
+  ARRAY(SELECT h.privilege FROM held h WHERE h.grantee = r.oid ORDER BY 1) AS privileges,
+  ARRAY(SELECT ARRAY[h.privilege, pg_get_userbyid(h.grantor)::text] FROM held h
+        WHERE h.grantee = r.oid AND h.grantor <> h.owner ORDER BY 1) AS granted_by_others,
   ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
         WHERE m.member = r.oid ORDER BY 1) AS member_of,
   array_remove(ARRAY[

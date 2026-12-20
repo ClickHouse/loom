@@ -36,12 +36,14 @@ _VIEWS = ("loom.sql_surface_link SELECT", "loom.sql_surface_restricted SELECT")
 GOOD_ROLE = {
     "conn_limit": 32,
     "config": ["statement_timeout=30s", "transaction_timeout=60s"],
-    "privileges": [*_VIEWS, "loom.sql_surface_scope SELECT"],
+    "privileges": ["loom USAGE", *_VIEWS, "loom.sql_surface_scope SELECT"],
     "member_of": [],
     "attributes": [],
     "granted_by_others": [],
     "admin_option": True,
 }
+# What role_problem says the role holds its privileges beyond.
+_BEYOND = "beyond USAGE on schema loom and SELECT on the three views"
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
 ON_CLICKHOUSE = {
@@ -449,6 +451,37 @@ async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps
     assert postgres["conn"].sent == []
 
 
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        # Postgres lets only a superuser alter a superuser, so altering it would fail on
+        # Postgres's error rather than this refusal.
+        ({"attributes": ["SUPERUSER"]}, "it holds SUPERUSER"),
+        ({"member_of": ["pg_read_all_data"]}, "it is a member of pg_read_all_data"),
+        (
+            {
+                "privileges": [*GOOD_ROLE["privileges"], "loom.sql_access.org SELECT"],
+                "granted_by_others": [["loom.sql_access.org SELECT", "g"]],
+            },
+            f"it holds loom.sql_access.org SELECT (granted by g, who revokes it), {_BEYOND}",
+        ),
+    ],
+)
+async def test_a_role_holding_what_migrate_leaves_is_refused_before_it_is_altered(
+    postgres: dict[str, Any], change: dict[str, Any], problem: str
+) -> None:
+    """Loom's role may alter the role, but the setup would refuse it after: it sends
+    nothing to Postgres and names the admin who fixes it."""
+    postgres["conn"] = _Conn(roles=[{**GOOD_ROLE, **change}])
+    ch = _fresh()
+    reason = (await app.point(ch, rotate=True)).closed
+    assert reason == (
+        f"the Postgres role {ROLE}: {problem}: an admin fixes it, then run `loom migrate`"
+    )
+    assert postgres["conn"].sent == []
+    assert ch.executed() == surface_pg.closed_sql("loom")
+
+
 async def test_a_superuser_sets_the_role_up_without_createrole(postgres: dict[str, Any]) -> None:
     postgres["conn"] = _Conn(superuser=True, createrole=False)
     assert await app.point(_fresh(), rotate=True) == OPEN
@@ -463,10 +496,7 @@ async def test_an_admins_role_is_checked_and_never_altered(
     postgres["conn"] = _Conn(roles=[wide])
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
-    assert reason == (
-        f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, beyond SELECT on the "
-        "three views"
-    )
+    assert reason == f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, {_BEYOND}"
     assert postgres["conn"].sent == []
     assert ch.executed() == surface_pg.closed_sql("loom")
 
@@ -801,6 +831,10 @@ def test_the_role_is_bounded_by_the_transaction_setting_its_postgres_has() -> No
     )
 
 
+def test_the_setup_revokes_create_on_schema_loom() -> None:
+    assert f"REVOKE CREATE ON SCHEMA loom FROM {ROLE}" in surface_pg.role_access_sql(ROLE, 170000)
+
+
 def _state(**changes: Any) -> surface_pg.RoleState:
     base = {
         "limit": 32,
@@ -819,11 +853,22 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         (_state(config=("statement_timeout=30s",)), "it sets transaction_timeout to nothing"),
         (_state(config=("statement_timeout=0", "transaction_timeout=60s")), "statement_timeout"),
         (_state(config=("statement_timeout=2min", "transaction_timeout=60s")), "statement_timeout"),
-        (_state(privileges=_VIEWS), "it lacks loom.sql_surface_scope SELECT"),
+        (_state(privileges=("loom USAGE", *_VIEWS)), "it lacks loom.sql_surface_scope SELECT"),
+        (
+            _state(privileges=(*_VIEWS, "loom.sql_surface_scope SELECT")),
+            "it lacks loom USAGE",
+        ),
         (
             _state(privileges=(*GOOD_ROLE["privileges"], "loom.sql_surface_scope INSERT")),
             "it holds loom.sql_surface_scope INSERT",
         ),
+        # A column's privilege and a schema's are refused as a relation's is.
+        (
+            _state(privileges=(*GOOD_ROLE["privileges"], "loom.sql_access.org SELECT")),
+            f"it holds loom.sql_access.org SELECT, {_BEYOND}",
+        ),
+        (_state(privileges=(*GOOD_ROLE["privileges"], "loom CREATE")), "it holds loom CREATE"),
+        (_state(privileges=(*GOOD_ROLE["privileges"], "public USAGE")), "it holds public USAGE"),
         (_state(member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
         (_state(attributes=("CREATEROLE",)), "it holds CREATEROLE"),
         # A grant the tables' owner did not make names its grantor, who revokes it.
@@ -832,8 +877,7 @@ def _state(**changes: Any) -> surface_pg.RoleState:
                 privileges=(*GOOD_ROLE["privileges"], "loom.sql_access SELECT"),
                 granted_by_others=(("loom.sql_access SELECT", "g"),),
             ),
-            "it holds loom.sql_access SELECT (granted by g, who revokes it), beyond SELECT on "
-            "the three views",
+            f"it holds loom.sql_access SELECT (granted by g, who revokes it), {_BEYOND}",
         ),
         # What `loom migrate` cannot reset comes before what it can.
         (_state(limit=40, member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
@@ -861,6 +905,28 @@ _WIDE = (*GOOD_ROLE["privileges"], "loom.sql_access SELECT")
         (_state(privileges=_WIDE, granted_by_others=(("loom.sql_access SELECT", "g"),)), True),
         # Another role's SELECT on one of the three views is what the role holds anyway.
         (_state(limit=40, granted_by_others=(("loom.sql_surface_scope SELECT", "g"),)), False),
+        (_state(granted_by_others=(("loom USAGE", "g"),)), False),
+        # The owner's revoke on a table takes its column grants too, and the setup revokes
+        # CREATE on schema loom; another role's grant of either stays.
+        (_state(privileges=(*GOOD_ROLE["privileges"], "loom.sql_access.org SELECT")), False),
+        (_state(privileges=(*GOOD_ROLE["privileges"], "loom CREATE")), False),
+        (
+            _state(
+                privileges=(*GOOD_ROLE["privileges"], "loom.sql_access.org SELECT"),
+                granted_by_others=(("loom.sql_access.org SELECT", "g"),),
+            ),
+            True,
+        ),
+        (
+            _state(
+                privileges=(*GOOD_ROLE["privileges"], "loom CREATE"),
+                granted_by_others=(("loom CREATE", "g"),),
+            ),
+            True,
+        ),
+        # A privilege on a column or a schema outside schema loom.
+        (_state(privileges=(*GOOD_ROLE["privileges"], "public.other.a SELECT")), True),
+        (_state(privileges=(*GOOD_ROLE["privileges"], "public CREATE")), True),
     ],
 )
 def test_what_migrate_leaves_in_a_role_loom_owns(state: surface_pg.RoleState, left: bool) -> None:
@@ -1163,13 +1229,12 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(
         f"LOOM_SQL_SURFACE_PG_CONNECTIONS 32: {fix}"
     )
     assert doctor["conn"].sent == []
-    # A role holding more than SELECT on the three views.
-    wide = [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"]
+    # A role holding more than its USAGE on schema loom and SELECT on the three views.
+    wide = [*GOOD_ROLE["privileges"], "loom CREATE", "loom.sql_access SELECT"]
     doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "privileges": wide}])
     text = (await app.doctor_checks(_doctored()))[0][2]
     assert text == (
-        f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, beyond SELECT on the "
-        f"three views: {fix}"
+        f"the Postgres role {ROLE}: it holds loom CREATE, loom.sql_access SELECT, {_BEYOND}: {fix}"
     )
     assert doctor["conn"].sent == []
 
@@ -1181,7 +1246,20 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(
         ({"attributes": ["CREATEDB"]}, "it holds CREATEDB"),
         (
             {"privileges": [*GOOD_ROLE["privileges"], "public.other SELECT"]},
-            "it holds public.other SELECT, beyond SELECT on the three views",
+            f"it holds public.other SELECT, {_BEYOND}",
+        ),
+        (
+            {"privileges": [*GOOD_ROLE["privileges"], "public CREATE"]},
+            f"it holds public CREATE, {_BEYOND}",
+        ),
+        # A column grant another role made, which the owner's revoke on the table leaves.
+        (
+            {
+                "privileges": [*GOOD_ROLE["privileges"], "loom.sql_access.org SELECT"],
+                "granted_by_others": [["loom.sql_access.org SELECT", "loom_grantor"]],
+            },
+            "it holds loom.sql_access.org SELECT (granted by loom_grantor, who revokes it), "
+            f"{_BEYOND}",
         ),
         # A grant in schema loom another role made, which `loom migrate`'s revoke leaves.
         (
@@ -1189,8 +1267,7 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(
                 "privileges": [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"],
                 "granted_by_others": [["loom.sql_access SELECT", "loom_grantor"]],
             },
-            "it holds loom.sql_access SELECT (granted by loom_grantor, who revokes it), beyond "
-            "SELECT on the three views",
+            f"it holds loom.sql_access SELECT (granted by loom_grantor, who revokes it), {_BEYOND}",
         ),
         # The limit `loom migrate` resets is not what the doctor names here.
         (
