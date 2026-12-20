@@ -77,3 +77,18 @@ def test_a_line_index_names_the_line_of_a_byte_and_where_each_line_ends() -> Non
     assert lines_of == [1, 1, 1, 1, 2, 2, 2, 2, 3, 4]
     # The last line has no line feed: it ends with the text.
     assert [index.end_of(n) for n in (1, 2, 3, 4)] == [3, 7, 8, len(data)]
+
+
+@pytest.mark.parametrize("text", ["", "a", "a\n", "\n\n", "ab\r\ncd\n\ne", "доки\n中文\r\n終"])
+def test_line_of_numbers_each_character_by_the_line_split_lines_puts_it_in(text: str) -> None:
+    """Fails when `line_of` numbers a character of a text by another line than the one
+    `split_lines` puts it in (a line feed belongs to the line it ends)."""
+    feeds = doc_lines.line_feeds(text)
+    at = 0
+    for number, line in enumerate(doc_lines.split_lines(text), start=1):
+        end = text.find("\n", at)
+        end = len(text) if end == -1 else end + 1
+        assert text[at:end].removesuffix("\n").removesuffix("\r") == line
+        assert [doc_lines.line_of(feeds, i) for i in range(at, end)] == [number] * (end - at)
+        at = end
+    assert at == len(text)

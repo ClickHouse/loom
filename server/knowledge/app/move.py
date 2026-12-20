@@ -40,6 +40,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import (
     anchoring,
+    attribution_optout,
     chunk_writes,
     discussion_writes,
     document_effects,
@@ -125,7 +126,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     transport checked writer on `namespace`; `to_namespace` is checked here, and one the
     caller cannot write answers found=False, never a 403 that says it exists. It never
     answers PUBLICATION_PENDING: a row committed under the Postgres authority counts as
-    written."""
+    written. A meeting moved names nobody on the target's attribution opt-out list once
+    the rewrite the call starts has run."""
     # not served: a move copies rows; it serves no text
     from server.auth.authz import Role, row_in_scope
 
@@ -200,6 +202,10 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
                     failures.append((uri, e))
 
         await asyncio.gather(*(one(u) for u in uris))
+    if any(discussion_kind(json_object(docs[u].metadata)) == "meeting" for u in moved):
+        # A copy keeps its chunks, so the meeting maps moved in are read against the
+        # target's attribution opt-out list after the move, as a confirmed list is.
+        attribution_optout.schedule_rewrite(input.org, to)
     if failures:
         _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(

@@ -564,6 +564,10 @@ says; then:
    Before it runs any erasure again, `--apply` brings the restored store's legal holds up
    to the other store's (the `legal_holds` step below); if that step fails it exits 1 with
    no erasure run, and is run again.
+   Over the typed records written since the point, it then sends again each Postgres head
+   ClickHouse lacks and closes each active ClickHouse record no head holds, after running
+   the first boot's record copies if the restore predates them ([storage
+   layout](../architecture/storage-layout.md#deliveries)); the dry run counts both.
 5. With sign-in on, issue again what step 1 recorded, as
    [after a restore](#connected-account-authority-after-a-restore) says. Start the
    deployment. For a cell step 3 closed, reopen it with
@@ -782,7 +786,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   to a point before a copy ended it copies again the ClickHouse rows that copy left frozen:
   the rows as they were at the copy, less what a user erasure deleted or took the user out
   of since
-  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules));
+  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules)). A
+  user erasure the reconcile then runs again revokes the user's grants, takes the user off
+  the invitations they made and out of their groups, retires their personal collection and
+  takes their id off the collections they made;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -923,6 +930,11 @@ ledger's days by that much. It reads the code repository registry before it writ
 refuses when that read fails. Every step it runs is idempotent, so a reconcile cut off, or
 one that exits 1, is run again whole before the deployment starts; the knowledge deliveries
 it held are listed as parked by `GET /v1/health?include=postgres` until a run completes.
+An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
+erasures. After a Postgres restore it rebuilds it again after them when the registry has a
+delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
+user's personal collection, the collections they made), so a run with every process stopped
+ends with the mirror equal to the head.
 
 ### Republication
 
@@ -994,7 +1006,10 @@ run again and was committed after that erasure completed: running the erasure ag
 delete the write, which no writer asked for. The refusal names each such erasure. Then
 restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
-point is lost, as after any restore. The count dates a memory revision by its oldest row in
+point is lost, as after any restore. A grant, a group and a collection tree row are dated by
+their `version`, an invitation by `created_at`, and a registry row by `updated_at`. A user
+erasure's rewrite of a group or a grant takes one version above the row and keeps its date,
+so it is not such a write. The count dates a memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it

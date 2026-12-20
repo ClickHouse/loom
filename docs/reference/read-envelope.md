@@ -7,7 +7,8 @@ answer carries only the fields its op has adopted, which the op's entry in the
 [operations reference](operations.md) lists: the answers about another time carry
 `coverage`, and `search.query`, `knowledge.search`, `memory.search` and `context.pack`
 always do. This page lists the fields, the coverage block and its vocabularies, the
-summary sentence, and how `render_next` renders a continuation for each transport.
+summary sentence, the evidence fields every document hit carries, and how `render_next`
+renders a continuation for each transport.
 
 ## Envelope fields
 
@@ -203,12 +204,15 @@ its state:
 | A worker syncs it: `current` within a day of a verified healthy turn; `not_syncing` past a day, after a failed turn or when it needs a person; else `unknown`. | `current`, `not_syncing` or `unknown` |
 | Its last turn failed, or its credential, owner or governance stopped it.                                                                                       | `not_syncing`                         |
 | Its status is one this build does not know.                                                                                                                    | `unknown`                             |
-| It never synced, or last synced more than twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` ago.                                                             | `behind`                              |
+| It never synced, or last synced longer ago than its bound, below.                                                                                              | `behind`                              |
 | Otherwise.                                                                                                                                                     | `current`                             |
 
-A source without a sync time never reads `current`. `lag_bound_s` is twice
-`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, past which the source reads `behind`, or for
-a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the
+A source without a sync time never reads `current`. `lag_bound_s` is
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` times
+`LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR` (3 by default), rounded up, past which the
+source reads `behind`, or for a source a worker syncs a day, past which it reads
+`not_syncing`. A source that reads `not_syncing` keeps its bound; one that reads
+`unknown` for a status this build does not know has none. Each server judges the
 sources of a namespace when it reads them, with the sync interval as it is then, and keeps
 the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. The states are read
 beside the search, one read at a time for each namespace, which every search that needs
@@ -326,6 +330,84 @@ were all searched. No cut drops a leg or shortens the summary, which names every
 the live sources searched and up to five sources per state that is not current, so more
 legs, legs that were not searched or long source names can keep a block above 1,000
 characters.
+
+## Evidence fields
+
+Every document hit, from `knowledge.search` and from the document leg of `search.query`,
+carries the same evidence fields beside its text. They say where the hit came from and
+how far to rely on it. Each is computed from the reads the search makes for its page
+(its legs, the page's documents, the lifecycle and the sources' sync state), and none is
+filled with a guess. A value Loom does not know is `null`, and
+no time earlier than 1971 is served: an upstream that sends 0 for an unknown time, or a
+stored epoch, reads `null`.
+
+| Field          | Type            | Meaning                                                                                                                                                                                    |
+| -------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ref`          | string          | The hit's stable ref, `doc:` and 24 hex characters: the same namespace, address, chunk and document version give the same ref on every search. It names no stored address.                 |
+| `created_at`   | string or null  | When the item was created at its source, ISO 8601 in UTC; `null` when the source does not say.                                                                                             |
+| `authority`    | string          | The grade an admin set on the hit's source (`primary`, `authoritative`, `corroborating`); `unrated` for a source with no grade and for a hit no source wrote.                              |
+| `evidence`     | string          | `discovery`: the hit is a passage a search found, not the whole item.                                                                                                                      |
+| `matched_by`   | list of strings | How the hit matched, the most exact first (below).                                                                                                                                         |
+| `text_range`   | object or null  | Where the hit's text sits in the text `knowledge.get` serves of its document by default (below).                                                                                           |
+| `rerank_score` | number or null  | The score the reranker gave the hit; `null` when no reranker ordered it, or the reranker gives no score (`builtin:openai` orders without one).                                             |
+| `ranked_by`    | string or null  | What ordered the hit (below).                                                                                                                                                              |
+| `synced_from`  | object or null  | Where a copy a source wrote came from: the source's `name`, its `kind`, the host's `document_id` and `synced_at`; `null` for a hit no source wrote.                                        |
+| `next`         | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). |
+
+A search about another time (`known_as_of`) serves what its hits' documents say today
+(`created_at`, `synced_from`, the item's author) and reads neither the hidden passages
+of the version it found nor its sources' grades: its hits' `text_range` is `null` and
+`authority` is `unrated`.
+
+`authority` is read on every search, so a grade an admin changes through
+`knowledge.source.update` shows on the next search, and no stored chunk or vector is
+written again. `synced_from.synced_at` is a string, `""` when unknown, never `null`; the
+[knowledge page](../features/knowledge.md#searching) lists each kind of origin under imported copies.
+
+`matched_by` lists each kind once, in this order:
+
+| Kind      | The hit matched                                                  |
+| --------- | ---------------------------------------------------------------- |
+| `literal` | the request's literal string (`contains`), which every hit holds |
+| `words`   | the query's words, in the BM25 leg                               |
+| `meaning` | the query's meaning, in the vector leg                           |
+| `key`     | an identifier the query names, in the exact-key leg              |
+| `title`   | the item's title; no leg of `knowledge.search` reports it        |
+
+A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
+kind, and a search ordered by date lists `words` when its query has words.
+
+`ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
+reranker ordered, and `null` on a search ordered by date (`order: "recent"`). A reranker
+orders the first `knowledge_search_rerank_top` hits, and `builtin:local` the first 30 of
+them; the hits after those keep the fused order and read `fusion`. A reranker that scores
+its hits orders the ones it scored, even in the fused order, and a hit its reply leaves
+out follows them in the fused order and reads `fusion`.
+
+`text_range` counts code points of the default text from 0, `char_end` exclusive, and
+lines from 1, both ends inclusive: `line_end` is the line of the hit's last character.
+
+| Field        | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `char_start` | The first character of the hit's text.                                    |
+| `char_end`   | The character after its last.                                             |
+| `line_start` | The line its first character is on; `null` for a chunk that records none. |
+| `line_end`   | The line its last character is on; `null` when `line_start` is.           |
+
+The default read leaves out the passages an original file hid from its readers. Each cut
+moves the text after it, so a hit keeps its range only while no such passage starts
+before the hit's end, and is `null` otherwise. It is `null` too for a chunk whose
+metadata records no `char_start`, for a chunk cut from another revision of the text than
+the one the read serves (an older version's chunk a search finds before it is retired,
+or a chunk that records no revision), for a chunk of an
+[ingested file](../features/knowledge.md#ingesting-files), whose `locator` places it in
+the source file instead, and for a hit whose document row was not read.
+
+A hit of a meeting or chat also names the author of each passage it cites in
+`locator.authors`, each `{name, at, permalink}` (`name` is `unknown` for a passage with
+no speaker label), up to `knowledge_hit_authors_max`, and counts them all in
+`locator.authors_total`. Any other hit whose source names the item's author carries that
+one author.
 
 ## Continuation
 

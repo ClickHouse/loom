@@ -2200,14 +2200,21 @@ async def _store_edit(
 
 
 async def store_edits(
-    lives: Sequence[DocumentRow], rows: Sequence[DocumentInsertRow], admission: DocumentAdmission
+    lives: Sequence[DocumentRow],
+    rows: Sequence[DocumentInsertRow],
+    admission: DocumentAdmission,
+    *,
+    route: str,
+    actor: str,
 ) -> None:
     """One namespace's tag rewrites of sync and repository copies, each row over its head
     in `lives` (the same order), under the sources' claims: every revision's chunks copied
     to its row's version with the row's tags first, in one statement, then the rows in one
-    insert that retires the older chunk versions. No text is embedded. No head is an
-    ingested document, whose edit carries its datasets (`_carry_and_edit`): the caller
-    leaves one out. The copies of a write that did not land go again."""
+    insert that retires the older chunk versions, then their effects as `route` by `actor`.
+    No text is embedded. No head is an ingested document, whose edit carries its datasets
+    (`_carry_and_edit`): the caller leaves one out. The copies of a write that did not
+    land go again; a write left to the publication worker (`PublicationPending`) runs no
+    effects here."""
     if not rows:
         return
     org, ns = lives[0].org, lives[0].namespace
@@ -2219,9 +2226,7 @@ async def store_edits(
     ]
     try:
         if not await chunk_writes.copy_revisions(org, ns, moves):
-            raise BackendUnavailableError(
-                "the retagged chunks did not all land", operation="knowledge.catalog.retag"
-            )
+            raise BackendUnavailableError("the retagged chunks did not all land", operation=route)
         await documents_repo.insert_many(
             list(rows),
             admission=admission,
@@ -2237,6 +2242,12 @@ async def store_edits(
                 _drop_own_chunks(org, ns, own, e, naive_utc_now_ms(), get_embedder().model_name)
             )
         raise
+    await document_effects.after_publish_many(
+        [
+            WriteContext.stored(row, route=route, actor=actor, prior=live)
+            for live, row in zip(lives, rows, strict=True)
+        ]
+    )
 
 
 async def _confirm_plan(

@@ -181,8 +181,14 @@ def _one_mailbox(raw: str) -> str:
     address in ASCII, which a relay without SMTPUTF8 takes."""
     if raw:
         header = EmailMessage()
-        header["From"] = raw  # refuses a line break
-        boxes = [a.addr_spec for a in header["From"].addresses]
+        try:
+            header["From"] = raw  # refuses a line break
+        except (IndexError, AttributeError):
+            # Python 3.12.0 to 3.12.3 raise these for a value that ends at its `@` or `<`,
+            # or whose display name ends in a `.` right before the `<`.
+            boxes = []
+        else:
+            boxes = [a.addr_spec for a in header["From"].addresses]
         if (
             len(boxes) != 1
             or "@" not in boxes[0]
@@ -2970,6 +2976,13 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
+    # `locator.authors_total` counts them all.
+    knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
+    # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
+    # source's or namespace's hit score by; a namespace's archived_down_rank_factor
+    # overrides it for its hits.
+    search_archived_down_rank_factor: Annotated[float, LIVE] = Field(default=0.5, ge=0.0, le=1.0)
     # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters
     # scan merged parts (false). Applied by `loom migrate`; set it the same on every process.
     knowledge_text_index_merges: bool = False
@@ -3363,6 +3376,10 @@ class KnowledgeSettings(BaseModel):
     # request started that wrote and retired nothing keeps a change notification from
     # starting the source's next turn for this long.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
+    # A source is behind once its last sync is older than its sync interval times this
+    # factor: a read's coverage, the catalogue card's state and its content clock all read
+    # that one bound.
+    knowledge_source_age_objective_factor: Annotated[float, LIVE] = Field(default=3.0, ge=1, le=100)
     # Seconds between passes that found no source to sync; one idle sleep plus one
     # pass stays under three intervals, so the worker never reads as stalled.
     knowledge_source_sync_idle_interval_seconds: int = Field(default=1800, ge=60)
@@ -3454,6 +3471,11 @@ class KnowledgeSettings(BaseModel):
     # The channels one Slack follow item reads or waits on; past it the rest are named
     # (follow_capped) and not read, the copies of one read before kept.
     knowledge_source_follow_max_channels: Annotated[int, LIVE] = Field(default=500, ge=1, le=5000)
+    # Days a followed Slack channel may wait for its notice before ops.incidents names its
+    # source and the Slack follow gauge's notice_overdue check rises above 0.
+    knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
+        default=3, ge=1, le=30
+    )
 
     # Phrases a source or item description on a source card may not contain,
     # comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an
@@ -7161,7 +7183,9 @@ class RuntimeSettings(BaseModel):
     # Idle connections each shared outbound HTTP client keeps for reuse.
     http_client_max_keepalive_connections: int = Field(default=20, ge=0)
     # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
-    # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too.
+    # .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed
+    # too, and an approved live source's hosts are listed for its org's live calls, even once
+    # removed here.
     outbound_hosts_allowlist: Annotated[str, LIVE] = ""
     # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is
     # refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check.
@@ -7505,11 +7529,12 @@ class StorageSettings(BaseModel):
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
     # of its own for, and how long a knowledge write holds its document's delivery, a
-    # session digest its delivery rows, and a shared copy's promotion, demote or vector
-    # repair its `shared.publish` job for its own send (a demote adds its wait for the sends
-    # it scrubbed; a promotion or demote whose send outlasts the lease answers
-    # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it
-    # answers PUBLICATION_PENDING.
+    # session digest its delivery rows, a shared copy's promotion, demote or vector repair
+    # its `shared.publish` job, and a record write or retirement its `record.publish` job,
+    # for its own send (a demote adds its wait for the sends it scrubbed; a promotion,
+    # demote or record write whose send outlasts the lease answers PUBLICATION_PENDING). At
+    # least 5, so a memory write waits at least 5 seconds before it answers
+    # PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
     # security mirror's sender its claimed rows, before another may take them; also the
@@ -8348,6 +8373,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # as namespace.register's `document_rules` shape. Not measured.
     "collection.document_rules_set": 150,
     "collection.list": 80,
+    # A settings write: the fleet's schema versions when a lifecycle field is sent, the
+    # account lock, the row read and one insert. Not measured.
+    "collection.settings_set": 800,
     "collection.move": 80,
     "conflicts.allowlist_list": 80,
     "conflicts.allowlist_remove": 80,
@@ -8718,20 +8746,33 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due
-    # or a release when it shows it is not.
+    # or a release when it shows it is not. A claim with `budget_want_rps` adds one
+    # reservation: a read and a write of the upstream budget's row, up to 1 s of store
+    # wait at most.
     "knowledge.source.worker.claim": 800,
     # Up to 5 s once for the namespace's lease, three reads, one insert and a release;
     # with observations one read and one bulk delete of at most 40 documents more. A
-    # commit that reports revoked access is the shape `revoked`.
+    # commit that reports revoked access is the shape `revoked`. After the lease, each
+    # rate-limit answer taught to the upstream budget, then one reservation, or on the
+    # last commit one release: each a read and a write of the budget's row, up to 1 s of
+    # store wait at most.
     "knowledge.source.worker.commit": 1000,
     # The turn's proof (three reads), the address read, a count for a new address, then
     # one upsert: an embedding call for the document's chunks and two inserts. A put
     # that changes the source's record of held puts adds up to 1 s once for the
     # namespace's lease, the turn's proof again (two reads), one read of the state and
-    # one insert; a put a required suite holds embeds and stores nothing.
+    # one insert; a put a required suite holds embeds and stores nothing. With the
+    # budget's fields, each rate-limit answer taught and one reservation: each a read and
+    # a write of the upstream budget's row, up to 1 s of store wait at most.
     "knowledge.source.worker.put": 3000,
+    # The turn's proof (three reads), then each rate-limit answer taught to the upstream
+    # budget and one reservation on it, each a read and a write of the budget's row, up
+    # to 1 s of store wait at most.
+    "knowledge.source.worker.renew": 800,
     # The turn's proof, then two reads of one page of the source's key range, 500 rows
-    # at most: the page's addresses, and the copies with the chunks of that page.
+    # at most: the page's addresses, and the copies with the chunks of that page. With
+    # `budget_want_rps`, one reservation: a read and a write of the upstream budget's
+    # row, up to 1 s of store wait at most.
     "knowledge.source.worker.stored": 800,
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.
@@ -8784,8 +8825,17 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The namespace's claim, one head, the spec's operation count, and with `apply` the
     # fleet read, the erasure ledger and one waited insert.
     "live.source.remove": 1000,
-    # The admin verdict and one page of the namespace's registrations.
+    # The admin verdict, one page of the namespace's registrations and one read of their
+    # approved operations.
     "live.source.list": 250,
+    # The fleet read, one head, the spec's checks and the approved spec's read, then the
+    # namespace's claim, a second head, the superseded pending spec's read, the erasure
+    # ledger and two waited inserts under the writer fence.
+    "live.source.set_spec": 1000,
+    # The head and the pending spec's read, the golden check on the target within its
+    # 60 s bound, then the namespace's claim, a second head, the approved spec's read,
+    # the erasure ledger and two waited inserts.
+    "live.source.approve": 65000,
     "memory.agents_list": 80,
     # One JSONExtract query over loom.memory FINAL; budget covers large group-by
     # cardinality.

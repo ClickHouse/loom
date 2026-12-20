@@ -175,6 +175,13 @@ by effect:
   record it lacks is the audit event of a widening, which a restore never replays;
 - a write that changes both writes both, and an ordinary change writes none.
 
+Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
+store (a NUL character or a lone surrogate, a 422) runs that refusal before
+`governed_write`, so no restrictive record names a change that never commits. A write whose
+record goes in the write's own transaction (`pg_conn`) needs no early refusal: the refusal
+rolls the record back with the change. ClickHouse stores such text, so ClickHouse-only has
+no such refusal.
+
 One record covers one effect of one write in one filing place. Its body is always
 `{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the
 row's key and each changed field, with the old and new value (a `presence` rule records only

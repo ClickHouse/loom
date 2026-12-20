@@ -246,7 +246,10 @@ def check_budget() -> None:
         ("workers.pgPoolMaxSize=0", "workers.pgPoolMaxSize must be at least 2"),
         ("postgres.dedicatedMax=0", "postgres.dedicatedMax must be at least 1"),
         ("workers.pgDedicatedLongMax=0", "workers.pgDedicatedLongMax must be at least 1"),
-        ("postgres.sqlSurfaceConnections=1", "postgres.sqlSurfaceConnections must be at least 2"),
+        (
+            "postgres.sqlSurfaceConnections=2",
+            "postgres.sqlSurfaceConnections must be at least 3 per ClickHouse replica",
+        ),
     ):
         refused(want, *sets("workers.enabled=false", value))
     render(*CLOUD, *sets("postgres.poolMaxSize=2", "workers.pgDedicatedMax=1"))

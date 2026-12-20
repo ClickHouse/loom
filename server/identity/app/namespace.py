@@ -33,7 +33,7 @@ from server.core import (
     pg_registry,
     request_work,
 )
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, own_write_reads
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
@@ -52,6 +52,7 @@ from server.core.naming import (
     is_reserved_name,
     reserved_for_sso,
 )
+from server.core.numbers import float32_shown
 from server.core.principals import COLLECTION_PREFIX
 from server.core.retention_stamps import EPOCH
 from server.identity.api.models import (
@@ -69,8 +70,10 @@ from server.identity.api.models import (
     _NamespaceEntry,
 )
 from server.identity.app import (
+    attribution_settings,
     capture_switches,
     namespace_kinds,
+    namespace_lifecycle,
     registration,
     retention_stamp,
 )
@@ -132,14 +135,17 @@ def resolve_subject(input_subject: str | None = None) -> str:
     )
 
 
-async def _is_admin(auth: AuthInfo | None, org: str, namespace: str, caller: str) -> bool:
+async def _is_admin(
+    auth: AuthInfo | None, org: str, namespace: str, caller: str, *, hides_answer: bool = True
+) -> bool:
     """ADMIN on (org, namespace). An authenticated caller is decided by the
     canonical check, so a scoped token's ns_roles entry is its ceiling there;
-    with auth off the caller's own grant decides, as it always has."""
+    with auth off the caller's own grant decides, as it always has. `hides_answer`
+    as `row_in_scope` reads it."""
     from server.auth.authz import _lookup_grant, row_in_scope
 
     if auth is not None:
-        return await row_in_scope(org, namespace, Role.ADMIN)
+        return await row_in_scope(org, namespace, Role.ADMIN, hides_answer=hides_answer)
     grant_role = await _lookup_grant(org, namespace, caller)
     return grant_role is not None and grant_role.value >= Role.ADMIN.value
 
@@ -364,6 +370,12 @@ def registry_row(
         "contact_email": ((existing or {}).get("contact_email") or ""),
         "password_hash": ((existing or {}).get("password_hash") or ""),
         "released_aliases": list((existing or {}).get("released_aliases") or []),
+        # An omitted lifecycle field keeps the stored column (`namespace_lifecycle.patch_of`).
+        **namespace_lifecycle.stored(existing),
+        **namespace_lifecycle.patch_of(input),
+        # Changed only by a confirmed opt-out change (`attribution_settings`), which the
+        # handler sets on this row; every other write carries the stored list.
+        "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
         # Not on the form: a re-register keeps the namespace's own override and birth date.
         "duplicate_threshold": (existing or {}).get("duplicate_threshold"),
         "created_at": (existing or {}).get("created_at") or now,
@@ -844,6 +856,10 @@ async def _write_registered(
     (`pg_registry.landing`); ClickHouse-only writes the types after the admin grant. A
     changed rule is in the table before the call answers: the next write, through any
     replica, reads it."""
+    if pg.enabled():
+        # The types are written inside the row's write (`beside`): before governed_write
+        # records a narrowing that never commits.
+        pg_namespace_types.refuse(types)
     await namespace_rows.write(
         org,
         [row],
@@ -891,6 +907,12 @@ async def handle_namespace_register(
         else:
             await refuse_taken_name(input.org, input.namespace, caller, ch)
 
+        # A previewed change (the attribution opt-out list) is planned before anything is
+        # judged or written: its dry run, or a call sent without the dry run's value,
+        # answers the preview and writes nothing at all.
+        opt_out = await attribution_settings.plan(input, existing, ch, actor=writer_actor(caller))
+        if input.dry_run or (opt_out is not None and not opt_out.confirmed):
+            return _dry_run(input, existing, opt_out)
         await _refuse_foreign_inboxes(input)
         await _refuse_warm_days_without_a_volume(input, ch)
         await _refuse_table_ttl_under_holds(input, existing)
@@ -901,7 +923,10 @@ async def handle_namespace_register(
         row = registry_row(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
+        if opt_out is not None:
+            row.update(opt_out.column())
         refuse_curator_mode(row)
+        await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
@@ -931,7 +956,10 @@ async def handle_namespace_register(
         async with retention_admitted(row, existing, lengthens, ch), indexed:
             if revived:
                 await identity_index.account_reactivated(revived, input.org)
-            await _write_registered(ch, input.org, row, types, rule_changed=bool(rule_by))
+            # A changed rule or opt-out list is in the table before the call answers.
+            await _write_registered(
+                ch, input.org, row, types, rule_changed=bool(rule_by) or opt_out is not None
+            )
         if rule_by:
             await audit.emit(
                 "namespace.review_policy",
@@ -943,6 +971,40 @@ async def handle_namespace_register(
                     "to": review_policy.served(row["review_policy"]),
                 },
             )
+    if opt_out is not None:
+        await attribution_settings.after_write(
+            input.org, input.namespace, opt_out, actor=writer_actor(caller)
+        )
+    await _after_registered(ch, input, existing, row, types, caller)
+
+    # Per-namespace TTL policy is NOT re-applied here. The namespace row is the source of
+    # truth; the supervisor's retention_reconcile worker recomposes the table TTLs on its
+    # timer and alters only the tables whose clause changed. Inline, it would be one
+    # full-table mutation per managed table per registration (hundreds an hour on ClickHouse
+    # Cloud from bench namespaces alone).
+
+    return NamespaceRegisterOutput(
+        registered=True,
+        namespace=input.namespace,
+        updated_at=now,
+        visibility=row["visibility"],
+        retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
+        review_policy=review_policy.served(row["review_policy"]),
+        document_rules=await _document_rules_set(input, change, setter),
+        attribution_preview=opt_out.preview() if opt_out is not None else None,
+    )
+
+
+async def _after_registered(
+    ch: Any,
+    input: NamespaceRegisterInput,
+    existing: dict[str, Any] | None,
+    row: dict[str, Any],
+    types: list[dict[str, Any]],
+    caller: str,
+) -> None:
+    """What follows a registered row: this process's caches, the router's email index,
+    the creator's admin grant and, under ClickHouse alone, the tag registry's rows."""
     retention_stamp.forget(input.org, input.namespace)
     if not pg.enabled():
         # The claim cap reads which accounts tie a person's spellings from this table.
@@ -971,20 +1033,21 @@ async def handle_namespace_register(
 
     _forget_cached_settings(input.org, input.namespace)
 
-    # Per-namespace TTL policy is NOT re-applied here. The namespace row is the source of
-    # truth; the supervisor's retention_reconcile worker recomposes the table TTLs on its
-    # timer and alters only the tables whose clause changed. Inline, it would be one
-    # full-table mutation per managed table per registration (hundreds an hour on ClickHouse
-    # Cloud from bench namespaces alone).
 
+def _dry_run(
+    input: NamespaceRegisterInput,
+    existing: dict[str, Any] | None,
+    opt_out: attribution_settings.Change | None,
+) -> NamespaceRegisterOutput:
+    """A dry run's answer: the preview of the call's previewed change, nothing written."""
+    stored = existing or {}
     return NamespaceRegisterOutput(
-        registered=True,
+        registered=False,
         namespace=input.namespace,
-        updated_at=now,
-        visibility=row["visibility"],
-        retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
-        review_policy=review_policy.served(row["review_policy"]),
-        document_rules=await _document_rules_set(input, change, setter),
+        updated_at=stored.get("updated_at") or naive_utc_now_seconds(),
+        visibility="public" if str(stored.get("visibility") or "") == "public" else "private",
+        review_policy=review_policy.served(str(stored.get("review_policy") or "")),
+        attribution_preview=opt_out.preview() if opt_out is not None else None,
     )
 
 
@@ -1196,6 +1259,10 @@ _GET_COLUMNS = (
     "user_corrections",
     "link_suggestions",
     "classification",
+    "archived_on",
+    "preferred_namespaces",
+    "archived_down_rank_factor",
+    "attribution_opt_out",
     "created_at",
     "updated_at",
 )
@@ -1234,6 +1301,8 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                user_corrections,
                link_suggestions,
                toString(classification) AS classification,
+               archived_on, preferred_namespaces, archived_down_rank_factor,
+               attribution_opt_out,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1246,7 +1315,11 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
 
 
 async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
-    row = await _registry_row(input.org, input.namespace)
+    # The dashboard reads the settings back right after a save, and a save of the opt-out
+    # list is judged by the list read back: a replica the write has not reached would
+    # show the settings from before it.
+    with own_write_reads():
+        row = await _registry_row(input.org, input.namespace)
     if row is None:
         return NamespaceGetOutput(found=False, namespace=input.namespace)
     # Per-tag registry rows live on a sibling table (loom.namespace_types).
@@ -1263,13 +1336,17 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides, ownership, rules, completes = await asyncio.gather(
+    tag_registry, guides, ownership, rules, completes, preferred = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
         _caller_completes(input.org, input.namespace, row),
+        namespace_lifecycle.served_preferred(
+            row.get("preferred_namespaces") or [], namespace_lifecycle.reach_of(input.org)
+        ),
     )
+    admin = await _caller_administers(input.org, input.namespace)
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
     return NamespaceGetOutput(
@@ -1331,9 +1408,27 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         guide_summary=str(guide["summary"]),
         document_rules=rules,
         document_rules_note=rules_note,
+        archived_on=row.get("archived_on"),
+        preferred_namespaces=preferred,
+        archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        attribution_opt_out=attribution_settings.read_back(row) if admin else None,
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
+
+
+async def _caller_administers(org: str, namespace: str) -> bool:
+    """Whether the caller administers the namespace, which shows them its attribution
+    opt-out list; False when that cannot be read. A refusal decides only that field, so
+    it never marks the answer unverified."""
+    from server.auth.context import current_auth
+
+    try:
+        caller = resolve_subject()
+        return await _is_admin(current_auth(), org, namespace, caller, hides_answer=False)
+    except Exception as e:  # noqa: BLE001 — the settings answer without the opt-out list
+        degradations.partial("namespace.get", "admin_unread", e)
+        return False
 
 
 @dataclass(frozen=True, slots=True)

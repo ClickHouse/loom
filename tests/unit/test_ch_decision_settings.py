@@ -31,6 +31,7 @@ from server.erasure.store import census, hold_waits, steps_memory, steps_pg
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
+from server.identity.app import namespace_classification
 from server.knowledge.app import source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -43,6 +44,7 @@ from server.knowledge.store import (
 )
 from server.knowledge.store import sources as source_store
 from server.live.store import sources as live_sources
+from server.live.store import specs as live_specs
 from server.memory.app import decision_people_read, decision_versions_read
 from server.memory.store import MemoryRow, history
 
@@ -264,7 +266,17 @@ async def _catalog_walk(client: _SettingsRecorder) -> None:
             pass
 
 
+async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
+    """A read of the restricted or closed directory rows, which every restricted check
+    stands on, with no snapshot kept: a fresh one answers with no statement."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_classification, "_cache", {})
+        patch.setattr(namespace_classification, "_closed", {})
+        await read()
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
+_SPEC = "a" * 64
 _JOB = "ai_" + "0" * 24
 _HEAD = MemoryRow(
     memory_id="22222222-2222-2222-2222-222222222222",
@@ -308,6 +320,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
+    "restricted namespaces of an org": lambda c: _restricted_rows(
+        lambda: namespace_classification.restricted_set("acme")
+    ),
+    "restricted namespaces of several orgs": lambda c: _restricted_rows(
+        lambda: namespace_classification.restricted_sets(["acme", "globex"])
+    ),
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
@@ -377,6 +395,20 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
     "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]
+    # The hosts the outbound host check lists for an org's live calls.
+    "live approved hosts": lambda c: live_sources.approved_hosts(ch=c),  # type: ignore[arg-type]
+    # What an approval activates, and which operations and card texts a caller is shown.
+    "live spec rows": lambda c: live_specs.rows("acme", "team", "events", _SPEC, ch=c),  # type: ignore[arg-type]
+    "live active operations": lambda c: live_specs.active_operations(
+        "acme",
+        [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "live spec headers": lambda c: live_specs.headers(
+        "acme",
+        [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A person erasure judges each decision by these two.
     "decision version read": lambda c: decision_versions_read.versions(
         "acme", "team", ["decision:" + "a" * 32], with_proposals=True

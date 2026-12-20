@@ -806,6 +806,15 @@ class CollectionOps:
             "_ops.CollectionMoveOutput", await self._agent.call("collection.move", body, **options)
         )
 
+    async def settings_set(
+        self, body: _ops.CollectionSettingsSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionSettingsSetOutput:
+        """`collection.settings_set`."""
+        return cast(
+            "_ops.CollectionSettingsSetOutput",
+            await self._agent.call("collection.settings_set", body, **options),
+        )
+
 
 class ConflictsOps:
     """The `conflicts.*` operations."""
@@ -2397,6 +2406,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.source.worker.put", body, **options),
         )
 
+    async def source_worker_renew(
+        self, body: _ops.KnowledgeSourceWorkerRenewBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeSourceWorkerRenewOutput:
+        """`knowledge.source.worker.renew`."""
+        return cast(
+            "_ops.KnowledgeSourceWorkerRenewOutput",
+            await self._agent.call("knowledge.source.worker.renew", body, **options),
+        )
+
     async def source_worker_stored(
         self, body: _ops.KnowledgeSourceWorkerStoredBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeSourceWorkerStoredOutput:
@@ -2685,6 +2703,14 @@ class LiveOps:
             "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
         )
 
+    async def source_approve(
+        self, body: _ops.LiveSourceApproveBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.approve`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.approve", body, **options)
+        )
+
     async def source_check(
         self, body: _ops.LiveSourceCheckBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceRow:
@@ -2716,6 +2742,15 @@ class LiveOps:
         """`live.source.rotate`."""
         return cast(
             "_ops.LiveSourceRow", await self._agent.call("live.source.rotate", body, **options)
+        )
+
+    async def source_set_spec(
+        self, body: _ops.LiveSourceSetSpecBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceSetSpecOutput:
+        """`live.source.set_spec`."""
+        return cast(
+            "_ops.LiveSourceSetSpecOutput",
+            await self._agent.call("live.source.set_spec", body, **options),
         )
 
 

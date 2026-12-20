@@ -882,16 +882,18 @@ async def _decide_request(input: GrantsApproveInput) -> GrantsApproveOutput:
     )
 
 
-async def revoke_subject(org: str, subject: str, *, actor: str) -> int:
+async def revoke_subject(org: str, subject: str, *, actor: str, erasure: bool = False) -> int:
     """Revoke every live grant naming `subject` in `org` (a deleted group, an
     erased user), each under its grant's claim and audited as `grants.revoke`,
     from the row read under that claim and versioned above it whatever this
-    host's clock says. Reads again until none is live: a grant written
-    meanwhile is revoked too, and one that still stands fails the call (503)
-    for its caller to retry. Under ClickHouse-only it moves the watermark
-    once; under Postgres each revoke is its own transaction, with its own
-    generation and policy bump (the lock every memory commit of the org
-    waits on) and notice. Returns how many."""
+    host's clock says. With `erasure` (a user erasure's revoke) the Postgres
+    head keeps each row's date: one version above the row, never the clock; a
+    deleted group's revoke is a writer's and is dated by the clock. Reads
+    again until none is live: a grant written meanwhile is revoked too, and
+    one that still stands fails the call (503) for its caller to retry. Under
+    ClickHouse-only it moves the watermark once; under Postgres each revoke
+    is its own transaction, with its own generation and policy bump (the lock
+    every memory commit of the org waits on) and notice. Returns how many."""
     from server.core.errors import BackendUnavailableError
     from server.observability import audit
 
@@ -910,7 +912,9 @@ async def revoke_subject(org: str, subject: str, *, actor: str) -> int:
                     attempted = True
                     try:
                         await grants_repo.insert_row(
-                            {**row, "revoked_at": _now(), "version": _above(row)}, announce=False
+                            {**row, "revoked_at": _now(), "version": _above(row)},
+                            announce=False,
+                            keep_date=erasure,
                         )
                     finally:
                         # Audited even when the reply is lost: the row may have
@@ -938,11 +942,12 @@ async def revoke_subject(org: str, subject: str, *, actor: str) -> int:
 async def forget_granter(org: str, granter: str) -> int:
     """Blank `granter` as the issuer of the grants it gave others (an erased
     user), each under its grant's claim from the row read there (a revoke or a
-    downgrade that landed meanwhile is kept) and versioned above it. The grants
-    themselves stay: they are the grantees'. Under ClickHouse-only it moves
-    the watermark once; under Postgres each rewrite is its own transaction,
-    with its own generation and policy bump and notice. Returns how many rows
-    it rewrote."""
+    downgrade that landed meanwhile is kept) and versioned above it: in the
+    Postgres head one version above the row, never the clock, so the row keeps
+    the date of its last writer. The grants themselves stay: they are the
+    grantees'. Under ClickHouse-only it moves the watermark once; under
+    Postgres each rewrite is its own transaction, with its own generation and
+    policy bump and notice. Returns how many rows it rewrote."""
     rewritten = 0
     attempted: set[str] = set()  # announced even when a write's reply was lost
     try:
@@ -954,7 +959,9 @@ async def forget_granter(org: str, granter: str) -> int:
                     continue  # rewritten meanwhile by someone else's grant
                 attempted.add(subject)
                 await grants_repo.insert_row(
-                    {**row, "granted_by": "", "version": _above(row)}, announce=False
+                    {**row, "granted_by": "", "version": _above(row)},
+                    announce=False,
+                    keep_date=True,
                 )
             rewritten += 1
     finally:

@@ -10,12 +10,12 @@ import pytest
 
 from server.cli import restore as cli_restore
 from server.code.app.index import repo_registry
-from server.core import leases, mode_steps, pg_code_repos, pg_registry
+from server.core import leases, mode_steps, pg_code_repos, pg_mirrors, pg_registry
 from server.erasure.app import replay
 from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import latch_boot, legal_holds_boot, source_states_boot, sources_boot
 from server.knowledge.app import restore_reconcile as knowledge_restore
-from server.memory.app import code_link_cursors
+from server.memory.app import code_link_cursors, records_boot
 from server.memory.app import restore_reconcile as memory_restore
 from server.memory.store import restore_backlog
 from tests.unit.test_connected_source_authority import _KEY
@@ -199,10 +199,17 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     async def no_holds(*args, **kwargs):
         return legal_holds_boot.Brought(0, [])
 
+    async def none_owed(table):
+        return pg_mirrors.Backlog(0, 0, None)
+
+    async def no_records(*args, **kwargs):
+        return 0, 0
+
     monkeypatch.setattr(repo_registry, "read_registry", readable)
     monkeypatch.setattr(mode_steps, "run_once", zero)
     monkeypatch.setattr(mode_steps, "open_steps", empty)
     monkeypatch.setattr(pg_registry, "rebuild_mirror", zero)
+    monkeypatch.setattr(pg_mirrors, "backlog", none_owed)
     monkeypatch.setattr(pg_code_repos, "rebuild_mirror", zero)
     monkeypatch.setattr(leases, "forget_rows_after_restore", zero)
     monkeypatch.setattr(latch_boot, "reassert_after_restore", no_live_mirror)
@@ -215,6 +222,7 @@ def _unrelated_restore_participants(monkeypatch, before_publish):
     monkeypatch.setattr(memory_restore, "redactions_lost_by", empty)
     monkeypatch.setattr(memory_restore, "covers", readable)
     monkeypatch.setattr(memory_restore, "republish", republish)
+    monkeypatch.setattr(records_boot, "reconcile_after_restore", no_records)
     monkeypatch.setattr(knowledge_restore, "hold", zero)
     monkeypatch.setattr(knowledge_restore, "hold_documents_behind", zero)
     monkeypatch.setattr(knowledge_restore, "held_sources", empty)

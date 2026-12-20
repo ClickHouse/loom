@@ -118,6 +118,11 @@ class CodeReposMixin(CodeRepoBase):
         return frozenset(str(r["namespace"]) for r in rows)
 
     async def insert_code_repo_row(self, row: dict[str, Any]) -> None:
+        """Write a new version row. Under Postgres a row the head cannot store is refused
+        before the governance journal reads or records anything."""
+        if pg.enabled():
+            pg_code_repos.refuse(row)
+
         async def write() -> None:
             if pg.enabled():
                 await pg_code_repos.put(row)

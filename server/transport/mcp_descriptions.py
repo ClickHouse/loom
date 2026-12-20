@@ -1405,6 +1405,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`cursor` to go on: an empty page can still be truncated. Copies of private sources "
         "are searched by loom_search only."
     ),
+    "knowledge.catalog": (
+        "Each active document source of the namespace, and of up to 20 more `namespaces` "
+        "you read, as one card: what it holds and how far to rely on it, its items, how it "
+        "is read and how current it is. Read it to choose which source to search; a "
+        "namespace you cannot read is left out. `fields` fills only the card parts it "
+        "names, and `include_items: false` lists no items."
+    ),
     "knowledge.covering": (
         "Which document sections describe a file or a symbol of a repository, nearest first "
         "(symbol anchors, file anchors, then globs), each with its stale mark. Not "
@@ -2911,6 +2918,17 @@ def coding_search_description(core_text: str) -> str:
     return core_text.replace(
         "profile (always-loaded persona sections), knowledge (uploaded documents)",
         "profile, knowledge",
+        1,
+    )
+
+
+def every_tag_to_document_search(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `tags_every`: documents
+    carrying every tag come from knowledge.search, as those by date, folder, format or
+    block type do."""
+    return text.replace(
+        "format or block type: knowledge.search",
+        "format, block type or every tag: knowledge.search",
         1,
     )
 

@@ -323,7 +323,7 @@ def test_a_waiting_channel_shared_or_archived_leaves_and_a_read_one_is_left_to_t
     res = _resolve(joined, entries)
     assert "C0000000B" not in res.entries and res.retire == ()
     assert res.entries["C0000000A"]["follow"] == "reading"
-    assert sf.pending_summary(res.entries, {}, NOTICE) == (0, {})
+    assert sf.pending_summary(res.entries, {}, sf.FollowItem(), NOTICE) == (0, {})
 
 
 def test_a_waiting_channel_whose_copies_owe_their_privacy_removal_stops_instead() -> None:
@@ -395,7 +395,7 @@ def test_a_confirmation_of_a_notice_changed_since_reads_nothing_and_waits_from_n
     entry = res.entries["C0000000B"]
     assert (entry["follow"], entry["pending_since"]) == ("pending_notice", later)
     assert res.pending == ("C0000000B",) and res.reading == ()
-    assert sf.pending_summary(res.entries, confirmed, "b" * 64)[0] == 1
+    assert sf.pending_summary(res.entries, confirmed, sf.FollowItem(), "b" * 64)[0] == 1
 
 
 def test_a_renamed_channel_is_named_again() -> None:
@@ -477,18 +477,44 @@ def test_pending_summary_counts_unsettled_waits_and_names_the_oldest() -> None:
         "C0000000B": _pending("ops", since=NOW),
         "C0000000C": _reading("docs"),
     }
-    assert sf.pending_summary(entries, {}, NOTICE) == (
+    every = sf.FollowItem()
+    assert sf.pending_summary(entries, {}, every, NOTICE) == (
         2,
         {"id": "C0000000B", "name": "ops", "since": NOW},
     )
     settled = {"C0000000B": sf.Confirmation(LATER, NOTICE)}
-    assert sf.pending_summary(entries, settled, NOTICE) == (
+    assert sf.pending_summary(entries, settled, every, NOTICE) == (
         1,
         {"id": "C0000000A", "name": "eng-api", "since": LATER},
     )
     # A confirmation of a notice changed since starts nothing: the channel still waits.
-    assert sf.pending_summary(entries, settled, "b" * 64)[0] == 2
-    assert sf.pending_summary({}, {}, NOTICE) == (0, {})
+    assert sf.pending_summary(entries, settled, every, "b" * 64)[0] == 2
+    assert sf.pending_summary({}, {}, every, NOTICE) == (0, {})
+
+
+def test_a_waiting_channel_the_patterns_no_longer_match_waits_for_nothing_at_once() -> None:
+    """Fails when the count, the list or the confirm check (`waits`) keeps a waiting
+    channel a new exclude pattern matches until a resolution that lists it drops it, or
+    leaves out one whose name no listing gave yet."""
+    entries = {
+        "C0000000A": _pending("eng-api", since=LATER),
+        "C0000000B": _pending("eng-web", since=NOW),
+        "C0000000C": _pending("", since=NOW),
+    }
+    follow = sf.FollowItem(include=("eng-*",), exclude=("eng-web",))
+    assert sf.pending_summary(entries, {}, follow, NOTICE) == (
+        2,
+        {"id": "C0000000C", "name": "", "since": NOW},
+    )
+    # A stored value that is no entry is skipped.
+    stored = {**entries, "C0000000D": "not an entry"}
+    listed = sf.waiting({"slack_channels": stored}, follow, NOTICE)
+    assert sorted(cid for _, cid, _ in listed) == ["C0000000A", "C0000000C"]
+    assert [cid for cid, e in entries.items() if sf.waits(e, None, follow, NOTICE)] == [
+        "C0000000A",
+        "C0000000C",
+    ]
+    assert sf.waits(entries["C0000000B"], None, sf.FollowItem(), NOTICE)
 
 
 def test_a_confirmation_starts_a_wait_only_for_the_current_notice() -> None:
@@ -498,3 +524,25 @@ def test_a_confirmation_starts_a_wait_only_for_the_current_notice() -> None:
     assert sf.starting(entry, conf, "b" * 64) is None and sf.starting(entry, conf, "") is None
     assert sf.starting(entry, None, NOTICE) is None
     assert sf.starting(_pending("ops", since="2026-12-03T10:00:00+00:00"), conf, NOTICE) is None
+
+
+def test_clearing_the_follow_state_resets_only_the_follow_keys_a_state_holds() -> None:
+    """Fails when clearing adds a follow key the state does not hold: every turn recorded
+    for a source that never had a follow item would store them all."""
+    plain: dict[str, Any] = {"status": "ok"}
+    sf.clear_follow_state(plain)
+    assert plain == {"status": "ok"}
+    stale = {"status": "ok", "follow_pending_count": 1, "follow_pending_oldest": {"id": "C0A"}}
+    sf.clear_follow_state(stale)
+    assert stale == {"status": "ok", "follow_pending_count": 0, "follow_pending_oldest": {}}
+
+
+def test_each_cleared_follow_state_is_built_new() -> None:
+    """Fails when the cleared values are shared: a write that changes one in place would
+    change what every later removal and turn writes."""
+    detail: dict[str, Any] = {"follow_confirmed": {"C0A": {}}, "follow_skipped": ["eng-api"]}
+    sf.clear_follow_state(detail)
+    detail["follow_confirmed"]["C0A"] = {}
+    detail["follow_skipped"].append("eng-web")
+    cleared = sf.cleared_state()
+    assert (cleared["follow_confirmed"], cleared["follow_skipped"]) == ({}, [])

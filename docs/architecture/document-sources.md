@@ -144,6 +144,39 @@ the markers with the table's other rows.
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### A repository's own documents in a collection
+
+A repository's Markdown files are no source: the code ingest pass writes them from the
+mirror it holds ([Markdown files as documents](../features/code-index/repositories.md#markdown-files-as-documents)).
+Its option can name a collection instead of the trunk code namespace, and the pass takes
+the place a source takes:
+
+- The collection is checked as a source's namespace is (`sources.place_refusal`): a
+  personal, inactive or unknown one takes no documents. `code.repo.set_documents` answers
+  such a collection, and one the caller does not administer, as a missing namespace; the
+  pass, finding it so later, writes and retires nothing and records
+  `collection_unavailable`.
+- In a collection the pass reads only its own addresses, `repo-doc:<repo id>:`, under its
+  own actor, so it never retires a source's copies or another repository's documents.
+  In the trunk, which belongs to one repository, it reads every address it wrote.
+- A move between namespaces retires first and writes after, across passes when the
+  budget runs out; the head row's `leaving` lists each (namespace, repository id) still
+  to retire, so a cut pass resumes and the repository's removal waits
+  (`DOCUMENTS_PLACED`). A move keeps no per-document setting: those settings belong to
+  the namespace the document was in.
+- Every branch of a remote writes the same addresses. A branch that stopped being the
+  trunk drops from its `leaving` list a collection the trunk's head row names under the
+  same id, and leaves one the trunk's option writes into alone until then, so it never
+  retires the documents the trunk's pass wrote there.
+- A document in a collection is placed: anchoring reads it as scoping no repository
+  (`scope_via` `placed`), so no anchor, mark or automatic anchor follows it, and the
+  repository's anchor switches keep governing only the documents that scope it.
+- The repository's document set card follows the documents
+  (`catalog_admin.repository_card`), so the collection's catalogue describes the set where
+  it is read. The card moves in the same checked write as any card field the call sends,
+  so a refused field moves nothing, and the repository's removal takes it back from the
+  collection before the erasure of its namespace.
+
 ### A file a required suite holds
 
 A file whose write a [required regression suite](regression-suites.md#every-write-of-a-document)
@@ -464,9 +497,10 @@ restore leaves it as the backup held it.
 The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
 (experimental) answers the next due source assigned to the caller, and
 `knowledge.source.worker.commit` (experimental) records how far the turn got and how it
-ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document
-and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
-Loom runs no reader and holds no credential: the worker lists and fetches.
+ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document,
+`knowledge.source.worker.stored` (experimental) lists what Loom holds of the source and
+`knowledge.source.worker.renew` (experimental) renews the turn's upstream share. Loom
+runs no reader and holds no credential: the worker lists and fetches.
 
 **Who is answered.** A claim is answered by assignment, and across the org only where
 the caller's token holds the writer role on the source's namespace; a commit needs the
@@ -499,10 +533,10 @@ namespace, so the transport first requires the writer role there and refuses a c
 without it as it refuses any namespace the caller cannot write; past that gate every
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
-commit, and nobody claims a source assigned to another subject. `stored` and `put` are
-answered as a commit is: the writer role on the namespace they name, then the
-assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
-written. A token with a narrowed read scope is refused all four ops.
+commit, and nobody claims a source assigned to another subject. `stored`, `put` and
+`renew` are answered as a commit is: the writer role on the namespace they name, then
+the assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
+written. A token with a narrowed read scope is refused all five ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -786,6 +820,26 @@ source is what the sync recorded, and a search hit's `synced_from` reads it from
 A copy is `imported`, so the mining workers, which read conversation content, never
 mine it.
 
+**Pacing.** The worker calls its upstream itself, so a turn paces its calls to a share
+of the worker connection's upstream budget rather than drawing one call at a time
+([remote holders](upstream-budgets.md#remote-holders)). Every claim answer lists the
+protocol words the server serves in `server_features`, `budget_reservations` among
+them; the worker sends a budget field after its claim only to a server that lists it,
+and every claim sends `budget_want_rps`, which a server without shares ignores. A claim
+that sends it reserves the turn's share under the turn lease and answers it in `budget`.
+`stored`, `put` and `commit` renew it when they send `budget_want_rps`, and `renew`
+renews it while the reader holds a page and no other exchange is due: it proves the
+turn as `stored` does and writes nothing of it, so the next commit's `seq` is the one
+the turn expects. `put`, `commit` and `renew` may report the upstream's rate-limit
+answers the turn met (`rate_limit_answers`), which the budget learns before it answers
+the share; the worker reports a rate limit that ended its turn on the last commit, which
+releases the share. A `renew` answered 404, by a replica of the build before, or 429, by
+the poll bucket, holds the worker for one share's length or the wait asked, then it
+renews again: neither ends the turn. The worker logs one line for each turn a share
+paced, `budget: rps=<r> renewals=<n> paused=<s>s`, and never a claim or a header value. A
+reader whose upstream answers no rate limit, the table reader, paces only to a rate a
+namespace admin declared, which the share's `declared` says.
+
 **When a source is due.** The schedule is pure
 (`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
 never ran, when its last listing stopped part-way, when its registration changed since
@@ -832,9 +886,9 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The four ops have their own rate classes, apart from the knowledge buckets a reader
-draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per second per
-namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
+The five ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
+second per namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
 burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
 names no namespace, so its handler draws the poll's buckets before it reads anything.
@@ -1302,7 +1356,8 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
   defaults, however many workers send them. A turn's polls, one `claim` and one `stored`
   for each listing page of up to 500 documents, and in the turn that ends a full
-  listing of a `listed` source one more for each 500 copies it holds, draw
+  listing of a `listed` source one more for each 500 copies it holds, and a `renew`
+  every 3 to 4 seconds while the reader holds a page, draw
   `source.worker.poll`: 200 at once and 40 a second. A
   fleet that is the org's only active trust domain and sends under those rates is never
   refused by the org; beside other active domains it sends under its equal part of them
@@ -1344,8 +1399,8 @@ statements, from `system.query_log`.
 
 For a larger org an operator raises the org's limits of the two rate classes, not a
 setting: `POST /v1/admin/ratelimit.set` with `{org, op_class, capacity, rate}` for
-`source.worker.write`, and for `source.worker.poll` when a `claim` or `stored` is
-refused. The limits hold for every worker of the org together; another org draws its
+`source.worker.write`, and for `source.worker.poll` when a `claim`, `stored` or `renew`
+is refused. The limits hold for every worker of the org together; another org draws its
 own. Nothing is raised for the expiry drain: its pace is at most 40 entries a sync interval
 (`knowledge_source_sync_interval_seconds`): at least 31 hours for 5,000 sources at the
 defaults until no copy is served. At the defaults a sync interval (900 s) is longer than
@@ -3011,12 +3066,38 @@ failed`). A cut listing, or an unread list of the older sources or notice, keeps
 the channels already `reading` that the listing shows and the patterns still match
 (`slack_follow.still_read`), the channel check reusing that listing; a failed listing
 reads none. One the listing misses waits for a complete listing, which alone can count it
-missing. A complete resolution and a confirmation store how many channels wait for their notice
-and the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
-since) in the sync state, for a reader of the state alone; a notice changed since moves
-them only at the next turn. A list or inspect answer, which builds the notice, counts the
-waiting channels itself, from the entries and the confirmations against the notice as it
-reads now, so a confirmation or a notice change shows at once. A channel item the patterns match is read as the item.
+missing. A channel item the patterns match is read as the item.
+
+Every reader of the waiting channels applies one rule (`slack_follow.waits`): the entry
+is `pending_notice`, the current patterns still match its name (one whose name no
+listing gave yet counts as matched), and no confirmation of the notice as it reads now
+started it. A new `exclude` pattern therefore takes a waiting channel out of the count,
+the source's details and the worklist at once, and a confirmation naming it is refused
+(`not_pending`), before a resolution that lists it drops it with nothing read. A
+complete resolution and a confirmation store how many channels wait for their notice and
+the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
+since) in the sync state, for a reader of the state alone; a notice or follow patterns
+changed since move them only at the next complete resolution or confirmation, a removed
+follow item clears them at once, and a follow item change asks for a turn at once. Every
+turn recorded while the source holds no follow item clears the follow keys again
+(`slack_follow.clear_follow_state`, under the sources lease), so a turn that resolved
+the item before its removal and ended after it, or one an earlier build recorded, leaves
+no waiting channel behind for the readers below. A list or inspect answer, which builds
+the notice, counts the waiting channels itself, from the entries, the patterns and the
+confirmations against the notice as it reads now, so a confirmation, a notice change or
+a new pattern shows at once.
+
+Three readers take the waiting channels from the sync state. The namespace worklist's
+`channel_pending_notice` kind lists each one to an admin of the namespace by the same
+rule (`slack_follow.waiting`), so neither a confirmation nor a new `exclude` pattern
+waits for a turn.
+`ops.incidents` reads `follow_pending_oldest` of the org's served Slack sources and
+names each whose oldest wait began
+`knowledge_source_pending_notice_incident_days` ago or earlier (`notice_waiting`). Under
+the Postgres authority that read casts only the extracted `follow_pending_oldest` object
+to `jsonb`, as the rest of the detail may hold text `jsonb` refuses. The gauge
+`loom.knowledge.slack_follow_lag_seconds` reads the same time for its `notice_overdue`
+check, the seconds past that bound.
 
 ### Reading and following a channel
 
@@ -3409,7 +3490,7 @@ source's turns come once per sweep of the rotation rather than once per pass, it
 times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
 a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
 `knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
-The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
+The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`; `notice_overdue` is the notice wait described above)
 reads the oldest follow time of the active Slack sources from their sync state. Under the
 Postgres authority the source sync worker reads those times from Postgres after each pass,
 since the ClickHouse rows are the first boot's frozen copy. The process that runs the
@@ -3923,10 +4004,10 @@ statements and census keys against these, and its tests pin each one:
   older build's listing fails on a kind it cannot map, and its writes leave the comments
   out at a revision the newer build then skips.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
-  (`retry_after_s`) for a source stored with `kind` empty while any live process of any
-  deployment on the ClickHouse service reports a schema version below the migration that
-  adds the columns, or no heartbeat has been read, as rule 24 does for namespace guides
-  ([rolling upgrades](rolling-upgrades.md)).
+  (`retry_after_s`) for a source stored with `kind` empty while any live process that
+  beats into the same `loom.instances` reports a schema version below the migration that
+  adds the columns, or no heartbeat has been read, as rule 49 of
+  [rolling upgrades](rolling-upgrades.md) does for a source's items.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the

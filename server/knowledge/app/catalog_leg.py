@@ -30,6 +30,15 @@ clocks row. That phase has its own share of the pass, so a large retag never hol
 source's clocks back, and it writes nothing until every live replica runs the stats
 table's migration.
 
+Beside the retags, a probe lane runs the examples of every active source's card that are
+due (`catalog_probe.due`): changed since their last run, or a day old. One probe runs at a
+time, the oldest first, in no retag slot, so a probe waiting on the embedder holds no
+owner back; none starts past `stop_at`, and one still running then is cut with nothing
+written. The lane then publishes how many active sources a probe flags
+(`metrics_gauges.set_cards_probe_failing`). A mirrored source's examples run here too,
+as a plain reader of its namespace, which is admitted to none of the mirror's private
+items.
+
 A mirrored source's copies are brought at the end of its sync turn (`in_turn`), under the
 turn's lease and inside its private scope, and its catalogue rows are refreshed there:
 nothing of a mirror leaves it, so the governance pass, whose figures are public, never
@@ -44,17 +53,17 @@ import asyncio
 import itertools
 import math
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, org_registry
-from server.core.background import bounded_gather
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
-from server.knowledge.app import catalog_stats, catalog_tags
+from server.knowledge.app import catalog_probe, catalog_stats, catalog_tags
 from server.knowledge.app.catalog_tags import Owner, RetagResult
 from server.knowledge.domain.card_tag_state import OwnerState, moved
 from server.knowledge.domain.card_tags import Wanted
@@ -87,6 +96,7 @@ class Tally:
     rewritten: int = 0
     pending: int = 0  # due owners the pass left not brought to their wanted tags
     refreshed: int = 0  # sources whose catalogue rows the pass refreshed
+    probed: int = 0  # cards whose examples the pass ran
     behind: bool = False  # a due owner left pending or unrefreshed, or one not started
 
     def add(self, r: RetagResult) -> None:
@@ -103,10 +113,11 @@ class Tally:
             "tags_rewritten": self.rewritten,
             "tags_pending": self.pending,
             "cards_refreshed": self.refreshed,
+            "cards_probed": self.probed,
         }
 
     def any(self) -> bool:
-        return bool(self.owners or self.rewritten or self.pending or self.refreshed)
+        return bool(self.owners or self.rewritten or self.pending or self.refreshed or self.probed)
 
 
 def due(w: Wanted, state: OwnerState | None, now: datetime) -> bool:
@@ -344,12 +355,75 @@ async def refresh_phase(found: Sequence[Owner], *, stop_at: float, tally: Tally)
     await bounded_gather(CATALOG_CONCURRENCY, [visit(*d) for d in due])
 
 
+ProbeKey = tuple[str, str, str]  # (org, namespace, source id)
+
+
+async def probe_lane(
+    reads: PassReads, refused: Collection[str] | None, *, stop_at: float, tally: Tally
+) -> None:
+    """The due probes of the active sources of the orgs that take work, in active
+    namespaces, the oldest first, one at a time (`catalog_probe.run`); none starts past
+    `stop_at`, and one running then is cut there, which ends the lane with nothing of it
+    written. Then the gauge of the sources whose newest probe flags their card, from the
+    rows the lane read and the probes it ran. One read of the cards with examples and one
+    of the newest probe rows across the orgs; nothing is read until every live replica
+    runs the stats table's migration, and a failed read is noted and publishes nothing."""
+    try:
+        if not await catalog_stats.require_stats_fleet():
+            return
+        srcs = await probe_sources(reads, refused)
+        with sequential_reads():
+            examples = await catalog_store.cards_with_examples() if srcs else {}
+            newest = await catalog_store.newest_probes(sorted({s.org for s in srcs}))
+    except Exception as e:  # noqa: BLE001 — a failed probe read must not stop the retags
+        pass_context.note_failure(e, "catalog probe")
+        return
+    now = utc_now()
+    flags: dict[ProbeKey, bool] = {}
+    queued: list[tuple[float, KnowledgeSource]] = []
+    for src in srcs:
+        key = (src.org, src.namespace, src.source_id)
+        last = newest.get(key)
+        if last is None and key not in examples:
+            continue  # no examples and no probe row: nothing to run or to clear
+        probe = catalog_probe.parse_probe(last[1]) if last else None
+        flags[key] = probe is not None and probe.failing
+        if catalog_probe.due(examples.get(key, "[]"), last, now):
+            queued.append((as_aware_utc(last[0]).timestamp() if last else float("-inf"), src))
+    for _, src in sorted(queued, key=lambda q: q[0]):
+        left = stop_at - time.monotonic()
+        if left <= 0:
+            tally.behind = True
+            break
+        cut = asyncio.timeout(left)
+        try:
+            async with cut:
+                ran = await catalog_probe.run(src)
+        except Exception as e:  # noqa: BLE001 — one card's probe must not stop the others
+            if cut.expired():  # the lane's stop, not the probe's own failure
+                tally.behind = True
+                break
+            pass_context.note_failure(e, "catalog probe")
+            continue
+        if ran is not None:
+            tally.probed += 1
+            flags[(src.org, src.namespace, src.source_id)] = ran.failing
+    metrics_gauges.set_cards_probe_failing(sum(flags.values()))
+
+
+async def probe_sources(reads: PassReads, refused: Collection[str] | None) -> list[KnowledgeSource]:
+    """The active sources of the orgs that take work, in active namespaces."""
+    srcs = list(org_registry.taken(await reads.active_sources(), refused, lambda s: s.org))
+    inactive = await reads.inactive_namespaces({(s.org, s.namespace) for s in srcs})
+    return [s for s in srcs if (s.org, s.namespace) not in inactive]
+
+
 async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) -> Tally:
     """One pass of the leg over every card owner it takes of an org that takes work: the
     due sources' catalogue rows until `refresh_stop_at` (`refresh_phase`), then the
-    retags, none started past `stop_at`. The states and wanted tags read at the start
-    order the retags and pass over the owners with nothing to do; a visit reads its
-    owner's again under the lease."""
+    retags and beside them the due probes (`probe_lane`), none started past `stop_at`.
+    The states and wanted tags read at the start order the retags and pass over the owners
+    with nothing to do; a visit reads its owner's again under the lease."""
     tally = Tally()
     # A suspended or deleting org's copies are not written: they wait in place.
     refused = await org_registry.work_refused()
@@ -380,7 +454,11 @@ async def run_once(*, refresh_stop_at: float, stop_at: float, reads: PassReads) 
         ((o, w, states.get((o.org, *o.state_at))) for o, w in zip(found, wanted, strict=True)),
         key=lambda v: _order(v[2]),
     )
-    await bounded_gather(CATALOG_CONCURRENCY, [visit(*v) for v in visits])
+    # A retag that raises stops the lane too: no probe outlives the pass.
+    await gather_or_cancel(
+        bounded_gather(CATALOG_CONCURRENCY, [visit(*v) for v in visits]),
+        probe_lane(reads, refused, stop_at=stop_at, tally=tally),
+    )
     metrics_gauges.set_tags_pending(tally.pending)
     return tally
 

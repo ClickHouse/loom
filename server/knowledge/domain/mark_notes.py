@@ -582,6 +582,14 @@ TEMPLATES: dict[str, str] = {
         "everyone who reads {repo}, and makes Loom's copies read-only (you edit the file and "
         "commit)."
     ),
+    # As `documents_enable_effects`, for an option that writes the documents into a
+    # collection: its readers find them, and no file hook shows them. {readers} is the
+    # collection's name, or `documents_enable_effects.unnamed` for a person not told it.
+    "documents_enable_effects.collection": (
+        "Turning it on {also}puts {poss_repo} Markdown in loom_search for everyone who reads "
+        "{readers}, and makes Loom's copies read-only (you edit the file and commit)."
+    ),
+    "documents_enable_effects.unnamed": "the collection the documents go to",
     "documents_off_notice": (
         "Loom can mark docs in {repo} when the code they describe changes. {effects} "
     ),
@@ -2189,18 +2197,31 @@ def _documents_fields(repo: str, *, also: str = "") -> dict[str, str]:
     return {"repo": repo, "poss_repo": poss, "repo_arg": shlex.quote(repo), "also": also}
 
 
-def documents_enable_effects(repo: str) -> str:
+def documents_enable_effects(repo: str, *, collection: str = "", named: bool = True) -> str:
     """What turning on the repository's own Markdown files as documents does, for the
-    person who decides."""
-    return TEMPLATES["documents_enable_effects"].format_map(_documents_fields(repo))
+    person who decides: who reads them, the readers of `repo`, or of the `collection` the
+    option writes them into, named only when `named`."""
+    return _effects(_documents_fields(repo), collection, named=named)
 
 
-def documents_off_notice(repo: str, *, can_enable: bool) -> str:
+def _effects(fields: dict[str, str], collection: str, *, named: bool) -> str:
+    if not collection:
+        return TEMPLATES["documents_enable_effects"].format_map(fields)
+    readers = collection if named else TEMPLATES["documents_enable_effects.unnamed"]
+    return TEMPLATES["documents_enable_effects.collection"].format_map(
+        {**fields, "readers": readers}
+    )
+
+
+def documents_off_notice(
+    repo: str, *, can_enable: bool, collection: str = "", named: bool = True
+) -> str:
     """What a person is told once of a repository whose Markdown files are not
     documents: the same text for every client, with no instruction to an agent
-    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name."""
+    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name; `collection` and
+    `named` word who reads them as `documents_enable_effects` does."""
     fields = _documents_fields(repo, also="also ")
-    effects = TEMPLATES["documents_enable_effects"].format_map(fields)
+    effects = _effects(fields, collection, named=named)
     tail = "documents_off.can_enable" if can_enable else "documents_off.ask_admin"
     notice = TEMPLATES["documents_off_notice"].format(repo=repo, effects=effects)
     return notice + TEMPLATES[tail].format_map(fields)

@@ -43,10 +43,10 @@ write built from them (`loom.erased_documents`), and waits out the removed deliv
 publishers.
 
 `pg_records.delete` erases the record heads (`loom.records`) of the scope, their field rows
-going with them, a page of heads per transaction locked in key order; it runs before
-`pg_cell_jobs.delete`, whose fence waits out every run that may still send a record's rows
-to ClickHouse, and before `records.tombstone`, which then finds every row such a send
-landed.
+going with them, a page of heads per transaction under their keys' record locks; it runs
+before `pg_cell_jobs.delete`, whose fence waits out every run that may still send a
+record's rows to ClickHouse, and before `records.tombstone`, which then finds every row
+such a send landed.
 
 `pg_learnings.delete` erases the learnings queue (`loom.learning_candidates`,
 `loom.learning_supporters`) after the ClickHouse step `learnings_queue.delete`, a page of
@@ -1242,22 +1242,31 @@ _RECORD_FIELDS = "loom.record_fields"
 
 
 def _records_page(scope: str) -> str:
-    """A page of the scope's record heads ($3 of them), locked in key order and deleted,
-    their field rows with them (ON DELETE CASCADE)."""
-    return f"""
-WITH page AS (
-    SELECT org, namespace, schema_name, memory_key FROM loom.records
-    WHERE org = $1 AND {scope}
-    ORDER BY org, namespace, schema_name, memory_key LIMIT $3 FOR UPDATE)
-DELETE FROM loom.records r USING page
-WHERE r.org = page.org AND r.namespace = page.namespace AND r.schema_name = page.schema_name
-  AND r.memory_key = page.memory_key"""
+    """The keys of a page of the scope's record heads ($3 of them), in key order."""
+    return (
+        "SELECT namespace, schema_name, memory_key FROM loom.records "
+        f"WHERE org = $1 AND {scope} ORDER BY namespace, schema_name, memory_key LIMIT $3"
+    )
+
+
+def _delete_records(scope: str) -> str:
+    """The heads at the page's keys ($3, $4, $5) still in the scope, their field rows with
+    them (ON DELETE CASCADE)."""
+    return (
+        f"DELETE FROM loom.records WHERE org = $1 AND {scope} "
+        "AND (namespace, schema_name, memory_key) IN "
+        "(SELECT * FROM unnest($3::text[], $4::text[], $5::text[]))"
+    )
 
 
 async def _erase_records(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
     """The scope's record heads out of Postgres, `pg_erasure_page_rows` a transaction, the
-    last page marking the step. A write of a record that commits after the last page is a
-    head the residue census counts, and the saga runs the step again."""
+    last page marking the step. Each page takes its keys' record locks before its delete,
+    as every writer of a key does, so a write that read one of its heads commits first and
+    the jobs step after this one fences the write's job, which carries the head as the
+    version it superseded; a write after the page finds no head. A write of a record that
+    commits after the last page is a head the residue census counts, and the saga runs the
+    step again."""
     scope, arg = (
         ("namespace = ANY($2::text[])", namespaces)
         if user_id is None
@@ -1269,12 +1278,17 @@ async def _erase_records(org: str, namespaces: list[str] | None, user_id: str | 
     async with pg.dedicated(session_class="long") as conn:
         while True:
             async with conn.transaction():
-                n = int((await conn.execute(_records_page(scope), org, arg, limit)).split()[-1])
-                if n < limit:
+                page = await conn.fetch(_records_page(scope), org, arg, limit)
+                if page:
+                    keys = [
+                        [r[c] for r in page] for c in ("namespace", "schema_name", "memory_key")
+                    ]
+                    await conn.execute(pg.LOCK_RECORD_KEYS, org, *keys)
+                    status = await conn.execute(_delete_records(scope), org, arg, *keys)
+                    removed += int(status.split()[-1])
+                if len(page) < limit:
                     await _mark_step(conn, org)
-            removed += n
-            if n < limit:
-                return removed
+                    return removed
 
 
 async def delete_pg_records_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -2741,8 +2755,9 @@ _SESSION_RESIDUE = (
     "AND j.session_id = $3 AND j.kind = 'extraction'"
 )
 _SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
-# A thread head's `updated_at` is its write's time floored to the second: the write may be
-# up to a second later.
+# A thread head's `updated_at` is its write's second or later (`pg_threads._NEXT_S`), so a
+# count of the heads written after a point may take in one from before it but never misses
+# one after it.
 _THREAD_WRITTEN = "updated_at + interval '1 second'"
 # What each session step deletes that was written after $4 (`pg_session_written_after`).
 _SESSION_WRITES = {
@@ -4187,12 +4202,22 @@ _STEP_ONLY = {
 }
 # The rows each user access step changes, dated by their last write, and what `$2` binds:
 # the user as a principal, or the name of their personal collection. A grant's, a group's
-# or a tree row's version is its writer's clock in nanoseconds. A registry row's
-# `updated_at` is cut to whole seconds, so one written in the second `$3` names counts.
+# or a tree row's version is its writer's clock in nanoseconds. An invitation has no
+# version: `created_at` is its only time, which a rewrite keeps, so the count is of the
+# invitations the user made since. A registry row's `updated_at` is cut to whole seconds,
+# so one written in the second `$3` names counts.
 _ACCESS_WRITES = {
+    # A user erasure's rewrite of a grant or a group takes one version above the row and
+    # never the clock, so a version dates the row's last write by a writer: a row that only
+    # an erasure rewrote since `$3` is not counted here or for the groups.
     "pg_grants.revoke": (
         "SELECT count(*) FROM loom.namespace_grants WHERE org = $1"
         " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3",
+        "principal",
+    ),
+    "pg_invites.forget_maker": (
+        "SELECT count(*) FROM loom.namespace_invites WHERE org = $1 AND created_by = $2"
+        " AND created_at > $3",
         "principal",
     ),
     "pg_groups.remove_member": (
@@ -4236,11 +4261,11 @@ async def pg_written_after(
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too, and a user's access steps change the grant, group, registry and tree
-    rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a table
-    the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps run
-    and the journal, the only dated record of a memory write, dropped a row committed after
-    `after`: in one of the namespaces, or in any namespace of the org for a user."""
+    since count too, and a user's access steps change the grant, invitation, group, registry
+    and tree rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
+    table the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps
+    run and the journal, the only dated record of a memory write, dropped a row committed
+    after `after`: in one of the namespaces, or in any namespace of the org for a user."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)

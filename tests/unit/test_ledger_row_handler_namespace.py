@@ -43,6 +43,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core import request_work
 from server.core.errors import AuthInsufficientError, NotFoundError, register_exception_handler
+from server.identity.app import policy_gate
 from server.identity.domain import policy_rules
 from server.identity.domain.read_scope import row_in_read_scope
 from server.insights.app import mentor
@@ -1533,7 +1534,8 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     those functions ask for are not the eighteen whose handler notes a row's namespace, or
     an op marked `row_scoped` is neither one of them nor listed in `_NOTES_NO_ROW`:
     whoever adds an op addressed by a row's id, or a handler that calls a finder, places
-    it."""
+    it. Or when those ops are not the ones `policy_gate.HANDLER_ASKS` names: `policy.check`
+    and a rule's answer would call an op judged in its handler unjudged, or the reverse."""
     _, finders = _sites()
     assert finders - set(_ASKS_THE_RULES) - _CHECKS_A_STORED_ANSWER == set(_FINDS_IT_FOR)
     for finder, found_for in _FINDS_IT_FOR.items():
@@ -1546,6 +1548,7 @@ def test_every_op_that_finds_a_rows_namespace_asks_that_namespaces_history_rules
     judged = set(_ASKS_THE_RULES.values())
     assert judged <= set(OPERATIONS_BY_NAME)
     assert len(judged) == 18
+    assert judged == policy_gate.HANDLER_ASKS
     row_scoped = {op.name for op in ALL_OPERATIONS if op.row_scoped}
     # A copy names the namespace it writes to, and an update of a registered namespace
     # the one it updates, which the handler's check notes. A sweep names a namespace the

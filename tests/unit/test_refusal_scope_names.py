@@ -7,7 +7,9 @@ collection gate write the token's subject by the same rule, and so does the MCP 
 refusal of a collection to a token its own claim caps. The index refusal's
 `namespace` field is present only for a namespace that can be listed. The ledger row of a
 refused call shows a placeholder where the scope stood. A refusal logs no name, and the
-warning of a grants read that failed names the scope as the refusal does."""
+warning of a grants read that failed names the scope as the refusal does. A namespace
+longer than a call may send never reaches these texts: the call is refused for the
+length, by a sentence that holds two sizes and nothing of the name."""
 
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ import server.auth.bearer as bearer_mod
 import server.code.app.member_writes as member_writes
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
+from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import IdentityIncompleteError, register_exception_handler
 from server.core.invisible_chars import export_ranges, strip_invisible
 from server.core.listed_names import (
@@ -36,6 +39,7 @@ from server.core.listed_names import (
     quoted_scope,
     shown_name,
 )
+from server.core.naming import NAMESPACE_MAX_LEN, sent_name_refusal
 from server.identity.app import policy_gate
 from server.identity.domain import policy_rules
 from server.observability.event_args import bounded_error
@@ -70,6 +74,9 @@ _NAMES = {
 }
 _UNLISTED = ("long", "past-bound")
 _LISTED = tuple(name_id for name_id in _NAMES if name_id not in _UNLISTED)
+# The names longer than a namespace a call may send: a call that names one is refused
+# for its length before a gate writes a scope.
+_UNSENT = tuple(name_id for name_id, name in _NAMES.items() if len(name) > NAMESPACE_MAX_LEN)
 _ALL = pytest.mark.parametrize("name_id", sorted(_NAMES))
 # What the ledger row holds where a quoted span stood.
 _SPAN = "'…'"
@@ -203,6 +210,39 @@ def _holds_nothing_unseen(text: str) -> bool:
     return text.isprintable() and strip_invisible(text) == text
 
 
+def _refused_for_its_length(
+    name: str, refusal: Any, code: str = "VALIDATION_FAILED", field: str = "namespace"
+) -> bool:
+    """Whether `name` is a namespace longer than a call may send, once `refusal` is seen
+    to be the length refusal and no other: the HTTP 422 that names `field`, a tool result
+    with `code` (`AUTH_INSUFFICIENT` from the role check of a tool call that starts past
+    `/mcp`) or the text a check raised. It holds two sizes and no run of the name."""
+    if len(name) <= NAMESPACE_MAX_LEN:
+        return False
+    sentence = sent_name_refusal("namespace", name)
+    assert sentence == f"namespace name is {len(name)} characters; the maximum is 128"
+    if isinstance(refusal, str):
+        assert refusal == sentence
+    elif isinstance(refusal, dict):
+        body = refusal["structuredContent"]
+        assert refusal["isError"] is True and body["code"] == code
+        assert sentence in refusal["content"][0]["text"]
+        assert _holds_no_run_of(json.dumps(refusal), name, 32)
+    else:
+        assert refusal.status_code == 422
+        detail = refusal.json()["detail"]
+        assert (detail["code"], detail["field"]) == ("VALIDATION_FAILED", field)
+        assert detail["message"] == f"`{field}`: {sentence}"
+        assert _holds_no_run_of(refusal.text, name, 32)
+    return True
+
+
+def _row_of_a_length_refusal(row: Any, name: str, code: str = "VALIDATION_FAILED") -> None:
+    """The row of a call refused for the length of its namespace holds no run of it."""
+    assert (row.success, row.error_code) == (False, code)
+    assert row.namespace == "-" and _holds_no_run_of(json.dumps(row.args), name, 16)
+
+
 # ------------------------------------------------------------------ the rule
 
 
@@ -213,6 +253,7 @@ def test_quoted_scope_is_the_pair_as_one_listed_name() -> None:
     assert quoted_scope("o", "a\nb") == r"'o/a\nb'"
     assert quoted_scope("o", _NAMES["at-bound"]) == "'o/" + "x" * 2_042 + "'"
     assert quoted_scope("o", _NAMES["past-bound"]) == NAME_NOT_SHOWN
+    assert quoted_scope(*_PAIRS["past-bound"]) == NAME_NOT_SHOWN
     assert quoted_scope("o", "a\ud800b") == NAME_NOT_SHOWN
     assert quoted_scope("o", "team-alpha") == quoted_name("o/team-alpha")
     # The pair is written as one name, so the separator inside a part is not told apart.
@@ -293,15 +334,37 @@ def test_a_role_refusal_names_the_scope_quoted_or_not_shown(
     name = _NAMES[name_id]
     _, before, after = _REFUSALS[kind]
     refused = env.refused_over_http(kind, name)
+    if _refused_for_its_length(_NAMES[name_id], refused):
+        return
     assert refused.status_code == 403
     detail = refused.json()["detail"]
     assert detail["code"] == "AUTH_INSUFFICIENT"
     assert f"{before}{quoted_scope(ORG, name)}{after}" in detail["message"]
     assert _holds_nothing_unseen(detail["message"])
-    if name_id in _UNLISTED:
-        assert NAME_NOT_SHOWN in detail["message"]
-        assert _holds_no_run_of(detail["message"], name, 32)
-        assert len(refused.content) < 2_000
+
+
+@pytest.mark.parametrize("over", ["http", "mcp"])
+def test_a_role_refusal_shows_no_scope_past_the_bound_on_listed_names(env: _Env, over: str) -> None:
+    """Fails when a role refusal repeats a scope that cannot be listed. The longest org a
+    call may send (2,048 bytes) with a namespace within its bound is such a pair: the text
+    and the ledger row read `(name not shown)` and hold no run of the org."""
+    org = "x" * ORG_MAX_BYTES
+    assert not sent_name_refusal("org", org) and quoted_scope(org, "team-alpha") == NAME_NOT_SHOWN
+    env.carry(dataclasses.replace(_token("uncovered"), org=org))
+    arguments = {"org": org, "namespace": "team-alpha"}
+    if over == "http":
+        refused = env.wired.post(env.ops["read"], arguments)
+        assert refused.status_code == 403
+        text = refused.json()["detail"]["message"]
+    else:
+        result = env.wired.call(env.ops["read"], arguments)
+        assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
+        text = result["content"][0]["text"]
+    assert f"cannot access {NAME_NOT_SHOWN} (JWT namespaces + no grant)" in text
+    assert _holds_no_run_of(text, org, 32) and len(text) < 2_000
+    (row,) = env.rows
+    assert f"cannot access {NAME_NOT_SHOWN} (J" in _error_of(row)
+    assert _holds_no_run_of(_error_of(row), org, 16)
 
 
 @pytest.mark.parametrize("name_id", _LISTED)
@@ -310,8 +373,12 @@ def test_a_role_refusal_over_mcp_names_the_scope_the_same_way(env: _Env, name_id
     `role check failed for <op>: ` lead, or holds a raw line break or control character
     of the scope. The text block is that error and the transport's own last line."""
     name = _NAMES[name_id]
-    over_http = env.refused_over_http("star-viewer", name).json()["detail"]["message"]
+    refused = env.refused_over_http("star-viewer", name)
     result = env.refused_over_mcp("star-viewer", name)
+    if _refused_for_its_length(_NAMES[name_id], refused):
+        assert _refused_for_its_length(_NAMES[name_id], result)
+        return
+    over_http = refused.json()["detail"]["message"]
     body = result["structuredContent"]
     assert result["isError"] is True and body["code"] == "AUTH_INSUFFICIENT"
     assert body["error"] == f"role check failed for test.refusal_write: {over_http}"
@@ -323,14 +390,13 @@ def test_a_role_refusal_over_mcp_names_the_scope_the_same_way(env: _Env, name_id
 def test_a_role_refusal_past_the_mcp_screen_shows_no_unlisted_scope(
     env: _Env, name_id: str
 ) -> None:
-    """Fails when the tool call's own role refusal repeats a scope that cannot be listed:
-    the text holds `(name not shown)` and the result stays small."""
+    """Fails when the tool call's own role check repeats a namespace that cannot be
+    listed: it is longer than a call may send, so the check refuses it for its length
+    and the result stays small."""
     name = _NAMES[name_id]
     result = env.refused_past_the_screen("star-viewer", name)
     text = result["content"][0]["text"]
-    assert result["isError"] is True
-    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
-    assert f"a grant from an admin of {NAME_NOT_SHOWN}, or" in text
+    assert _refused_for_its_length(_NAMES[name_id], result, "AUTH_INSUFFICIENT")
     assert _holds_nothing_unseen(text) and _holds_no_run_of(text, name, 32)
     assert len(json.dumps(result)) < 2_000
 
@@ -340,10 +406,11 @@ def test_a_role_refusal_past_the_mcp_screen_shows_no_unlisted_scope(
 
 def _row_holds_a_placeholder(row: Any, name_id: str, before: str, after: str) -> None:
     """The row's error reads `before`, the placeholder and `after` in a row, so the
-    placeholder stands for the whole scope, and holds nothing else of the name."""
+    placeholder stands for the whole scope, and holds nothing else of the name. Every
+    caller has seen that the call was not refused for the length of its namespace, so the
+    scope is one an answer lists and the placeholder is the quoted span's."""
     name, error = _NAMES[name_id], _error_of(row)
-    placeholder = _SPAN if name_id in _LISTED else NAME_NOT_SHOWN
-    assert f"{before}{placeholder}{after}" in error, error
+    assert f"{before}{_SPAN}{after}" in error, error
     assert _holds_nothing_unseen(error)
     assert _holds_no_run_of(error, name, 16) and _REST not in error
     assert not {"\n", "\x1b", "\x00", '"', "\\"} & set(error)
@@ -357,8 +424,11 @@ def test_the_ledger_row_of_a_refused_scope_shows_a_placeholder_over_http(
     """Fails when the row of a refused HTTP call keeps letters, a quote mark, a line break
     or a control character of the scope the call sent: a scope that can be listed reads
     `'…'`, one that cannot reads `(name not shown)`."""
-    assert env.refused_over_http(kind, _NAMES[name_id]).status_code == 403
+    refused = env.refused_over_http(kind, _NAMES[name_id])
     (row,) = env.rows
+    if _refused_for_its_length(_NAMES[name_id], refused):
+        return _row_of_a_length_refusal(row, _NAMES[name_id])
+    assert refused.status_code == 403
     assert row.args["error_class"] == "PermissionError"
     _, before, after = _REFUSALS[kind]
     _row_holds_a_placeholder(row, name_id, before, after[:2])
@@ -378,8 +448,11 @@ def test_the_ledger_row_of_a_refused_scope_shows_a_placeholder_over_mcp(
         result = env.refused_over_mcp(kind, name)
     else:
         result = env.refused_past_the_screen(kind, name)
-    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     (row,) = env.rows
+    code = "VALIDATION_FAILED" if kind == "star-viewer" and name_id in _LISTED else ""
+    if _refused_for_its_length(_NAMES[name_id], result, code or "AUTH_INSUFFICIENT"):
+        return _row_of_a_length_refusal(row, _NAMES[name_id], code or "AUTH_INSUFFICIENT")
+    assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
     assert row.args["error_class"] == "PermissionError"
     _, before, after = _REFUSALS[kind]
     _row_holds_a_placeholder(row, name_id, before, after[:2])
@@ -399,10 +472,14 @@ def test_the_ledger_row_of_a_capped_claim_shows_a_placeholder(
     arguments = {"org": ORG, "namespace": name}
     if over == "http":
         refused = env.wired.post(env.ops["write"], arguments)
+        if _refused_for_its_length(_NAMES[name_id], refused):
+            return _row_of_a_length_refusal(env.rows[0], name)
         assert refused.status_code == 403
         message = refused.json()["detail"]["message"]
     else:
         result = env.wired.call(env.ops["write"], arguments)
+        if _refused_for_its_length(_NAMES[name_id], result, "AUTH_INSUFFICIENT"):
+            return _row_of_a_length_refusal(env.rows[0], name, "AUTH_INSUFFICIENT")
         assert result["structuredContent"]["code"] == "AUTH_INSUFFICIENT"
         message = result["structuredContent"]["error"]
     before, after = "the reach of this token on ", " goes no further than the grant held there"
@@ -424,17 +501,16 @@ def test_an_index_refusal_over_http_names_the_scope_quoted_or_not_shown(
     name = _NAMES[name_id]
     env.sign_in("uncovered")
     refused = env.wired.post(env.ops["code"], {"org": ORG, "namespace": name})
+    if _refused_for_its_length(_NAMES[name_id], refused):
+        assert len(refused.content) < 2_000
+        return
     assert refused.status_code == 403
     detail = refused.json()["detail"]
     assert detail["code"] == "AUTH_INSUFFICIENT"
     assert detail["reason"] == "NO_REPO_ACCESS" and detail["retry"] is False
     assert f"cannot access {quoted_scope(ORG, name)} " in detail["message"]
     assert _holds_nothing_unseen(detail["message"])
-    if name_id == "long":
-        assert "namespace" not in detail
-        assert len(refused.content) < 2_000
-    else:  # past the pair's bound the namespace alone can still be listed
-        assert detail["namespace"] == name
+    assert detail["namespace"] == name
 
 
 @_ALL
@@ -473,16 +549,16 @@ def test_identity_incomplete_names_the_namespace_within_the_bound(env: _Env, nam
     name = _NAMES[name_id]
     env.sign_in("every-org")
     refused = env.wired.post(env.ops["read"], {"namespace": name})
+    if _refused_for_its_length(_NAMES[name_id], refused):
+        assert len(refused.content) < 2_000
+        return
     assert refused.status_code == 400
     detail = refused.json()["detail"]
     assert detail["code"] == "IDENTITY_INCOMPLETE"
-    shown = NAME_NOT_SHOWN if name_id == "long" else repr(name)
     assert detail["message"] == (
-        f"test.refusal_read names namespace {shown} but no org, and the token has no "
+        f"test.refusal_read names namespace {name!r} but no org, and the token has no "
         "single org to take it from; put `org` in the request"
     )
-    if name_id == "long":
-        assert len(refused.content) < 2_000
 
 
 @pytest.mark.parametrize("name_id", ["plain", "long"])
@@ -542,9 +618,18 @@ def test_a_policy_refusal_names_the_scope_quoted_or_not_shown(
 
 # ------------------------------------------------------------------ every other gate text
 
-# Each remaining text is raised with a line break, with a pair past the bound and with
-# both quote marks, so a text that writes the scope another way fails on one of them.
-_EACH = pytest.mark.parametrize("name_id", ["line-break", "past-bound", "both-marks"])
+# Each remaining text is raised with a line break, with both quote marks and with a pair
+# an answer cannot list, so a text that writes the scope another way fails on one of
+# them. The pair that cannot be listed is an org near its byte bound with a namespace
+# within its own, which the claims check admits: a namespace that long is refused for its
+# length before any of these texts is written.
+_LONG_ORG = "x" * (ORG_MAX_BYTES - 8)
+_PAIRS = {
+    "line-break": (ORG, _NAMES["line-break"]),
+    "past-bound": (_LONG_ORG, "team-alpha"),
+    "both-marks": (ORG, _NAMES["both-marks"]),
+}
+_EACH = pytest.mark.parametrize(("org", "name"), list(_PAIRS.values()), ids=list(_PAIRS))
 
 
 def _raised(check: Any) -> str:
@@ -554,29 +639,31 @@ def _raised(check: Any) -> str:
     return str(refused.value)
 
 
-def _names_the_scope(message: str, before: str, name: str, after: str) -> None:
-    """`message` reads `before`, the scope of `name` as the rule writes it and `after` in
-    a row, and holds nothing a reader cannot see and no part of a pair past the bound."""
-    assert f"{before}{quoted_scope(ORG, name)}{after}" in message, message
+def _names_the_scope(message: str, before: str, org: str, name: str, after: str) -> None:
+    """`message` reads `before`, the scope of `org` and `name` as the rule writes it and
+    `after` in a row, and holds nothing a reader cannot see and no part of a pair past
+    the bound on listed names."""
+    assert not sent_name_refusal("org", org) and not sent_name_refusal("namespace", name)
     assert _holds_nothing_unseen(message)
-    assert _holds_no_run_of(message, name, 32)
+    assert _holds_no_run_of(message, org, 32) and _holds_no_run_of(message, name, 32)
+    assert f"{before}{quoted_scope(org, name)}{after}" in message, message
 
 
-def _claims(name: str) -> AuthInfo:
+def _claims(name: str, org: str = ORG) -> AuthInfo:
     """A writer's token whose claim names the namespace."""
     return AuthInfo(
         subject="alice",
-        org=ORG,
+        org=org,
         namespaces=(name,),
         roles=(Role.WRITER,),
         is_service_account=False,
     )
 
 
-def _scoped(name: str, role: str = "viewer", **claims: Any) -> AuthInfo:
+def _scoped(name: str, role: str = "viewer", org: str = ORG, **claims: Any) -> AuthInfo:
     return AuthInfo(
         subject="sa:bot",
-        org=ORG,
+        org=org,
         namespaces=(name,),
         roles=(),
         is_service_account=True,
@@ -596,20 +683,18 @@ def _granted(monkeypatch: pytest.MonkeyPatch, role: Role) -> None:
 
 @_EACH
 def test_a_grant_below_the_role_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a grant below the op's role names the scope bare."""
-    name = _NAMES[name_id]
     _granted(monkeypatch, Role.VIEWER)
-    message = _raised(
-        authz.check_authorized(_token("uncovered"), Role.WRITER, org=ORG, namespace=name)
-    )
-    _names_the_scope(message, "has VIEWER on ", name, " through a grant")
+    token = dataclasses.replace(_token("uncovered"), org=org)
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "has VIEWER on ", org, name, " through a grant")
 
 
 @_EACH
 def test_a_delegated_token_below_the_role_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a delegated token whose creator's grant is below the op's
     role names the scope bare."""
@@ -620,72 +705,71 @@ def test_a_delegated_token_below_the_role_names_the_scope_quoted(
     async def _viewer(*_a: Any) -> Role:
         return Role.VIEWER
 
-    name = _NAMES[name_id]
     monkeypatch.setattr(authz, "_creator_grant", _viewer)
     monkeypatch.setattr(authz, "_check_creator", _creator_stands)
     token = AuthInfo(
         subject="sa:bot",
-        org=ORG,
+        org=org,
         namespaces=(name,),
         roles=(Role.WRITER,),
         is_service_account=True,
         creator="carol",
     )
-    message = _raised(authz.check_authorized(token, Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "holds VIEWER on ", name, ", which does not allow")
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "holds VIEWER on ", org, name, ", which does not allow")
 
 
 @_EACH
-def test_a_scoped_token_below_the_role_names_the_scope_quoted(plane: None, name_id: str) -> None:
+def test_a_scoped_token_below_the_role_names_the_scope_quoted(
+    plane: None, org: str, name: str
+) -> None:
     """Fails when the refusal of a scoped token whose own role on the namespace is below
     the op's names the scope bare."""
-    name = _NAMES[name_id]
-    message = _raised(authz.check_authorized(_scoped(name), Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "WRITER required on ", name, "; token grants VIEWER")
+    token = _scoped(name, org=org)
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "WRITER required on ", org, name, "; token grants VIEWER")
 
 
 @_EACH
 def test_a_scoped_token_refused_a_members_write_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a member's own write on a repository, to a scoped token
     whose role there is below the op's, names the scope bare."""
     import server.code.domain.index.repos as repos
 
-    name = _NAMES[name_id]
     entry = SimpleNamespace(org_readable=False, classification="standard")
     monkeypatch.setattr(repos, "config_entry", lambda _org, _ns: entry)
     message = _raised(
         authz.check_authorized(
-            _scoped(name), Role.WRITER, org=ORG, namespace=name, member_write=True
+            _scoped(name, org=org), Role.WRITER, org=org, namespace=name, member_write=True
         )
     )
-    _names_the_scope(message, "WRITER required on ", name, "; token grants VIEWER there.")
+    _names_the_scope(message, "WRITER required on ", org, name, "; token grants VIEWER there.")
     assert "This is a repository namespace" in message
 
 
 @_EACH
 def test_a_scoped_token_outside_its_write_claim_names_the_scope_quoted(
-    plane: None, name_id: str
+    plane: None, org: str, name: str
 ) -> None:
     """Fails when the refusal of a scoped token whose write claim leaves the namespace out
     names the scope bare."""
-    name = _NAMES[name_id]
-    token = _scoped(name, "writer", write_namespaces=("elsewhere",))
-    message = _raised(authz.check_authorized(token, Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "WRITER required on ", name, "; token grants no write")
+    token = _scoped(name, "writer", org=org, write_namespaces=("elsewhere",))
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "WRITER required on ", org, name, "; token grants no write")
 
 
 @_EACH
 def test_a_capped_claim_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a claim capped at its subject's grant names the scope
     bare, or holds a quote mark before it."""
-    name = _NAMES[name_id]
     monkeypatch.setattr(authz, "claim_cap", AsyncMock(return_value=0))
-    message = _raised(authz.check_authorized(_claims(name), Role.WRITER, org=ORG, namespace=name))
-    _names_the_scope(message, "the reach of this token on ", name, " goes no further")
+    token = _claims(name, org)
+    message = _raised(authz.check_authorized(token, Role.WRITER, org=org, namespace=name))
+    _names_the_scope(message, "the reach of this token on ", org, name, " goes no further")
     assert message.startswith("the reach of this token on ")
 
 
@@ -697,30 +781,31 @@ def test_a_namespace_with_no_org_is_named_alone(plane: None, name_id: str) -> No
     message = _raised(
         authz.check_authorized(_token("uncovered"), Role.VIEWER, org=None, namespace=name)
     )
+    if _refused_for_its_length(_NAMES[name_id], message):
+        return
     assert message == f"principal 'alice' cannot access {quoted_name(name)}"
     assert "None" not in message and _holds_nothing_unseen(message)
-    if name_id == "long":
-        assert message.endswith(f"cannot access {NAME_NOT_SHOWN}")
 
 
 @_EACH
 def test_a_collection_refusal_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the collection gate names the collection bare."""
-    name = f"{sharing.COLLECTION_PREFIX}{_NAMES[name_id]}"
+    name = f"{sharing.COLLECTION_PREFIX}{name}"
 
     async def _no_role(*_a: Any, **_k: Any) -> None:
         return None
 
     monkeypatch.setattr(sharing, "role", _no_role)
-    message = _raised(sharing.check(_token("uncovered"), Role.VIEWER, ORG, name))
-    _names_the_scope(message, "cannot access the collection ", name, "")
+    token = dataclasses.replace(_token("uncovered"), org=org)
+    message = _raised(sharing.check(token, Role.VIEWER, org, name))
+    _names_the_scope(message, "cannot access the collection ", org, name, "")
 
 
 @_EACH
 def test_a_member_claim_refusal_names_the_scope_quoted(
-    plane: None, monkeypatch: pytest.MonkeyPatch, name_id: str
+    plane: None, monkeypatch: pytest.MonkeyPatch, org: str, name: str
 ) -> None:
     """Fails when the refusal of a member's write whose claim does not reach the
     repository names the scope bare."""
@@ -731,7 +816,6 @@ def test_a_member_claim_refusal_names_the_scope_quoted(
     async def _member(*_a: Any, **_k: Any) -> bool:
         return True
 
-    name = _NAMES[name_id]
     monkeypatch.setattr(authz, "check_authorized", _refused)
     monkeypatch.setattr(member_writes, "is_member", _member)
     op = dataclasses.replace(
@@ -739,14 +823,14 @@ def test_a_member_claim_refusal_names_the_scope_quoted(
     )
     token = AuthInfo(
         subject="alice",
-        org=ORG,
+        org=org,
         namespaces=("*",),
         roles=(Role.WRITER,),
         is_service_account=False,
         write_namespaces=("elsewhere",),
     )
-    message = _raised(member_writes.authorize_op(token, op, org=ORG, namespace=name))
-    _names_the_scope(message, "memory.set on ", name, ": ")
+    message = _raised(member_writes.authorize_op(token, op, org=org, namespace=name))
+    _names_the_scope(message, "memory.set on ", org, name, ": ")
     assert message.startswith("memory.set on ")
 
 
@@ -895,12 +979,12 @@ def test_no_log_line_holds_a_refused_scope(
     transport holds 16 characters in a row of the name."""
     name = _NAMES[name_id]
     marked = name if len(name) >= 16 else f"{name}-refused-scope-canary"
+    status = 422 if name_id in _UNSENT else 403  # refused for its length, or by the role gate
     with caplog.at_level(logging.DEBUG):
         for kind in sorted(_REFUSALS):
-            assert env.refused_over_http(kind, marked).status_code == 403
+            assert env.refused_over_http(kind, marked).status_code == status
         assert env.refused_past_the_screen("star-viewer", marked)["isError"] is True
-        if name_id != "long":  # over `/mcp` the screen answers a name that cannot be listed
-            assert env.refused_over_mcp("star-viewer", marked)["isError"] is True
+        assert env.refused_over_mcp("star-viewer", marked)["isError"] is True
     assert caplog.records
     for record in caplog.records:
         assert marked[:16] not in record.getMessage(), record.name
@@ -925,9 +1009,12 @@ def test_a_failed_grants_read_logs_the_scope_as_a_refusal_names_it(
     env.monkeypatch.setattr(aliases, "subject_aliases", _alone)
     env.monkeypatch.setattr(service_accounts, "inheriting_creator", AsyncMock(return_value=None))
     with caplog.at_level(logging.DEBUG):
-        assert env.refused_over_http("uncovered", name).status_code == 403
+        refused = env.refused_over_http("uncovered", name)
     lines = [r.getMessage() for r in caplog.records if "lookup failed" in r.getMessage()]
-    assert lines
+    if _refused_for_its_length(_NAMES[name_id], refused):
+        assert lines == []  # refused before a grant is read by the name
+        return
+    assert refused.status_code == 403 and lines
     for line in lines:
         assert line.startswith(f"namespace_grants lookup failed for {quoted_scope(ORG, name)}, ")
         assert _holds_nothing_unseen(line)

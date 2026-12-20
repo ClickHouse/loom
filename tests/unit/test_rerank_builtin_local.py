@@ -425,6 +425,7 @@ async def test_candidates_come_back_by_score_with_ties_in_input_order(
     await _loaded()
     out = await _local(_cands("low 0.1", "tie a 0.5", "high 2.0", "tie b 0.5"))
     assert [c.content_excerpt for c in out] == ["high 2.0", "tie a 0.5", "tie b 0.5", "low 0.1"]
+    assert [c.rank_score for c in out] == [2.0, 0.5, 0.5, 0.1]  # each keeps its score
     assert successes == ["rerank:local"]
     # the default alias, from its pinned directory, on the process's share of the CPUs
     assert stub_model.made == [
@@ -752,6 +753,8 @@ async def test_only_the_first_candidates_are_scored_and_the_rest_keep_their_orde
         *(f"c{i} {i}" for i in reversed(range(top))),
         *(f"c{i} {i}" for i in range(top, top + 10)),
     ]
+    # the rest were not scored
+    assert [c.rank_score for c in out[top:]] == [None] * 10
 
 
 @pytest.mark.asyncio
@@ -1389,8 +1392,8 @@ async def test_knowledge_search_counts_a_deadline_passed_waiting_for_the_slot_as
         running = asyncio.create_task(_local(_cands("a 1", "b 2"), timeout_s=5))
         await _until(lambda: len(stub_model.calls) == 1)
         degradations.begin()
-        out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
-        assert reranked is False and out == hits
+        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
+        assert ordered == 0 and out == hits
         assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
         assert failures == [] and len(stub_model.calls) == 1
         assert local_rerank._turns().waiting == 0
@@ -1427,8 +1430,8 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
     hits = _doc_hits(3)
     degradations.begin()
     with caplog.at_level(logging.WARNING, logger=R.log.name):
-        out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
-    assert reranked is False and out == hits
+        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
+    assert ordered == 0 and out == hits
     assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
     assert failures == [] and _warned(caplog) == []
     assert span_errors() == [False]
@@ -1505,10 +1508,10 @@ async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
         stub_model.hold = gate
     hits = _doc_hits(3)
     try:
-        out, reranked = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
+        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3), 2)
     finally:
         gate.set()
-    assert reranked is False and out == hits
+    assert ordered == 0 and out == hits
 
 
 def _hit(key: str, score: float, text: str) -> _MemorySearchHit:

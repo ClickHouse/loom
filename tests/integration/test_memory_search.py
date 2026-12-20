@@ -606,3 +606,55 @@ async def test_a_search_at_another_time_holds_every_tag_and_the_excluded_ones(ag
     assert await keys(tags=facets, tags_every=True) == {"retry/billing", "retry/billing-draft"}
     assert await keys(exclude_tags=["wip"]) == set(_FACETED) - {"retry/billing-draft"}
     assert await keys(tags=facets, tags_every=True, exclude_tags=["wip"]) == {"retry/billing"}
+
+
+# The same four facets on documents: a billing decision, its draft and a search decision.
+_FACETED_DOCS = {
+    "retry-billing.md": ["kind:decision", "service:billing"],
+    "retry-billing-draft.md": ["kind:decision", "service:billing", "wip"],
+    "retry-search.md": ["kind:decision", "service:search"],
+}
+
+
+@pytest.mark.asyncio
+async def test_search_query_holds_its_tag_filter_in_memory_and_documents(agent) -> None:
+    """Fails when `search.query` leaves `tags_every` or `exclude_tags` out of its memory or
+    its knowledge leg: that section would serve a row carrying one of the tags alone, or
+    the draft the request left out."""
+    await _faceted(agent)
+    for uri, tags in _FACETED_DOCS.items():
+        text = f"Decision {uri}: failed retries run with exponential backoff."
+        await agent.call("knowledge.add", source_uri=uri, title=uri, content=text, tags=tags)
+
+    async def sections(**fields: Any) -> tuple[set[str], set[str]]:
+        out = await agent.call(
+            "search.query",
+            query=_RETRIES,
+            top_k=10,
+            namespace_scope="this",
+            sections=["memory", "knowledge"],
+            **fields,
+        )
+        assert "ignored_args" not in out, out["ignored_args"]
+        memory = {h["memory_key"] for h in out["memory"].get("results", [])}
+        knowledge = {h["source_uri"] for h in out["knowledge"].get("results", [])}
+        return memory, knowledge
+
+    async def all_served() -> tuple[set[str], set[str]] | None:
+        found = await sections()
+        return found if found == (set(_FACETED), set(_FACETED_DOCS)) else None
+
+    await eventually(all_served, description="every row and document in both sections")
+    facets = ["kind:decision", "service:billing"]
+    assert await sections(tags=facets, tags_every=True) == (
+        {"retry/billing", "retry/billing-draft"},
+        {"retry-billing.md", "retry-billing-draft.md"},
+    )
+    assert await sections(exclude_tags=["wip"]) == (
+        set(_FACETED) - {"retry/billing-draft"},
+        set(_FACETED_DOCS) - {"retry-billing-draft.md"},
+    )
+    assert await sections(tags=facets, tags_every=True, exclude_tags=["wip"]) == (
+        {"retry/billing"},
+        {"retry-billing.md"},
+    )

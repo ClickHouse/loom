@@ -53,6 +53,9 @@ class PolicyRuleOut(BaseModel):
     policy_id: str
     effect: str
     actions: list[str]
+    # The entries of `actions` that match no operation a call of which a namespace's rules
+    # judge. The rule is stored and enforced with them; they judge no call.
+    unjudged_actions: list[str] = []
     condition: dict[str, Any]
     description: str
     enabled: bool
@@ -63,7 +66,8 @@ class PolicyRuleOut(BaseModel):
 
 
 class PolicySetOutput(BaseModel):
-    # The rule as stored.
+    # The rule as stored, with the entries of its `actions` that judge no call noted in
+    # `unjudged_actions`.
     rule: PolicyRuleOut
     # How many history leaves the condition has; each is one query per evaluation, and a
     # breadth fraction also reads the namespace's cached row count.
@@ -131,6 +135,11 @@ class PolicyCheckInput(BaseModel):
 
 
 class PolicyCheckOutput(BaseModel):
+    # False when no call to the operation is judged by a namespace's rules: `policy.*` and
+    # `ops.*`, an op whose namespace the role gate does not check and whose handler asks
+    # no rule, an op that takes no namespace, a name no op has. The answer is then `allow`
+    # with no rule read.
+    judged: bool = True
     # Rule denials, ordinary write errors or enforcing protected UNKNOWN deny; otherwise allow.
     decision: Literal["allow", "deny"]
     # The same verdict as a boolean: true when an enforcing gate would block the call.

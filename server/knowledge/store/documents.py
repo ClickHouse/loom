@@ -591,7 +591,9 @@ class PageDocument(TypedDict):
     none, unchecked: a hit serves them through `source_fields.served`), who wrote it,
     its `metadata`, its version and content hash (which decide whether its parse record
     is current), its tags, format and source class (where its text is changed and how
-    far to trust it, for a read that has no hit to carry them), and who protected it."""
+    far to trust it, for a read that has no hit to carry them), who protected it, and its
+    text's revision, hidden spans and the passages a person shows to agents (where a
+    hit's text, when cut from that revision, sits in the text a read serves)."""
 
     namespace: str
     source_uri: str
@@ -606,6 +608,9 @@ class PageDocument(TypedDict):
     format: str
     source_class: str
     protected_by: str  # who protected it; '' for none
+    revision: int
+    hidden_json: str
+    hidden_visible: tuple[str, ...]
 
 
 async def page_documents(
@@ -624,7 +629,8 @@ async def page_documents(
         ch or _default_client(),
         "SELECT namespace, source_uri, title, source_link, "
         "JSONExtractString(metadata, 'source_modified_at') AS source_modified_at, "
-        "actor, metadata, version, content_sha256, tags, format, source_class, protected_by "
+        "actor, metadata, version, content_sha256, tags, format, source_class, protected_by, "
+        "revision, hidden_json, hidden_visible "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} "
         "AND (namespace, source_uri) IN {addresses:Array(Tuple(String, String))} "
@@ -647,6 +653,9 @@ async def page_documents(
             format=str(r.get("format") or ""),
             source_class=str(r.get("source_class") or ""),
             protected_by=str(r.get("protected_by") or ""),
+            revision=int(r.get("revision") or 0),
+            hidden_json=str(r.get("hidden_json") or ""),
+            hidden_visible=tuple(str(p) for p in r.get("hidden_visible") or ()),
         )
         for r in rows
     ]
@@ -779,14 +788,17 @@ async def protections(
 
 class StoredCopy(NamedTuple):
     """What a comparison reads of one live document under an address prefix: its
-    address, who wrote it, and the revision, link and commit its `metadata` names
-    (`source_revision`, `source_link`, `repo_commit`; '' for none)."""
+    address, who wrote it, and the revision, link, commit, creation date and path facet
+    levels its `metadata` names (`source_revision`, `source_link`, `repo_commit`,
+    `source_created_at`, `repo_path_segments`; '' for none)."""
 
     source_uri: str
     actor: str
     revision: str
     link: str
     commit: str
+    created: str = ""
+    path_segments: str = ""
 
 
 async def copies_under(
@@ -805,7 +817,9 @@ async def copies_under(
         "SELECT source_uri, actor, "
         "JSONExtractString(metadata, 'source_revision') AS source_revision, "
         "source_link AS link, "
-        "JSONExtractString(metadata, 'repo_commit') AS commit "
+        "JSONExtractString(metadata, 'repo_commit') AS commit, "
+        "JSONExtractString(metadata, 'source_created_at') AS created, "
+        "JSONExtractString(metadata, 'repo_path_segments') AS path_segments "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} "
         "AND startsWith(source_uri, {prefix:String}) AND source_uri > {after:String} "
@@ -820,6 +834,8 @@ async def copies_under(
             revision=str(r.get("source_revision") or ""),
             link=str(r.get("link") or ""),
             commit=str(r.get("commit") or ""),
+            created=str(r.get("created") or ""),
+            path_segments=str(r.get("path_segments") or ""),
         )
         for r in rows
     ]

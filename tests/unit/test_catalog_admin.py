@@ -5,6 +5,8 @@ write that keeps what it does not change."""
 
 from __future__ import annotations
 
+import json
+from datetime import date
 from typing import Any
 
 import pytest
@@ -551,10 +553,14 @@ async def test_a_source_replaced_under_the_lease_is_missing(world: CardWorld) ->
 
 async def test_a_dry_run_add_lints_without_the_fleet(world: CardWorld) -> None:
     world.fleet_ready = False
-    card = await catalog_admin.check_add_card("slack", {"tags": ["team:a"]}, dry_run=True)
+    card = await catalog_admin.check_add_card(
+        ORG, NS, "team-chat", "slack", {"tags": ["team:a"]}, dry_run=True
+    )
     assert card.tags == ["team:a"]
     with pytest.raises(OverloadedError):
-        await catalog_admin.check_add_card("slack", {"tags": ["team:a"]}, dry_run=False)
+        await catalog_admin.check_add_card(
+            ORG, NS, "team-chat", "slack", {"tags": ["team:a"]}, dry_run=False
+        )
 
 
 async def test_an_add_starts_a_card_even_over_an_earlier_sources_row(world: CardWorld) -> None:
@@ -579,12 +585,58 @@ async def test_a_move_takes_both_leases_in_name_order_and_needs_a_card(world: Ca
     assert world.leases == ["archive", NS]  # a move within one namespace does nothing
 
 
+async def test_a_move_sent_again_after_it_ended_keeps_the_moved_card(world: CardWorld) -> None:
+    """Fails when a move whose `from` card is already written back blank writes that
+    blank card over the one it moved: a set call sent again after a cut would lose it."""
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    moved, left = world.written()
+    world.store("archive", "repo:r1", "", description=moved["description"])
+    world.store(NS, "repo:r1", "", **catalog_store.blank_changes())
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    assert world.written() == [moved, left]
+
+
 async def test_a_move_waits_for_the_fleet(world: CardWorld) -> None:
     world.store(NS, "repo:r1", "", description="Holds the design notes")
     world.fleet_ready = False
     with pytest.raises(OverloadedError):
         await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
     assert world.written() == [] and world.leases == []
+
+
+async def test_a_repository_set_moved_takes_its_card_and_the_sent_fields_in_one_write(
+    world: CardWorld,
+) -> None:
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    card = await catalog_admin.repository_card(
+        ORG, "col-x", "r1", {"tags": ["team:a"]}, origins=(), moved_from=NS
+    )
+    moved, left = world.written()
+    assert (moved["namespace"], moved["description"], moved["tags"]) == (
+        "col-x",
+        "Holds the design notes",
+        ["team:a"],
+    )
+    assert left["namespace"] == NS and left["description"] == ""
+    assert card.tags == ["team:a"] and world.leases == ["col-x", NS]
+
+
+@pytest.mark.parametrize("refused", ["tag", "items"])
+async def test_a_refused_card_field_moves_no_card(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    """Fails when a set call whose card fields are refused, by the lint or by the item
+    bound over the card that would move, moves the card to the collection while the
+    option stays: the documents' card would sit where none of them are."""
+    monkeypatch.setattr(catalog_admin.card, "ITEM_CARD_ENTRIES_MAX", 1)
+    world.store(NS, "repo:r1", "", item_descriptions={"a.md": "A page"})
+    sent: dict[str, Any] = (
+        {"tags": ["repo:abc"]} if refused == "tag" else {"item_descriptions": {"b.md": "B"}}
+    )
+    with pytest.raises(ValidationError):
+        await catalog_admin.repository_card(ORG, "col-x", "r1", sent, origins=(), moved_from=NS)
+    assert world.written() == []
 
 
 async def test_a_repository_set_without_card_fields_reads_its_card_only(world: CardWorld) -> None:
@@ -602,3 +654,207 @@ async def test_a_repository_set_writes_its_card_keyed_by_the_repository(world: C
     assert (row["card_key"], row["source_id"]) == ("repo:r1", "")
     assert card.tags == ["team:a"]
     assert world.leases == [NS]
+
+
+# ---- examples ----
+
+
+@pytest.fixture
+def probes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The sources whose examples a write started a probe of."""
+    from server.knowledge.app import catalog_probe
+
+    started: list[str] = []
+    monkeypatch.setattr(catalog_probe, "start", lambda s: started.append(s.name))
+    return started
+
+
+async def test_changed_examples_are_stored_whole_and_probed_once(
+    world: CardWorld, probes: list[str]
+) -> None:
+    """Fails when the examples are stored in another shape, when a write that changes them
+    starts no probe, or when one that leaves them as stored starts one."""
+    sent = [{"query": "open incidents", "tags": ["state:open"]}]
+    out = await catalog_admin.update_card(world.sources["team-chat"], update(examples=sent))
+    (row,) = world.written()
+    assert row["examples"] == '[{"query":"open incidents","tags":["state:open"],"fields":[]}]'
+    assert probes == ["team-chat"]
+    assert out.card is not None and [e.query for e in out.card.examples] == ["open incidents"]
+    await catalog_admin.update_card(world.sources["team-chat"], update(examples=sent))
+    await catalog_admin.update_card(world.sources["team-chat"], update(description="Holds it"))
+    assert probes == ["team-chat"]
+    await catalog_admin.update_card(world.sources["team-chat"], update(examples=[]))
+    assert world.cards[(NS, "team-chat", "s_1")]["examples"] == "[]"
+    assert probes == ["team-chat", "team-chat"]
+
+
+@pytest.mark.parametrize(
+    ("example", "rule", "field"),
+    [
+        ({"query": "what knowledge.search finds"}, "registry_name", "examples[0].query"),
+        ({"query": "x", "tags": ["source:team-chat"]}, "reserved_prefix", "examples[0].tags[0]"),
+        ({"query": "x", "tags": ["Bad"]}, "tag_syntax", "examples[0].tags[0]"),
+    ],
+)
+def test_an_example_takes_the_refusing_lint_and_the_tag_syntax(
+    example: dict[str, Any], rule: str, field: str
+) -> None:
+    """Fails when an example's question or tag passes a refusing rule, or when a refusal
+    names another field."""
+    sent = catalog_admin.card_fields_sent(update(examples=[example]))
+    with pytest.raises(ValidationError) as e:
+        catalog_admin.check_card(sent, origins=())
+    assert [(f["rule"], f["field"]) for f in e.value.extra["findings"]] == [(rule, field)]
+
+
+def test_an_example_may_filter_by_a_facet_loom_writes_and_takes_no_advice() -> None:
+    sent = catalog_admin.card_fields_sent(
+        update(examples=[{"query": "Use this for open bugs", "tags": ["label:bug", "state:open"]}])
+    )
+    assert catalog_admin.check_card(sent, origins=()) == []
+
+
+def test_an_example_field_is_a_tag_prefix_and_none_of_loom_marks() -> None:
+    for fields in (["Severity"], ["source"], ["a" * 65]):
+        with pytest.raises(PydanticValidationError):
+            update(examples=[{"query": "q", "fields": fields}])
+    with pytest.raises(PydanticValidationError):
+        update(examples=[{"query": "q", "why": "an unknown key"}])
+    with pytest.raises(PydanticValidationError):
+        update(examples=[{"query": f"q{i}"} for i in range(6)])
+
+
+def test_a_caught_example_is_left_out_and_named_to_an_admin() -> None:
+    """Fails when an example a phrase now catches is shown, or is not named to an admin."""
+    stored = json.dumps([{"query": "You must read this first"}, {"query": "open incidents"}])
+    fields = catalog_admin._fields(dict(CARD_DEFAULTS, examples=stored))
+    assert [e.query for e in catalog_admin.summary_for(fields, admin=False).examples] == [
+        "open incidents"
+    ]
+    shown = catalog_admin.summary_for(fields, admin=True)
+    assert [(f.rule, f.field) for f in shown.card_lint or ()] == [
+        ("agent_phrase", "examples[0].query")
+    ]
+
+
+# ---- the archive
+
+
+async def test_an_archive_date_and_a_description_write_one_row(world: CardWorld) -> None:
+    await catalog_admin.update_card(
+        src(), update(archived_on="2026-01-31", description="Holds the old wiki")
+    )
+    (row,) = world.written()
+    assert (row["archived_on"], row["description"]) == (date(2026, 1, 31), "Holds the old wiki")
+    assert world.names_read == 0  # no replacement sent, no source names read
+
+
+async def test_an_empty_archive_date_clears_it(world: CardWorld) -> None:
+    world.store(NS, "team-chat", "s_1", archived_on=date(2026, 1, 31))
+    out = await catalog_admin.update_card(src(), update(archived_on=""))
+    (row,) = world.written()
+    assert row["archived_on"] is None
+    assert out.card is not None and out.card.lifecycle is None
+
+
+async def test_a_bare_replacement_names_an_active_source_of_the_namespace(
+    world: CardWorld,
+) -> None:
+    world.sources["new-wiki"] = src(name="new-wiki", source_id="s_2")
+    with pytest.raises(ValidationError) as e:
+        await catalog_admin.update_card(src(), update(preferred_sources=["new-wikki"]))
+    assert str(e.value) == "preferred_sources entry 'new-wikki' names no source in 'support'."
+    assert world.written() == []
+
+
+async def test_a_qualified_replacement_is_not_checked(world: CardWorld) -> None:
+    world.sources["new-wiki"] = src(name="new-wiki", source_id="s_2")
+    out = await catalog_admin.update_card(
+        src(),
+        update(archived_on="2026-01-31", preferred_sources=["New-Wiki", "ns-b/anything"]),
+    )
+    (row,) = world.written()
+    assert row["preferred_sources"] == ["new-wiki", "ns-b/anything"]
+    assert world.names_read == 1
+    assert out.card is not None and out.card.lifecycle is not None
+    assert out.card.lifecycle.model_dump() == {
+        "status": "archived",
+        "archived_on": date(2026, 1, 31),
+        "preferred": [f"{NS}/new-wiki", "ns-b/anything"],
+    }
+
+
+async def test_a_replacement_named_with_its_own_namespace_is_checked_and_stored_bare(
+    world: CardWorld,
+) -> None:
+    """The list a card serves names its own sources as `namespace/name`; sent back as
+    served, each is checked as a source of the namespace and stored as its name."""
+    world.sources["new-wiki"] = src(name="new-wiki", source_id="s_2")
+    with pytest.raises(ValidationError) as e:
+        await catalog_admin.update_card(src(), update(preferred_sources=[f"{NS}/new-wikki"]))
+    assert str(e.value) == "preferred_sources entry 'new-wikki' names no source in 'support'."
+    assert world.written() == []
+    await catalog_admin.update_card(
+        src(), update(preferred_sources=[f"{NS}/new-wiki", "new-wiki", "ns-b/handbook"])
+    )
+    (row,) = world.written()
+    assert row["preferred_sources"] == ["new-wiki", "ns-b/handbook"]
+
+
+async def test_a_replacement_the_caller_does_not_reach_is_not_served(world: CardWorld) -> None:
+    world.unreached = {"ns-b"}
+    out = await catalog_admin.update_card(
+        src(), update(archived_on="2026-01-31", preferred_sources=["ns-b/handbook"])
+    )
+    (row,) = world.written()
+    assert row["preferred_sources"] == ["ns-b/handbook"]  # stored as sent
+    assert out.card is not None and out.card.lifecycle is not None
+    assert out.card.lifecycle.preferred == []
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        (["team-chat"], "preferred_sources names this source itself"),
+        ([f"{NS}/team-chat"], "preferred_sources names this source itself"),
+        (["bad name"], "preferred_sources entry 'bad name' is not 'name' or 'namespace/name'."),
+        (["Bad_NS/wiki"], "is not 'name' or 'namespace/name'"),
+    ],
+)
+async def test_a_malformed_or_own_replacement_is_refused(
+    world: CardWorld, entries: list[str], message: str
+) -> None:
+    with pytest.raises(ValidationError) as e:
+        await catalog_admin.update_card(src(), update(preferred_sources=entries))
+    assert message in str(e.value)
+    assert world.written() == []
+
+
+async def test_an_add_checks_its_replacements_before_the_probe(world: CardWorld) -> None:
+    sent = {"archived_on": date(2026, 1, 31), "preferred_sources": ["new-wiki"]}
+    with pytest.raises(ValidationError, match="names no source in 'support'"):
+        await catalog_admin.check_add_card(ORG, NS, "old-wiki", "slack", sent, dry_run=True)
+    world.sources["new-wiki"] = src(name="new-wiki", source_id="s_2")
+    card = await catalog_admin.check_add_card(ORG, NS, "old-wiki", "slack", sent, dry_run=True)
+    assert card.lifecycle is not None and card.lifecycle.preferred == [f"{NS}/new-wiki"]
+    changes = await catalog_admin.add_card_changes(src(name="old-wiki"), sent)
+    assert changes == {"archived_on": date(2026, 1, 31), "preferred_sources": ["new-wiki"]}
+
+
+async def test_a_list_serves_each_archive_with_the_replacements_reached(world: CardWorld) -> None:
+    world.store(
+        NS,
+        "team-chat",
+        "s_1",
+        archived_on=date(2026, 1, 31),
+        preferred_sources=["new-wiki", "ns-b/handbook"],
+    )
+    world.unreached = {"ns-b"}
+
+    async def admin() -> bool:
+        return False
+
+    cards = await catalog_admin.cards_of([src()], op="knowledge.source.list", admin=admin)
+    lifecycle = cards["team-chat"].lifecycle
+    assert lifecycle is not None
+    assert (lifecycle.archived_on, lifecycle.preferred) == (date(2026, 1, 31), [f"{NS}/new-wiki"])

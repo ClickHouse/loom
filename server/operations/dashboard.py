@@ -348,6 +348,10 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{WORKER_PROTOCOL}: no person uploads a source's document; the Documents page "
             "shows the copies as documents of the namespace"
         ),
+        "knowledge.source.worker.renew": (
+            f"{WORKER_PROTOCOL}: no person renews a turn's upstream share; the Sources page "
+            "shows each source's upstream rate"
+        ),
         "knowledge.source.worker.stored": (
             f"{WORKER_PROTOCOL}: it answers ids and hashes for the worker to compare; the "
             "Documents page shows the copies as documents"
@@ -372,10 +376,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "live.source.add",
+            "live.source.approve",
             "live.source.check",
             "live.source.list",
             "live.source.remove",
             "live.source.rotate",
+            "live.source.set_spec",
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),

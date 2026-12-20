@@ -72,16 +72,16 @@ The entry stays in `embedding` until `LOOM_CODE_READY_EMBED_COVERAGE` (0.95) of 
 chunks carry a vector; until then `code.search` answers lexically
 ([freshness](freshness.md)).
 
-| Op                          | Role   | Does                                                                                                                                                      |
-| --------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings |
-| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                      |
-| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                     |
-| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                       |
-| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))           |
-| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, or off ([Markdown files as documents](#markdown-files-as-documents))                                 |
-| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                 |
-| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                            |
+| Op                          | Role   | Does                                                                                                                                                             |
+| --------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code.repo.remote_branches` | viewer | what the Git remote shows before anything is written: provider, branches and heads, default branch, release-shaped branches, quota and readiness warnings        |
+| `code.repo.add`             | writer | add `repo@branch` (blank discovers the remote default), optionally more `branches`; access, filters, `scip_producer`, `access_token`                             |
+| `code.repo.add_branch`      | admin  | index another branch of a repository you maintain; it inherits remote, token, prefixes and access, and reuses its source's embeddings                            |
+| `code.repo.set_access`      | admin  | set `classification` (`standard` / `restricted`) and `join_policy` (`open` / `approval` / `closed`)                                                              |
+| `code.repo.set_source`      | admin  | link the tracker namespaces this repository reads, primary first ([tracker overview](../tracker/overview.md#linking-a-tracker-to-a-repository))                  |
+| `code.repo.set_documents`   | admin  | turn the repository's Markdown files into documents, in its code namespace or a collection, or off ([Markdown files as documents](#markdown-files-as-documents)) |
+| `code.repo.remove`          | admin  | retire an index, however it was added; `confirm` must equal the namespace                                                                                        |
+| `code.repo.remove_all`      | admin  | retire the listed branches of a repository you administer; `confirm` must equal the repository                                                                   |
 
 Arguments are in the [operations reference](../../reference/operations.md#code).
 
@@ -251,8 +251,10 @@ The answer names each branch's namespace. Branches it could not add come back in
 A repository's design notes, runbooks and docs folder answer questions a code search
 does not. `code.repo.set_documents` turns them into documents: the ingest pass keeps one
 document for each Markdown file (`.md`, `.markdown`) the option selects, in the
-repository's trunk code namespace, with a link to the code host and the date of the
-commit that last changed the file. The pass reads the files from the mirror it already
+repository's trunk code namespace or in a
+[collection the option names](#writing-the-documents-into-a-collection), with a link to
+the code host or the documentation site, the date of the commit that last changed the
+file and the date of the commit that added it. The pass reads the files from the mirror it already
 holds, so the option needs no second clone, credential or reader. It works for a
 self-service entry and an operator-configured one; an entry another Loom instance
 indexes has no mirror here and gets no documents.
@@ -265,12 +267,30 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
        "link_template":"https://github.com/acme/widgets/blob/{commit}/{path}"}'
 ```
 
-| Field           | Meaning                                                                                                                                                                                                                                                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `namespace`     | the repository's trunk code namespace, which `code.repos` names in `documents.namespace`; a branch namespace is refused                                                                                                                                                                                                                              |
-| `enabled`       | `true` keeps the documents; `false` retires the ones the pass wrote                                                                                                                                                                                                                                                                                  |
-| `paths`         | at most 20 globs relative to the repository root, default `**/*.md`; `**/` matches any run of directories, `*` and `?` stay inside one path segment, and matching is case-sensitive                                                                                                                                                                  |
-| `link_template` | an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), each path segment percent-encoded; a template that does not start with `https://` is refused; an empty one, or one whose filled value is not a link a document stores (no host, a user name, a space, over 2,048 characters), writes documents with no link |
+| Field               | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `namespace`         | the repository's trunk code namespace, which holds the option wherever the documents are; a branch namespace is refused                                                                                                                                                                                                                                                                                                                                 |
+| `enabled`           | `true` keeps the documents; `false` retires the ones the pass wrote                                                                                                                                                                                                                                                                                                                                                                                     |
+| `paths`             | at most 20 globs relative to the repository root, default `**/*.md`; `**/` matches any run of directories, `*` and `?` stay inside one path segment, and matching is case-sensitive                                                                                                                                                                                                                                                                     |
+| `link_template`     | an https URL with `{branch}`, `{path}`, `{commit}` (the commit the file was read at) and `{doc_path}` (the file's page on the documentation site, [below](#links-to-a-documentation-site)), each path segment percent-encoded; a template that does not start with `https://` is refused; an empty one, or one whose filled value is not a link a document stores (no host, a user name, a space, over 2,048 characters), writes documents with no link |
+| `collection`        | a collection of the org (`col-…`) the documents are written into instead of the trunk code namespace, and `""` to write them there again ([writing the documents into a collection](#writing-the-documents-into-a-collection))                                                                                                                                                                                                                          |
+| `link_strip_prefix` | at most 256 characters of a path relative to the repository root, taken off the start of a path that starts with it in `{doc_path}`, and where the path facets start                                                                                                                                                                                                                                                                                    |
+| `link_extension`    | what replaces `.md` or `.markdown` in `{doc_path}`: `keep` (the default) keeps it, `""` drops it, and a dot with 1-16 letters or digits, such as `.html`, replaces it                                                                                                                                                                                                                                                                                   |
+| `link_index_names`  | at most 8 basenames without their extension, 1-64 characters each with no `/`, that `{doc_path}` writes as `index`; the match is case-sensitive                                                                                                                                                                                                                                                                                                         |
+| `path_tag_segments` | how many directory levels become `path:<directory>` tags ([path facets](#path-facets-and-creation-dates)), 0 (the default: none) to 8                                                                                                                                                                                                                                                                                                                   |
+
+`collection` and the four link and facet fields, left out of a call or sent as null,
+keep their stored values, so a caller that does not send them, such as `loom docs enable`,
+leaves them as they are. Each refusal below answers 422 and stores nothing:
+
+- `INVALID_COLLECTION`: a `collection` that names no collection.
+- `INVALID_LINK_RULES`: a link rule outside its pattern. That is a `link_strip_prefix`
+  that starts with `/`, a `link_extension` that is not `keep`, `""` or a dot and 1-16
+  letters or digits, a `link_index_names` entry that is empty, over 64 characters or
+  holds `/`, and a prefix or entry that holds `\` or a control character.
+- `VALIDATION_FAILED`: a value past a field's wire bound. That is a `collection` or a
+  `link_strip_prefix` too long, a `link_extension` over 17 characters, more than 8
+  `link_index_names`, and a `path_tag_segments` outside 0-8.
 
 What the pass does with the option:
 
@@ -361,20 +381,29 @@ What the pass does with the option:
   `documents.left_out`. A file larger than `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_FILE_BYTES`,
   or an empty one, is not a document.
 - `code.repo.remove` erases the repository's namespace, these documents and the option
-  included. An operator-configured entry taken out of the configuration without it gets
+  included. It refuses a repository whose documents are in a collection
+  ([removing the repository](#removing-a-repository-whose-documents-are-in-a-collection)). An operator-configured entry taken out of the configuration without it gets
   no pass: its namespace keeps the documents with the rest of its index until the
   namespace is erased.
 
 Each row of `code.repos` carries `documents`: the option (`enabled`, `paths`,
-`link_template`), the `namespace` the documents are in, the `repo_id` in their
-addresses, and what the last pass that brought the tree over left (`count`, `head`,
-`left_out`). `can_enable` says whether `code.repo.set_documents` admits the caller: admin
+`link_template`, `collection` and the link and facet fields), the `namespace` the
+documents are in, the `repo_id` in their addresses, and what the last pass that brought
+the tree over left (`count`, `head`, `left_out`). `leaving` is true while documents still
+wait to leave a namespace they were written into before, and `unavailable` reads
+`collection_unavailable` while the collection takes no documents. A reader of the
+repository who cannot read the collection the documents are in or leave gets an empty
+`namespace` and `collection` and a `count` of 0, so they learn neither its name nor how
+many documents it holds of the repository. A maintainer (`can_enable`) is told both: the
+option they set names the collection, and they may move the documents out of it. `can_enable` says whether `code.repo.set_documents` admits the caller: admin
 on the trunk by a grant or by the token's roles, or any caller of a server with auth off.
 A check that cannot run (an unread grant) answers false and notes
 `identity/documents_enable_unchecked`; the listing still answers.
 `enable_effects` says what turning the option on does, and while it is off `notice` tells
 the person reading it that Loom can mark the repository's docs and who can turn it on:
-the command to run for a caller who can, else to ask an admin. A repository whose remote
+the command to run for a caller who can, else to ask an admin. While the option names a
+collection, both say the documents reach the collection's readers, and name the
+collection only to a caller the block names it to. A repository whose remote
 names no host, owner and name (`repo_id` empty) gets no notice, since its files would have
 no address and the option cannot be turned on. Both are written for a person and shown as
 served. The listing serves it from the repository's
@@ -416,7 +445,126 @@ The documents are in a code namespace, so they are found in three ways:
 They carry the repository's access: a reader of the trunk namespace reads them, and a
 restricted repository's documents are as restricted as its code. `code.search` still
 returns the same files' sections for someone reading code; no search op reads both
-stores, so no file answers twice.
+stores, so no file answers twice. Documents in a collection carry the collection's access
+instead ([writing the documents into a collection](#writing-the-documents-into-a-collection)).
+
+### Links to a documentation site
+
+A repository whose Markdown is published as a site links each document to its page with
+`{doc_path}` in the link template. `{doc_path}` is the file's path after three rules, in
+this order:
+
+1. `link_strip_prefix` is taken off the start of a path that starts with it; another path
+   keeps its directories.
+2. A basename named in `link_index_names`, compared without its extension, becomes
+   `index`.
+3. The `.md` or `.markdown` suffix, in any case, is kept (`keep`), dropped (`""`) or
+   replaced by `link_extension`.
+
+With `link_strip_prefix` `docs/src/`, `link_extension` `.html` and `link_index_names`
+`["README"]`, the file `docs/src/a/README.md` has the `{doc_path}` `a/index.html`, so the
+template `https://docs.example.com/{doc_path}` links it to
+`https://docs.example.com/a/index.html`, and `docs/src/a/setup.md` to
+`https://docs.example.com/a/setup.html`.
+
+`{path}` stays the file's whole path in the repository, so a template that links a file
+at a commit is not changed by the rules. A change of a rule or of the template rewrites
+each document whose link changes at the next pass. A template with `{doc_path}` links no
+commit: the code links of a [draft document](operations.md#draft-a-document-from-code) and the dashboard's
+**View change** on a stale section link nothing from it.
+
+### Path facets and creation dates
+
+With `path_tag_segments` above 0, each document carries a `path:<directory>` tag for each
+of the first that many directories of its path, counted from `link_strip_prefix` when the
+path starts with it and from the repository root otherwise. A directory's tag is
+lower-cased, without spaces and commas. With `link_strip_prefix` `docs/src/` and
+`path_tag_segments` 2, `docs/src/a/b.md` carries `path:a`, `docs/src/a/b/c.md` carries
+`path:a` and `path:b`, and `docs/src/c.md` carries none. `knowledge.search` and
+`knowledge.list` filter on them with `tags`, beside `repo:<id>`
+([filters](../knowledge.md#searching-a-repositorys-documents)). A changed count rewrites
+every document at the next pass.
+
+Each document's metadata records `source_created_at`, the time of the newest first-parent
+commit that added its file: a file deleted and added again dates from the second add, and
+a moved file from the move. A file whose add the mirror's history does not hold, such as
+a shallow history, has no creation date. A document stored without one is written again
+once, at the next pass that compares the tree; one whose file the history still cannot
+date stays without one, and later passes do not write it again for that.
+
+### Writing the documents into a collection
+
+`collection` writes the documents into a
+[collection](../../concepts/identities-and-namespaces.md#collections) of the org instead
+of the repository's trunk code namespace, for a team that reads several repositories'
+documents in one place. `""` writes them into the trunk again.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"code-widgets","enabled":true,
+       "paths":["docs/src/**/*.md"],
+       "link_template":"https://docs.example.com/{doc_path}",
+       "collection":"col-handbook","link_strip_prefix":"docs/src/",
+       "link_extension":".html","link_index_names":["README"],"path_tag_segments":2}'
+```
+
+- The caller is an admin of the collection as well as of the repository. A collection
+  the caller does not administer, one the org does not hold, and a deleted, inactive or
+  personal one all answer the same 404 `RESOURCE_NOT_FOUND`
+  (`namespace '<name>' does not exist in org '<org>'`), so the answer says nothing of a
+  collection the caller cannot see. A name that does not start with `col-` answers 422
+  `INVALID_COLLECTION`. Only a collection the call changes to is checked: a call that
+  leaves `collection` out, or names the stored one again, keeps it unchecked, so a
+  maintainer who does not administer it can still change the other fields, turn the
+  documents off or write them into the trunk again.
+- The documents keep their addresses, tags, actor and provenance. Readers of the
+  collection read them and find them with `knowledge.search` and `knowledge.list` there; a
+  reader of the repository who does not read the collection does not, and `loom_search`
+  under the repository's code scope no longer finds them.
+- The next pass moves them: it retires the documents in the namespace they were in, with
+  a `knowledge.delete` audit row each, then writes them in the new one. Between the two
+  steps they are in neither, and an org at its
+  [documents limit](../../architecture/org-quotas.md) can still move them. The settings
+  set on a document with `knowledge.update_metadata` stay with the namespace it left. A
+  pass that runs out of time records what is left to retire, and `code.repos` answers
+  `documents.leaving: true` until a later pass has retired it.
+- A collection holds other documents, other repositories' included. The pass reads and
+  retires only the documents it wrote under this repository's `repo-doc:<repo id>:`
+  addresses there.
+- The repository's [document set card](../knowledge.md#source-cards) moves with the
+  documents.
+- While the collection takes no documents (it was deleted or deactivated, or became
+  personal), the pass writes and retires nothing, keeps the documents where they are,
+  lists `<namespace>:documents collection_unavailable` among the pass's errors, and
+  `code.repos` answers `documents.unavailable: "collection_unavailable"`. Name another
+  collection, or `""`, to move them.
+- Code-linked features are off in a collection. A document there scopes no repository:
+  its anchors are not read, the anchor worker marks none of its sections, the card's
+  **Documents** panel lists no stale section of it, and `scope_via` reads `placed`. The
+  `auto_anchors`, `auto_anchor_exclude` and `body_marks` switches still apply to the
+  documents of other namespaces that scope the repository.
+- A call that sets a collection, a link rule, path facets or `{doc_path}` answers 503
+  `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) while a live server
+  runs a release that does not read them, and stores nothing
+  ([rolling upgrades](../../architecture/rolling-upgrades.md)).
+
+#### Removing a repository whose documents are in a collection
+
+Removing a repository erases its own namespaces, which hold none of the documents in a
+collection. `code.repo.remove` therefore refuses with 409 `DOCUMENTS_PLACED` while the
+option writes into a collection or documents still leave one, and `code.repo.remove_all`
+lists each branch under `refused` with that code. Turn the documents off
+(`enabled: false`), wait for the next pass to retire them (`documents.leaving` false in
+`code.repos`), then remove the repository. The removal first takes the document set card
+back from the collection, so it is erased with the repository.
+
+Only the trunk's option writes documents, and only the trunk can change it. A branch
+that stopped being the trunk (another branch became the trunk) keeps its former option,
+and its pass retires the documents that option placed; the branch is refused only until
+they are gone. Every branch of a remote writes the same addresses, so a collection the
+trunk's option also writes into is left to the trunk's pass: the branch retires nothing
+there, and drops it from what it leaves once the trunk's pass has written there.
 
 ### Sections whose code changed
 
@@ -487,9 +635,16 @@ its attached documents, as **Markdown files as documents**:
 - Where the server serves them, the maintainer also sets **Automatic anchors**, the
   **Excluded paths** (one glob to a line, at most 20) and how **Body-only code changes**
   mark a section, saved with the rest; a server that ignores one says it was not saved.
+- Where the server serves them, the maintainer chooses **Collection** among the
+  collections they administer, or **Code namespace**, and sets **Strip prefix**, **Link
+  extension**, **Index names** and **Path facets**. The section names the collection the
+  documents are in, says so without its name to a reader who cannot read it, warns while
+  the collection takes no documents, and says while documents leave a namespace.
 - A reader of the repository sees the same state with the switch disabled and the role
   it needs, and the excluded paths as a line. A server that does not serve the option
   shows no section.
+- Removing a repository or a branch whose documents are in a collection shows the two
+  steps with **Open Documents**, which opens the repository at this section.
 
 The repository's list of attached documents leaves the file documents out. The card's
 list and the `docs` section of `code.context_pack` call `knowledge.list` with
@@ -830,7 +985,23 @@ that ends its login; for any other remote they tag by this reduction.
 checkout's origin: its `owner/name`, or the `host/name` of an origin whose path has one
 part. For an origin with no identity, or one whose reduction is one part, it asks
 nothing, and its `client:code-access` line holds no part of the origin.
-The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. Where a
+`code.repos` matches a candidate and a configured repository by the last two parts of
+the reduction of each, the repository's being that of its `repo`, so a repository whose
+`repo` is an HTTPS or SSH remote with a port or a login and a path of one part is found
+by its `host/name`. A value with no `:` before its first `/` is a path, as git reads
+it, and holds no login: an `@` in its first part is a character of the owner, so the
+`owner/name` a repository is listed under names it (`acme@corp/api` for
+`https://git.example/acme@corp/api`). A key that holds a `:` or ends in `.git` does not
+name its repository: read again, a `:` separates two parts and the `.git` is dropped,
+so the key `acme/api:v2` of `git@git.example:acme/api:v2` reads as `api/v2`. The key of
+a URL with a path of one part whose host is in brackets, or follows a remote-helper
+prefix and has a port, and the key of a value that ends in `.git` twice are such keys
+too. `code.repos` finds such a repository by the value its `repo` holds, and an
+operation that resolves a repository takes its `repo:<id>` or its code namespace.
+The coding-agent plugins send `host/owner/name`, `owner/name` or `repo:<id>`. For a
+checkout whose origin has a port and a path of one part they send that port and the
+name (`8443/api`), which is no key of its repository, so they read the checkout as one
+this server does not index. Where a
 `loom docs` command looks up the repository of the checkout's origin, a lookup the
 operation refuses is read as a checkout of a repository this server does not index. A
 stored value that would be refused is answered as an empty text: `session.brief_get`
@@ -843,6 +1014,26 @@ by this rule. Registering a remote is read by its own rule: `code.repo.add` and
 password, a query or a fragment, and take the access token in its own field. A tracker
 source's `repos` and `loom tracker-feed configure|sync|documents --repo` take an
 allowlisted `owner/name`, and `repo` of `conversation.search` takes a repository id.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same
+way everywhere: the dashboard, the command line and MCP. HTTP and the five SDKs serve every
+operation.
+
+- `code.repo.set_documents` ([reference](../../reference/operations/code.md#codereposet_documents)):
+  in the dashboard, Repositories → a repository → **Markdown files as documents**;
+  `loom docs enable` turns the documents on and keeps the other fields;
+  `loom call code.repo.set_documents`; over MCP through `loom_op`.
+- `code.repos` ([reference](../../reference/operations/code.md#coderepos)): in the
+  dashboard, the Repositories page; `loom call code.repos`; over MCP through `loom_op`.
+- `code.repo.remove` ([reference](../../reference/operations/code.md#codereporemove)): in
+  the dashboard, a branch's **Remove branch** and the Access tab's **Retire…**;
+  `loom call code.repo.remove`; over MCP through `loom_op`.
+- `code.repo.remove_all` ([reference](../../reference/operations/code.md#codereporemove_all)):
+  in the dashboard, a repository's **Remove repository…** and the Access tab's
+  **Retire every branch…**; `loom call code.repo.remove_all`. Not served over MCP: a person
+  retires a whole repository.
 
 ## Failure modes
 

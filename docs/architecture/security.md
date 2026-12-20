@@ -338,9 +338,10 @@ Each op declares `required_role`.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
-  human credentials, including processes outside the deployment on the same ClickHouse;
-  an older replica could accept the token on an unprotected SSO route. Both checks read
-  ClickHouse directly and leave the kind-filtered replica cache unchanged.
+  human credentials, including processes outside the deployment that beat into the same
+  `loom.instances`; an older replica could accept the token on an unprotected SSO route.
+  Both checks read the heartbeats afresh and leave the kind-filtered replica cache
+  unchanged.
   Before a rollback starts an older replica, disable admin bots and revoke standalone
   CLI-minted admin subjects or tokens.
 
@@ -614,7 +615,11 @@ namespace of anyone but the session's owner. A platform admin and the namespace'
 erase it. A collection the org admin's grants do not open is erased, and its saga's status
 is the org admin's to read. In `erasure.list` and `erasure.status`, a platform admin that
 the restricted gate does not admit to a restricted namespace other than a repository does
-not see a namespace-list saga naming it, its own included, as for a namespace saga.
+not see a namespace-list saga naming it, its own included, as for a namespace saga. One
+namespace saga differs: where such a namespace is longer than 128 characters, which no
+call can name, `erasure.status` answers that platform admin its namespace or session saga,
+though `erasure.list` leaves it out
+([a namespace longer than 128 characters](../features/memory/retention-and-erasure.md#a-namespace-longer-than-128-characters)).
 
 **Who may change who administers an org** (`org_admin.own_authority` in
 `server/identity/app/org_admin.py`). Every op that changes who is or becomes an org admin,
@@ -1467,18 +1472,21 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A read files its exposure row under the agent, user and
-session of its validated input (`*` for a search that names no agent), so a leaf keyed by
-one of them is bound, before the handler, to the three of the judged call's validated
-input, and in a handler's ask to the ones the call's ledger row is filed under. For user
-and session it is bound to the label without the white space around it, `-` when nothing
-is left, which is the label the exposure rows carry. A marked call files no exposure row,
-so the leaf's statement also reads whether the trace holds a marked call in the window
-under either label, the one the call's exposure rows carry or the ledger row's, and in a
-handler's ask under the ledger row's and, for a leaf keyed by user or session, that label
-without the white space around it (`-` when nothing is left); where it does the leaf is
-unknown, and an enforcing rule refuses the call, a read included
-([the mirror](document-sources.md#the-mirror)). See
+credential is shown per window. A call files its exposure rows under the agent of its
+validated input, whatever read its handler makes, and under the user and session of that
+read. Where the call names no agent, that agent is the op's own default or the one the
+transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
+lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
+to the three of the judged call's validated input and to the user a token is pinned to, and
+in a handler's ask to the ones the call's ledger row is filed under. For user and session
+it is bound to the label without the white space around it, `-` when nothing is left, which
+is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
+files no exposure row, so the leaf's statement also reads whether the trace holds a marked
+call in the window under either label, the one the call's exposure rows carry or the ledger
+row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
+that label, without the white space around it for a leaf keyed by user or session, and `-`
+where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing
+rule refuses the call, a read included ([the mirror](document-sources.md#the-mirror)). See
 [tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
@@ -1748,13 +1756,21 @@ installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for e
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
 and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
 names no org, and refuse the subject's tokens in every org, so only such a caller writes
-them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject, with
+them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
+`issued_before` that are valid (422 otherwise), in a body whose org is active here and
+admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies
 without `keep_tokens` writes the same cutoff for each owner it links, so only such a
-caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body,
+caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
+whose org is active here and admits the caller,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
+A `revoke_subject` or an `sso.adopt` whose body names a suspended org that admits the
+person answers 403 `ORG_SUSPENDED`, before the orgs are asked and with nothing written;
+on a cell, the cell's other refusals of an org that admits the person (409 `WRONG_CELL`,
+404 `ORG_NOT_FOUND`, 503) answer at that point too
+([the tenancy check](cells.md#the-tenancy-check-and-placement)).
 Every token of a bot registered with `platform_admin` holds the role in every org, so
 `bots.create` with the flag registers it only for such a caller: any other answers 403
 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller, before a key
@@ -2544,7 +2560,7 @@ the part of the org's worker budget that another's draws.
 | `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -3444,7 +3460,8 @@ to a private or loopback address, never to a link-local, multicast, unspecified 
 instance-metadata one.
 
 A host that comes from a table and not a setting is not listed implicitly: a webhook
-receiver, a tracker, query-history or live source, a namespace's classifier, an org's issuer, a
+receiver, a tracker or query-history source, a live source until its spec is approved
+([approved live hosts](#approved-live-hosts)), a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
 names: the model hub a local embedding model or a `builtin:local` reranker downloads from
 and the file host it redirects to; the object store's AWS host
@@ -3482,6 +3499,43 @@ layer, off by default: the chart's
 [per-component egress rules](../operations/kubernetes.md#per-component-egress) list the
 addresses a component's pods may reach, and an FQDN-aware egress proxy can match names.
 They cover what the process does not check, such as ClickHouse and Postgres connections.
+
+### Approved live hosts
+
+A live source's host and replica hosts are listed for its org's live calls once its spec
+is approved and its golden check passed on the target it names now, with no change to
+`outbound_hosts_allowlist`, which stays the operator's. Only the vetting of a live
+source's host (`registrations.vet`, which the source's checks and every connection to it
+run) asks the check with the source's org, so another org's live calls, a webhook, a
+tracker, a model call and every other client still need the host on the allowlist. The
+allowlist alone does not bound that org's live calls: removing a host from
+`outbound_hosts_allowlist` leaves an approved live source on it reachable for them, and
+removing the source, or moving it to another target, cuts them off.
+
+Every server and workers process reads these hosts before it serves or runs a pass and
+every 30 seconds after (`server/live/app/egress_hosts.py`), and an approval lists its
+source's hosts on the process that made it at once. Another process lists a newly approved
+host within 30 seconds, and a removed or moved source's hosts leave at its next read.
+Until the first read succeeds none of them is listed, and a failed read keeps the hosts of
+the last one. A process whose first read failed tries again 30 seconds later; under
+`enforce` it refuses these hosts until a read succeeds, and runs no re-check of a live
+source meanwhile (`live.source.check` answers `BACKEND_UNAVAILABLE`, the worker's pass
+checks nothing), so no source's stored state turns refused for a host the process has not
+read yet.
+
+The golden check an approval runs vets every host the approval lists before it connects,
+the replica hosts it never connects to among them, and fails the host item when one is
+refused.
+Under `enforce` the check refuses a host it does not list, so an approval adds no host
+while enforce is on: a platform admin lists a new source's hosts first, with `loom settings
+set outbound_hosts_allowlist` or on Deployment settings (search outbound_hosts_allowlist),
+as that refusal says. A source approved before `enforce` was turned on keeps its hosts
+listed for its org.
+
+`live.source.set_spec` answers `hosts_added`: the source's hosts the check does not list
+for its org's live calls yet, which approving the digest adds. It is read for each answer
+and never stored, and it is empty under `enforce`, where the approval refuses such a host
+instead of adding it.
 
 ## Outbound webhooks
 
@@ -3608,6 +3662,41 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   it; in the scope of `erasure.request` and `erasure.export` before a saga is registered
   or a row is read; and in any parameter before its statement is sent. Text that encodes
   is served, and content that reaches no parameter is not refused.
+- A namespace a call names is at most 128 characters and an org at most 2,048 UTF-8
+  bytes. Both transports refuse a longer one in `namespace`, `from_namespace`,
+  `to_namespace` or `target_namespace`, `org` or `from_org` with 422 `VALIDATION_FAILED`
+  at the same place, so no limiter bucket, cache entry, statement, log line or ledger row
+  holds it; MCP measures the same keys of a `loom_op` call itself. The claims check
+  (`authz.check_authorized`) refuses the same bounds with auth on and off, before
+  tenancy, a grant or the restricted set is read: a route outside the op registry that
+  authorizes the pair there (`/v1/knowledge.upload`, `/v1/knowledge.download`) answers
+  its 403, and a read by id of a row stored under such a name answers as for a missing
+  row. `POST /v1/assistant/chat/completions` answers 403 for a namespace in
+  `X-Loom-Namespace` past the bound before it is authorized, as a namespace its caller
+  cannot read (`reason: no_read`), and no ledger row of the route holds such a name. The
+  provisioning check refuses the org bound before its first read. The routes under
+  `/v1/admin/` that take an org answer 422 for it, and so do `audit.summary` and
+  `events.tail` for their namespace filter, `namespace.adopt` and `sso.link` for their
+  namespace, `ratelimit.set` for the namespace of an override it installs (a clear asks
+  no bound, so an override stored under a longer name can be removed),
+  `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`. Where a
+  [governance journal](governance-journal.md) store is configured, a clear that lowers
+  the limit first writes a record that names the whole key, and a record body holds at
+  most 16,384 bytes: the clear of an override held under an ASCII name of 16,000
+  characters is made, and one whose record would be longer answers 500 and the override
+  stays.
+  `cell.ratelimit_namespace_set` refuses the same install as `invalid_arguments`, before
+  its started audit. `revoke_subject` answers an org that is padded or holds a `*` with a
+  422 of its own first, which writes an org it cannot list as `(name not shown)`. Of the
+  routes no token reaches, the source push hook answers its 403 and an owner claim
+  answers as for a claim no org has, each before a read is keyed by the name. A 422 or a
+  403 for the length that carries a message gives the size sent and the bound, never the
+  name. The bound counts length only, for a new name and for one in use, and each path
+  asks it before the rule for new names
+  ([what a new name may claim](#what-a-new-name-may-claim)): a name past the bound is
+  refused by the bound, before anything is read, whatever its characters. A name within
+  it follows that rule, must still encode as UTF-8 and is still subject to the reserved
+  names.
 
 ## Source entry points
 

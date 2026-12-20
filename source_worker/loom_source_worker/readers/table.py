@@ -32,12 +32,13 @@ import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, StringConstraints, model_validator
 
+from .. import budget
 from .._mcp_transport import AddressResolutionError, _is_public, resolve_public_address
 from .._startup import Strict, read_token
 from .._syntax import visible_ascii
@@ -324,7 +325,7 @@ class _Session:
         try:
             status, headers = response.status_code, response.headers
             if status == 429 or (status == 503 and "retry-after" in headers):
-                raise ReaderError("rate_limited")
+                raise ReaderError("rate_limited", observation=budget.observation(status, headers))
             if (
                 status != 200
                 or headers.get("content-encoding", "identity").strip().lower() != "identity"
@@ -469,6 +470,10 @@ def _revision(row: dict[str, Any], at: int) -> str:
 
 class TableReader:
     """One turn of one table source. What it listed is its evidence."""
+
+    # A database answers no rate limit for the turn to learn from: the turn paces it
+    # only to a rate a namespace admin declared for the source.
+    budgeted: ClassVar[bool] = False
 
     def __init__(
         self,

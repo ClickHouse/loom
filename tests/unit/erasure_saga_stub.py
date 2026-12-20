@@ -70,6 +70,8 @@ class _TraceCH:
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
+            return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
@@ -107,6 +109,10 @@ class _TraceCH:
                     "version": 1,
                 }
             ]
+        # The namespaces' attribution opt-out lists: none here, as an entry is a whole
+        # list; the step's own tests (test_erasure_optout_adder) blank its adder.
+        if "attribution_opt_out" in sql:
+            return []
         if sql.startswith("SELECT group_id FROM loom.principal_groups"):
             return [{"group_id": "g"}]
         # A lineage scrub's round: one key until its stamp is written.

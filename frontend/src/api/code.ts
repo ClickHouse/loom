@@ -143,6 +143,20 @@ export interface CodeRepoDocuments {
   can_enable?: boolean;
   /** What turning the documents on does, worded by the server. */
   enable_effects?: string;
+  // Where the documents go and how their links and facets read; a server without them
+  // sends none, and the form shows no such fields.
+  /** The collection the option writes the documents into; "" for the trunk code namespace,
+   *  and when the caller cannot read it (then `namespace` is "" and `count` 0 too). */
+  collection?: string;
+  link_strip_prefix?: string;
+  link_extension?: string;
+  link_index_names?: string[];
+  path_tag_segments?: number;
+  /** `collection_unavailable` while the collection takes no documents. */
+  unavailable?: string;
+  /** A collection the option no longer names may still hold documents the pass wrote there;
+   *  the repository can be removed once the documents are off and this is false. */
+  leaving?: boolean;
 }
 
 export interface CodeRepoAddResult {
@@ -330,7 +344,7 @@ export async function setCodeRepoSource(
 
 /** The option as stored: the server trims the globs, and stores its default glob (every
  *  `.md` file) when none is sent. */
-export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions {
+export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions, CodeRepoPlacement {
   org: string;
   namespace: string;
   enabled: boolean;
@@ -338,6 +352,18 @@ export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions {
   link_template: string;
   /** The fields the server did not read: a build a release behind names the anchor options. */
   ignored_args?: string[];
+}
+
+/** Where the documents go and how `{doc_path}` and the `path:` facets read; each is sent
+ *  only where the server serves it, and an unset one keeps the stored value. */
+export interface CodeRepoPlacement {
+  /** A collection of the org the caller administers; "" for the trunk code namespace. */
+  collection?: string;
+  link_strip_prefix?: string;
+  /** `keep`, "" or `.ext`. */
+  link_extension?: string;
+  link_index_names?: string[];
+  path_tag_segments?: number;
 }
 
 /** The repository's anchor options; each is sent only when set, and an unset one keeps the
@@ -352,7 +378,7 @@ export interface CodeRepoAnchorOptions {
 export async function setCodeRepoDocuments(
   org: string,
   namespace: string,
-  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions,
+  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions & CodeRepoPlacement,
 ): Promise<CodeRepoSetDocumentsResult> {
   return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }

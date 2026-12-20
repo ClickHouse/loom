@@ -1050,6 +1050,50 @@ async def test_a_names_read_past_the_deadline_keeps_nothing_and_the_mark_reads_u
     assert namespace["order"].count("names") == 2
 
 
+async def test_a_locate_whose_task_starts_late_ends_at_the_deadline_of_its_mark(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a locate's deadline runs from the task's first step, not from the mark
+    that started it: a loop busy when the task is made would keep it in flight past
+    the mark, for the next marks of the namespace to wait on."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    namespace["hold_names"] = asyncio.Event()  # never set: the names read does not answer
+    bounded = disputes._bounded_locate
+
+    async def late(*args: Any) -> Any:
+        await asyncio.sleep(0.03)  # the locate's first step comes this much after the mark's
+        return await bounded(*args)
+
+    monkeypatch.setattr(disputes, "_bounded_locate", late)
+    [hit] = await _attach(_hit(A), timeout_s=0.05)
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert disputes._locating == {}
+
+
+async def test_a_locate_whose_task_first_runs_past_the_deadline_sends_no_statement(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a locate whose task first runs after the deadline of the mark that
+    started it still sends its statements: a deadline already past would give them no
+    limit of their own."""
+    _put(namespace, (A, THIRTY), (B, NINETY))
+    bounded = disputes._bounded_locate
+    tasks: list[asyncio.Task[Any]] = []
+
+    async def past(*args: Any) -> Any:
+        tasks.append(asyncio.current_task())  # type: ignore[arg-type]
+        await asyncio.sleep(0.06)  # the mark's deadline is 0.05 s
+        return await bounded(*args)
+
+    monkeypatch.setattr(disputes, "_bounded_locate", past)
+    [hit] = await _attach(_hit(A), timeout_s=0.05)
+    assert hit.use_guidance is not None and hit.use_guidance.dispute == "unknown"
+    await asyncio.wait(tasks)
+    assert namespace["order"] == [] and disputes._locating == {}
+
+
 # ---- the pure rule
 
 

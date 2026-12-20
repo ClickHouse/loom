@@ -880,6 +880,7 @@ def test_a_hit_of_an_uploaded_document_names_its_source(
     assert (hit["title"], hit["source_link"]) == ("Tide tables", link)
     assert hit["synced_from"] == {
         "name": "notes",
+        "kind": "pages",
         "document_id": "page-1",
         "synced_at": "",
         "uploaded_by": WORKER,

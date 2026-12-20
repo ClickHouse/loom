@@ -1,19 +1,27 @@
 """A source card's admin text: the bounds of a description and its tags, the tag shape and
 the prefixes Loom sets itself, the lint that refuses text that instructs agents or links
-to another origin and advises on text that does not say what a source holds, and the
-merge of an update over a stored card (docs/features/knowledge.md, Source cards). Pure:
-the caller passes the origins, the operation names and the phrases in force."""
+to another origin and advises on text that does not say what a source holds, the merge of
+an update over a stored card (docs/features/knowledge.md, Source cards), and a card's
+examples: the questions its probe runs, the fields they rely on and when a probe flags the
+card (Card examples and field checks). Pure: the caller passes the origins, the operation
+names and the phrases in force."""
 
 from __future__ import annotations
 
 import functools
 import hashlib
+import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, NamedTuple, Protocol, get_args
+from typing import Annotated, Literal, NamedTuple, Protocol, get_args
 from urllib.parse import urlsplit
 
+from pydantic import AfterValidator, Field, StringConstraints
+from pydantic import ValidationError as ModelError
+
+from server.core.evidence import Authority
+from server.core.input_bounds import ClosedModel
 from server.core.invisible_chars import HIDDEN, INVISIBLE, strip_invisible
 from server.knowledge.domain.slack import ADDRESS_PREFIX as CHAT_PREFIX
 
@@ -47,6 +55,9 @@ RESERVED_PREFIXES = (
     "created:",
 )
 RESERVED_PREFIX_START = "prop-"  # a page property's facet prefix
+# The prefixes of the tags Loom writes on every copy to mark whose it is: a field no source
+# provides, and no example filters by one.
+LOOM_FIELDS = frozenset({"source", "source-kind", "source-id", "repo", "repository"})
 # Item keys whose copies carry the key, so an item's tags reach them.
 TAGGABLE_ITEM_TYPES = ("channel",)
 CHANNEL_ITEM = "channel:"  # a chat channel's item key: `channel:<id>`
@@ -151,13 +162,36 @@ def check_tags(tags: Sequence[str], *, field: str) -> list[LintFinding]:
     found = []
     for i, tag in enumerate(tags):
         at, prefix = f"{field}[{i}]", tag.split(":", 1)[0] + ":"
-        if hidden := hidden_char(tag, prose=False):
-            found.append(LintFinding("tag_syntax", "refuse", at, hidden))
-        elif not TAG_RE.fullmatch(tag):
-            found.append(LintFinding("tag_syntax", "refuse", at, tag[:TAG_CHARS_MAX]))
+        if shape := _tag_shape(tag, at):
+            found.append(shape)
         elif prefix in RESERVED_PREFIXES or prefix.startswith(RESERVED_PREFIX_START):
             found.append(LintFinding("reserved_prefix", "refuse", at, prefix))
     return found
+
+
+def check_example_tags(tags: Sequence[str], *, field: str) -> list[LintFinding]:
+    """Per tag of an example `tag_syntax` as `check_tags` finds it, else `reserved_prefix`
+    for a prefix of LOOM_FIELDS: an example filters by any facet a reader filters by, the
+    reserved ones such as `label:` and `channel:` included, but never by a mark Loom puts
+    on every copy. Each tag's field is `<field>[<i>]`."""
+    found = []
+    for i, tag in enumerate(tags):
+        at, prefix = f"{field}[{i}]", tag.split(":", 1)[0]
+        if shape := _tag_shape(tag, at):
+            found.append(shape)
+        elif prefix in LOOM_FIELDS:
+            found.append(LintFinding("reserved_prefix", "refuse", at, prefix + ":"))
+    return found
+
+
+def _tag_shape(tag: str, at: str) -> LintFinding | None:
+    """`tag_syntax` for a tag that holds a character no reader sees (the detail is its
+    `U+XXXX`) or that TAG_RE does not match (the detail is the tag); None for a good one."""
+    if hidden := hidden_char(tag, prose=False):
+        return LintFinding("tag_syntax", "refuse", at, hidden)
+    if not TAG_RE.fullmatch(tag):
+        return LintFinding("tag_syntax", "refuse", at, tag[:TAG_CHARS_MAX])
+    return None
 
 
 class _Phrases(NamedTuple):
@@ -344,9 +378,130 @@ def caught_at_read(
     )
 
 
-SourceAuthority = Literal["primary", "authoritative", "corroborating", "unrated"]
+# The grade a hit's `authority` serves (`server.core.evidence`).
+SourceAuthority = Authority
 AUTHORITIES: tuple[SourceAuthority, ...] = get_args(SourceAuthority)
 AUTHORITY_DEFAULT: SourceAuthority = "unrated"
+
+# ---- examples: questions a card says its source answers, and the fields they rely on
+
+EXAMPLES_MAX = 5  # not a setting: the card wire contract
+EXAMPLE_QUERY_MAX = 200  # not a setting: the card wire contract
+EXAMPLE_TAGS_MAX = 4  # not a setting: the card wire contract
+EXAMPLE_FIELDS_MAX = 8  # not a setting: the card wire contract
+FIELD_MAX = 64  # not a setting: FIELD_RE's longest match
+# A field: the prefix of a facet tag, before its colon.
+FIELD_RE = re.compile(rf"[a-z0-9][a-z0-9._-]{{0,{FIELD_MAX - 1}}}")
+
+
+def _field_name(name: str) -> str:
+    if not FIELD_RE.fullmatch(name):
+        raise ValueError(
+            f"a field is 1-{FIELD_MAX} of a-z, 0-9, ., _ and -, starting with a letter or "
+            "digit, such as label or state"
+        )
+    if name in LOOM_FIELDS:
+        raise ValueError(f"{name} is a mark Loom puts on every copy, not a field of the source")
+    return name
+
+
+ExampleTag = Annotated[str, StringConstraints(min_length=3, max_length=TAG_CHARS_MAX)]
+ExampleField = Annotated[
+    str, StringConstraints(min_length=1, max_length=FIELD_MAX), AfterValidator(_field_name)
+]
+
+
+class CardExample(ClosedModel):
+    query: str = Field(
+        min_length=1,
+        max_length=EXAMPLE_QUERY_MAX,
+        description="A question the source answers, at most 200 characters.",
+    )
+    tags: list[ExampleTag] = Field(
+        default_factory=list,
+        max_length=EXAMPLE_TAGS_MAX,
+        description="Facet tags the question filters by, at most 4, each <prefix>:<value> "
+        "such as label:bug.",
+    )
+    fields: list[ExampleField] = Field(
+        default_factory=list,
+        max_length=EXAMPLE_FIELDS_MAX,
+        description="Fields the question relies on, at most 8, each a facet tag's prefix "
+        "such as label or state.",
+    )
+
+
+_EXAMPLE_KEYS = frozenset(CardExample.model_fields)
+
+
+def examples_json(examples: Sequence[CardExample]) -> str:
+    """The stored form of a card's examples: compact JSON."""
+    dumped = [e.model_dump(mode="json") for e in examples]
+    return json.dumps(dumped, separators=(",", ":"), ensure_ascii=False)
+
+
+def parse_examples(raw: str) -> list[CardExample]:
+    """The examples a stored JSON list holds, at most EXAMPLES_MAX, each read over the keys
+    CardExample declares: a key a later build added is left out, so its example is read as
+    this build's part of it, and an entry that does not validate is skipped. [] for text
+    that is no JSON list."""
+    try:
+        found = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    out: list[CardExample] = []
+    for entry in found if isinstance(found, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        try:
+            out.append(CardExample(**{k: v for k, v in entry.items() if k in _EXAMPLE_KEYS}))
+        except ModelError:
+            continue
+    return out[:EXAMPLES_MAX]
+
+
+def is_field(prefix: str) -> bool:
+    """Whether a tag's prefix names a field a source provides: FIELD_RE takes it and it
+    is none of Loom's own marks (LOOM_FIELDS)."""
+    return bool(FIELD_RE.fullmatch(prefix)) and prefix not in LOOM_FIELDS
+
+
+def fields_of(tags: Iterable[str]) -> set[str]:
+    """The fields a copy's tags provide: each `<prefix>:<value>` tag's prefix that
+    `is_field`."""
+    return {p for p, colon, _ in (t.partition(":") for t in tags) if colon and is_field(p)}
+
+
+def named_fields(examples: Iterable[CardExample]) -> frozenset[str]:
+    """The fields a card's examples rely on: each one's `fields` and its tags' prefixes."""
+    return frozenset(f for e in examples for f in (*e.fields, *fields_of(e.tags)))
+
+
+def missing(named: frozenset[str], seen: Iterable[str] | None) -> list[str]:
+    """The named fields the last complete listing did not provide, sorted; none before a
+    complete listing was read (`seen` None), so nothing is flagged without evidence."""
+    return [] if seen is None else sorted(named - set(seen))
+
+
+ProbeOutcome = Literal["ok", "no_hit", "unknown"]
+
+
+def failing(outcomes: Iterable[ProbeOutcome], missing_fields: Sequence[str]) -> bool:
+    """Whether a probe flags its card: an example that found nothing, or a field missing.
+    An example the probe could not run (`unknown`) flags nothing, so an outage of a
+    provider every search needs flags no card."""
+    return any(o == "no_hit" for o in outcomes) or bool(missing_fields)
+
+
+def probe_line(outcomes: Sequence[ProbeOutcome], missing_fields: Sequence[str]) -> str:
+    """A failing probe in one line, naming no question and counting no copy: how many
+    examples found nothing, then the missing fields."""
+    parts = []
+    if no_hit := sum(o == "no_hit" for o in outcomes):
+        parts.append(f"{no_hit} of {len(outcomes)} examples found nothing")
+    if missing_fields:
+        parts.append(f"fields missing: {', '.join(missing_fields)}")
+    return "; ".join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,6 +511,7 @@ class CardFields:
     item_descriptions: Mapping[str, str] = field(default_factory=dict)
     item_tags: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     authority: SourceAuthority = AUTHORITY_DEFAULT
+    examples: tuple[CardExample, ...] = ()
 
 
 def _distinct(tags: Iterable[str]) -> tuple[str, ...]:
@@ -386,6 +542,7 @@ def merge_card(
         item_descriptions=_overlay(stored.item_descriptions, item_descriptions or {}),
         item_tags=_overlay(stored.item_tags, given_tags),
         authority=stored.authority if authority is None else authority,
+        examples=stored.examples,
     )
 
 
