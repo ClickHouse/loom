@@ -162,23 +162,25 @@ class _Turns:
 
     async def admit(self, alias: str, deadline: float, chars: int, org: str) -> None:
         """Take the slot for `org`'s inference of `alias` over `chars` characters (as `rate`
-        counts them) that must end by `deadline`, in loop time; it is held on return. Raises
-        Busy, holding nothing: while another search waits for the slot, unless that one is
-        of the org whose inference runs and `org` is not, when this search takes its seat
-        and that one's wait ends as Busy; when the slot is free but the caller's cut is due;
-        when `deadline` or the caller's cut less CUT_RESERVE_S (`cut_deadline`, read again
-        every _RECHECK_S) passes during the wait; or when a search that finds the slot taken
-        could not start in time. Before the wait that is a search with no time left to wait,
-        with `deadline` before the running inference should end (`ends`), or for another org
-        than the holder's with its wait's end before then; or with less time left after
-        `ends` than `alias`'s last finished inference here took for as much text. Those are
-        bets: another org's inference does not move the caller's cut, but the caller's own
-        provider waits meanwhile can (`BudgetDeadline`), and the rate is the one before the
-        running inference's, which is not known until it ends. So a search whose cut would
-        have moved out, or that the running inference's rate would have let start, can
-        still be refused: seated on that chance, it would keep other searches from the
-        seat, the holder's org's next one included, which cannot take it. After the wait it
-        is a search with less time left than that rate takes."""
+        counts them) that must end by `deadline`, in loop time; it is held on return.
+
+        Raises Busy, holding nothing:
+        - the slot is free but the caller's cut is due;
+        - another search holds the seat and this one may not take it (`_Turns`);
+        - before the wait: no time is left to wait; `deadline` comes before the running
+          inference should end (`ends`); `org` is not the holder's and its wait ends before
+          `ends`; or less time is left after `ends` than `alias`'s last finished inference
+          here took for as much text (`_too_slow`);
+        - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S
+          (`cut_deadline`, read again every _RECHECK_S) passes, or another search takes
+          the seat;
+        - after the wait: less time is left than that rate takes (`_too_slow`).
+
+        The checks before the wait are bets: another org's inference does not move the
+        caller's cut, but the caller's own provider waits meanwhile can (`BudgetDeadline`),
+        and the rate is the one before the running inference's, not known until it ends. A
+        search they refuse might have run; seated on that chance, it would keep other
+        searches from the seat, the holder's org's next one included, which cannot take it."""
         loop = asyncio.get_running_loop()
 
         def wait_left() -> float:
@@ -208,7 +210,8 @@ class _Turns:
         ):
             raise Busy(alias)
         if (seated := self.seat) is not None:
-            # From a release until the waiter it woke runs, the slot is that waiter's.
+            # Kept from a release until the waiter it woke runs (no holder), when held by
+            # another org than the holder's, and from the holder's org.
             if self.holder is None or seated.org != self.holder or org == self.holder:
                 raise Busy(alias)
             seated.displaced = True

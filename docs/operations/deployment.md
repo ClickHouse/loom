@@ -1017,7 +1017,10 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   hold the slot from the next search. Before its wait the time left counts from when the
   running inference should end at its alias's last rate, so a search that would fit were
   the running inference faster can still keep its order; waiting on that chance, it would
-  keep other searches from the wait. A search of another org than the running inference's
+  keep other searches from the wait. A search whose rerank timeout ends before the
+  running inference should end keeps its order at once too, with no rate for its own
+  alias: with both aliases served, the first search of one can keep its order as `busy`
+  while the other's inference runs. A search of another org than the running inference's
   keeps its order before its wait too when that inference should end later than 500 ms
   before its `search.query` section deadline, which only the search's own waits on
   providers or live sources move: waiting on that chance, it would keep out the next
