@@ -170,7 +170,7 @@ async def erasure_since(
     `askers` is None: one directory read per asker, lower-cased, however many erasures
     are open. An unreadable ledger or directory counts as one. Under the Postgres
     authority a caller inside a transaction passes its connection (`conn`) for the
-    ledger read."""
+    ledger and directory reads."""
     from server.auth.aliases import spellings
     from server.erasure.app import ledger_reads
     from server.erasure.domain.scopes import may_cover
@@ -200,7 +200,8 @@ async def erasure_since(
                 # Read once, on the first user erasure; the directory matches any case.
                 asker_spellings = set()
                 for asker in {a.lower() for a in askers}:
-                    asker_spellings |= {sp.lower() for sp in await spellings(org, asker)}
+                    found = await spellings(org, asker, conn=conn)
+                    asker_spellings |= {sp.lower() for sp in found}
             if value.lower() in asker_spellings:
                 return True
     except Exception as e:  # noqa: BLE001 — unknown ledger: counted as an erasure, fail closed

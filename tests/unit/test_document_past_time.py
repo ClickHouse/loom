@@ -452,7 +452,7 @@ async def test_a_search_at_a_past_time_reranks_under_the_org_it_addresses(
     world = _Search(monkeypatch, now)
     two = [SimpleNamespace(score=1.0, similarity=1.0), SimpleNamespace(score=0.5, similarity=0.5)]
     monkeypatch.setattr(live, "_rerank_endpoint", lambda _input: "builtin:local")
-    monkeypatch.setattr(live, "_as_search_hits", lambda _rows: list(two))
+    monkeypatch.setattr(live, "_as_search_hits", lambda _rows, *, literal: list(two))
     monkeypatch.setattr(live, "_rerank", rerank)
     with pytest.raises(_Reranked):
         await world.run()

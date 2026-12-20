@@ -177,8 +177,17 @@ accounts, each with its own assignments. A subject is offered 2,000 sources at m
   land, the turn's lease ends by its age. In both cases the next turn resumes from the
   committed checkpoint.
 - A Loom that does not serve the turn ops is asked again every `poll_seconds`.
+- A turn paces its reader's steps (a page of the listing, a fetch, a removal or move
+  check) to the share of the connection's rate Loom answers it, renews that share while
+  its reader reads, and reports the upstream's rate-limit answers so every caller of the
+  connection waits as asked
+  ([pacing](../architecture/document-sources.md#a-worker-subjects-turn)). A Loom one
+  release behind answers no share, and the turn paces as its reader does. A table
+  source is paced only to a rate a namespace admin declared for it.
 - The log has one line a turn: the source's namespace and name, the outcome and the
-  counts. No claim, title or text is logged, and the process has no health endpoint.
+  counts, and for a turn a share paced a second,
+  `budget: rps=<r> renewals=<n> paused=<s>s`. No claim, title, text or header value is
+  logged, and the process has no health endpoint.
 
 How old a copy can be, and when Loom retires the copies of a source no turn verified,
 is the same as beside a host

@@ -163,6 +163,25 @@ async def reader_rows(org: str, subject: str, owner: str) -> list[dict[str, Any]
     )
 
 
+# The second of a link `l` plus $4, past $3: whole seconds, as ClickHouse's toUnixTimestamp.
+_SINCE = " AND floor(extract(epoch FROM l.linked_at))::bigint + $4::bigint > $3::bigint"
+_LINKED_SINCE = (
+    "SELECT 1 AS newer FROM loom.namespaces AS n "
+    f"WHERE n.org = $1 AND {equals(folded('n.owner_email'), '$2')} AND n.active "
+    f"AND n.password_hash <> '' AND {_linked(_SINCE)} LIMIT 1"
+)
+
+
+async def linked_since(org: str, owner: str, issued: int, margin: int) -> bool:
+    """`scim_people._Decision.linked_since` on the heads: whether an active password
+    account of `owner` (lower-cased) in `org` holds a live link to the address it names
+    whose second, plus `margin`, is past `issued`. A row refuses a token, so the statement
+    is always sent (`pg.fetch`): text Postgres cannot store fails the read, where
+    `pg.fetch_rows` would answer no link."""
+    await mode_steps.ready(STEP)
+    return bool(await pg.fetch(_LINKED_SINCE, org, owner, issued, margin))
+
+
 async def linked(email: str) -> list[tuple[str, str]]:
     """The (org, namespace) accounts linked to `email`."""
     await mode_steps.ready(STEP)
@@ -323,8 +342,7 @@ def _columns(rows: Sequence[dict[str, Any]], at: Callable[[Any], datetime]) -> l
 async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
     """Insert a page of ClickHouse's rows; a key Postgres holds already was written by the
     new build, so it is newer. A row holding text Postgres cannot store is left out and
-    logged: a missing link reaches no account, and no link keeps anyone out. The rows
-    inserted."""
+    logged: a missing link reaches no account and verifies none. The rows inserted."""
     kept = []
     for r in page:
         if not storable(r):

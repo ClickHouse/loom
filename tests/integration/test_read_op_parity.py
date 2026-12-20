@@ -31,6 +31,7 @@ from server.knowledge.domain import slack
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import lean_results
+from server.transport.next_render import Listing, continuation_places, render_nexts
 from tests.integration import _speakers
 from tests.integration._in_process import run
 from tests.integration._resources import ch_target, past_rate_limit_sync, unique_org
@@ -298,4 +299,7 @@ def test_every_leg_gives_the_same_answer(
     else:
         assert result["isError"] is False, result
         shaped = _MCP_SHAPE.get(op, _mcp_op_shape(op))(answered, args)
+        # Each continuation as the `all` listing calls it.
+        listing = Listing(transport="mcp", tools=parity.tools, writes=True)
+        shaped = render_nexts(shaped, continuation_places(op), lambda: listing)
         assert normalized(shown, volatile) == normalized(shaped, volatile)

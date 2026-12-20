@@ -2467,7 +2467,7 @@ async def test_a_held_model_call_stops_the_run_before_any_write(monkeypatch) -> 
     report = await _run(window_chars=len(BODY) + 1)
     # The first window's decision is not written and nothing is retired; no third call.
     assert isinstance(report.held, ModelCallRefused) and len(calls) == 2
-    assert report.error == "model calls for o are held (MODEL_CALL_REFUSED); try again later"
+    assert report.error == "model calls for 'o' are held (MODEL_CALL_REFUSED); try again later"
     assert world.recorded == [] and world.deletes == [] and world.audits == []
     assert cli.exit_code(report) == 1
 
@@ -2489,7 +2489,7 @@ async def test_a_hold_on_a_write_s_embedding_stops_the_run_as_a_hold(monkeypatch
     monkeypatch.setattr(search, "handle_memory_search", held_search)
     report = await _run()
     # A hold, not a refused write: nothing is counted refused and nothing is retired.
-    assert report.held is not None and report.error.startswith("model calls for o are held")
+    assert report.held is not None and report.error.startswith("model calls for 'o' are held")
     assert report.dropped == [] and report.refused == []
     assert world.recorded == [] and world.deletes == [] and report.retired == []
     assert cli.exit_code(report) == 1
@@ -2565,6 +2565,40 @@ async def test_a_hold_on_a_later_write_keeps_what_was_written_and_retires_nothin
     assert len(world.recorded) == 1
     assert [e for e, _, _ in world.audits] == ["decision.record"]
     assert report.held is not None and world.deletes == [] and report.retired == []
+
+
+@pytest.mark.asyncio
+async def test_a_decision_whose_publication_is_pending_is_written_audited_and_the_run_goes_on(
+    monkeypatch,
+) -> None:
+    """Fails when a decision that decision.record committed with its record, edges and
+    supersedes, then answered PUBLICATION_PENDING for (under Postgres), is reported as
+    refused, misses its audit row or its lineage edge, or the next decision is not
+    written."""
+    from server.core.pg_lease import PublicationPending
+    from server.memory.app import decision
+
+    first = _candidate()
+    second = _candidate(scenario="how the merge reads its runs", outcome="merge runs by key")
+    world = _World(monkeypatch, [first, second])
+    world.keep_written = True
+    world.edges = []
+    record = decision.handle_decision_record
+
+    async def pending_first(inp, *, provenance):
+        await record(inp, provenance=provenance)
+        if len(world.recorded) == 1:
+            raise PublicationPending(memory_key=_key(first), record_id="rec-1")
+
+    monkeypatch.setattr(decision, "handle_decision_record", pending_first)
+    report = await _run()
+    assert report.dropped == [] and len(world.recorded) == 2
+    assert [(r.memory_key, r.action) for r in report.records] == [
+        (_key(first), "written"),
+        (_key(second), "written"),
+    ]
+    assert [e for e, _, _ in world.audits] == ["decision.record", "decision.record"]
+    assert sorted(e.key[4] for e in world.edge_writes) == sorted([_key(first), _key(second)])
 
 
 @pytest.mark.asyncio

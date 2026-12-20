@@ -2718,6 +2718,17 @@
           "type": "integer",
           "description": "Postgres mode, with workers pods: seconds a workers pod stays a member of the code entry shards after its last presence renewal, longer than a restart, so a restart moves no entry; a pod gone longer owns nothing and its entries move to the others, and a pod removes a mirror it has neither kept nor run for this long (60 to 3600)."
         },
+        "code_shard_group": {
+          "default": "",
+          "pattern": "^(?:[a-z0-9][a-z0-9._-]{0,31})?$",
+          "type": "string",
+          "description": "Postgres mode, with workers pods: the shard group this workers pod serves (\"\" = the default group). A pod runs the entries whose namespace `code_shard_group_namespaces` lists in its group, by the rendezvous hash among the pods of that group. 1 to 32 lower-case letters, digits, `.`, `_` or `-`. Restart-only."
+        },
+        "code_shard_group_namespaces": {
+          "default": "",
+          "type": "string",
+          "description": "Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON object, e.g. {\"heavy\": [\"code-loom\"]}; set one value on every process. A namespace no group lists is in the default group; one listed twice, or a bad group name, is refused at startup. Restart-only."
+        },
         "code_shell_chunk_target_chars": {
           "default": 2000,
           "minimum": 1,
@@ -4069,6 +4080,13 @@
           "type": "integer",
           "description": "Distinct users a query needs, in that form, before a gap shows it: one person's question is never shown as a gap."
         },
+        "knowledge_hit_authors_max": {
+          "default": 20,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "How many passage authors, 1 to 200, a search hit's `locator.authors` lists; `locator.authors_total` counts them all."
+        },
         "knowledge_ingest_enabled": {
           "default": true,
           "type": "boolean",
@@ -4275,6 +4293,12 @@
           "type": "number",
           "description": "Seconds the repository-docs read for a brief may take."
         },
+        "knowledge_reports_scan_cap": {
+          "default": 20000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Under the Postgres authority, the most reports a list, fold or reported-targets count reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all."
+        },
         "knowledge_retired_purge_behind_interval_seconds": {
           "default": 300,
           "maximum": 3600,
@@ -4414,6 +4438,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0."
+        },
+        "knowledge_source_permission_lag_max_seconds": {
+          "default": 21600,
+          "maximum": 604800,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored above this is read as this value until it is raised again. Below twice knowledge_source_sync_interval_seconds, the least bound, every bound is refused. A runtime override of it is set by a platform admin and journalled: raising it widens."
         },
         "knowledge_source_probe_timeout_s": {
           "default": 20.0,
@@ -4991,7 +5022,7 @@
         "mcp_loom_search_knowledge_min_similarity": {
           "default": 0.3,
           "type": "number",
-          "description": "loom_search drops knowledge hits below this cosine similarity (the conversation leg's floor, applied to the knowledge leg)."
+          "description": "loom_search's default floor: a knowledge hit under this cosine similarity is left out when the request sets no `min_similarity`. A literal match (under `literal: \"auto\"`, a words or key match too) is kept at any similarity."
         },
         "mcp_loom_search_precision_floor": {
           "default": -1.0,
@@ -7670,7 +7701,7 @@
           "default": 5,
           "minimum": 5,
           "type": "integer",
-          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery, a session digest its delivery rows, and a shared copy's promotion, demote or vector repair its `shared.publish` job for its own send (a demote adds its wait for the sends it scrubbed; a promotion or demote whose send outlasts the lease answers PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
+          "description": "Seconds a publication lane holds the memory revisions' deliveries it claimed, for each send, before another may take them; also how long a memory write waits for the lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows of its own for, and how long a knowledge write holds its document's delivery, a session digest its delivery rows, a shared copy's promotion, demote or vector repair its `shared.publish` job, and a record write or retirement its `record.publish` job, for its own send (a demote adds its wait for the sends it scrubbed; a promotion, demote or record write whose send outlasts the lease answers PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it answers PUBLICATION_PENDING."
         },
         "pg_restore_batch_rows": {
           "default": 500,

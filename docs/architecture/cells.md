@@ -689,17 +689,46 @@ to this person's positive witnesses. An inactive or deleted own row always refus
 One person's verified email never qualifies a different root or service-account
 ancestor.
 
+A sign-in, a token issue and a refresh pass the email the session verified. Where the
+target org holds an account under the primary subject, an active account of that owner
+must name that email, as a contact, verified or not, or as an owner that is itself an
+email. Otherwise the decision refuses, so a session whose account names another email
+ends at its next refresh. The provisioning census of `loom cell attach` and
+`loom cell update` does not ask this: it decides a stored session by its stored email.
+
 In an org other than the token's own, a name of the token (a subject with no `@` and no
 `sa:` prefix) is the account the token's org holds under it. The org asked admits it
 only through one owner of its own active accounts that holds, verified, an address that
 account holds verified, under any name; no such owner refuses, and so do two. Every
 address of both owners is mandatory. The positive witnesses are the verified addresses
 of the owner in the org asked, and that owner itself where it is an address. An account
-of the org asked that only shares the name is another person's and admits no one. An
-address is decided by the same rule in every org, with the account and the SCIM users
-of the org asked, and a personal service-account row is read in the token's org. A
-token of no one org (`*`), which only the host mints, names no account, so each org
-decides it by the name.
+of the org asked that only shares the name is another person's and admits no one. The
+org asked admits the name only on a token issued after every live link
+(`loom.sso_links`) of an active password account that the owner of that account holds
+in the token's org, read in the store that holds the links and the accounts
+(ClickHouse, or Postgres under the Postgres authority). The compare is in whole seconds,
+and a token issued inside a link's margin is refused
+(`scim_people.link_margin_seconds`). The margin is one second for
+the whole-second compare; the clock skew of a cutoff (`revocation.CLOCK_SKEW_S`),
+between two servers and, under the Postgres authority, between a server and Postgres,
+whose clock stamps a link; the bound within which a link's write lands after its stamp
+(`grant_claims.LANDS_WITHIN_S`, 30 seconds: a link is stamped inside an account
+claim, which cuts the change off at 20 seconds and each statement at 10); and the
+longer of `grant_cache_ttl_seconds` and the decision's deadline: a process that did not
+write the link answers that long from a decision it read before the link landed, kept
+or in flight, and a refresh answered from that decision mints a token. At the defaults
+the margin is 66 seconds. The margin a process applies is computed from its own
+`LOOM_GRANT_CACHE_TTL_SECONDS` and `LOOM_CH_TIMEOUT_READ_S`, and it holds while every
+server process runs the same values: after changing either, it holds again once every
+process has restarted on the new value. A link counts by the match that verifies its
+account: its address is the one the account names, as both are stored. An unlinked row,
+a row of an address its account no longer names, a passwordless account's row and a row
+of another owner, an inactive account or another org do not count. A name on a token
+with no issue time is refused by every org but the token's own, and the token's own org
+reads no link time. An address is decided by the same rule
+in every org, with the account and the SCIM users of the org asked, and a personal
+service-account row is read in the token's org. A token of no one org (`*`), which only
+the host mints, names no account, so each org decides it by the name.
 
 Exemptions are closed: an active registered bot and its agents, including machine or
 workload exchanges backed by that registration, and a signed end user whose issuer
@@ -733,8 +762,8 @@ on an outage. Positive refusal and an unavailable read are different outcomes.
 
 Only a completed whole-graph result is memoized, in authorization's existing final
 memo. Its key includes deployment and cell identity, concrete org, the token's org
-where it is another, exact primary subject, normalized verified email and canonical
-additional roots. No inner subject
+and the token's issue time where that org is another, exact primary subject, normalized
+verified email and canonical additional roots. No inner subject
 or ancestry cache supplies a security answer. `LOOM_GRANT_CACHE_TTL_SECONDS` is counted
 from the complete read's start, not its finish or a cache hit. Identity, account,
 link, machine and lineage writes invalidate through the existing forget hook before

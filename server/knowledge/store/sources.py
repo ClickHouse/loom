@@ -62,7 +62,7 @@ from server.core.logging_config import log_value
 from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
-from server.knowledge.domain import rate_budget
+from server.knowledge.domain import access_list, rate_budget
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
@@ -994,6 +994,10 @@ async def lent_by(org: str, namespace: str, subject: str, *, ch: _CHClient | Non
     return row is not None
 
 
+# An assigned source keeps its copies in the namespace or, mirrored, in its mirror.
+_ASSIGNED_ACCESS = f"access IN ('{NAMESPACE_ACCESS}', '{MIRRORED_ACCESS}')"
+
+
 async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = None) -> bool:
     """Whether the namespace holds an active source assigned to a worker subject."""
     if pg.enabled():
@@ -1001,7 +1005,7 @@ async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = Non
     row = await (ch or _default_client()).query_one(
         f"SELECT 1 AS x FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        f"AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
         "AND worker_subject != '' LIMIT 1",
         params={"org": org, "ns": namespace},
     )
@@ -1021,10 +1025,11 @@ class AssignedStamp(NamedTuple):
 async def assigned_in(
     org: str, namespaces: list[str], *, limit: int, ch: _CHClient | None = None
 ) -> list[AssignedStamp]:
-    """The active sources assigned to a worker subject in `namespaces` of `org`, by
-    namespace and name, `limit` at most: a read on the sorting key prefix
-    `(org, namespace)`, under the predicate of `holds_assigned`. One statement for the
-    names one parameter carries (`ch_params`), and one more for each further such list."""
+    """The active sources assigned to a worker subject in `namespaces` of `org` that keep
+    their copies in the namespace itself (`access` `namespace`; a mirrored one keeps them
+    in the mirror, each judged by its own list), by namespace and name, `limit` at most:
+    a read on the sorting key prefix `(org, namespace)`. One statement for the names one
+    parameter carries (`ch_params`), and one more for each further such list."""
     if pg.enabled():
         rows = await pg_sources.assigned_in(org, namespaces, limit=limit)
     else:
@@ -1067,7 +1072,7 @@ async def assigned_to(
     rows = await (ch or _default_client()).query_all(
         f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND active "
-        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        f"AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
         "AND worker_subject = {subject:String} AND worker_subject != '' "
         "ORDER BY name LIMIT {limit:UInt32}",
         params={"org": org, "ns": namespace, "subject": subject, "limit": limit},
@@ -1082,13 +1087,15 @@ SUBJECT_SOURCES_MAX = 2000  # not a setting: a bound on one statement
 
 class SubjectSource(NamedTuple):
     """An active source assigned to a worker subject as that subject's poll reads it:
-    its key, its row version, its registration without its items, and its id."""
+    its key, its row version, its registration without its items, its id and who reads
+    its copies (`access`)."""
 
     namespace: str
     name: str
     version: int
     config_json: str
     source_id: str
+    access: str
 
 
 async def assigned_across(
@@ -1109,6 +1116,7 @@ async def assigned_across(
             int(r["version"]),
             str(r["config_json"] or ""),
             str(r["source_id"]),
+            str(r["access"]),
         )
         for r in rows
     ]
@@ -1116,10 +1124,10 @@ async def assigned_across(
 
 async def _assigned_across(org: str, subject: str, ch: _CHClient | None) -> list[dict[str, Any]]:
     return await (ch or _default_client()).query_all(
-        "SELECT namespace, name, version, config_json, toString(source_id) AS source_id "
-        f"FROM {TABLE} FINAL "
+        "SELECT namespace, name, version, config_json, toString(source_id) AS source_id, "
+        f"access FROM {TABLE} FINAL "
         "WHERE org = {org:String} AND active "
-        f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        f"AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
         "AND worker_subject = {subject:String} AND worker_subject != '' "
         f"ORDER BY namespace, name LIMIT {SUBJECT_SOURCES_MAX}",
         params={"org": org, "subject": subject},
@@ -1133,8 +1141,8 @@ ASSIGNED_PAGE_SIZE = 1000  # not a setting: a bound on one statement
 class AssignedRow(NamedTuple):
     """An active assigned source as the copy age scan reads it: its identity, when it
     was created, its org's SHA-256 in hex, which the scan orders and resumes by (an org
-    is up to 2,048 bytes, a worker's resume cursor 512 characters), and whether its
-    assignment is paused."""
+    is up to 2,048 bytes, a worker's resume cursor 512 characters), whether its
+    assignment is paused, and its `access`."""
 
     org: str
     namespace: str
@@ -1143,6 +1151,7 @@ class AssignedRow(NamedTuple):
     created_at: datetime
     org_cursor: str
     paused: bool
+    access: str = NAMESPACE_ACCESS
 
 
 async def assigned_sources_page(
@@ -1166,6 +1175,7 @@ async def assigned_sources_page(
             as_aware_utc(r["created_at"]),
             str(r["org_cursor"]),
             bool(r["paused"]),
+            str(r["access"]),
         )
         for r in rows
     ]
@@ -1182,14 +1192,38 @@ def _paused(config_json: str) -> bool:
     return isinstance(inner, dict) and inner.get("paused") is True
 
 
+# A stored bound counts only in the shape the reader takes (`assigned_config`): a JSON
+# integer in the assignment's JSON text. One stored in any other shape makes the source
+# unreadable, not read at the cap. `pg_sources.count_bound_above` reads the same rows.
+_BOUND_ABOVE = f"""
+WITH JSONExtractString(config_json, {{key:String}}) AS assignment
+SELECT count() AS n FROM {TABLE} FINAL
+WHERE active AND credential_mode = 'worker' AND access = '{MIRRORED_ACCESS}'
+  AND worker_subject != '' AND JSONType(config_json, {{key:String}}) = 'String'
+  AND JSONType(assignment, 'permission_lag_bound_s') = 'Int64'
+  AND JSONExtractInt(assignment, 'permission_lag_bound_s') > {{cap:UInt32}}
+"""
+
+
+async def count_bound_above(cap_s: int, *, ch: _CHClient | None = None) -> int:
+    """How many active mirrored sources assigned to a worker subject, of every org, store a
+    `permission_lag_bound_s` above `cap_s`: the sources every read holds to the cap."""
+    if pg.enabled():
+        return await pg_sources.count_bound_above(cap_s)
+    row = await (ch or _default_client()).query_one(
+        _BOUND_ABOVE, params={"key": ASSIGNMENT, "cap": cap_s}
+    )
+    return int((row or {}).get("n") or 0)
+
+
 async def _assigned_sources_page(
     after: tuple[str, str, str], ch: _CHClient | None
 ) -> list[dict[str, Any]]:
     return await (ch or _default_client()).query_all(
         "SELECT org, namespace, name, source_id, created_at, hex(SHA256(org)) AS org_cursor, "
-        "JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused "
-        f"FROM {TABLE} FINAL "
-        f"WHERE active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
+        "JSONExtractBool(JSONExtractString(config_json, {key:String}), 'paused') AS paused, "
+        f"access FROM {TABLE} FINAL "
+        f"WHERE active AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
         "AND worker_subject != '' "
         "AND (org_cursor, namespace, name) > ({org_hash:String}, {ns:String}, {name:String}) "
         f"ORDER BY org_cursor, namespace, name LIMIT {ASSIGNED_PAGE_SIZE}",
@@ -1620,8 +1654,7 @@ class GapSource(NamedTuple):
 
 # The active sources assigned to a worker subject, of every org.
 _ASSIGNED_WHERE = (
-    f"active AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
-    "AND worker_subject != ''"
+    f"active AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} AND worker_subject != ''"
 )
 
 
@@ -2438,7 +2471,8 @@ _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
     "JSONExtractString(metadata, 'source_revision') AS source_revision, "
-    "content_sha256"
+    "content_sha256, "
+    "JSONExtractString(access_json, 'checked_at') AS access_checked_at"
 )
 
 
@@ -2449,6 +2483,7 @@ def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
         "source_revision": str(row.get("source_revision") or ""),
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
+        "access_checked_at": str(row.get("access_checked_at") or ""),
     }
 
 
@@ -2537,15 +2572,15 @@ async def document_at(
     org: str, namespace: str, uri: str, *, ch: _CHClient | None = None
 ) -> dict[str, Any] | None:
     """The live document at `uri`, whoever wrote it: its actor, the revision its
-    metadata names, its document hash and whether its chunks are live; None when no
-    live document is there."""
+    metadata names, its document hash, whether its chunks are live and its access list;
+    None when no live document is there."""
     has_live_chunks = has_live_chunks_sql(
         "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}",
         _LIVE_SQL,
     )
     row = await (ch or _default_client()).query_one(
         "SELECT actor, JSONExtractString(metadata, 'source_revision') AS source_revision, "
-        f"content_sha256, {has_live_chunks} AS searchable "
+        f"content_sha256, {has_live_chunks} AS searchable, access_json "
         "FROM loom.documents FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String} "
         "AND superseded_at IS NULL LIMIT 1",
@@ -2558,6 +2593,7 @@ async def document_at(
         "source_revision": str(row.get("source_revision") or ""),
         "content_sha256": hash_text(row.get("content_sha256")),
         "searchable": bool(row.get("searchable")),
+        "access": access_list.from_json(str(row.get("access_json") or "")),
     }
 
 

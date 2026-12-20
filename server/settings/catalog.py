@@ -181,8 +181,14 @@ def _one_mailbox(raw: str) -> str:
     address in ASCII, which a relay without SMTPUTF8 takes."""
     if raw:
         header = EmailMessage()
-        header["From"] = raw  # refuses a line break
-        boxes = [a.addr_spec for a in header["From"].addresses]
+        try:
+            header["From"] = raw  # refuses a line break
+        except (IndexError, AttributeError):
+            # Python 3.12.0 to 3.12.3 raise these for a value that ends at its `@` or `<`,
+            # or whose display name ends in a `.` right before the `<`.
+            boxes = []
+        else:
+            boxes = [a.addr_spec for a in header["From"].addresses]
         if (
             len(boxes) != 1
             or "@" not in boxes[0]
@@ -1749,6 +1755,31 @@ class CodeSettings(BaseModel):
     # 0 = every pod warms up before it joins, as a single workers pod should; the chart sets
     # 0 with workers.replicaCount 1 (0 to 3600).
     code_shard_forming_s: int = Field(default=300, ge=0, le=3600)
+    # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+    # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+    # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+    # lower-case letters, digits, `.`, `_` or `-`. Restart-only.
+    code_shard_group: Annotated[str, Field(pattern=r"^(?:[a-z0-9][a-z0-9._-]{0,31})?$")] = ""
+    # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+    # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace no
+    # group lists is in the default group; one listed twice, or a bad group name, is refused
+    # at startup. Restart-only.
+    code_shard_group_namespaces: Annotated[str, JsonObject] = ""
+
+    @field_validator("code_shard_group_namespaces")
+    @classmethod
+    def _check_shard_group_namespaces(cls, value: str) -> str:
+        groups = json.loads(value or "{}")
+        lists = list(groups.values())
+        if not all(isinstance(x, list) and all(isinstance(n, str) and n for n in x) for x in lists):
+            raise ValueError("a shard group lists code namespaces: non-empty strings")
+        listed = [n for names in lists for n in names]
+        if len(listed) != len(set(listed)):
+            raise ValueError("a code namespace is listed twice in the shard groups")
+        if not all(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,31}", g) for g in groups):
+            raise ValueError("a shard group is 1 to 32 lower-case letters, digits, '.', '_' or '-'")
+        return value
+
     # TypeScript compiler-tier deltas: scip-typescript over an entry with
     # `scip_producer` "typescript" when git_head outruns scip_commit_ts. The
     # worker prepares dependencies with lifecycle scripts disabled; needs Node
@@ -2970,6 +3001,9 @@ class KnowledgeSettings(BaseModel):
     )
     # Seconds a knowledge.search waits on its reranker before it keeps the fused order.
     knowledge_search_rerank_timeout_s: Annotated[float, LIVE] = Field(default=8.0, gt=0)
+    # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
+    # `locator.authors_total` counts them all.
+    knowledge_hit_authors_max: Annotated[int, LIVE] = Field(default=20, ge=1, le=200)
     # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
     # source's or namespace's hit score by; a namespace's archived_down_rank_factor
     # overrides it for its hits.
@@ -3112,6 +3146,11 @@ class KnowledgeSettings(BaseModel):
     # Query-history circuit states kept per process, at most; the source read least recently
     # goes first.
     knowledge_query_history_max_breakers: int = Field(default=1000, ge=1, le=100000)
+
+    # ---- knowledge reports ----
+    # Under the Postgres authority, the most reports a list, fold or reported-targets count
+    # reads; past it the answer says so (truncated, too_large). ClickHouse-only reads all.
+    knowledge_reports_scan_cap: Annotated[int, LIVE] = Field(default=20_000, ge=1)
 
     # ---- chunking ----
     # Tokens of the serving embedder in one window of a prose document, context included;
@@ -3348,6 +3387,15 @@ class KnowledgeSettings(BaseModel):
     # Mirrored reads require a complete listing and group observation within this
     # many seconds; missing or older evidence admits nobody.
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
+    # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+    # access list after the worker read it. A larger permission_lag_bound_s is refused,
+    # and one stored above this is read as this value until it is raised again. Below
+    # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+    # refused. A runtime override of it is set by a platform admin and journalled:
+    # raising it widens.
+    knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
+        default=21_600, ge=60, le=604_800
+    )
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.
     knowledge_source_acl_max_entries: int = Field(default=10000, ge=1)
@@ -3663,8 +3711,9 @@ class LiveSettings(BaseModel):
 class McpSettings(BaseModel):
     """The MCP transport: tool listing, lean results, session runs."""
 
-    # loom_search drops knowledge hits below this cosine similarity (the
-    # conversation leg's floor, applied to the knowledge leg).
+    # loom_search's default floor: a knowledge hit under this cosine similarity is left
+    # out when the request sets no `min_similarity`. A literal match (under `literal:
+    # "auto"`, a words or key match too) is kept at any similarity.
     mcp_loom_search_knowledge_min_similarity: float = 0.30
     # loom_search's profile leg: sections the words missed pass by cosine
     # against `label\nvalue` at this hard floor. 0 = lexical only.
@@ -6452,6 +6501,9 @@ class ProviderSettings(ModelSettings):
     # explicit, else the evidence ("LOOM_LLM_MODEL=…", "OPENAI_API_KEY is set",
     # "nothing set"). Read through `llm_provider_source()`; not an env var.
     _llm_provider_source: str = PrivateAttr(default="LOOM_LLM_PROVIDER")
+    # A dashboard embedder can be in force while the LLM still follows the environment.
+    _dashboard_embedding: bool = PrivateAttr(default=False)
+    _dashboard_local_llm_root: str = PrivateAttr(default="")
     # Fields the env left unset and load filled in (the LLM pair, a local
     # model's width): assigning them marks them set, but they are not the env's.
     _inferred_fields: frozenset[str] = PrivateAttr(default=frozenset())
@@ -6752,6 +6804,19 @@ class ProviderSettings(ModelSettings):
     # restricted content; '{}' allows none beyond loopback.
     model_endpoint_insecure_allowed: Annotated[str, JsonObject, InsecureAllowedMap, LIVE] = "{}"
 
+    def local_llm_root(self) -> str:
+        """The server for model jobs. Ask AI keeps the deployment's live endpoint."""
+        return self._dashboard_local_llm_root or self.local_llm_base_url
+
+    def local_llm_allowed(self, url: str) -> bool:
+        """A local server set in the dashboard needs a host exception outside loopback."""
+        from server.core.hosts import is_loopback_host
+
+        host = url_host(url)
+        return is_loopback_host(host) or host in parse_insecure_allowed(
+            self.model_endpoint_insecure_allowed
+        )
+
     def model_endpoints(self) -> list[tuple[str, str]]:
         """(setting, URL) of every model endpoint these settings configure that carries
         tenant content: the API roots (`_model_roots`) and each rerank endpoint as
@@ -6759,8 +6824,12 @@ class ProviderSettings(ModelSettings):
         counts while it is the provider of model calls or of the assistant, which sends
         every turn there. Name an endpoint by its setting, never its URL, which can carry a
         credential."""
-        local = "local" in (self.llm_provider, self.assistant_provider)
+        local = self.assistant_provider == "local" or (
+            self.llm_provider == "local" and not self._dashboard_local_llm_root
+        )
         out = _model_roots(self.model_dump(include=set(_GATEWAY_CHECKED)), local=local)
+        if self._dashboard_local_llm_root:
+            out.append(("Models & keys", self._dashboard_local_llm_root))
         for name, url in self.rerank_endpoint_map().items():
             out.append((f"rerank_endpoints_json[{name}]", url))
         return out
@@ -6781,7 +6850,9 @@ class ProviderSettings(ModelSettings):
         host = url_host(url)
         return "" if host in self.gateway_hosts() else host or "(none)"
 
-    def gateway_refusal(self, changes: Mapping[str, Any] | None = None) -> str:
+    def gateway_refusal(
+        self, changes: Mapping[str, Any] | None = None, *, local_llm_root: str = ""
+    ) -> str:
         """Why these settings, with `changes` (a dashboard configuration) over
         them, would send a model call off the gateway; "" when none would."""
         why = self.gateway_required_by()
@@ -6790,6 +6861,8 @@ class ProviderSettings(ModelSettings):
         if not self.gateway_hosts():
             return f"{why} needs LOOM_INFERENCE_GATEWAY_HOSTS, the hosts model calls may go to"
         saved = dict(changes or {})
+        if local_llm_root:
+            saved["local_llm_base_url"] = local_llm_root
         v = self.model_dump(include=set(_GATEWAY_CHECKED)) | saved
         if v["llm_provider"] == "bedrock":
             return f"{why} refuses native Bedrock: use the inference gateway"
@@ -6800,7 +6873,13 @@ class ProviderSettings(ModelSettings):
         for field, url in _model_roots(v, local=v["llm_provider"] == "local"):
             host = self.off_gateway(url)
             if host:
-                what = "the saved embedding base URL" if field in saved else f"LOOM_{field.upper()}"
+                what = f"LOOM_{field.upper()}"
+                if field in saved:
+                    what = (
+                        "the saved local LLM base URL"
+                        if field == "local_llm_base_url"
+                        else "the saved embedding base URL"
+                    )
                 return f"{why} needs {what} at a host in LOOM_INFERENCE_GATEWAY_HOSTS, not {host}"
         host = self.off_gateway(v["inference_token_url"]) if v["inference_token_url"] else ""
         if host:
@@ -6840,14 +6919,17 @@ class ProviderSettings(ModelSettings):
         return "LOOM_INFERENCE_GATEWAY_REQUIRED" if self.inference_gateway_required else ""
 
     @model_validator(mode="after")
-    def _check_gateway_hosts(self) -> ProviderSettings:
+    def _check_gateway_hosts(self, info: ValidationInfo) -> ProviderSettings:
         """Every gateway host is a bare hostname, and with the gateway required
         every address Loom sends model calls to is one of them (the senders
         refuse any other too, and follow no redirect to one)."""
         refusal = host_list_refusal("LOOM_INFERENCE_GATEWAY_HOSTS", self.inference_gateway_hosts)
         if refusal:
             raise ValueError(refusal)
-        refusal = self.gateway_refusal()
+        # A live settings check rebuilds the settings from their public fields.
+        # The saved job endpoint is private and independent of the assistant's URL.
+        root = (info.context or {}).get("dashboard_local_llm_root", "")
+        refusal = self.gateway_refusal(local_llm_root=root)
         if refusal:
             raise ValueError(refusal)
         return self
@@ -7447,8 +7529,9 @@ class StorageSettings(BaseModel):
     # host:port at which ClickHouse reaches Postgres for the SQL surface; "" = LOOM_PG_DSN's
     # host and port.
     sql_surface_pg_host: str = ""
-    # Password of the SQL surface's Postgres role when an admin made it, because Loom's own
-    # role cannot create roles; Loom then never alters that role. "" = Loom makes the role.
+    # Password of the SQL surface's Postgres role when an admin set it up, because Loom's
+    # own role cannot create roles, or lacks the ADMIN option on the role that exists; Loom
+    # then never alters that role. "" = Loom makes or alters the role itself.
     sql_surface_pg_password: str = ""
     # PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; "" =
     # the file LOOM_PG_DSN's sslrootcert names.
@@ -7520,11 +7603,12 @@ class StorageSettings(BaseModel):
     # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before it
     # answers PUBLICATION_PENDING, holds the deliveries of a commit it writes ClickHouse rows
     # of its own for, and how long a knowledge write holds its document's delivery, a
-    # session digest its delivery rows, and a shared copy's promotion, demote or vector
-    # repair its `shared.publish` job for its own send (a demote adds its wait for the sends
-    # it scrubbed; a promotion or demote whose send outlasts the lease answers
-    # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before it
-    # answers PUBLICATION_PENDING.
+    # session digest its delivery rows, a shared copy's promotion, demote or vector repair
+    # its `shared.publish` job, and a record write or retirement its `record.publish` job,
+    # for its own send (a demote adds its wait for the sends it scrubbed; a promotion,
+    # demote or record write whose send outlasts the lease answers PUBLICATION_PENDING). At
+    # least 5, so a memory write waits at least 5 seconds before it answers
+    # PUBLICATION_PENDING.
     pg_publish_lease_seconds: int = Field(default=5, ge=5)
     # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a
     # security mirror's sender its claimed rows, before another may take them; also the
@@ -8736,20 +8820,34 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The caller's rows and states in two reads; then, for each due source until one
     # starts a turn, the retirement read, a lease attempt, the state read under the
     # lease, and a count of the source's copies when that read shows the source is due
-    # or a release when it shows it is not.
+    # or a release when it shows it is not. A claim with `budget_want_rps` adds one
+    # reservation: a read and a write of the upstream budget's row, up to 1 s of store
+    # wait at most.
     "knowledge.source.worker.claim": 800,
     # Up to 5 s once for the namespace's lease, three reads, one insert and a release;
     # with observations one read and one bulk delete of at most 40 documents more. A
-    # commit that reports revoked access is the shape `revoked`.
+    # commit that reports revoked access is the shape `revoked`. After the lease, the
+    # rate-limit answers it reports taught to the upstream budget in one report, then one
+    # reservation, or on the last commit one release: each a read and a write of the
+    # budget's row, up to 1 s of store wait at most.
     "knowledge.source.worker.commit": 1000,
     # The turn's proof (three reads), the address read, a count for a new address, then
     # one upsert: an embedding call for the document's chunks and two inserts. A put
     # that changes the source's record of held puts adds up to 1 s once for the
     # namespace's lease, the turn's proof again (two reads), one read of the state and
-    # one insert; a put a required suite holds embeds and stores nothing.
+    # one insert; a put a required suite holds embeds and stores nothing. With the
+    # budget's fields, the rate-limit answers taught in one report and one reservation:
+    # each a read and a write of the upstream budget's row, up to 1 s of store wait at
+    # most.
     "knowledge.source.worker.put": 3000,
+    # The turn's proof (three reads), then the rate-limit answers it reports taught to
+    # the upstream budget in one report and one reservation on it: each a read and a
+    # write of the budget's row, up to 1 s of store wait at most.
+    "knowledge.source.worker.renew": 800,
     # The turn's proof, then two reads of one page of the source's key range, 500 rows
-    # at most: the page's addresses, and the copies with the chunks of that page.
+    # at most: the page's addresses, and the copies with the chunks of that page. With
+    # `budget_want_rps`, one reservation: a read and a write of the upstream budget's
+    # row, up to 1 s of store wait at most.
     "knowledge.source.worker.stored": 800,
     "knowledge.source.worker_accounts": 400,
     # A few reads, then up to 5 s once for the namespace's lease and one insert.

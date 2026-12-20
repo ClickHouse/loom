@@ -317,7 +317,9 @@ GENERIC_SQL_EXCLUSIONS = {
     # catalog step, its two tables a page at a time (`_delete_pages`); a user erasure's
     # batch, its originals' catalog rows (`_CATALOG`, loom.document_catalog); the
     # document-source registry's retirement, with its retirement queue and exclusion lists,
-    # push setup delete and mirror forget, each on its own table.
+    # push setup delete and mirror forget, each on its own table; the knowledge reports'
+    # pages, a delete by namespace, a delete and a clear by user (`_REPORTS`,
+    # loom.knowledge_reports).
     "server/erasure/store/steps_pg.py": {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("delete_pg_suites_by_namespace", "DELETE FROM", "{table}"): 1,
@@ -329,6 +331,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("retire_pg_sources_by_namespace", "DELETE FROM", "{table}"): 1,
         ("delete_pg_source_push_by_namespace", "DELETE FROM", "{_PUSH}"): 1,
         ("forget_pg_knowledge_mirrors_by_namespace", "UPDATE", "{_MIRRORS}"): 1,
+        ("", "DELETE FROM", "{_REPORTS}"): 2,
+        ("", "UPDATE", "{_REPORTS}"): 1,
     },
     # An erasure page's or a decision purge's memories, in a fixed list of memory tables
     # (`FOLLOWERS`).
@@ -474,6 +478,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/knowledge/store/pg_source_exclusions.py": {
         ("write", "INSERT INTO", "{TABLE}"): 1,
         ("copy", "INSERT INTO", "{TABLE}"): 1,
+    },
+    # The knowledge reports under the Postgres authority: a report's first head, the boot's
+    # page copy and an update at the version read, each on `TABLE`, loom.knowledge_reports.
+    "server/knowledge/store/pg_reports.py": {
+        ("", "INSERT INTO", "{TABLE}"): 2,
+        ("", "UPDATE", "{TABLE}"): 1,
     },
     "server/knowledge/store/chunks.py": {
         ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1

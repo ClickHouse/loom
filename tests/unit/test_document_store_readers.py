@@ -498,6 +498,8 @@ TABLE_MODULES: dict[str, str] = {
     "server/core/hashing.py": "text",
     "server/core/retention_stamps.py": "text",
     "server/core/schema/migrate.py": "text",
+    # A migration's precheck counts the live heads that would break its constraint.
+    "server/core/schema/prechecks.py": "offline",
     "server/core/schema/chunks_text_index_merges.py": "text",
     "server/core/vectors/codes_state.py": "text",
     "server/core/vectors/index/classes.py": "text",

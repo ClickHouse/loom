@@ -974,6 +974,14 @@ class KnowledgeSourceAccessRule(BaseModel):
     # admits its members only when the crawl selects the group), `link_shares_not_read`
     # (a share to anyone with the link admits nobody); [] when none.
     limits: list[str] = Field(default_factory=list)
+    # For a source assigned to a worker with mirrored access, the seconds a copy's access
+    # list is trusted after the worker read it, as every read applies it now: the source's
+    # own bound or the deployment's default, never above the cap
+    # LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. None for any other source.
+    permission_lag_bound_s: int | None = None
+    # Whether the source's own bound is above that cap, so reads apply the cap; once a
+    # platform admin raises the cap above it, the source's own bound applies again.
+    capped: bool = False
 
 
 class KnowledgeSourceWorker(BaseModel):
@@ -2442,7 +2450,11 @@ class KnowledgeSourceAssignedItem(BaseModel):
 class KnowledgeSourceWorkerAssignInput(BaseModel):
     """Assign a document source to a worker subject, or change that assignment: the
     subject's own token then syncs the source into this namespace, where every reader of
-    the namespace reads its copies. A namespace administrator other than the worker
+    the namespace reads its copies, or with `access: mirrored` into the namespace's
+    mirror, where each copy is read by the readers its upload's access list admits; a
+    mirrored assignment answers 503 OVERLOADED `rollout_incomplete` until every live
+    process stores access lists, and a source's `access` is not changed in place. A
+    namespace administrator other than the worker
     subject assigns, and the subject's kind decides the namespace
     (SOURCE_WORKER_NAMESPACE): an agent's subject syncs only the agent's own namespace;
     any other subject, a service account that runs a worker for a team, syncs only a
@@ -2508,6 +2520,24 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
         f"LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS, and never above {MAX_ASSIGNED_DOCUMENTS:,}.",
     )
     paused: bool = Field(False, description="Keep the assignment and stop its sync.")
+    access: Literal["namespace", "mirrored"] | None = Field(
+        None,
+        description="`namespace`: every reader of the namespace reads the copies. "
+        "`mirrored`: each copy is read only by the readers its upload's access list admits, "
+        "through the namespace's mirror. Left out: `namespace` for a new source, and a held "
+        "source keeps its own access and its permission_lag_bound_s.",
+    )
+    permission_lag_bound_s: int | None = Field(
+        None,
+        ge=60,
+        le=604_800,
+        description="Seconds a copy's access list is trusted after the worker read it: at "
+        "least twice the sync interval and at most "
+        "LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. Sent only with access=mirrored; "
+        "access=mirrored without it resets the bound to the deployment's default, "
+        "LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS raised to twice the sync interval, and a "
+        "call that leaves access out keeps the held source's bound.",
+    )
 
 
 class KnowledgeSourceWorkerAssignOutput(BaseModel):
@@ -2551,3 +2581,9 @@ class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
     includes_later_matches: bool
     # How many items the assignment names.
     item_count: int
+    # For a mirrored assignment, the deployment's limits of `permission_lag_bound_s` in
+    # seconds: its least (twice the sync interval), its most and the bound a copy's list
+    # gets when none is sent; 0 each for a namespace assignment.
+    permission_lag_bound_min_s: int = 0
+    permission_lag_bound_max_s: int = 0
+    permission_lag_bound_default_s: int = 0

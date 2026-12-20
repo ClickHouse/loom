@@ -22,6 +22,7 @@ from pydantic import (
 )
 
 from server.code.domain.index.remote import RepoReference
+from server.core.evidence import Evidence, SyncedFrom
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import (
     Applied,
@@ -30,6 +31,8 @@ from server.core.read_envelope import (
     CoverageView,
     SourceCoverage,
 )
+from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -53,7 +56,14 @@ from server.knowledge.api.models_anchors import (
     RestsOnOut,
 )
 from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit
-from server.knowledge.api.models_docset import LiteralText, WholeIdentifier
+from server.knowledge.api.models_docset import (
+    URI_PREFIXES_MAX,
+    LiteralOutcome,
+    LiteralPass,
+    LiteralText,
+    WholeIdentifier,
+    clean_uri_prefixes,
+)
 from server.knowledge.api.models_legal_holds import omit_none
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
@@ -324,24 +334,6 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     decision_warnings: list[DecisionWarningOut] = Field(default_factory=list)
 
 
-class _SyncedFrom(BaseModel):
-    """Where a hit's copy came from: an assigned source's upload or an MCP worker copy."""
-
-    # The source's name in the hit's namespace.
-    name: str = ""
-    # The host's id of the document: what the host's own read tool takes (an MCP worker
-    # copy's selected resource id).
-    document_id: str = ""
-    # How old the copy's text is at most, ISO UTC: when the source's worker last
-    # completed a turn without an error, or for an MCP worker copy when a turn last read
-    # this resource's text and found the copy matched it. '' when no turn has, or the
-    # source's sync state could not be read.
-    synced_at: str = ""
-    # The worker subject that uploaded the copy; '' for an MCP worker copy, which the
-    # owner's worker account reads and no worker subject uploads.
-    uploaded_by: str = ""
-
-
 # The hit fields only a search at a past record time carries.
 _PAST_TIME_HIT_FIELDS = ("doc_version", "recorded_at", "since", "superseded_at", "restored_since")
 # The fields of a `knowledge.get` answer only a read at a past record time or of a
@@ -373,7 +365,7 @@ class DecisionChangeOut(BaseModel):
     readable: bool
 
 
-class _SearchHit(BaseModel):
+class _SearchHit(Evidence):
     @model_serializer(mode="wrap")
     def _omit_past_time(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         data: dict[str, Any] = handler(self)
@@ -445,8 +437,11 @@ class _SearchHit(BaseModel):
     # `paragraph`, `mixed`, ...) and where it sits in the source (`line_start`,
     # `line_end`, a key path, `page_start`/`page_end` for a PDF's pages or a deck's
     # slides, `sheet` and `row_start`/`row_end` for a sheet's, a CSV or a Parquet
-    # file's rows).
-    # '' and None for text a caller extracted.
+    # file's rows); '' and no place for text a caller extracted. The locator of any hit
+    # also names who wrote its text (`authors`, `authors_total`): one author per passage
+    # a chat or meeting hit cites (`discussion_hits.attach_discussion`), at most
+    # `knowledge_hit_authors_max`, else the item's author its source names. None when
+    # it holds neither.
     block_type: str = ""
     locator: dict[str, Any] | None = None
     # The query's identifier-shaped terms this chunk defines or reads (a table, a TOML
@@ -457,11 +452,11 @@ class _SearchHit(BaseModel):
     glossary_name: str = ""
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
-    # For a chunk of a document a source's worker uploaded or an MCP worker source
-    # copied: the source, the document's id at the host, how old the copy's text is at
-    # most and who uploaded it (no one for an MCP worker copy). None for every other
-    # chunk.
-    synced_from: _SyncedFrom | None = None
+    # For a chunk of a document a source wrote (a sync's copy, a worker's upload, an MCP
+    # worker source's copy, a repository's file): the source and its kind, the
+    # document's id at the host, how old the copy's text is at most and who uploaded it.
+    # None for every other chunk.
+    synced_from: SyncedFrom | None = None
     # The worst state of the code the hit's section describes: fresh, moved, changed,
     # unresolved, missing, or unknown when Loom could not check its repository or read
     # its marks; '' when the section tracks no code. Same names and meaning as on memory
@@ -512,9 +507,11 @@ class _SearchHit(BaseModel):
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
     _stored_at: tuple[str, str] | None = PrivateAttr(default=None)
     # Where the chunk's text starts in its document's text, -1 when the chunk records no
-    # place; and whether the document is a meeting or a chat (`discussion_kind`, '' for
-    # neither, None before its row is read). Not served: they place `discussion`.
+    # place, and the line it starts on (None when not recorded); and whether the document
+    # is a meeting or a chat (`discussion_kind`, '' for neither, None before its row is
+    # read). Not served: they place `discussion` and `text_range`.
     _char_start: int = PrivateAttr(default=-1)
+    _line_start: int | None = PrivateAttr(default=None)
     _discussion_kind: Kind | Literal[""] | None = PrivateAttr(default=None)
     # The recording source whose switch gates the hit's recording link
     # (`discussion.link_source_of`); None for any other document. Not served.
@@ -539,10 +536,13 @@ class KnowledgeSearchInput(BaseModel):
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
     # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
-    # filter.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # filter. A blank tag is dropped.
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` on the chunk's document instead of any one; default off.
     tags_every: bool = False
+    # Leave out chunks whose document carries any one of these tags, exact case, at most
+    # 64; empty (the default) leaves none out. A blank tag is dropped.
+    exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
     # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
     # the source's date. Unset = any age.
     since_seconds: int | None = None
@@ -590,6 +590,10 @@ class KnowledgeSearchInput(BaseModel):
     # word. Unset = no such filter.
     contains: LiteralText = None
     contains_whole: WholeIdentifier = False
+    # auto: identifier-shaped words of the query (ids, symbols, file names, quoted text)
+    # also run as whole-identifier passes over the documents in hybrid mode, and their
+    # hits rank first; off: no such passes. Default off.
+    literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
     # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
     # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
     # in the corpus (paths, boilerplate) where the lexical leg cannot
@@ -612,7 +616,7 @@ class KnowledgeSearchInput(BaseModel):
     # (`docs/guides/`, `repo://x/src/`) becomes a primary-key range on
     # loom.chunks, so scoping is cheaper than the unscoped search, not a
     # post-filter. Empty = whole namespace.
-    uri_prefix: list[str] = Field(default_factory=list, max_length=8)
+    uri_prefix: list[str] = Field(default_factory=list, max_length=URI_PREFIXES_MAX)
     # Only chunks of documents written in one of these sessions (a chat's own
     # attachments, an agent run's output). Empty = every session.
     session_ids: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(
@@ -704,16 +708,7 @@ class KnowledgeSearchInput(BaseModel):
     @field_validator("uri_prefix")
     @classmethod
     def _clean_prefixes(cls, v: list[str]) -> list[str]:
-        out: list[str] = []
-        for p in v:
-            p = (p or "").strip()
-            if not p:
-                raise ValueError("uri_prefix entries must be non-empty")
-            if len(p) > 1024:
-                raise ValueError("uri_prefix entries must be at most 1024 characters")
-            if p not in out:
-                out.append(p)
-        return out
+        return clean_uri_prefixes(v)
 
 
 class VectorIndexSkip(BaseModel):
@@ -831,6 +826,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
     # when none ranked), which the coverage's documents leg names.
     _lexical: str | None = PrivateAttr(default=None)
+    # Not on the wire: what the literal passes did (None when no literal applied), which
+    # the coverage's documents leg names.
+    _literal: LiteralOutcome | None = PrivateAttr(default=None)
     # Not on the wire: the coverage notes of these results, which the op's handler puts in
     # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
     # notes of every producer on one render reach the answer. `model_copy` shares the
@@ -890,6 +888,12 @@ class _KnowledgeBulkEntry(BaseModel):
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    access: AccessListIn | None = Field(
+        None,
+        description="An access list, refused with the whole call (422 VALIDATION_FAILED, "
+        "reason `access_needs_source`): only an upload to a mirrored source stores one. An "
+        "entry without one is written for every reader of the namespace.",
+    )
 
 
 class KnowledgeBulkAddInput(BaseModel):

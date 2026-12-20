@@ -616,6 +616,21 @@ flowchart TD
   namespace it may reach. An erasure completed by a build without the table leaves the
   rows: `loom erasure-re-verify --completed-since <ISO timestamp>` counts those stamped
   before its census and, with `--resume`, deletes them.
+- **A person's name on documents other people wrote.** A user erasure writes `<erased>`
+  where another writer's document names the user as the person who published a revision
+  from a draft, protected it or reviewed its hidden passages. A document write that races
+  the erasure stores no erased name (`knowledge.add`, `knowledge.upsert`,
+  `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.move`,
+  `knowledge.restore`, an ingest's publication and a write that replaces a document
+  under another address): the write reads those names again under its document's claim,
+  a write that replaces a document under another address holds the claims of both
+  addresses, and the erasure's step waits for the writes in flight and rewrites again
+  until no version names the user
+  ([living documents](../../architecture/living-documents.md#review-drafts)). While a
+  document still names the user after three rewrites, the erasure stops at this step,
+  runs no later step in that attempt, is retried by `erasure_recovery` and ends abandoned
+  after 5 attempts ([abandoned sagas](#abandoned-sagas)); the server log names how many
+  documents still name the user and their namespaces.
 - **Uploaded originals** of knowledge documents: the namespace's rows of
   `loom.document_blobs` are deleted first, and `blob_erased_at` is stamped. A user erasure
   deletes the originals that user uploaded and no other writer's live document shares,
@@ -747,7 +762,12 @@ flowchart TD
   and its blocking keys (`loom.entity_name_keys`) hold names taken from memories; a
   namespace erasure deletes their rows. A user
   erasure's `entity_names.prune` step runs before the user's graph links and memory rows
-  go. It reads the names those rows hold and keeps the ones another writer's row or a
+  go. It first waits, at most 15 s in all, for the graph projections recorded in flight
+  in the user's namespaces: a projection a write started checks its memory row once and
+  writes its map rows and blocking keys after. A projection with no record, or one that
+  runs longer than 15 s, can write a removed name's map row or blocking key after the
+  prune, which stays until a namespace erasure deletes it. The step reads the names the
+  user's graph links and memory rows hold and keeps the ones another writer's row or a
   person's identity decision still names. A row of a user whose own erasure will still
   run holds no name, so two users erased at once do not keep the names only they shared.
   It points each mention mapped onto a removed name back at itself, and deletes every map
@@ -1158,8 +1178,9 @@ precise), Slack member id or the name transcripts show, and Loom answers, per na
   turns, and whether it is deleted (still restorable) or on legal hold (`H-7`);
 - what could not be checked, per source, and why: transcripts without attendee emails or
   participant lists, Meet exports that carry names only, a Slack workspace whose app may
-  not read emails or did not answer, and a Google Drive source shared per file, whose
-  copies the preview does not search;
+  not read emails or did not answer, and a Google Drive source shared per file or a
+  source assigned to a worker with `access: mirrored`, whose copies the preview does not
+  search;
 - names the person may appear under, with a count and a sample turn;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are.
@@ -1285,6 +1306,13 @@ preview names the source and does not search it, and a speaker erasure does not 
 those copies; later syncs drop the person's turns. Erasing the namespace, which covers
 its mirrors, removes the copies.
 
+**Copies of a mirrored worker source.** A source assigned to a worker with `access:
+mirrored` keeps its copies in the namespace's mirror too, for the readers each copy's
+access list names. The preview names it and does not search it, and a speaker erasure
+changes neither its copies nor the worker's later uploads, which carry no turns to drop.
+Removing the source, or erasing the namespace, removes its copies
+([access lists on worker uploads](../../architecture/access-lists.md#a-persons-erasure)).
+
 | Surface    | Erase a person's words                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------------------------ |
 | API        | `POST /v1/erasure.request` with `scope_type` `speaker`                                                 |
@@ -1379,6 +1407,14 @@ lists adds the same to its `knowledge.delete` row: `listing` with the listing's 
 and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
 `privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
 an upstream id, so the trail outlives the document without keeping what was removed.
+
+A purge of only the versions below a kept document's head, which a speaker erasure and
+the attribution opt-out run after their rewrite, adds `older_versions: true` to its
+`knowledge.document.purged` row. The document check reads such a row as "Older versions of
+it were deleted for good by an erasure", and the Events tab a pass of them as "Older
+versions purged from 3 documents by an erasure". A row of the attribution opt-out reads
+the same without the key, since the opt-out never purges a whole document; any other row
+without it reads as a document deleted for good.
 
 `audit.list` with `document` answers the rows about one document: a namespace admin names
 the namespace and gives the document's address, or a Google Drive or Slack link to it.

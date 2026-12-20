@@ -85,7 +85,8 @@ def call(control_plane_url: str, mint_test_token: Any, org: str, ns: str) -> Any
 
 async def _head(pg_conn: Any, org: str, ns: str, uri: str) -> Any:
     return await pg_conn.fetchrow(
-        "SELECT version, revision, deleted, row FROM loom.knowledge_heads "
+        "SELECT version, revision, deleted, row, chunks_revision, chunks_version "
+        "FROM loom.knowledge_heads "
         "WHERE org = $1 AND namespace = $2 AND source_uri = $3",
         org,
         ns,
@@ -177,29 +178,44 @@ async def test_a_delete_is_a_deleted_head_and_the_get_finds_nothing(
 async def test_the_head_lists_answer_each_live_head_s_permission_list(
     call: Any, pg_conn: Any, org: str, ns: str
 ) -> None:
+    from server.core.naming import new_mirror_name
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import writes
     from server.knowledge.domain import access_list
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.knowledge.store import documents, pg_documents
+    from server.memory.domain.provenance import pipeline_actor
 
     await call("knowledge.add", {"source_uri": "docs/kept.md", "content": "Kept."})
-    await call("knowledge.add", {"source_uri": "docs/listed.md", "content": "Listed."})
     await call("knowledge.add", {"source_uri": "docs/gone.md", "content": "Soon gone."})
     await call("knowledge.delete", {"source_uri": "docs/gone.md"})
-    # A row whose list a mirrored source's turn wrote, as that turn writes it.
-    listed = access_list.to_json(access_list.AccessList(emails=("ann@example.com",)))
-    doc = await documents.get_one(org, ns, "docs/listed.md")
-    assert doc is not None
+    uris = ["docs/kept.md", "docs/gone.md", "docs/none.md"]
+    assert await pg_documents.head_lists(org, ns, uris) == {"docs/kept.md": ""}
+    # A mirrored source's copy, in its mirror, the one place a list is stored: written with
+    # its first list, then its list rewritten, the row alone, as the source's turn does.
+    mirror, uri = new_mirror_name(), "docs/listed.md"
+    first = access_list.AccessList(emails=("ann@example.com",))
+    listed = access_list.to_json(
+        access_list.AccessList(emails=("ann@example.com", "bo@example.com"))
+    )
+    body = KnowledgeUpsertInput(org=org, namespace=mirror, source_uri=uri, content="Listed.")
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        await writes.handle_knowledge_upsert(body, permissions=first, duplicate_hints=False)
+    doc = await documents.get_one(org, mirror, uri)
+    assert doc is not None and doc.access_json == access_list.to_json(first)
+    before = await _head(pg_conn, org, mirror, uri)
     row = documents.build_document_row(
         doc, version=documents.version_past(doc.version), access_json=listed
     )
     await documents.insert_one(row, admission=admitting(row), over=doc.version)
-    uris = ["docs/kept.md", "docs/listed.md", "docs/gone.md", "docs/none.md"]
-    lists = await pg_documents.head_lists(org, ns, uris)
-    assert lists == {"docs/kept.md": "", "docs/listed.md": listed}
-    # The rewrite carried the row's chunks: the document is still found by its text.
-    head = await _head(pg_conn, org, ns, "docs/listed.md")
+    assert await pg_documents.head_lists(org, mirror, [uri, "docs/none.md"]) == {uri: listed}
+    # The rewrite kept the row's chunks: the head serves the chunks it served before.
+    head = await _head(pg_conn, org, mirror, uri)
     assert head["revision"] == doc.revision
-    hits = await call("knowledge.search", {"query": "Listed", "top_k": 5})
-    assert any(h["source_uri"] == "docs/listed.md" for h in hits["results"])
+    assert (head["chunks_revision"], head["chunks_version"]) == (
+        before["chunks_revision"],
+        before["chunks_version"],
+    )
 
 
 async def _seed_head(

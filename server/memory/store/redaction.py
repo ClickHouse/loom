@@ -52,6 +52,15 @@ the text of a version, and what this module scrubs:
     (`kind_record_scrubs`). The live head's record stays. A record of another schema
     that a caller wrote with `memory.record.write`, and one `memory.set_from_messages`
     projected from a transcript, are no version's copy.
+  loom.decision_proposals, a version of a decision a source stated that waits for a
+    reviewer: a proposal built on a deleted record (`base_record_id`) holds that record
+    with the changes its source stated, and is deleted with it. The purge finds a
+    proposal by that record only: no path accepts a proposal yet, and the one that makes
+    an accepted proposal's record the key's new record must also find the proposal by
+    the record it became. No path stores a proposal yet either, and the one that does
+    must let a privacy purge below a live revision reach the proposals quoting a purged
+    revision (the table is in `document_purge.WHOLE_ONLY`), for example by storing the quoted
+    `doc_revision` and adding the table to `document_purge._FLOORED`.
   loom.memory_suggestions, a link or kind suggestion bound to the redacted version at
     either end: its `reason` and `quote` copy or paraphrase that text. A pending one gets
     a `dropped` version with both blanked, and every older version that still holds
@@ -70,6 +79,10 @@ Out of scope, with the reason:
   `content_sha256`: a hash, kept so audit rows still verify.
   loom.memory_evidence: the source transcript a fact was extracted from, not
     the memory; erasure owns it.
+  loom.decision_sources: a mined decision's lineage edges. `record_ids` names the
+    versions an edge supports, and its quotes are the source document's words, not the
+    record: the decision cascade empties them once the document is removed for privacy,
+    and so does an erasure.
   memory_belief_sources, memory_chunk_sources: links by id and hash, no text.
   loom.memory_event_refs: a branch ref holds one token of the text it was made from
     (a name with a `/`, `-` or `_`). A ref of text the key no longer holds is a
@@ -104,6 +117,7 @@ from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import state as index_state
+from server.memory.domain.decision_schema import SCHEMA_NAME as DECISION_SCHEMA
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.record_kinds import SET_ASIDE_NOTE
 from server.memory.domain.redaction_lineage import (
@@ -143,11 +157,18 @@ _RECORDS_PURGE = "DELETE FROM loom.memory_records"
 _RECORD_VERSIONS_PURGE = "DELETE FROM loom.memory_record_versions"
 _RECORD_FIELDS_PURGE = "DELETE FROM loom.memory_record_fields"
 _RECORD_CONFLICTS_PURGE = "DELETE FROM loom.memory_record_conflicts"
+_PROPOSALS_PURGE = "DELETE FROM loom.decision_proposals"
 # A key's records of the kind schemas named: the sort-key prefix of loom.memory_records,
 # loom.memory_record_versions and loom.memory_record_conflicts.
 _KIND_KEY = (
     "org = {org:String} AND namespace = {ns:String} "
     "AND schema_name IN {schemas:Array(String)} AND memory_key = {key:String}"
+)
+# A decision key's proposals built on one of the records (`base_record_id`, the record
+# each would supersede).
+_PROPOSALS_OF_KEY = (
+    "org = {org:String} AND namespace = {ns:String} AND memory_key = {key:String} "
+    "AND base_record_id IN {ids:Array(String)}"
 )
 _LINKS_SCRUB = "ALTER TABLE loom.memory_code_links UPDATE suggestion = '', judged_hash = ''"
 _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
@@ -512,14 +533,22 @@ def kind_record_scrubs(
     org: str, namespace: str, memory_key: str, record_ids: Sequence[str], schemas: Sequence[str]
 ) -> list[Scrub]:
     """The purges of the records `record_ids` of one key, each of one of the kind
-    `schemas`: every row of each record in the three record tables, and every conflict row
+    `schemas`: every row of each record in the three record tables, every conflict row
     of the key that names one as its prior or incoming record (it holds that record's value
-    of the field). The version mirror goes last: `kind_records` reads it, so a repeat finds
-    again the records of a purge that failed before it."""
+    of the field), and for a decision every proposal of the key built on one (its record
+    is that record with the changes its source stated). The version mirror goes last:
+    `kind_records` reads it, so a repeat finds again the records of a purge that failed
+    before it."""
     ids = sorted(record_ids)
     named = sorted(schemas)
     keyed = {"org": org, "ns": namespace, "schemas": named, "key": memory_key, "ids": ids}
     of_key = f"{_KIND_KEY} AND record_id IN {{ids:Array(UUID)}}"
+    of_decision = {"org": org, "ns": namespace, "key": memory_key, "ids": ids}
+    proposals = (
+        [Scrub("loom.decision_proposals", _PROPOSALS_PURGE, _PROPOSALS_OF_KEY, of_decision)]
+        if DECISION_SCHEMA in named
+        else []
+    )
     return [
         Scrub("loom.memory_records", _RECORDS_PURGE, of_key, keyed),
         Scrub(
@@ -536,6 +565,7 @@ def kind_record_scrubs(
             "OR incoming_record_id IN {ids:Array(UUID)})",
             keyed,
         ),
+        *proposals,
         Scrub("loom.memory_record_versions", _RECORD_VERSIONS_PURGE, of_key, keyed),
     ]
 

@@ -77,8 +77,12 @@ def load_model(alias: str, path: Path, threads: int) -> _CrossEncoder:
     server loads it here, and so does the image build's check (`local_models._reranks`)."""
     from fastembed.rerank.cross_encoder import TextCrossEncoder
 
+    # The cache directory is named as in `local.LocalEmbedder`.
     model: _CrossEncoder = TextCrossEncoder(
-        model_name=LOCAL_RERANK_MODELS[alias], specific_model_path=str(path), threads=threads
+        model_name=LOCAL_RERANK_MODELS[alias],
+        specific_model_path=str(path),
+        cache_dir=str(path),
+        threads=threads,
     )
     return model
 

@@ -430,7 +430,10 @@ def test_under_postgres_a_release_waits_on_its_mirror_row_after_every_step(
     async def fetch(conn: Any, org: str, namespace: str, **k: Any) -> dict[str, Any]:
         return dict(_ROW)
 
-    async def put(w: Any, rows: list[Any], *, grants: bool = False) -> dict[str, list[int]]:
+    async def put(
+        w: Any, rows: list[Any], *, grants: bool = False, keep_date: bool = False
+    ) -> dict[str, list[int]]:
+        assert not keep_date  # a release is a writer's change, dated by the clock
         steps.append(("put", grants))
         return {"acme": [7]}
 

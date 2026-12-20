@@ -533,6 +533,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     by meaning), and when an unfinished erasure may cover it. The legs read the chunks
     stored under today's embedding model: when an ingestion under another model would
     have passed the same filters and the same drops, the block lists `cut` (`_left_out`)."""
+    from server.knowledge.app import hit_evidence
     from server.knowledge.app import knowledge_search as live
 
     assert input.known_as_of is not None
@@ -558,14 +559,13 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
                 cut=restores.cut,
             )
             kept, heads = await _kept(input, asked, query.embedding_model, hits, restores)
-            results = live._as_search_hits([(ns, kept)])
+            results = live._as_search_hits([(ns, kept)], literal=input.contains is not None)
             results.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
-            reranked_by = ""
+            reranked_by, ordered = "", 0
             if endpoint and len(results) > 1:
-                results, reranked = await live._rerank(
-                    endpoint, input.query, results, pool, org=org
-                )
-                reranked_by = endpoint if reranked else ""
+                results, ordered = await live._rerank(endpoint, input.query, results, pool, org=org)
+                reranked_by = endpoint if ordered else ""
+            hit_evidence.label_ranking(results, reranked_by, ordered)
             if input.collapse_sections:
                 results = live._collapse_by_section(results)
             top = live.noise_last(results)[: input.top_k]
@@ -575,6 +575,8 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
             await discussion_hits.attach_discussion(
                 org, top, include_turns=input.include_turns, narrow=input.narrow_spans
             )
+            for hit in top:
+                hit.next = hit_evidence.default_next(hit, input.known_as_of)
             undone = sorted(restores.in_second)
             found.in_second = len(undone) + await store.retired_in_second(
                 org, ns, asked.k_s, besides=undone
@@ -609,6 +611,7 @@ def _query_at(
         top_k=live.page_rows(input, pool),
         tags=list(input.tags or []),
         tags_every=input.tags_every,
+        exclude_tags=list(input.exclude_tags),
         since_seconds=input.since_seconds,
         dated=date_range(input.since, input.until),
         uri_prefixes=list(input.uri_prefix or []),

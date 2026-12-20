@@ -91,6 +91,7 @@ HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
     "memory.get": ("version",),
     "memory.history": ("since", "until", "cursor"),
     "memory.list": ("known_as_of", "cursor"),
+    "search.query": ("min_similarity",),
 }
 
 
@@ -2683,6 +2684,14 @@ TOOL_DESCRIPTIONS["assistant.ask"] = (
     "daily model cost cap, so ask what one search or read would not answer."
 )
 
+# ---- search.query: listed as `loom_search`, whose descriptor is its own ----
+# The `loom_op` help row's purpose, the first sentence of a description: it names the
+# floor count, since `min_similarity` is hidden from the listing (`HELP_ONLY_ARGS`).
+TOOL_DESCRIPTIONS["search.query"] = (
+    "Search every plane of the caller's Loom content in one call; `min_similarity: 0` "
+    "serves the hits `coverage.trimmed.below_floor` counts."
+)
+
 # ---- tracker.*: addressed at a tracker namespace ----
 TOOL_DESCRIPTIONS["tracker.test_signal"] = (
     "Before blaming a change for a failing CI test, read the test's own "
@@ -2918,6 +2927,17 @@ def coding_search_description(core_text: str) -> str:
     return core_text.replace(
         "profile (always-loaded persona sections), knowledge (uploaded documents)",
         "profile, knowledge",
+        1,
+    )
+
+
+def every_tag_to_document_search(text: str) -> str:
+    """The `loom_search` text of a listing whose schema leaves out `tags_every`: documents
+    carrying every tag come from knowledge.search, as those by date, folder, format or
+    block type do."""
+    return text.replace(
+        "format or block type: knowledge.search",
+        "format, block type or every tag: knowledge.search",
         1,
     )
 

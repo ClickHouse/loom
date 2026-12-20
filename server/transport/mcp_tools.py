@@ -85,6 +85,7 @@ from server.transport.mcp_descriptions import (
     OP_POINTERS,
     UNCONFIRMED_LEADS,
     coding_search_description,
+    every_tag_to_document_search,
 )
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
@@ -176,15 +177,28 @@ def _synthetic_tool_descriptors(
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
             props = d["inputSchema"]["properties"]
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
+            if "tags_every" in unlisted:
+                d["description"] = every_tag_to_document_search(d["description"])
     return out
 
 
 # The loom_search fields a tier's listing leaves out, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options and the live deadline, and the coding tier the date window too.
+# the section options, the live deadline and the every-tag and excluded-tag filters,
+# and the coding tier the date window too.
 _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset({"since", "until", "sections", "coverage", "live_deadline_ms"}),
-    "tasks": frozenset({"sections", "coverage", "live_deadline_ms"}),
+    "coding": frozenset(
+        {
+            "since",
+            "until",
+            "tags_every",
+            "exclude_tags",
+            "sections",
+            "coverage",
+            "live_deadline_ms",
+        }
+    ),
+    "tasks": frozenset({"tags_every", "exclude_tags", "sections", "coverage", "live_deadline_ms"}),
 }
 
 
@@ -203,6 +217,20 @@ _SECTION_OPTIONS: dict[str, Any] = {
         "enum": list(get_args(CoverageView)),
         "default": "summary",
         "description": "full lists every leg and namespace.",
+    },
+}
+
+
+# loom_search's tag options beside `tags`: every tag, and the tags to leave out.
+_TAG_OPTIONS: dict[str, Any] = {
+    "tags_every": {
+        "type": "boolean",
+        "description": "Require every one of `tags`, not any one.",
+    },
+    "exclude_tags": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Leave out memory and documents carrying any of these.",
     },
 }
 
@@ -254,9 +282,11 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help. Documents by line "
-                "(string or regex): knowledge.grep; by date, folder, format, block "
-                "type or every tag: knowledge.search. " + UNCONFIRMED_LEADS
+                "knowledge, arithmetic, or code/syntax help. A document hit without "
+                "`next` is read whole by knowledge.get of its `source_uri` and "
+                "`namespace`. Documents by line "
+                "(string or regex): knowledge.grep; by date, folder, format or block "
+                "type: knowledge.search. " + UNCONFIRMED_LEADS
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -267,10 +297,11 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "phrase": {
+                    "contains": {
                         "type": "string",
                         "description": (
-                            "Exact phrase past-session turns must hold (an error string, a flag)."
+                            "Exact text every hit must hold (an error string, a flag); "
+                            "sections that cannot match text are skipped."
                         ),
                     },
                     "top_k": {
@@ -288,6 +319,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "`project:<folder>` and `repo:<id>` (the id in the session primer)."
                         ),
                     },
+                    **_TAG_OPTIONS,
                     "recipe": {
                         "type": "string",
                         # search.query's own values, so listing and validation agree.
@@ -1330,7 +1362,7 @@ def _conversation_lines(
 ) -> list[str]:
     """The past-session turns of the text: one line per hit under the header every surface
     shows, then the call that reads more. With no hit, the section's `empty_note` when the
-    call asked for exact text (a `phrase` or the `verbatim` recipe), or when the note says
+    call asked for exact text (a `contains` or the `verbatim` recipe), or when the note says
     the caller's writer list limited the search: the agent could not tell either from an
     empty answer. Otherwise nothing."""
     if hits:
@@ -1340,7 +1372,7 @@ def _conversation_lines(
             "  " + MORE_TURNS,
         ]
     note = str(section.get("empty_note") or "")
-    asked_exact = bool(arguments.get("phrase")) or arguments.get("recipe") == "verbatim"
+    asked_exact = bool(arguments.get("contains")) or arguments.get("recipe") == "verbatim"
     if note and (asked_exact or reach_note(note)):
         return [f"\nPast-session turns: {note}"]
     return []
@@ -1399,13 +1431,16 @@ def search_answer(
     session: CallerSession,
     *,
     reviewed_only: bool = False,
+    reads_by_address: bool = True,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, a line for each
     name a person marked not an entity, then each section's hits — and the lean
     structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed; `reviewed_only` the validated input's flag, which
-    the raw `arguments` may spell as a string or a number.
+    the raw `arguments` may spell as a string or a number; `reads_by_address` whether
+    the connection's listing tells the reader to read a document hit without `next` by
+    its address (`lean_results.lean_evidence`).
     The counts name only the sections that served a search, and a `reviewed_only`
     answer names what it did not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
@@ -1480,7 +1515,9 @@ def search_answer(
                 else ""
             )
             lines.append(f"  - [{hit['provider']}: {title}] {hit['url']} {excerpt}".rstrip())
-    structured = lean_search_result(payload, arguments, namespace, why_note)
+    structured = lean_search_result(
+        payload, arguments, namespace, why_note, reads_by_address=reads_by_address
+    )
     if live_hits and arguments.get("bodies") == "none":
         structured = {
             **structured,

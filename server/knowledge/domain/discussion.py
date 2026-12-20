@@ -19,6 +19,7 @@ from datetime import datetime
 from typing import Any, Literal, Protocol, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from server.core.evidence import AuthorRef, clean_iso
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.citations import compared_text
 
@@ -48,6 +49,8 @@ SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
 UID_KINDS: tuple[str, ...] = ("slack",)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
+# The author a hit names for a passage with no speaker label.
+UNKNOWN_AUTHOR = "unknown"
 # not a setting: a written thread's text stays under the document upload bound of 4,000,000 bytes.
 DOCUMENT_MAX_BYTES = 3_900_000
 TURNS_PAGE = 200  # not a setting: wire contract, the turns one knowledge.get page lists
@@ -167,6 +170,19 @@ class TurnMap:
         if who is not None and who.non_human:
             bot = True
         return (who.store_id or None) if who is not None else None, bot
+
+
+def authors_of(turns: Sequence[Turn], cap: int) -> tuple[list[AuthorRef], int]:
+    """One author per turn of `turns` (the cited passages, in order): its speaker, or
+    `unknown` for a turn with none, when it was said and its link; the first `cap` of
+    them, and how many there are."""
+    authors = [
+        AuthorRef(
+            name=t.speaker or UNKNOWN_AUTHOR, at=clean_iso(t.said_at), permalink=t.permalink or None
+        )
+        for t in turns[:cap]
+    ]
+    return authors, len(turns)
 
 
 @dataclass(frozen=True, slots=True)
@@ -498,6 +514,7 @@ __all__ = [
     "TimePrecision",
     "Turn",
     "TurnMap",
+    "authors_of",
     "block_spans",
     "clock_text",
     "discussion_kind",

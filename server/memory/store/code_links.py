@@ -899,14 +899,19 @@ async def memory_heads(
 ) -> list[dict[str, Any]]:
     """The head rows of these memories, in the shape `queued_memories` returns: every
     head that holds one, a deleted one included. Under Postgres, its heads, read durably:
-    the link worker writes ClickHouse links from them."""
+    the link worker writes ClickHouse links from them. Under ClickHouse the ids go through
+    the `memory_id` skip index without FINAL and FINAL reads only the keys they sit at: with
+    a plain `memory_id IN` it reads most of the table (`final_reads.keyed_by_index`)."""
     if not memory_ids:
         return []
     if pg.enabled():
         return [_pg_head(h) for h in await pg_memory.heads_holding_ids(org, memory_ids)]
+    held = keyed_by_index(
+        "loom.memory", ", ".join(IDENTITY), "org = {org:String} AND memory_id IN {ids:Array(UUID)}"
+    )
     return await query_all_sliced(
         ch or _default_client(),
-        _HEADS + "WHERE org = {org:String} AND memory_id IN {ids:Array(UUID)}",
+        _HEADS + "WHERE 1" + held,
         {"org": org, "ids": sorted(set(memory_ids))},
         "ids",
     )

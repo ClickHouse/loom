@@ -516,7 +516,7 @@ async def authorize(
             raise
         if auth.org not in ("*", target.org):
             raise PermissionError(
-                f"token of org {auth.org!r} cannot act in org {target.org!r}"
+                f"token of org {quoted_name(auth.org)} cannot act in org {quoted_name(target.org)}"
             ) from None
         raise refused from None
     except PermissionError as e:
@@ -726,12 +726,14 @@ async def policy(
     the role gate authorized: the org, the namespace the role gate checked the caller's
     role on, and the agent, user and session the call's ledger row is filed under
     (`ledger_identity`), which a rule's leaves over the event trace read and its decision
-    row carries. A `breadth_within` leaf counts under the labels a read's exposure rows
-    carry: the validated input's agent, and its user and session without the white space
-    around them (`-` when nothing is left). It reads the marked calls recorded under
-    those and under the ledger row's. Raises PolicyForbiddenError when an enforcing rule
-    denies; a no-op with no rule. Its reads are a wait the op's budget does not price
-    (`request_work.gate_wait`).
+    row carries. A `breadth_within` leaf counts under the labels the call's exposure rows
+    carry: the validated input's agent, which is noted for the filer of those rows
+    (`request_work.note_exposed_agent`), the user the token is pinned to, else the
+    validated input's, and the validated input's session; the user and the session
+    without the white space around them (`-` when nothing is left). It reads the marked
+    calls recorded under those and under the ledger row's. Raises PolicyForbiddenError
+    when an enforcing rule denies; a no-op with no rule. Its reads are a wait the op's
+    budget does not price (`request_work.gate_wait`).
 
     For an op that skips the role gate's namespace check that is no namespace, and no rule
     is read here: a namespace the call names, or the plane's default, judges the call only
@@ -739,14 +741,20 @@ async def policy(
 
     The call is kept with the pair asked here and those labels: a handler that finds the
     namespace of the row the call acts on asks the gate for that namespace with them
-    (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` nothing is computed, kept or
-    asked."""
+    (`policy_gate.gate_row`). With `LOOM_POLICY_MODE=off` the agent is noted and nothing
+    else is computed, kept or asked."""
     from server.identity.app import policy_gate
 
+    # In every policy mode: the agent of a row does not follow the mode.
+    agent = str(getattr(input_obj, "agent", None) or "-")
+    request_work.note_exposed_agent(agent)
     if not policy_gate.keeps_calls():
         return
+    from server.auth.context import current_auth
+    from server.identity.domain.read_scope import pinned_user
     from server.transport._common import ledger_identity
 
+    user, session = (str(getattr(input_obj, k, None) or "-") for k in ("user_id", "session_id"))
     asked = (target.org or "-", target.namespace or "-")
     filed = ledger_identity(op.name, raw_args)
     labels = {k: filed[k] for k in ("agent", "user_id", "session_id")}
@@ -754,7 +762,7 @@ async def policy(
         "org": asked[0],
         "namespace": asked[1],
         **labels,
-        "exposed_as": tuple(str(getattr(input_obj, k, None) or "-") for k in labels),
+        "exposed_as": (agent, pinned_user(current_auth()) or user, session),
     }
     policy_gate.keep_call(op, labels, raw_args, request_id=request_id, asked=asked)
     with request_work.gate_wait():

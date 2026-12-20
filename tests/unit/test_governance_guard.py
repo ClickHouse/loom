@@ -62,6 +62,7 @@ def test_the_site_is_the_first_server_frame_outside_core() -> None:
         "kind": "bypass",
         "table": "loom.namespace_grants",
         "field": "",
+        "value": "",
         "site": "identity.app.example_routes.handler",
         "count": 1,
     }
@@ -230,3 +231,24 @@ def test_a_bypass_fails_ops_health_for_a_platform_admin(
     check = checks["governance_journal_bypass"]
     assert check.status == "fail" and out.overall == "fail"
     assert [s["table"] for s in check.data["sites"]] == ["loom.namespace_grants"]
+
+
+def test_a_value_its_rule_does_not_list_fails_ops_health_naming_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import authz
+    from server.insights.api.models_ops import OpsHealthInput
+    from server.insights.app import ops as ops_mod
+    from tests.unit.test_ops_health_parts import _CH
+
+    monkeypatch.setattr(ch, "get_client", lambda: _CH(parts=[], failed=[]))
+    monkeypatch.setattr(authz, "is_platform_admin", lambda auth: True)
+    governance_journal._unclassified("loom.knowledge_sources", "access", "elsewhere")
+    out = asyncio.run(ops_mod.handle_ops_health(OpsHealthInput(org="acme")))
+    check = {c.name: c for c in out.checks}["governance_journal_bypass"]
+    assert check.status == "fail"
+    assert [(s["field"], s["value"]) for s in check.data["sites"]] == [("access", "elsewhere")]
+    assert (
+        "for a value a per_value field does not list, add it to the field's values with its "
+        "effect" in check.repair
+    )

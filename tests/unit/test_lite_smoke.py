@@ -60,11 +60,12 @@ def _temporary_files_under_tmp_path(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 
 def _pair(
-    monkeypatch: pytest.MonkeyPatch, *, leaks: bool, leftover: str = ""
+    monkeypatch: pytest.MonkeyPatch, *, leaks: bool, leftover: str = "", sdk_leftover: bool = False
 ) -> list[dict[str, str]]:
     """Run `ephemeral_pair` over two fake Lites, each a store of its own unless one
-    `leaks` into the other, that leave `leftover` under their temporary directory; what
-    each start saw of the environment."""
+    `leaks` into the other, that leave `leftover` under their temporary directory, or
+    whose start leaves the directory the SDK made in this process (`sdk_leftover`); what
+    each start saw of the environment and of this process's temporary directory."""
     stores: dict[str, dict[str, str]] = {}
     seen: list[dict[str, str]] = []
 
@@ -73,6 +74,9 @@ def _pair(
         url = f"http://127.0.0.1:{7801 + len(stores)}"
         stores[url] = next(iter(stores.values())) if leaks and stores else {}
         seen.append({k: os.environ.get(k, "") for k in ("HOME", "TMPDIR", _MODELS)})
+        seen[-1]["tempdir"] = tempfile.gettempdir()
+        if sdk_leftover:
+            tempfile.mkdtemp(prefix="loom-lite-sdk-")
         try:
             yield url
         finally:
@@ -106,8 +110,11 @@ def test_the_ephemeral_pair_runs_under_its_own_home_and_restores_the_environment
     monkeypatch.setenv("USERPROFILE", str(tmp_path))  # the home directory on Windows
     monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
     monkeypatch.delenv(_MODELS, raising=False)
+    own_tempdir = tempfile.gettempdir()
     first, second = _pair(monkeypatch, leaks=False)
     assert first == second and first["TMPDIR"] not in ("", str(tmp_path / "t"))
+    # What the SDK makes in this process goes where the Lites' own directories go.
+    assert first["tempdir"] == first["TMPDIR"] and tempfile.gettempdir() == own_tempdir
     # The model the first start fetched is read from the real home, not fetched again.
     assert first[_MODELS] == str(tmp_path / ".loom" / "models")
     if sys.platform != "win32":
@@ -128,3 +135,10 @@ def test_the_ephemeral_pair_fails_when_a_directory_is_left(
 ) -> None:
     with pytest.raises(AssertionError, match=r"left \['tmp/loom-lite-left'\]"):
         _pair(monkeypatch, leaks=False, leftover="loom-lite-left")
+
+
+def test_the_ephemeral_pair_fails_when_the_sdk_leaves_its_own_directory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(AssertionError, match=r"left \['tmp/loom-lite-sdk-"):
+        _pair(monkeypatch, leaks=False, sdk_leftover=True)

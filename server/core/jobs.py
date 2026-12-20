@@ -374,6 +374,10 @@ _COMPLETE = (
     "finished_at = clock_timestamp(), updated_at = clock_timestamp() "
     f"WHERE {_HELD} RETURNING 1"
 )
+# A held job its writer ended, deleted: no run but the writer's ever held it (one attempt,
+# its token unmoved), so once the writer's committed inserts returned nothing of it can
+# still land, and no fence need wait it out, as a done row would have it do.
+_FINISH_HELD = f"DELETE FROM loom.jobs j WHERE {_HELD} AND j.attempts = 1 RETURNING 1"
 # A retry: the run's failed send started before now, so an erasure waits out the insert
 # bound from now (`fenced_until`); `lease_until` becomes the job's next due time.
 _RETRY = (
@@ -1448,6 +1452,14 @@ async def complete(job: Job, *, summary: Mapping[str, Any] | None = None, conn: 
     """The job done, with its new summary when given; with `conn`, in the transaction that
     commits its effect."""
     await _fenced(_COMPLETE, (job.org, job.id, job.token, _summary(summary)), conn)
+
+
+async def finish_held(job: Job) -> None:
+    """The end of a job its writer enqueued held (`enqueue_held`) and sent itself: deleted,
+    as a delivery its first holder ends is. JobLost when another run took it or a fence
+    moved its token: it then ends as any run's job does."""
+    with governance_journal.not_journalled("store.settled"):
+        await _fenced(_FINISH_HELD, (job.org, job.id, job.token), None)
 
 
 async def fail(

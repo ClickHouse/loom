@@ -47029,6 +47029,8 @@
                 "changed_since",
                 "max_documents",
                 "paused",
+                "access",
+                "permission_lag_bound_s",
                 "dry_run"
                ]
               }
@@ -47294,6 +47296,39 @@
                "required": false,
                "help": "Keep the assignment and stop its sync",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--access"
+               ],
+               "dest": "access",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "namespace",
+                "mirrored"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--permission-lag-bound-s"
+               ],
+               "dest": "permission_lag_bound_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
+               "metavar": "SECONDS"
               },
               {
                "option_strings": [
@@ -51357,7 +51392,7 @@
             },
             {
              "dest": "assign",
-             "help": "Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
+             "help": "Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental).",
              "metavar": "assign"
             },
             {
@@ -53748,8 +53783,8 @@
       }
      ]
     },
-    "export-okf": {
-     "prog": "loom export-okf",
+    "export": {
+     "prog": "loom export",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -53892,7 +53927,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing)",
+       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there that this one no longer writes",
        "metavar": null
       },
       {
@@ -53952,7 +53987,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Read the namespace and list the files it would write; write nothing",
+       "help": "Read the namespace and list the files it would write and remove; write nothing",
        "metavar": null
       },
       {
@@ -54002,8 +54037,8 @@
       }
      ]
     },
-    "import-okf": {
-     "prog": "loom import-okf",
+    "import": {
+     "prog": "loom import",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -54319,8 +54354,8 @@
       }
      ]
     },
-    "okf-lint": {
-     "prog": "loom okf-lint",
+    "lint": {
+     "prog": "loom lint",
      "usage": null,
      "description": null,
      "epilog": null,
@@ -60934,7 +60969,7 @@
        "nargs": "?",
        "type": null,
        "required": false,
-       "help": "Write the token to PATH (default ~/.loom/token — the file the SDK, `loom import-*`, `loom okf` and the Claude Code hooks read) with mode 0600, creating ~/.loom as 0700, and print the path instead of the token.",
+       "help": "Write the token to PATH (default ~/.loom/token — the file the SDK, `loom export`, `loom import`, `loom import-*` and the Claude Code hooks read) with mode 0600, creating ~/.loom as 0700, and print the path instead of the token.",
        "metavar": "PATH"
       },
       {
@@ -70042,9 +70077,9 @@
     "code": "loom code",
     "decisions": "loom decisions",
     "knowledge": "loom knowledge",
-    "export-okf": "loom export-okf",
-    "import-okf": "loom import-okf",
-    "okf-lint": "loom okf-lint",
+    "export": "loom export",
+    "import": "loom import",
+    "lint": "loom lint",
     "up": "loom up",
     "down": "loom down",
     "ch-setup": "loom ch-setup",
@@ -70337,19 +70372,19 @@
      "metavar": "knowledge"
     },
     {
-     "dest": "export-okf",
-     "help": "Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory.",
-     "metavar": "export-okf"
+     "dest": "export",
+     "help": "Write a namespace's memories to a folder as Markdown files, one per memory, ready to commit to git.",
+     "metavar": "export"
     },
     {
-     "dest": "import-okf",
-     "help": "Write the concepts of an OKF v0.2 bundle into a namespace via memory.set.",
-     "metavar": "import-okf"
+     "dest": "import",
+     "help": "Write the memories in a folder from `loom export` into a namespace.",
+     "metavar": "import"
     },
     {
-     "dest": "okf-lint",
-     "help": "Lint an OKF bundle directory offline — the compile gate a mirror repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
-     "metavar": "okf-lint"
+     "dest": "lint",
+     "help": "Check a folder `loom export` wrote, offline: the gate a memory repository's CI runs. Exit 2 critical, 1 warnings, 0 clean.",
+     "metavar": "lint"
     },
     {
      "dest": "up",
