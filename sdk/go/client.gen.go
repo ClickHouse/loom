@@ -2750,6 +2750,9 @@ type KnowledgeSourceWorkerAssignPreviewOutput = wire.KnowledgeSourceWorkerAssign
 // KnowledgeSourceWorkerAttention is a model used by Loom operations.
 type KnowledgeSourceWorkerAttention = wire.KnowledgeSourceWorkerAttention
 
+// KnowledgeSourceWorkerBudget is a model used by Loom operations.
+type KnowledgeSourceWorkerBudget = wire.KnowledgeSourceWorkerBudget
+
 // KnowledgeSourceWorkerCapabilitiesInput is the request to knowledge.source.worker_capabilities.
 type KnowledgeSourceWorkerCapabilitiesInput = wire.KnowledgeSourceWorkerCapabilitiesInput
 
@@ -2813,11 +2816,20 @@ type KnowledgeSourceWorkerPutInput = wire.KnowledgeSourceWorkerPutInput
 // KnowledgeSourceWorkerPutOutput is the response from knowledge.source.worker.put.
 type KnowledgeSourceWorkerPutOutput = wire.KnowledgeSourceWorkerPutOutput
 
+// KnowledgeSourceWorkerRateLimitAnswer is a model used by Loom operations.
+type KnowledgeSourceWorkerRateLimitAnswer = wire.KnowledgeSourceWorkerRateLimitAnswer
+
 // KnowledgeSourceWorkerRegisterInput is the request to knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterInput = wire.KnowledgeSourceWorkerRegisterInput
 
 // KnowledgeSourceWorkerRegisterOutput is the response from knowledge.source.worker_register.
 type KnowledgeSourceWorkerRegisterOutput = wire.KnowledgeSourceWorkerRegisterOutput
+
+// KnowledgeSourceWorkerRenewInput is the request to knowledge.source.worker.renew.
+type KnowledgeSourceWorkerRenewInput = wire.KnowledgeSourceWorkerRenewInput
+
+// KnowledgeSourceWorkerRenewOutput is the response from knowledge.source.worker.renew.
+type KnowledgeSourceWorkerRenewOutput = wire.KnowledgeSourceWorkerRenewOutput
 
 // KnowledgeSourceWorkerResourcesInput is the request to knowledge.source.worker_resources.
 type KnowledgeSourceWorkerResourcesInput = wire.KnowledgeSourceWorkerResourcesInput
@@ -9773,6 +9785,17 @@ func (s KnowledgeService) SourceWorkerPut(ctx context.Context, in KnowledgeSourc
 	return callOperation[KnowledgeSourceWorkerPutOutput](s.client, ctx, "knowledge.source.worker.put", in)
 }
 
+// SourceWorkerRenew calls knowledge.source.worker.renew.
+func (s KnowledgeService) SourceWorkerRenew(ctx context.Context, in KnowledgeSourceWorkerRenewInput) (*KnowledgeSourceWorkerRenewOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeSourceWorkerRenewOutput](s.client, ctx, "knowledge.source.worker.renew", in)
+}
+
 // SourceWorkerStored calls knowledge.source.worker.stored.
 func (s KnowledgeService) SourceWorkerStored(ctx context.Context, in KnowledgeSourceWorkerStoredInput) (*KnowledgeSourceWorkerStoredOutput, error) {
 	if in.Namespace == "" {
@@ -14212,6 +14235,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.source.worker.claim":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.commit":         {idempotent: false, readOnly: false, replays: true},
 	"knowledge.source.worker.put":            {idempotent: false, readOnly: false, replays: false},
+	"knowledge.source.worker.renew":          {idempotent: false, readOnly: false, replays: false},
 	"knowledge.source.worker.stored":         {idempotent: true, readOnly: false, replays: true},
 	"knowledge.source.worker_accounts":       {idempotent: true, readOnly: true, replays: true},
 	"knowledge.source.worker_approve":        {idempotent: false, readOnly: false, replays: true},

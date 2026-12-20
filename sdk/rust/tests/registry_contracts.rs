@@ -5622,6 +5622,16 @@ fn knowledge_source_worker_claim() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.source.worker.claim:attention"
     );
+    assert_eq!(
+        encoded["server_features"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.worker.claim:server_features"
+    );
+    assert_eq!(
+        encoded["budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker.claim:budget"
+    );
 }
 #[test]
 fn knowledge_source_worker_commit() {
@@ -5652,6 +5662,11 @@ fn knowledge_source_worker_commit() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.source.worker.commit:absent_held"
     );
+    assert_eq!(
+        encoded["budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker.commit:budget"
+    );
 }
 #[test]
 fn knowledge_source_worker_stored() {
@@ -5675,6 +5690,11 @@ fn knowledge_source_worker_stored() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker.stored:next"
     );
+    assert_eq!(
+        encoded["budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker.stored:budget"
+    );
 }
 #[test]
 fn knowledge_source_worker_put() {
@@ -5690,6 +5710,23 @@ fn knowledge_source_worker_put() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker.put:source_uri"
     );
+    assert_eq!(
+        encoded["budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.worker.put:budget"
+    );
+}
+#[test]
+fn knowledge_source_worker_renew() {
+    let value: clickhouse_loom::KnowledgeSourceWorkerRenewInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\",\"claim\":\"sample\",\"budget_want_rps\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceWorkerRenewOutput = serde_json::from_str(
+        "{\"source_id\":\"sample\",\"budget\":{\"rps\":1.0,\"ends_in_s\":1.0}}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn knowledge_source_list() {

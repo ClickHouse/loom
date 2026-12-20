@@ -10981,6 +10981,8 @@ export interface KnowledgeSourceWorkerClaimInput {
   readers: string[];
   /** The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. */
   profile_digests: string[];
+  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  budget_want_rps?: number | null;
 }
 
 export interface KnowledgeSourceWorkerTurn {
@@ -11011,6 +11013,13 @@ export interface KnowledgeSourceWorkerAttention {
   reason?: string;
 }
 
+export interface KnowledgeSourceWorkerBudget {
+  rps: number;
+  ends_in_s: number;
+  paused_for_s?: number;
+  declared?: boolean;
+}
+
 export interface KnowledgeSourceWorkerClaimOutput {
   status: string;
   retry_after_s?: number;
@@ -11018,6 +11027,8 @@ export interface KnowledgeSourceWorkerClaimOutput {
   turn_ends_in_s?: number;
   source?: KnowledgeSourceWorkerTurn | null;
   attention?: KnowledgeSourceWorkerAttention[];
+  server_features?: string[];
+  budget?: KnowledgeSourceWorkerBudget | null;
 }
 
 export interface KnowledgeSourceWorkerCounts {
@@ -11044,6 +11055,13 @@ export interface KnowledgeSourceWorkerObservation {
   document_id: string;
   /** `gone`: the upstream said the id no longer exists; `denied`: it refused the document to the connection; `absent`: a listing did not return it. */
   kind: "gone" | "absent" | "denied";
+}
+
+export interface KnowledgeSourceWorkerRateLimitAnswer {
+  /** The upstream answer's HTTP status. */
+  status: number;
+  /** The answer's rate-limit headers by lower-case name, each value printable ASCII of at most 64 characters. */
+  headers?: Record<string, string>;
 }
 
 export interface KnowledgeSourceWorkerCommitInput {
@@ -11074,6 +11092,10 @@ export interface KnowledgeSourceWorkerCommitInput {
   reader_options?: Record<string, boolean | number | string | Record<string, boolean | number | string> | null> | null;
   /** With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. */
   reader_stats?: Record<string, number> | null;
+  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  budget_want_rps?: number | null;
+  /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
+  rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
 }
 
 export interface KnowledgeSourceWorkerCommitOutput {
@@ -11082,6 +11104,7 @@ export interface KnowledgeSourceWorkerCommitOutput {
   source_id?: string;
   retired?: number;
   absent_held?: number;
+  budget?: KnowledgeSourceWorkerBudget | null;
 }
 
 export interface KnowledgeSourceWorkerPutInput {
@@ -11113,11 +11136,36 @@ export interface KnowledgeSourceWorkerPutInput {
   payload: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
+  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  budget_want_rps?: number | null;
+  /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
+  rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
 }
 
 export interface KnowledgeSourceWorkerPutOutput {
   status: string;
   source_uri?: string;
+  budget?: KnowledgeSourceWorkerBudget | null;
+}
+
+export interface KnowledgeSourceWorkerRenewInput {
+  /** The org. */
+  org: string;
+  /** The namespace of the claimed source. */
+  namespace: string;
+  /** The claimed source's name. */
+  name: string;
+  /** The claim the turn was answered with. */
+  claim: string;
+  /** The upstream calls a second the turn could use; the answer's `budget` is the share it may spend. */
+  budget_want_rps: number;
+  /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
+  rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
+}
+
+export interface KnowledgeSourceWorkerRenewOutput {
+  source_id: string;
+  budget: KnowledgeSourceWorkerBudget;
 }
 
 export interface KnowledgeSourceWorkerStoredInput {
@@ -11135,6 +11183,8 @@ export interface KnowledgeSourceWorkerStoredInput {
   limit?: number;
   /** The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. */
   document_ids?: string[];
+  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  budget_want_rps?: number | null;
 }
 
 export interface KnowledgeSourceWorkerStoredItem {
@@ -11147,6 +11197,7 @@ export interface KnowledgeSourceWorkerStoredItem {
 export interface KnowledgeSourceWorkerStoredOutput {
   items?: KnowledgeSourceWorkerStoredItem[];
   next?: string;
+  budget?: KnowledgeSourceWorkerBudget | null;
 }
 
 export interface WorkerProfileCursor {
@@ -22031,6 +22082,7 @@ export type OpName =
   | "knowledge.source.worker.claim"
   | "knowledge.source.worker.commit"
   | "knowledge.source.worker.put"
+  | "knowledge.source.worker.renew"
   | "knowledge.source.worker.stored"
   | "knowledge.source.worker_accounts"
   | "knowledge.source.worker_approve"
@@ -22595,6 +22647,7 @@ export interface OpMap {
   "knowledge.source.worker.claim": { input: KnowledgeSourceWorkerClaimInput; output: KnowledgeSourceWorkerClaimOutput };
   "knowledge.source.worker.commit": { input: KnowledgeSourceWorkerCommitInput; output: KnowledgeSourceWorkerCommitOutput };
   "knowledge.source.worker.put": { input: KnowledgeSourceWorkerPutInput; output: KnowledgeSourceWorkerPutOutput };
+  "knowledge.source.worker.renew": { input: KnowledgeSourceWorkerRenewInput; output: KnowledgeSourceWorkerRenewOutput };
   "knowledge.source.worker.stored": { input: KnowledgeSourceWorkerStoredInput; output: KnowledgeSourceWorkerStoredOutput };
   "knowledge.source.worker_accounts": { input: KnowledgeSourceWorkerAccountsInput; output: KnowledgeSourceWorkerAccountsOutput };
   "knowledge.source.worker_approve": { input: KnowledgeSourceWorkerApproveInput; output: KnowledgeSourceWorkerApproveOutput };
@@ -23159,6 +23212,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
+  { name: "knowledge.source.worker.renew", group: "knowledge", method: "sourceWorkerRenew", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },

@@ -1038,8 +1038,10 @@ For 30 minutes, one upstream's method class kept stopping callers: a draw on its
 [upstream budget](../architecture/upstream-budgets.md) was refused in each 15 minutes, or
 the upstream answered at least 3 rate limits in each 15 minutes. A refused draw sends
 nothing: a sync turn ends `rate_limited` and resumes when the budget's pause ends, and a
-live search names the source `rate_limited`. The metrics count draws outside private
-work only, so a connected source's draws raise nothing here.
+live search names the source `rate_limited`. The rate limits counted include those a
+source worker reports for its turns
+([remote holders](../architecture/upstream-budgets.md#remote-holders)). The metrics count
+draws outside private work only, so a connected source's draws raise nothing here.
 
 First step: as a namespace admin, the Library's Sources page shows a Rate column. A paused
 source reads "Paused until" with the time its budget lets the next request out, the same

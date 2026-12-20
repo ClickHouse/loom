@@ -744,6 +744,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.worker.renew",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.list",
         true,
         true,
@@ -3138,6 +3145,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.source.push_status",
     "knowledge.source.worker.claim",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker_assign_preview",
     "knowledge.source.worker_enroll",
     "knowledge.source.worker_link",
@@ -52951,6 +52959,17 @@ pub struct KnowledgeSourceWorkerAttention {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceWorkerBudget {
+    pub rps: f64,
+    pub ends_in_s: f64,
+    #[serde(default = "default_knowledge_source_worker_budget_paused_for_s")]
+    pub paused_for_s: f64,
+    #[serde(default = "default_knowledge_source_worker_budget_declared")]
+    pub declared: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceWorkerClaimOutput {
     pub status: String,
     #[serde(default = "default_knowledge_source_worker_claim_output_retry_after_s")]
@@ -52963,6 +52982,10 @@ pub struct KnowledgeSourceWorkerClaimOutput {
     pub source: Option<KnowledgeSourceWorkerTurn>,
     #[serde(default = "default_knowledge_source_worker_claim_output_attention")]
     pub attention: Vec<KnowledgeSourceWorkerAttention>,
+    #[serde(default = "default_knowledge_source_worker_claim_output_server_features")]
+    pub server_features: Vec<String>,
+    #[serde(default = "default_knowledge_source_worker_claim_output_budget")]
+    pub budget: Option<KnowledgeSourceWorkerBudget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52976,6 +52999,12 @@ pub struct KnowledgeSourceWorkerClaimInput {
     pub org: Option<String>,
     pub readers: Vec<String>,
     pub profile_digests: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub budget_want_rps: Option<Option<f64>>,
 }
 impl KnowledgeSourceWorkerClaimInput {
     pub fn new(
@@ -52986,10 +53015,19 @@ impl KnowledgeSourceWorkerClaimInput {
             org: None,
             readers: readers.into_iter().map(Into::into).collect(),
             profile_digests: profile_digests.into_iter().map(Into::into).collect(),
+            budget_want_rps: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
         self.org = Some(org.into());
+        self
+    }
+    pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
+        self.budget_want_rps = Some(Some(budget_want_rps));
+        self
+    }
+    pub fn budget_want_rps_null(mut self) -> Self {
+        self.budget_want_rps = Some(None);
         self
     }
     pub async fn send(
@@ -53015,6 +53053,8 @@ pub struct KnowledgeSourceWorkerCommitOutput {
     pub retired: Integer,
     #[serde(default = "default_knowledge_source_worker_commit_output_absent_held")]
     pub absent_held: Integer,
+    #[serde(default = "default_knowledge_source_worker_commit_output_budget")]
+    pub budget: Option<KnowledgeSourceWorkerBudget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53220,6 +53260,30 @@ impl<'de> Deserialize<'de> for KnowledgeSourceWorkerCommitInputReaderOptionsValu
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceWorkerRateLimitAnswer {
+    pub status: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub headers: Option<std::collections::HashMap<String, String>>,
+}
+impl KnowledgeSourceWorkerRateLimitAnswer {
+    pub fn new(status: impl Into<Integer>) -> Self {
+        Self {
+            status: status.into(),
+            headers: None,
+        }
+    }
+    pub fn headers(mut self, headers: std::collections::HashMap<String, String>) -> Self {
+        self.headers = Some(headers);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceWorkerCommitInput {
     #[serde(
         default,
@@ -53297,6 +53361,18 @@ pub struct KnowledgeSourceWorkerCommitInput {
         deserialize_with = "present_nullable"
     )]
     pub reader_stats: Option<Option<std::collections::HashMap<String, Integer>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub budget_want_rps: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rate_limit_answers: Option<Vec<KnowledgeSourceWorkerRateLimitAnswer>>,
 }
 impl KnowledgeSourceWorkerCommitInput {
     pub fn new(name: impl Into<String>, claim: impl Into<String>, seq: impl Into<Integer>) -> Self {
@@ -53315,6 +53391,8 @@ impl KnowledgeSourceWorkerCommitInput {
             absence_cut: None,
             reader_options: None,
             reader_stats: None,
+            budget_want_rps: None,
+            rate_limit_answers: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53378,6 +53456,21 @@ impl KnowledgeSourceWorkerCommitInput {
         self.reader_stats = Some(None);
         self
     }
+    pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
+        self.budget_want_rps = Some(Some(budget_want_rps));
+        self
+    }
+    pub fn budget_want_rps_null(mut self) -> Self {
+        self.budget_want_rps = Some(None);
+        self
+    }
+    pub fn rate_limit_answers(
+        mut self,
+        rate_limit_answers: Vec<KnowledgeSourceWorkerRateLimitAnswer>,
+    ) -> Self {
+        self.rate_limit_answers = Some(rate_limit_answers);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -53395,6 +53488,8 @@ pub struct KnowledgeSourceWorkerPutOutput {
     pub status: String,
     #[serde(default = "default_knowledge_source_worker_put_output_source_uri")]
     pub source_uri: String,
+    #[serde(default = "default_knowledge_source_worker_put_output_budget")]
+    pub budget: Option<KnowledgeSourceWorkerBudget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53466,6 +53561,18 @@ pub struct KnowledgeSourceWorkerPutInput {
         deserialize_with = "present_value"
     )]
     pub payload_encoding: Option<KnowledgeSourceWorkerPutInputPayloadEncoding>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub budget_want_rps: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rate_limit_answers: Option<Vec<KnowledgeSourceWorkerRateLimitAnswer>>,
 }
 impl KnowledgeSourceWorkerPutInput {
     pub fn new(required: KnowledgeSourceWorkerPutInputRequired) -> Self {
@@ -53484,6 +53591,8 @@ impl KnowledgeSourceWorkerPutInput {
             tags: None,
             payload: required.payload,
             payload_encoding: None,
+            budget_want_rps: None,
+            rate_limit_answers: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53513,6 +53622,21 @@ impl KnowledgeSourceWorkerPutInput {
         self.payload_encoding = Some(payload_encoding);
         self
     }
+    pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
+        self.budget_want_rps = Some(Some(budget_want_rps));
+        self
+    }
+    pub fn budget_want_rps_null(mut self) -> Self {
+        self.budget_want_rps = Some(None);
+        self
+    }
+    pub fn rate_limit_answers(
+        mut self,
+        rate_limit_answers: Vec<KnowledgeSourceWorkerRateLimitAnswer>,
+    ) -> Self {
+        self.rate_limit_answers = Some(rate_limit_answers);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -53520,6 +53644,75 @@ impl KnowledgeSourceWorkerPutInput {
     ) -> Result<crate::CallResult<KnowledgeSourceWorkerPutOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.worker.put", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerRenewOutput {
+    pub source_id: String,
+    pub budget: KnowledgeSourceWorkerBudget,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerRenewInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub claim: String,
+    pub budget_want_rps: f64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub rate_limit_answers: Option<Vec<KnowledgeSourceWorkerRateLimitAnswer>>,
+}
+impl KnowledgeSourceWorkerRenewInput {
+    pub fn new(name: impl Into<String>, claim: impl Into<String>, budget_want_rps: f64) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            claim: claim.into(),
+            budget_want_rps,
+            rate_limit_answers: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn rate_limit_answers(
+        mut self,
+        rate_limit_answers: Vec<KnowledgeSourceWorkerRateLimitAnswer>,
+    ) -> Self {
+        self.rate_limit_answers = Some(rate_limit_answers);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceWorkerRenewOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.worker.renew", &self, options)
             .await
     }
 }
@@ -53540,6 +53733,8 @@ pub struct KnowledgeSourceWorkerStoredOutput {
     pub items: Vec<KnowledgeSourceWorkerStoredItem>,
     #[serde(default = "default_knowledge_source_worker_stored_output_next")]
     pub next: String,
+    #[serde(default = "default_knowledge_source_worker_stored_output_budget")]
+    pub budget: Option<KnowledgeSourceWorkerBudget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53577,6 +53772,12 @@ pub struct KnowledgeSourceWorkerStoredInput {
         deserialize_with = "present_value"
     )]
     pub document_ids: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub budget_want_rps: Option<Option<f64>>,
 }
 impl KnowledgeSourceWorkerStoredInput {
     pub fn new(name: impl Into<String>, claim: impl Into<String>) -> Self {
@@ -53588,6 +53789,7 @@ impl KnowledgeSourceWorkerStoredInput {
             after: None,
             limit: None,
             document_ids: None,
+            budget_want_rps: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -53611,6 +53813,14 @@ impl KnowledgeSourceWorkerStoredInput {
         document_ids: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
         self.document_ids = Some(document_ids.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn budget_want_rps(mut self, budget_want_rps: f64) -> Self {
+        self.budget_want_rps = Some(Some(budget_want_rps));
+        self
+    }
+    pub fn budget_want_rps_null(mut self) -> Self {
+        self.budget_want_rps = Some(None);
         self
     }
     pub async fn send(
@@ -116485,6 +116695,18 @@ fn default_knowledge_source_worker_attention_reason() -> String {
 fn default_knowledge_source_worker_claim_output_attention() -> Vec<KnowledgeSourceWorkerAttention> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_worker_claim_output_server_features() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_worker_budget_paused_for_s() -> f64 {
+    serde_json::from_str("0.0").expect("schema default")
+}
+fn default_knowledge_source_worker_budget_declared() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_worker_claim_output_budget() -> Option<KnowledgeSourceWorkerBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_commit_output_next_due_s() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -116497,14 +116719,23 @@ fn default_knowledge_source_worker_commit_output_retired() -> Integer {
 fn default_knowledge_source_worker_commit_output_absent_held() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_knowledge_source_worker_commit_output_budget() -> Option<KnowledgeSourceWorkerBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_put_output_source_uri() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_put_output_budget() -> Option<KnowledgeSourceWorkerBudget> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_stored_output_items() -> Vec<KnowledgeSourceWorkerStoredItem> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_worker_stored_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_stored_output_budget() -> Option<KnowledgeSourceWorkerBudget> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_worker_account_choice_connect_url() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

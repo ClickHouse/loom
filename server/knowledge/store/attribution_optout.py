@@ -82,7 +82,7 @@ class LegState(NamedTuple):
     ran_at: datetime  # aware UTC
 
 
-async def read_states(
+async def read_leg_states(
     keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], LegState]:
     """{(org, namespace): the leg's state} of the namespaces among `keys` that have one,
@@ -110,7 +110,7 @@ async def read_states(
     return out
 
 
-async def write_state(
+async def write_leg_state(
     org: str, namespace: str, *, digest: str, ran_at: datetime, ch: _CHClient | None = None
 ) -> None:
     """A new full version of the leg's state of the namespace."""
@@ -136,7 +136,7 @@ __all__ = [
     "Listed",
     "STATE_KEY",
     "namespaces_with_lists",
+    "read_leg_states",
     "read_list",
-    "read_states",
-    "write_state",
+    "write_leg_state",
 ]

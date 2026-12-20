@@ -301,6 +301,7 @@ OpName = Literal[
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
@@ -865,6 +866,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "knowledge.source.worker_accounts",
     "knowledge.source.worker_approve",
@@ -4192,6 +4194,19 @@ OPS: dict[str, OpSpec] = {
         "writer",
         "experimental",
         3000,
+        False,
+        False,
+        replays=False,
+    ),
+    "knowledge.source.worker.renew": OpSpec(
+        "knowledge.source.worker.renew",
+        "KnowledgeSourceWorkerRenewInput",
+        "KnowledgeSourceWorkerRenewBody",
+        "KnowledgeSourceWorkerRenewOutput",
+        False,
+        "writer",
+        "experimental",
+        800,
         False,
         False,
         replays=False,
@@ -22701,6 +22716,7 @@ class KnowledgeSourceWorkerClaimInput(TypedDict, total=False):
     org: Required[str]
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
@@ -22709,6 +22725,7 @@ class KnowledgeSourceWorkerClaimBody(TypedDict, total=False):
     org: NotRequired[str]
     readers: Required[list[str]]
     profile_digests: Required[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
@@ -22718,6 +22735,8 @@ class KnowledgeSourceWorkerClaimOutput(TypedDict, total=False):
     turn_ends_in_s: NotRequired[int]
     source: NotRequired[Optional["KnowledgeSourceWorkerTurn"]]
     attention: NotRequired[list["KnowledgeSourceWorkerAttention"]]
+    server_features: NotRequired[list[str]]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
 class KnowledgeSourceWorkerTurn(TypedDict, total=False):
@@ -22752,6 +22771,15 @@ class KnowledgeSourceWorkerAttention(TypedDict, total=False):
     reason: NotRequired[str]
 
 
+class KnowledgeSourceWorkerBudget(TypedDict, total=False):
+    "The share of the source's upstream budget the turn may spend: the worker sends at"
+
+    rps: Required[float]
+    ends_in_s: Required[float]
+    paused_for_s: NotRequired[float]
+    declared: NotRequired[bool]
+
+
 class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
     "Record a claimed turn's progress, and with `done` its outcome, which ends the"
 
@@ -22771,6 +22799,8 @@ class KnowledgeSourceWorkerCommitInput(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerCounts(TypedDict, total=False):
@@ -22793,6 +22823,13 @@ class KnowledgeSourceWorkerObservation(TypedDict, total=False):
     kind: Required[Literal["gone", "absent", "denied"]]
 
 
+class KnowledgeSourceWorkerRateLimitAnswer(TypedDict, total=False):
+    "One upstream answer that limited the turn's calls: its status and its rate-limit"
+
+    status: Required[int]
+    headers: NotRequired[dict[str, str]]
+
+
 class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
     "Record a claimed turn's progress, and with `done` its outcome, which ends the"
 
@@ -22812,6 +22849,8 @@ class KnowledgeSourceWorkerCommitBody(TypedDict, total=False):
         Optional[dict[str, Union[bool, int, str, dict[str, Union[bool, int, str]], None]]]
     ]
     reader_stats: NotRequired[Optional[dict[str, int]]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
@@ -22820,6 +22859,7 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -22839,6 +22879,8 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
@@ -22858,11 +22900,41 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     tags: NotRequired[list[str]]
     payload: Required[str]
     payload_encoding: NotRequired[Literal["identity", "gzip"]]
+    budget_want_rps: NotRequired[Optional[float]]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
 
 
 class KnowledgeSourceWorkerPutOutput(TypedDict, total=False):
     status: Required[str]
     source_uri: NotRequired[str]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
+class KnowledgeSourceWorkerRenewInput(TypedDict, total=False):
+    "Renew a claimed turn's share of its source's upstream budget, and report the"
+
+    org: Required[str]
+    namespace: Required[str]
+    name: Required[str]
+    claim: Required[str]
+    budget_want_rps: Required[float]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
+
+
+class KnowledgeSourceWorkerRenewBody(TypedDict, total=False):
+    "Renew a claimed turn's share of its source's upstream budget, and report the"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    name: Required[str]
+    claim: Required[str]
+    budget_want_rps: Required[float]
+    rate_limit_answers: NotRequired[list["KnowledgeSourceWorkerRateLimitAnswer"]]
+
+
+class KnowledgeSourceWorkerRenewOutput(TypedDict, total=False):
+    source_id: Required[str]
+    budget: Required["KnowledgeSourceWorkerBudget"]
 
 
 class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
@@ -22875,6 +22947,7 @@ class KnowledgeSourceWorkerStoredInput(TypedDict, total=False):
     after: NotRequired[str]
     limit: NotRequired[int]
     document_ids: NotRequired[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
@@ -22887,11 +22960,13 @@ class KnowledgeSourceWorkerStoredBody(TypedDict, total=False):
     after: NotRequired[str]
     limit: NotRequired[int]
     document_ids: NotRequired[list[str]]
+    budget_want_rps: NotRequired[Optional[float]]
 
 
 class KnowledgeSourceWorkerStoredOutput(TypedDict, total=False):
     items: NotRequired[list["KnowledgeSourceWorkerStoredItem"]]
     next: NotRequired[str]
+    budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
 
 
 class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
