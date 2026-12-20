@@ -3433,6 +3433,15 @@ network rules outside the process. So is the repository code a build runs withou
 sandbox: the sandbox is what confines it. `tests/unit/test_outbound_clients.py` fails on
 a client built any other way.
 
+ONNX Runtime, which runs a local embedding model, a local reranker and the extractor's
+speech models, reports usage to its vendor over connections of its own unless
+`ORT_DISABLE_TELEMETRY=1` is set before it loads. The `server` and `loom_extractor`
+packages set it as they are imported, so in a Loom process the library keeps no device
+identifier, writes nothing under the home or the temporary directory and opens no
+connection (`tests/unit/test_runtime_telemetry_off.py`). The library's Windows build
+does not read the variable and carries no uploader: it emits operating-system trace
+events, which are recorded only while a trace session collects them.
+
 `outbound_hosts_mode` decides what a call to an unlisted host does:
 
 | Mode            | Unlisted host                                                                                                                                                                                                         |

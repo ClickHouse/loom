@@ -4,6 +4,13 @@ over HTTP by `service` and run one extraction per child process by `child`.
 imports the Loom server, and the service holds no Loom or database credential.
 """
 
+import os
+
+# ONNX Runtime, which runs the speech models, reports usage to its vendor unless this
+# is set before the library loads: it keeps a device identifier under the home
+# directory, writes to the temporary directory and starts an uploader.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
 from loom_extractor.source import (
     KNOWN_FORMATS,
     PARSED_FORMATS,
