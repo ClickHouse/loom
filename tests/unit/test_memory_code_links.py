@@ -7834,7 +7834,7 @@ async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) ->
     its `checked_at`, which `store.lost` counts its search days from: restamped, every
     link lost for a year would be searched for in other files again for 30 days."""
     lost_at, now = datetime(2025, 1, 1), datetime(2026, 1, 1)
-    missing, unresolved, fresh = rows = [
+    missing, unresolved, fresh = links = [
         _full(
             {
                 "memory_id": mid,
@@ -7849,7 +7849,7 @@ async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) ->
     written: list[dict[str, Any]] = []
 
     async def for_memories(org, ids):
-        return rows
+        return links
 
     async def insert(rows):
         written.extend(rows)
@@ -7857,7 +7857,7 @@ async def test_a_covered_lost_link_keeps_the_time_it_was_lost_at(monkeypatch) ->
     monkeypatch.setattr(code_links.store, "for_memories", for_memories)
     monkeypatch.setattr(code_links.store, "insert", insert)
     monkeypatch.setattr(code_link_recheck, "naive_utc_now", lambda: now)
-    await code_link_recheck._write_covered("o", rows, "h1")  # type: ignore[arg-type]
+    await code_link_recheck._write_covered("o", links, "h1")  # type: ignore[arg-type]
     covered = {"covered": 1, "version": 6}
     assert written == [
         missing | covered,

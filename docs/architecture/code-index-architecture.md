@@ -2067,9 +2067,9 @@ A build without the lease, such as the previous build during a rolling upgrade, 
 insert a link built at an older commit after a pass read the table, however long its
 insert takes. Each link row has a `covered` flag. A writer that holds the lease inserts
 its links covered, because the pass that follows sees them. A recheck writes every link
-it moves or finds unchanged covered. A lost link keeps its commit, and one found unchanged
-also keeps the time it was lost at, from which the 30 days it is looked for in other files
-count. A row from the previous build is not covered.
+it moves or finds unchanged covered. A lost link keeps its commit. One found unchanged
+also keeps the time it was lost at: the 30 days it is looked for in other files count from
+that time, not from the recheck. A row from the previous build is not covered.
 
 The catch-up (`anchor_follow.catch_up`) rechecks every live link that is not covered and
 not checked at the head, from its own checked commit, and writes it covered. It reads a
