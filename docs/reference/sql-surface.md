@@ -435,9 +435,9 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   prints them). A replicated ClickHouse stores named collections in Keeper
   (`named_collections_storage.type`), so that every replica holds the same password. A
   replica logs in with the old password until the collection's change reaches it, so when a
-  replica fails to connect to Postgres, for any reason and in whatever language Postgres
-  reports it, Loom makes the tables again and reads them, up to three times, 5 s apart: a
-  replica that cannot reach Postgres fails the setup on the third read.
+  replica fails to connect to Postgres, Loom makes the tables again and reads them again,
+  three reads at most, 5 s apart: a replica that cannot reach Postgres fails the setup on
+  the third read.
 - ClickHouse reaches Postgres at the first host of `LOOM_PG_DSN`, or at
   `LOOM_SQL_SURFACE_PG_HOST`, with the DSN's `sslmode`; `verify-ca` and `verify-full` need
   the CA, from the file the DSN's `sslrootcert` names or from `LOOM_SQL_SURFACE_PG_CA_PEM`.

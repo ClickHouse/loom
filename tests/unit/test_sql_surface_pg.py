@@ -408,24 +408,6 @@ async def test_an_admins_role_is_checked_and_never_altered(
     assert ch.executed() == surface_pg.closed_sql("loom")
 
 
-async def test_a_read_that_fails_closes_the_views_and_is_answered(
-    postgres: dict[str, Any],
-) -> None:
-    def refused(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        raise server_error("password authentication failed", code=614)
-
-    ch = _CH()
-    ch.on("FROM system.tables", _views(ON_CLICKHOUSE))
-    ch.on("FROM system.databases", [{"engine": "Atomic"}])
-    ch.on("named_collections_storage.type", [{"host": "ch1", "storage": "local"}])
-    ch.on(NO_ROW, refused)
-    reason = (await app.point(ch, rotate=True)).closed
-    assert "password authentication failed" in reason
-    executed = ch.executed()
-    assert executed[-2:] == surface_pg.closed_sql("loom")
-    assert surface_pg.scope_sql("loom") not in executed
-
-
 async def test_a_replicated_clickhouse_needs_shared_collection_storage(
     postgres: dict[str, Any],
 ) -> None:
@@ -458,7 +440,7 @@ def _waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     return waits
 
 
-def _refusals(*messages: str) -> Any:
+def _failed_connections(*messages: str) -> Any:
     """A table read that fails with ClickHouse's code for a failed Postgres connection,
     carrying each message in turn and the last one from then on."""
     left = list(messages)
@@ -469,8 +451,8 @@ def _refusals(*messages: str) -> Any:
     return read
 
 
-# Postgres words a refused password in its lc_messages.
-_OLD_PASSWORD = f'Passwort-Authentifizierung fuer Benutzer "{ROLE}" fehlgeschlagen'
+# A refused password as Postgres words it under lc_messages=de_DE.UTF-8.
+_OLD_PASSWORD = f"FATAL:  Passwort-Authentifizierung für Benutzer »{ROLE}« fehlgeschlagen"
 _REPLICAS = [{"host": f"ch{i}", "storage": "keeper"} for i in range(2)]
 
 
@@ -481,7 +463,7 @@ async def test_a_replica_still_on_the_old_password_gets_the_tables_again(
     logs in with the old password, refused in whatever language Postgres speaks: the tables
     are made again, 5 s apart."""
     waits = _waits(monkeypatch)
-    read = _refusals(_OLD_PASSWORD)
+    read = _failed_connections(_OLD_PASSWORD)
     ch = _fresh(engine="Replicated", storage=_REPLICAS, read=read, times=2)
     assert await app.point(ch, rotate=True) == OPEN
     made = [s for s in ch.executed() if s.startswith("CREATE OR REPLACE TABLE")]
@@ -489,13 +471,13 @@ async def test_a_replica_still_on_the_old_password_gets_the_tables_again(
     assert waits == [5.0, 5.0]
 
 
-async def test_a_replica_refused_on_every_attempt_closes_the_surface_with_the_last_error(
+async def test_a_replica_that_fails_every_attempt_closes_the_surface_with_the_last_error(
     postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Any failed connection may be a replica the collection's change has not reached, so a
     replica that cannot reach Postgres is reported on the third read, by its last error."""
     waits = _waits(monkeypatch)
-    read = _refusals(_OLD_PASSWORD, _OLD_PASSWORD, "Connection to `nowhere:5432` failed")
+    read = _failed_connections(_OLD_PASSWORD, _OLD_PASSWORD, "Connection to `nowhere:5432` failed")
     ch = _fresh(engine="Replicated", storage=_REPLICAS, read=read)
     reason = (await app.point(ch, rotate=True)).closed
     assert "nowhere:5432" in reason and "Passwort" not in reason
@@ -505,15 +487,36 @@ async def test_a_replica_refused_on_every_attempt_closes_the_surface_with_the_la
     assert ch.executed()[-2:] == surface_pg.closed_sql("loom")
 
 
-async def test_a_clickhouse_that_is_not_replicated_is_not_retried(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("engine", "storage", "code", "message"),
+    [
+        ("Atomic", None, 614, _OLD_PASSWORD),
+        ("Replicated", _REPLICAS, 497, "Not enough privileges"),
+    ],
+    ids=["one-server", "replica-denied"],
+)
+async def test_a_read_that_fails_closes_the_views_at_once(
+    postgres: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    engine: str,
+    storage: Any,
+    code: int,
+    message: str,
 ) -> None:
-    """Its one server holds the collection it was just given."""
+    """Only a replica's failed connection to Postgres is tried again: one server holds the
+    collection it was just given, and no other error comes from a collection on its way."""
     waits = _waits(monkeypatch)
-    ch = _fresh(read=_refusals(_OLD_PASSWORD))
-    assert "Passwort" in (await app.point(ch, rotate=True)).closed
-    made = [s for s in ch.executed() if s.startswith("CREATE OR REPLACE TABLE")]
+
+    def read(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise server_error(message, code=code)
+
+    ch = _fresh(engine=engine, storage=storage, read=read)
+    assert message in (await app.point(ch, rotate=True)).closed
+    executed = ch.executed()
+    made = [s for s in executed if s.startswith("CREATE OR REPLACE TABLE")]
     assert len(made) == len(surface_pg.TABLES) and waits == []
+    assert executed[-2:] == surface_pg.closed_sql("loom")
+    assert surface_pg.scope_sql("loom") not in executed
 
 
 def _analyst_compute(
@@ -551,8 +554,7 @@ async def test_the_analyst_compute_shares_the_pool_and_is_read_and_probed(
     own from the shared tables: the role's limit is split over both computes' replicas, and
     each compute reads the tables and the probe's views."""
     analyst = _analyst_compute(monkeypatch)
-    storage = [{"host": f"ch{i}", "storage": "keeper"} for i in range(2)]
-    ch = _fresh(engine="Replicated", storage=storage)
+    ch = _fresh(engine="Replicated", storage=_REPLICAS)
     assert await app.point(ch, rotate=True) == OPEN
     assert "postgresql_connection_pool_size = 4" in ch.executed()[0]
     reads = analyst.statements("FROM clusterAllReplicas('default', loom.sql_surface_")
@@ -575,7 +577,7 @@ async def test_the_analyst_compute_is_held_to_what_the_serving_one_is(
     assert postgres["conn"].sent == []
 
     waits = _waits(monkeypatch)
-    unreachable = _refusals("Connection to `pg.internal:5433` failed")
+    unreachable = _failed_connections("Connection to `pg.internal:5433` failed")
     analyst = _analyst_compute(monkeypatch, read=unreachable)
     ch = _fresh(engine="Replicated", storage=storage)
     assert "pg.internal:5433" in (await app.point(ch, rotate=True)).closed
