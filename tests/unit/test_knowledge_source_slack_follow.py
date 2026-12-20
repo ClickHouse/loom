@@ -722,12 +722,12 @@ def test_an_exclude_pattern_over_a_waiting_channel_settles_it_on_every_reader_at
     assert docs.items == []
 
 
-def test_a_confirmed_channel_a_new_exclude_pattern_matches_is_not_shown_as_read(
+def test_a_confirmed_channel_a_new_exclude_pattern_matches_leaves_the_details_at_once(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when the source's details show a channel confirmed for the current notice as
-    read after a new exclude pattern matches it and before any turn ran, or when the
-    next turn reads it."""
+    """Fails when the source's details show a channel confirmed for the current notice,
+    read or waiting, after a new exclude pattern matches it and before any turn ran, or
+    when the next turn reads it."""
     _turn(world, _following(world), monkeypatch)
     assert _confirm(world, monkeypatch, ENG_API).confirmed == [ENG_API]
 
