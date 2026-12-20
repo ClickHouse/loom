@@ -66,12 +66,12 @@ def test_a_hit_names_the_namespace_storing_it() -> None:
     assert (row.memory_key, row.namespace, row.similarity) == ("k0", "secret", 0.75)
 
 
-async def test_the_ask_posts_its_model_s_prompt_to_the_wire(ask, sent) -> None:
+async def test_the_ask_posts_its_prompt_to_the_wire(ask, sent) -> None:
     ask.found = [memory_hit("k0"), memory_hit("k1")]
     await ask.run()
     assert sent and {str(r.url) for r in sent} == {LLM_URL}
 
 
-async def test_the_native_answer_posts_its_model_s_prompt_to_the_wire(assistant, sent) -> None:
+async def test_the_native_answer_posts_its_prompt_to_the_wire(assistant, sent) -> None:
     await assistant("our deployment policy")
     assert [str(r.url) for r in sent] == [LLM_URL]

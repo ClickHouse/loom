@@ -39,7 +39,7 @@ from typing import Any, Literal, Protocol
 
 from server.core import instances, request_work
 from server.core.ch import own_write_reads
-from server.core.diagnostics import public_diagnostics
+from server.core.diagnostics import codes_only, public_diagnostics
 from server.core.hashing import as_valid_unicode, hash_text
 from server.core.naming import is_reserved_name, named
 from server.core.past_time import record_bound_ns
@@ -437,7 +437,6 @@ def _request_reader(input: Any) -> store.Reader:
     the consumer the request named and the unmapped person a trusted caller named."""
     from server.auth import unmapped_person
     from server.auth.context import current_auth
-    from server.core.diagnostics import codes_only
     from server.core.logging_config import request_id_var
     from server.observability.genai import admitted_identity, current_operation
     from server.observability.run_context import ledger_run_for

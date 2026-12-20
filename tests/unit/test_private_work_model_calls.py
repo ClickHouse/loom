@@ -407,6 +407,26 @@ async def test_span_narrowing_of_a_mirrors_or_restricted_hit_is_held_from_an_ins
     assert len(plain_http_wire) == 1 and ordinary.span
 
 
+@pytest.mark.parametrize("private", [False, True])
+async def test_span_narrowing_of_a_page_holding_a_mirrors_hit_leaves_every_hit_unnarrowed(
+    plain_http_wire: list[httpx.Request], private: bool
+) -> None:
+    """The windows of every hit on the page go to the embedder in one call, judged by each
+    namespace storing one: a page with a mirror's hit beside an ordinary one sends
+    nothing, and neither hit gets a span."""
+    from server.knowledge.app.knowledge_search import _narrow_spans
+
+    _admitted(ORG)
+    ordinary, held = knowledge_hit("team"), knowledge_hit("team", stored_in=MIRROR)
+    for hit in (ordinary, held):
+        hit.content = "One fact here. Two facts here. Three facts here."
+    with _scope(private), degradations.scoped() as notes:
+        await _narrow_spans(_WireEmbedder(), [1.0, 0.0], [ordinary, held])
+        assert [n.split(" (")[0] for n in notes] == ["knowledge: spans_unnarrowed"]
+    assert plain_http_wire == []
+    assert not ordinary.span and not held.span
+
+
 @pytest.mark.parametrize("marked", [False, True])
 async def test_a_query_embedding_for_a_restricted_namespace_is_held_from_an_insecure_embedder(
     monkeypatch: pytest.MonkeyPatch, plain_http_wire: list[httpx.Request], marked: bool
