@@ -773,6 +773,8 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         ),
         (_state(member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
         (_state(attributes=("CREATEROLE",)), "it holds CREATEROLE"),
+        # What `loom migrate` cannot reset comes before what it can.
+        (_state(limit=40, member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
     ],
 )
 def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
@@ -1073,6 +1075,11 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(
         (
             {"privileges": [*GOOD_ROLE["privileges"], "public.other SELECT"]},
             "it holds public.other SELECT, beyond SELECT on the three views",
+        ),
+        # The limit `loom migrate` resets is not what the doctor names here.
+        (
+            {"conn_limit": 40, "member_of": ["pg_read_all_data"]},
+            "it is a member of pg_read_all_data",
         ),
     ],
 )
