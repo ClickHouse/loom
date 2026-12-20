@@ -39,10 +39,11 @@ ORG = "people"
 # The most shared buffers one person's statement may touch, whatever the org's size: an
 # index probe and its few rows, where reading the org costs one buffer per ~20 accounts.
 BUFFERS = 20
-# The grant map reads a person's rows of the registry and the links and its grants in one
-# statement: at most the pages the registry read and the grants read took apart, measured
-# together at 100,000 accounts (17 and 4).
+# The grant map's one statement may read no more buffers than its two parts read apart at
+# 100,000 accounts: 17 for the registry's rows, 4 for the grants.
 GRANT_MAP_BUFFERS = 21
+# A read's bound where it is not BUFFERS, by its name in `_reads`.
+READ_BUFFERS = {"grant map": GRANT_MAP_BUFFERS}
 # The deployment IdP's view, which a sign-in with no org reads (`sso_links.reach`).
 DEPLOYMENT_IDP = pg_sso_links.Reach(env=True, tag=sso_links.ORG_SSO_TAG, issuers=("",))
 
@@ -194,9 +195,9 @@ def _reads(person: str) -> dict[str, Read]:
 async def _assert_indexed(admin: Any, sent: list[Statement], reads: dict[str, Read]) -> None:
     """Each read's statements on the registry or the grants, prepared again under the
     custom plan and the generic one: neither table read in full, at most BUFFERS shared
-    buffers each (the grant map GRANT_MAP_BUFFERS), and the read's indexes used."""
+    buffers each (READ_BUFFERS where it names the read), and the read's indexes used."""
     for read, (call, wanted) in reads.items():
-        bound = GRANT_MAP_BUFFERS if read == "grant map" else BUFFERS
+        bound = READ_BUFFERS.get(read, BUFFERS)
         sent.clear()
         await call()
         statements = [

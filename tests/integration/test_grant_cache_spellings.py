@@ -48,6 +48,13 @@ CASES = [
     ("q", {}, ["q"], ["q", "q@x"]),
     # nor is the released person its owner
     ("admin", {"live": 2, "gone": 0}, ["admin", "admin", "admin@x"], []),
+    # three rows, each read: a verified account, an unverified one, a release that kept m
+    (
+        "m",
+        {"m-held": 2, "m-capped": 0, "m-released": 0},
+        ["m", "m", "m@x"],
+        ["m", "m2@x", "m-old@x"],
+    ),
 ]
 _FIELDS = ("subject", "ranks", "held", "capping")
 
@@ -73,6 +80,11 @@ def _accounts(org: str) -> list[dict[str, Any]]:
         account("r", "", "", active=False, released_aliases=["r", "r@x"]),
         # Released, then re-registered by an admin: its owner is not the released person.
         account("q", "admin", "admin@x", released_aliases=["q", "q@x"]),
+        # One person's two accounts, the second's email unverified, and a released row that
+        # kept the person's handle beside another spelling.
+        account("m1", "m", "m@x"),
+        account("m2", "m", "m2@x", password_hash="x"),
+        account("m3", "", "", active=False, released_aliases=["m", "m-old@x"]),
     ]
 
 
@@ -87,9 +99,12 @@ _ACCOUNT_COLUMNS = (
 
 
 def _grants(org: str) -> list[tuple[str, str, bool]]:
-    """(namespace, subject, revoked): a live and a revoked writer grant of each spelling."""
+    """(namespace, subject, revoked): a live and a revoked writer grant of each spelling,
+    and a live one of each of m's rows on a namespace of its own."""
     spellings = ("h@x", "d@x", "r@x", "admin@x", "u@x", _linked(org))
-    return [(ns, s, ns == "gone") for s in spellings for ns in ("live", "gone")]
+    shared = [(ns, s, ns == "gone") for s in spellings for ns in ("live", "gone")]
+    own = [("m-held", "m@x"), ("m-capped", "m2@x"), ("m-released", "m-old@x")]
+    return [*shared, *((ns, s, False) for ns, s in own)]
 
 
 def _expected(
