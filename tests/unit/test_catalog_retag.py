@@ -105,7 +105,7 @@ class _World:
         self.admitted: list[list[str]] = []
         self.edits: list[list[tuple[str, list[str], dict[str, Any]]]] = []
         self.rows: list[Any] = []  # every row a store was asked to write
-        self.effects: list[str] = []
+        self.effects: list[str] = []  # the rows the store ran the effects of, once in
         self.states: list[dict[str, Any]] = []
 
         async def copy_page(org: str, ns: str, **kw: Any) -> list[CopyRow]:
@@ -132,7 +132,10 @@ class _World:
             checks = {pair: FAILED for pair in pairs if pair[0] in self.covered}
             return decide(org, ns, pairs, checks, {uri: "f" * 64 for uri, _ in checks})
 
-        async def store_edits(lives: Any, rows: Any, admission: Any) -> None:
+        async def store_edits(
+            lives: Any, rows: Any, admission: Any, *, route: str, actor: str
+        ) -> None:
+            assert (route, actor) == (ct.ROUTE, owner.actor)
             for row in rows:
                 assert admission.admits(row)
             self.rows += rows
@@ -146,10 +149,7 @@ class _World:
                 self.docs[live.source_uri] = live.model_copy(
                     update={"tags": list(row["tags"]), "metadata": row["metadata"]}
                 )
-
-        async def after_publish_many(ctxs: Any) -> None:
-            self.effects += [c.source_uri for c in ctxs]
-            assert all(c.route == ct.ROUTE for c in ctxs)
+            self.effects += [r["source_uri"] for r in rows]
 
         async def write_owner_state(org: str, ns: str, key: str, detail: Any) -> None:
             assert (org, ns, key) == (ORG, *owner.state_at)
@@ -161,7 +161,6 @@ class _World:
         monkeypatch.setattr(ct.documents, "get_many_by_uris", get_many_by_uris)
         monkeypatch.setattr(ct.document_gate, "admit", admit)
         monkeypatch.setattr(ct.writes, "store_edits", store_edits)
-        monkeypatch.setattr(ct, "after_publish_many", after_publish_many)
 
     @staticmethod
     def _proposed(doc: DocumentRow) -> CopyRow:
