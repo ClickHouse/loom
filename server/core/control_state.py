@@ -149,6 +149,14 @@ def _client(ch: Any) -> Any:
     return get_client()
 
 
+def _each_attempt(what: str) -> Any:
+    """The write deadline checked before every attempt the client sends: its own check covers
+    INSERT alone."""
+    from server.core.ch import checked_attempts
+
+    return checked_attempts(lambda: write_deadline.check(what))
+
+
 class KeeperControlState:
     """The statements over `loom.control_state` as a KeeperMap table, through one client."""
 
@@ -205,7 +213,8 @@ class KeeperControlState:
         params = {"key": key, "rev": rev, "gen": gen, "by": by, "body": _body_text(body)}
         write_deadline.check("a control-state write")
         try:
-            await self.ch.execute(UPDATE, params=params)
+            with _each_attempt("a control-state write"):
+                await self.ch.execute(UPDATE, params=params)
         except Exception as e:
             if not lost_race(e):
                 if _landed(await self.read(key), rev, by, gen):
@@ -217,7 +226,8 @@ class KeeperControlState:
         params = {"key": key, "rev": rev, "gen": gen}
         write_deadline.check("a control-state delete")
         try:
-            await self.ch.execute(DELETE, params=params)
+            with _each_attempt("a control-state delete"):
+                await self.ch.execute(DELETE, params=params)
         except Exception as e:
             if not lost_race(e):
                 if await self.read(key) is None:
