@@ -48,6 +48,7 @@ from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
+from server.core import pg
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
@@ -394,15 +395,18 @@ async def record_kind(
                     # An unstated status names no stated field, which keeps the writer's.
                     if name in record_fields or name not in STATED_FIELDS
                 },
+            ),
+            retire_unless_live=True,
+        )
+    # Retire the record if the writer's row was deleted before the record landed; under
+    # Postgres the record write did (`retire_unless_live`).
+    if not pg.enabled():
+        try:
+            await tombstone_kind_records(
+                org, namespace, [key], schema=spec.schema, version=next_version()
             )
-        )
-    # Retire the record if the writer's row was deleted before the record landed.
-    try:
-        await tombstone_kind_records(
-            org, namespace, [key], schema=spec.schema, version=next_version()
-        )
-    except Exception as e:  # noqa: BLE001 — the row and record are written
-        log.warning("%s: closing record check failed for %s: %s", op, key, e)
+        except Exception as e:  # noqa: BLE001 — the row and record are written
+            log.warning("%s: closing record check failed for %s: %s", op, key, e)
     failed: dict[str, dict[str, BaseException]] = {}
     for rel, keys in by_relation.items():
         if missed := await link_structural(

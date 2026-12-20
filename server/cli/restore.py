@@ -429,6 +429,18 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
 
 
+async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+    """After the erasures, the record projection's active keyed records made the heads
+    over the keys written since `after`; the dry run counts them."""
+    from server.memory.app import records_boot
+
+    with _timed(steps, "records") as step:
+        sent, closed = await records_boot.reconcile_after_restore(after, apply=apply, ch=ch)
+        step.rows = sent + closed
+    verbs = ("sent again", "closed") if apply else ("to send again", "to close")
+    print(f"  record heads {verbs[0]}: {sent}; projection records {verbs[1]}: {closed}")
+
+
 async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
     """A Postgres restore takes back a knowledge mirror latch set after its point
     (`server.knowledge.app.latch_boot`)."""
@@ -472,6 +484,7 @@ async def _reconcile(
             failed = await _private_sources(ch, apply=False, restored=store)
         if store == "postgres" and not failed:
             await _source_requests(after, apply=False, ch=ch, steps=steps)
+        await _records(after, apply=False, ch=ch, steps=steps)
         return failed
     from server.code.app.index import repo_registry
 
@@ -512,16 +525,8 @@ async def _reconcile(
     failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
-        with _timed(steps, "republish") as step:
-            sent = await restore_reconcile.republish(after, ch)
-            step.rows = sent.rows
-            print(
-                f"  republished: {sent.rows} memory rows; older vectors retired under "
-                f"{sent.retired} heads that serve no search document"
-            )
-        with _timed(steps, "publish") as step:
-            step.rows = await knowledge_reconcile.publish_held()
-            print(f"  published: {step.rows} knowledge documents")
+        await _republish(after, ch, steps)
+    await _records(after, apply=True, ch=ch, steps=steps)
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
@@ -541,6 +546,24 @@ async def _reconcile(
     offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
     return max(shared, offloads, conversations)
+
+
+async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
+    """After a ClickHouse restore: the memory rows committed since `after` published
+    again, then the knowledge documents held for publication."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.memory.app import restore_reconcile
+
+    with _timed(steps, "republish") as step:
+        sent = await restore_reconcile.republish(after, ch)
+        step.rows = sent.rows
+        print(
+            f"  republished: {sent.rows} memory rows; older vectors retired under "
+            f"{sent.retired} heads that serve no search document"
+        )
+    with _timed(steps, "publish") as step:
+        step.rows = await knowledge_reconcile.publish_held()
+        print(f"  published: {step.rows} knowledge documents")
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:

@@ -76,6 +76,8 @@ class _World:
         self.sequential: list[tuple[str, bool]] = []  # each edge and heads read, sequential
         self.link_calls: list[list[dict[str, Any]]] = []
         self.link_fails = False
+        self.retire_unless_live: list[bool] = []  # what each record write asked
+        self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
 
 
 def _row(
@@ -121,9 +123,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.head = _row(tags, memory_type=inp.memory_type)
         return SimpleNamespace(memory_id="m-1")
 
-    async def record_write(inp: Any) -> Any:
+    async def record_write(inp: Any, *, retire_unless_live: bool = False) -> Any:
         w.events.append("record")
         w.records.append(inp)
+        w.retire_unless_live.append(retire_unless_live)
         fields = {name: f.value for name, f in inp.fields.items()}
         return SimpleNamespace(
             record_id="rec-1",
@@ -189,7 +192,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(upstream_settle, "check_edges", check_edges)
     monkeypatch.setattr(kind_records, "ensure_kind_schema", nothing)
     monkeypatch.setattr(kind_records, "checked_text", checked_text)
-    monkeypatch.setattr(kind_records, "tombstone_kind_records", nothing)
+
+    async def closing(org: str, ns: str, keys: list[str], **kw: Any) -> None:
+        w.closings.append(list(keys))
+
+    monkeypatch.setattr(kind_records, "tombstone_kind_records", closing)
     monkeypatch.setattr(write, "handle_memory_set", memory_set)
     monkeypatch.setattr(records, "write_record", record_write)
     monkeypatch.setattr(ops, "link_edge", link_edge)
@@ -294,6 +301,29 @@ def test_hypothesis_record_writes_row_record_and_edges_in_order(world: _World) -
     assert out.memory_key == KEY and out.memory_id == "m-1" and out.record_id == "rec-1"
     assert out.depends_on_linked == ["fact:ledger-sla"] and out.watches_upstream
     assert out.kind_state.kind == "hypothesis" and out.superseded_prior is False
+
+
+def test_the_record_is_closed_after_its_write_when_the_writers_row_went_first(
+    world: _World,
+) -> None:
+    """ClickHouse alone: the record write asks for no check, and a closing statement after
+    it retires the record if the writer's row was deleted before the record landed."""
+    _hypothesis()
+    assert world.retire_unless_live == [True]  # read only under Postgres
+    assert world.closings == [[KEY]]
+
+
+def test_under_postgres_the_record_write_itself_keeps_no_head_for_a_deleted_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under Postgres the record write's transaction checks the writer's row
+    (`retire_unless_live`), and no ClickHouse closing follows it: the head and the job are
+    what retire the record."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    _hypothesis()
+    assert world.retire_unless_live == [True] and world.closings == []
 
 
 def test_a_name_with_no_letter_or_digit_and_no_key_is_refused(world: _World) -> None:

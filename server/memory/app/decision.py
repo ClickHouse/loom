@@ -17,7 +17,7 @@ from typing import Any, NamedTuple
 
 from fastapi import HTTPException
 
-from server.core import scan_slots
+from server.core import pg, scan_slots
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import naive_utc_now as _now
 from server.core.errors import (
@@ -92,11 +92,11 @@ from server.memory.store import (
     WriterRecord,
     active_decision_records,
     active_record,
-    decision_keys_for_runs,
     decision_record_versions,
     get_by_key,
     live_writer_record,
     next_version,
+    run_decision_records,
     tombstone_kind_records,
 )
 from server.observability import degradations
@@ -199,12 +199,16 @@ async def decisions_for_runs(
     if not run_ids:
         return {}
     ch = get_client()
-    keys = await decision_keys_for_runs(org, namespace, run_ids, per_run=per_run, ch=ch)
-    records = await _decision_records(ch, org, namespace, list(dict.fromkeys(k for _, k in keys)))
+    keys = await run_decision_records(org, namespace, run_ids, per_run=per_run, ch=ch)
+    records = await _decision_records(
+        ch, org, namespace, list(dict.fromkeys(k for _, k, _ in keys))
+    )
     decisions = await _decision_rows(org, namespace, records, {})
     found: dict[str, list[DecisionRow]] = {}
-    for run_id, key in keys:
-        if key in decisions:
+    for run_id, key, ids in keys:
+        # The key's record is the run's only while it is one the run wrote: a revision
+        # between the two reads would credit the run with another run's record.
+        if key in decisions and decisions[key].record_id in ids:
             found.setdefault(run_id, []).append(decisions[key])
     for rows in found.values():
         rows.sort(key=lambda row: row.made_at, reverse=True)
@@ -243,7 +247,7 @@ async def decision_versions(
     missed = sorted((k, r) for k, r in wanted if r not in found_ids)
     if missed:
         with sequential_reads():
-            found += await decision_record_versions(org, namespace, missed)
+            found += await decision_record_versions(org, namespace, missed, heads=False)
     out: dict[str, DecisionRow] = {}
     for v in found:
         rec = svc.parse_record_json(v.record_json)
@@ -395,8 +399,13 @@ async def _write_decision(
                 session_id=session_id or "-",
                 fields=svc.record_fields(payload),  # type: ignore[arg-type]
                 valid_at=valid_at,
-            )
+            ),
+            # Under Postgres the record write's own transaction retires the record when the
+            # writer's row was deleted before it, whatever its send answers.
+            retire_unless_live=True,
         )
+    if pg.enabled():
+        return WrittenDecision(str(rec_out.record_id), stored._row)
     # Retire the record if the writer's row was deleted before the record landed.
     try:
         await tombstone_kind_records(
