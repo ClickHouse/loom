@@ -458,7 +458,7 @@ def test_under_postgres_a_pending_row_deleted_since_refuses_once_recorded(env, m
         asyncio.run(h.handle_decision_record(record_input(supersedes=["decision:" + "a" * 32])))
     assert refused.value.status_code == 409
     assert refused.value.detail["code"] == "PRECONDITION_FAILED"
-    assert refused.value.detail["message"].endswith("record it again")
+    assert refused.value.detail["message"].endswith("send the call again")
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == []
 

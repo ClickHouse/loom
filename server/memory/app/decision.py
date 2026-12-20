@@ -424,14 +424,15 @@ async def _write_decision(
         ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
         head = (await memory_rows_by_identity_keys([ident])).get(ident)
         if head is None:
-            # Deleted meanwhile: the record write or the delete retired the record. The
-            # shape of memory.set's fence for a delete, so the callers map both alike.
+            # Deleted meanwhile: the record write or the delete retired the record. It has
+            # the shape of memory.set's fence refusal for a delete, so callers handle both
+            # alike.
             raise HTTPException(
                 status_code=409,
                 detail={
                     "code": "PRECONDITION_FAILED",
                     "message": f"decision {key!r} was deleted while this call recorded it, "
-                    "and its record was retired; record it again",
+                    "and its record was retired; send the call again",
                 },
             )
         # What the call made, as memory.record.write's pending names its record.
@@ -919,7 +920,8 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
         )
     except HTTPException as e:
         # memory.set's hash mismatch, its write fence finding the key deleted since the
-        # check, or a pin since the read; the lease's busy PreconditionFailedError passes.
+        # check, a pin since the read, or a pending row found deleted after its record; the
+        # lease's busy PreconditionFailedError passes.
         mismatch = isinstance(e.detail, dict) and e.detail.get("code") == "PRECONDITION_FAILED"
         if not mismatch and _pin_refusal(e) is None:
             raise

@@ -997,7 +997,8 @@ async def _correct(
     try:
         written = await rewrite_decision(head, writer, payload, tags=tags, if_match_sha256=sha)
     except HTTPException as e:
-        # memory.set's hash mismatch, or its fence finding the key deleted since the read.
+        # memory.set's hash mismatch, its fence finding the key deleted since the read, or
+        # a pending row found deleted after its record.
         if not isinstance(e.detail, dict) or e.detail.get("code") != "PRECONDITION_FAILED":
             raise
         raise _changed(await _head(head.org, head.namespace, str(head.memory_id))) from None
