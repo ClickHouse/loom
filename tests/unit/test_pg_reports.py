@@ -514,7 +514,8 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     """A page is the next keys cut at PAGE_BYTES (a larger report a page alone), read
     FINAL over their key range; a report holding text Postgres cannot store outside its
     words, or a count past bigint, is left in ClickHouse and logged by its key, and the
-    walk's end logs the count. The cursor is the page's last key, as one JSON string."""
+    walk's end logs the count. The cursor is the page's last key as a step records it
+    (`mode_steps.cursor`)."""
     keys = [
         (("o", "ns", "r1"), 1),
         (("o", "ns", "r2"), 9 * MIB),
@@ -543,7 +544,7 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
     with caplog.at_level("WARNING", logger="loom.mode_steps"):
         page = asyncio.run(step.page(None))
         assert asked == [("keys", ("", "", "")), ("rows", "r1", "r2")]
-        assert page.last == json.dumps(["o", "ns", "r2"])
+        assert page.last == mode_steps.cursor(["o", "ns", "r2"])
         conn = _CopyConn()
         assert page.insert is not None and asyncio.run(page.insert(conn)) == 1
         [(sql, args)] = conn.sent

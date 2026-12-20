@@ -1,21 +1,21 @@
 """The one-time steps of a deployment's first boot under the Postgres authority. A step
 carries the rows still owed of a table a full-stop release moved from ClickHouse to
 Postgres: it copies them a page at a time and then empties the ClickHouse table, leaves its
-rows frozen (`org_copy_step`) or leaves it as the head's mirror (`server.core.pg_registry`),
-or carries them its own way in one page call. A step that copies by pages leaves out the
-rows of each erasure saga not completed, unless it orders itself against erasure another way
-or says why it copies them, and its clear spares them while that saga's ClickHouse step for
-the table still runs under the Postgres authority, unless the rows expire on their own.
-`loom.mode_step_passes` records each step (`boot.carry_moved_queues` runs them). `run_once`
-runs a step in one process; `run_split` runs one too large for that in chunks every booting
-process takes. Why a step is sound and what holds the erasure sagas back while one runs:
-docs/architecture/storage-layout.md, "How a table moves".
+rows frozen (`org_copy_step`, `heads_step`) or leaves it as the head's mirror
+(`server.core.pg_registry`), or carries them its own way in one page call. A step that
+copies by pages leaves out the rows of each erasure saga not completed, unless it orders
+itself against erasure another way or says why it copies them, and its clear spares them
+while that saga's ClickHouse step for the table still runs under the Postgres authority,
+unless the rows expire on their own. `loom.mode_step_passes` records each step
+(`boot.carry_moved_queues` runs them). `run_once` runs a step in one process; `run_split`
+runs one too large for that in chunks every booting process takes. Why a step is sound and
+what holds the erasure sagas back while one runs: docs/architecture/storage-layout.md, "How
+a table moves".
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import datetime
@@ -182,7 +182,7 @@ def heads_step(
 
     async def page(after: Any) -> Page:
         nonlocal skipped
-        org, namespace, ident = json.loads(after) if after else ("", "", "")
+        org, namespace, ident = key_of(after) if after else ("", "", "")
         keys = await head_keys(ch, frozen, (org, namespace, ident))
         if not keys:
             # A boot that resumed the walk counts the pages it read; an earlier boot logged
@@ -210,8 +210,7 @@ def heads_step(
                 tuple(str(row[c]) for c in frozen.key),
             )
         columns = encode(rows)
-        # One JSON string: its ASCII escapes let the jsonb cursor hold any text of a key.
-        return Page(lambda conn: insert(conn, columns), json.dumps(kept[-1]))
+        return Page(lambda conn: insert(conn, columns), cursor(kept[-1]))
 
     # A page reads ClickHouse alone, so the next is read while this one commits.
     return Step(page, read_ahead=True)
