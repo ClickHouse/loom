@@ -252,8 +252,9 @@ async def test_the_tables_record_their_split_and_the_doctor_checks_it(
 
 
 async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
-    """A connection limit changed in Postgres since `loom migrate` fails the doctor, as it
-    would fail the next setup."""
+    """A connection limit changed in Postgres since `loom migrate` fails the doctor, which
+    reads the role as it is now. Loom owns the role here, so the doctor names `loom
+    migrate`, which sets the limit again."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role = surface_pg.role_name(await pg_profile.deployment_id())
     limit = settings.sql_surface_pg_connections
@@ -261,13 +262,14 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
         await conn.execute(f"ALTER ROLE {role} CONNECTION LIMIT {limit + 1}")
     try:
         name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert (
+            f"the Postgres role {role}: its connection limit is {limit + 1}, not "
+            f"LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}: run `loom migrate`"
+        ) in text
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     finally:
         async with pg.dedicated() as conn:
             await conn.execute(f"ALTER ROLE {role} CONNECTION LIMIT {limit}")
-    assert (name, grade) == ("sql_surface", "FAIL")
-    assert (
-        f"the Postgres role {role}: its connection limit is {limit + 1}, not "
-        f"LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}"
-    ) in text
     text = (await sql_surface_pg.doctor_checks(ch))[0][2]
     assert "the Postgres role" not in text

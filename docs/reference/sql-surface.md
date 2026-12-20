@@ -436,8 +436,10 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   password as a SCRAM verifier, and only the collection holds it, out of `system.query_log`.
   Otherwise an admin creates the role with the statements `loom migrate` prints and sets
   `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then checks that role and never
-  changes it. `loom doctor` checks the role as Postgres holds it, as the setup does, so a
-  limit or grant changed in Postgres since the last `loom migrate` fails it.
+  changes it. `loom doctor` checks the role as Postgres holds it now, so a limit or grant
+  changed in Postgres since the last `loom migrate` fails it. For a role Loom owns it names
+  `loom migrate`, which sets the role again. The setup refuses an admin's role as it is and
+  closes the surface, so for that role the doctor asks the admin to fix it first.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

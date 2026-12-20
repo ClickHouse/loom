@@ -197,7 +197,7 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
     role = surface_pg.role_name(deployment)
     version = await store.version_num(conn)
     password = await _role_password(conn, role, limit, version)
-    if problem := await _role_problem(conn, role, version):
+    if problem := await _role_problem(conn, role, limit, version):
         raise Unprovisioned(problem)
     keys = surface_pg.collection_keys(link, role, password, surface_pg.pool_size(limit, replicas))
     await store.run(
@@ -258,10 +258,10 @@ async def _analyst(host: str) -> Any:
     return client
 
 
-async def _role_problem(conn: Any, role: str, version: int) -> str:
+async def _role_problem(conn: Any, role: str, limit: int, version: int) -> str:
     """What the surface refuses in its role as Postgres holds it, or ''."""
     state = await store.role_state(conn, role)
-    if problem := surface_pg.role_problem(state, settings.sql_surface_pg_connections, version):
+    if problem := surface_pg.role_problem(state, limit, version):
         return f"the Postgres role {role}: {problem}"
     return ""
 
@@ -404,6 +404,7 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
             )
         ]
     problems: list[str] = []
+    limit = settings.sql_surface_pg_connections
     if lacking := await store.lacking_grants(ch, name):
         problems.append(f"this ClickHouse user lacks {', '.join(lacking)}")
     async with _computes(ch, problems) as computes:
@@ -418,9 +419,7 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
             local := sorted(h for h, s in storage.items() if s not in surface_pg.SHARED_STORAGE)
         ):
             problems.append(f"replicas keeping named collections apart: {', '.join(local)}")
-        if overrun := surface_pg.overrun_problem(
-            settings.sql_surface_pg_connections, found.split(), len(storage)
-        ):
+        if overrun := surface_pg.overrun_problem(limit, found.split(), len(storage)):
             problems.append(overrun)
         try:
             for client in computes:
@@ -444,9 +443,7 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
             )
         else:
             deployment = await pg_profile.deployment_id()
-            # As Postgres holds it now: an admin may have changed it since `loom migrate`.
-            role = surface_pg.role_name(deployment)
-            if problem := await _role_problem(conn, role, await store.version_num(conn)):
+            if problem := await _role_finding(conn, deployment, limit):
                 problems.append(problem)
             result = await probe(ch, deployment, analyst=analyst)
             if result.failed:
@@ -457,6 +454,22 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     if unprobed:
         return [("sql_surface", "WARN", f"reads Postgres; the probe did not run: {unprobed}"), link]
     return [("sql_surface", "PASS", "reads Postgres"), link]
+
+
+async def _role_finding(conn: Any, deployment: str, limit: int) -> str:
+    """What the setup refuses in the surface's role as Postgres holds it now, which an admin
+    may have changed since `loom migrate`, with the next step, or ''. `loom migrate` sets a
+    role Loom owns again, but refuses an admin's role and closes the surface."""
+    role = surface_pg.role_name(deployment)
+    version = await store.version_num(conn)
+    if not (problem := await _role_problem(conn, role, limit, version)):
+        return ""
+    if settings.sql_surface_pg_password:
+        return (
+            f"{problem}: an admin fixes it before the next `loom migrate`, which refuses the "
+            "role as it is and closes the surface"
+        )
+    return f"{problem}: run `loom migrate`"
 
 
 def link_check(rows: list[dict[str, Any]], sslmode: str) -> tuple[str, str, str]:

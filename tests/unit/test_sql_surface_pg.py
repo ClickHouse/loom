@@ -1029,27 +1029,38 @@ def doctor(postgres: dict[str, Any]) -> dict[str, Any]:
     return postgres
 
 
+_ADMIN_FIX = (
+    "an admin fixes it before the next `loom migrate`, which refuses the role as it is and "
+    "closes the surface"
+)
+
+
+@pytest.mark.parametrize(
+    ("password", "fix"), [("", "run `loom migrate`"), ("the admin's", _ADMIN_FIX)]
+)
 async def test_the_doctor_reads_the_role_as_postgres_holds_it(
-    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch, password: str, fix: str
 ) -> None:
-    """An admin's role, which Loom never alters, whose connection limit was changed in
-    Postgres after `loom migrate` fails the doctor, as it would fail the next `loom migrate`;
-    so does a grant beyond the three views. The doctor only reads the role."""
-    monkeypatch.setattr(settings, "sql_surface_pg_password", "the admin's")
+    """A connection limit changed in Postgres after `loom migrate` fails the doctor, and so
+    does a grant beyond the three views. `loom migrate` sets a role Loom owns again, but
+    refuses an admin's role (LOOM_SQL_SURFACE_PG_PASSWORD) and closes the surface, so an
+    admin fixes that one first. The doctor only reads the role."""
+    monkeypatch.setattr(settings, "sql_surface_pg_password", password)
     doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "conn_limit": 40}])
     name, grade, text = (await app.doctor_checks(_doctored()))[0]
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == (
         f"the Postgres role {ROLE}: its connection limit is 40, not "
-        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32"
+        f"LOOM_SQL_SURFACE_PG_CONNECTIONS 32: {fix}"
     )
+    assert doctor["conn"].sent == []
     # A role holding more than SELECT on the three views.
     wide = [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"]
     doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "privileges": wide}])
     text = (await app.doctor_checks(_doctored()))[0][2]
     assert text == (
         f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, beyond SELECT on the "
-        "three views"
+        f"three views: {fix}"
     )
     assert doctor["conn"].sent == []
 
@@ -1121,7 +1132,8 @@ async def test_the_doctor_checks_the_limit_the_split_was_made_under(
     assert text == (
         "the source tables' pools were split under a limit of 64, not "
         "LOOM_SQL_SURFACE_PG_CONNECTIONS 32: run `loom migrate`; the Postgres role "
-        f"{ROLE}: its connection limit is 64, not LOOM_SQL_SURFACE_PG_CONNECTIONS 32"
+        f"{ROLE}: its connection limit is 64, not LOOM_SQL_SURFACE_PG_CONNECTIONS 32: run "
+        "`loom migrate`"
     )
 
 
