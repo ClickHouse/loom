@@ -71,7 +71,9 @@ class NamespaceClient:
         `agent.call("namespace.register", owner_email=...,
         conflict_threshold=None)`. The settings this
         method does not take (consolidation_enabled, daily_cost_cap_usd,
-        requires_approval, join_policy, conversation logging) go through
+        requires_approval, join_policy, conversation logging, and the
+        attribution opt-out change with its `dry_run` preview and
+        `preview_sha256` confirmation) go through
         `agent.call("namespace.register", ...)` the same way.
 
         `retrieval_defaults` — what an unpinned memory.search on this
