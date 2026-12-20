@@ -119,7 +119,7 @@ test("acceptedSections reads the search's verdict from the decisions when every 
     section_meta: { ...abstained.section_meta, memories: { citations: [] } },
   };
   assert.deepEqual(sections(withHidden), []);
-  // An older server's decisions meta carries no verdict: the memories' gates them, as before.
+  // An older server's decisions meta carries no verdict, and with no memories entry nothing gates them, as before.
   assert.deepEqual(sections(decisionsOnly({})), ["decisions", "procedures"]);
 });
 
