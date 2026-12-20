@@ -52,7 +52,7 @@ from server.core.ch import sequential_reads
 from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
-from server.erasure.domain.scopes import ERASED
+from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store import steps_held
 from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
@@ -64,10 +64,10 @@ from server.erasure.store.mutations import (
     run_lightweight_delete,
 )
 from server.erasure.store.predicates import (
+    DOCUMENT_PERSON,
     DRAFT_PERSON,
     NS_EQ,
     NS_IN,
-    PERSON_COLUMNS,
     label_actors,
     names_user,
 )
@@ -708,6 +708,23 @@ def _people(before: datetime | None) -> dict[str, str]:
         column: f"({names_user(column)} AND {set_at} < {{cut:DateTime64(3)}})"
         for column, set_at in PERSON_COLUMNS.items()
     }
+
+
+async def documents_naming(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> list[tuple[str, str]]:
+    """The addresses (namespace, source_uri) of the documents, of any writer, with a
+    version that names the user (`spellings`, lower-cased) in one of `PERSON_COLUMNS`:
+    what `scrub_document_people` rewrites, under the block's legal-hold filter. Read
+    from every replica's writes, so a version a write stored a moment ago counts."""
+    held_sql, held_params = doc_filter_sql(DOCUMENTS)
+    with sequential_reads():
+        found = await (ch or _default_client()).query_all(
+            f"SELECT DISTINCT namespace, source_uri FROM {DOCUMENTS}"
+            f" WHERE org = {{org:String}} AND {DOCUMENT_PERSON}{held_sql}",
+            {"org": org, "spellings": list(spellings), **held_params},
+        )
+    return [(str(r["namespace"]), str(r["source_uri"])) for r in found]
 
 
 async def scrub_document_people(

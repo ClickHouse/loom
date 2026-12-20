@@ -258,6 +258,9 @@ async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRest
             raise PreconditionFailedError(
                 "the document changed while it was restored; call knowledge.restore again"
             )
+        # The row written back is the one read under the claim: a user erasure writes
+        # ERASED over a name in place, which moves no version.
+        doc = current
         # A move writes its row under this claim, right after its tombstone: a restore that
         # read the tombstone before that row lands finds it here.
         if (moved_to := await _moved_to(doc)) is not None:
