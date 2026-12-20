@@ -268,9 +268,10 @@ def _observe(host: str, seen: Posture) -> None:
 def _log_held(host: str, scope: tuple[str, str], restricted: tuple[str, str]) -> None:
     """One WARNING per host, scope and restricted scope a minute: the host, the call's org
     and namespace and, when another, the one whose text held it, never the URL's path or
-    what the call carried. Nothing under private work, whose log lines are dropped: a key
-    kept for one would hold the org and the mirror's name, and silence the next public
-    hold's line for a minute."""
+    what the call carried. Nothing under private work or while a mirror-marked request's
+    HTTP owner is bound (`public_diagnostics`), where log lines are dropped: a key kept for
+    one would hold the org and the mirror's name, and silence the next public hold's line
+    for a minute."""
     if not public_diagnostics():
         return
     key = (host, *scope, restricted)

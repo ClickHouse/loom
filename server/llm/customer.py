@@ -289,13 +289,12 @@ def _customer_named(org: str) -> str:
 
 
 def _unattributed(why: str) -> NoReturn:
-    """Refuse a call that names no one, logged once a minute by what made it, outside
-    private work."""
+    """Refuse a call that names no one, logged once a minute by what made it, but not under
+    private work or while a mirror-marked request's HTTP owner is bound."""
     what = feature()
     # Logged here: a fail-open caller (a reranker, a degraded leg) may swallow
-    # the error, and the missed path must still show by its code. Private work's line
-    # would be dropped (`public_log`): it takes no slot, or the next public one within
-    # the minute goes unlogged.
+    # the error, and the missed path must still show by its code.
+    # No slot where public_log drops the line, or the next public one goes unlogged.
     now = time.monotonic()
     if public_diagnostics() and now - _logged_at.get(what, -_LOG_EVERY_S) >= _LOG_EVERY_S:
         _logged_at[what] = now

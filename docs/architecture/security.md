@@ -3377,10 +3377,11 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   attempt spent, as for any held model call; a reranker keeps its input order and a
   classifier the caller's type, and a knowledge search serves its hits unnarrowed, naming
   `spans_unnarrowed` in `degraded`. A namespace's own classifier off the gateway sends no
-  key, so a restricted namespace's text reaches it only at a loopback or allowed host.
-  Outside [private work](live-broker.md#private-work), a hold is logged once a minute per
-  host and scope, with the host, org and namespace, never the URL's path or the text;
-  under it nothing is logged.
+  key, so a restricted namespace's text reaches it only at a loopback or allowed host. A
+  hold is logged once a minute per host and scope, with the host, org and namespace, never
+  the URL's path or the text, and not at all under [private
+  work](live-broker.md#private-work) or while a mirror-marked request's HTTP owner is
+  bound.
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless in the last
@@ -3468,24 +3469,27 @@ and the file host it redirects to; the object store's AWS host
 (`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
 the setting, a request goes to the endpoint's own host); the STS host the analytics
 export's role assumption reaches; or the metadata or token service a cloud provider's
-credential refresh reaches. Run `report` first and list what Health names.
+credential refresh reaches. Run `report` first and list what Health names. Health leaves
+out the calls made under private work or while a mirror-marked request's HTTP owner is
+bound (reads of a namespace that holds a mirrored source; below): before `enforce`, also
+check that every host those reads reach is listed.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a
 process logs it and writes a row to `loom.agent_events`: org and namespace `''`, kind
 `egress`, operation `egress.refused`, the host, component and mode in `args`. The row
 names no tenant and holds no content, and no per-org read reaches it. A call made under
-[private work](live-broker.md#private-work) counts, logs and writes nothing, as no metric,
-log line or shared row of that work does, so Health does not list a host that only private
-work calls. The reads across orgs that count ledger rows (`fleet.cost`, the deploy delta,
-the analytics export's `usage`) leave kind `egress` out; an older release serving beside
-this one during a rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md),
-rule 491). The row is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at
-its default of 0. `/v1/health` reads the last hour's rows across replicas: the
-`egress_refused` problem counts the hosts, is `warn` when a call was refused and `info`
-when every one was only reported, and names the hosts and components only to a platform
-admin and `loom doctor`. `loom settings history outbound_hosts_allowlist` names who
-changed the list.
+[private work](live-broker.md#private-work) or while a mirror-marked request's HTTP owner
+is bound counts, logs and writes nothing, since none of the three may depend on what a
+mirror holds, so Health does not list a host that only such calls reach. The reads across
+orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics export's
+`usage`) leave kind `egress` out; an older release serving beside this one during a
+rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule 491). The row
+is kept as long as `LOOM_RETENTION_AGENT_EVENTS_DAYS` says, forever at its default of 0.
+`/v1/health` reads the last hour's rows across replicas: the `egress_refused` problem
+counts the hosts, is `warn` when a call was refused and `info` when every one was only
+reported, and names the hosts and components only to a platform admin and `loom doctor`.
+`loom settings history outbound_hosts_allowlist` names who changed the list.
 
 `enforce` is refused at save (409 `PRECONDITION_FAILED`, reason `fleet_not_ready`) while a
 live process runs a release without the check, which would keep sending to unlisted hosts

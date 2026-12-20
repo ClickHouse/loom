@@ -5,6 +5,7 @@ problem built from those rows, and the egress state `ops.capabilities` reports."
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import threading
@@ -15,8 +16,8 @@ from typing import Any
 
 import pytest
 
-from server.core import hosts
-from server.core.diagnostics import codes_only, private_work
+from server.core import hosts, request_work
+from server.core.diagnostics import private_work, public_diagnostics
 from server.observability import egress, events, metrics
 from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
@@ -88,21 +89,40 @@ def test_a_row_belongs_to_the_deployment_and_holds_no_content(
     assert (reported.success, reported.error_code) == (True, "")
 
 
-def test_a_call_under_private_work_leaves_the_minutes_line_and_row_to_a_public_one(
+@contextlib.contextmanager
+def _not_public(kind: str) -> Iterator[None]:
+    """Private work, or a request whose HTTP owner a mirror leg marked, the call running
+    under a later bag of its own: outside private work."""
+    if kind == "private_work":
+        with private_work():
+            yield
+        return
+    with request_work.http_owner({"type": "http"}):
+        with request_work.bind(request_work.RequestWork()):
+            assert request_work.mark_mirrored()
+        with request_work.bind(request_work.RequestWork()):
+            yield
+
+
+@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row_to_a_public_one(
     world: tuple[_Counter, _Emitter],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    kind: str,
 ) -> None:
-    """Private work's tick, line and row are all dropped (`public_only`, `public_log`, the
-    emitter): the same call outside it within the minute still writes its own."""
+    """Such a call writes no tick, line or row: the same call within the minute under an
+    ordinary request still writes its own."""
     counter, emitter = world
-    rows: list[bool] = []  # whether each row was emitted under private work
-    monkeypatch.setattr(emitter, "emit_threadsafe", lambda event: rows.append(codes_only()))
+    rows: list[bool] = []  # whether diagnostics were public when each row was emitted
+    monkeypatch.setattr(emitter, "emit_threadsafe", lambda event: rows.append(public_diagnostics()))
     caplog.set_level(logging.WARNING, logger=egress.log.name)
-    with private_work():
+    with _not_public(kind):
+        assert not public_diagnostics()
         egress.observe("unlisted.example.com", "web", "report")
-    egress.observe("unlisted.example.com", "web", "report")
-    assert rows == [False]
+    with request_work.http_owner({"type": "http"}):
+        egress.observe("unlisted.example.com", "web", "report")
+    assert rows == [True]
     assert [r.getMessage() for r in caplog.records if r.name == egress.log.name] == [
         "egress: reported a call to unlisted host unlisted.example.com (web)"
     ]
