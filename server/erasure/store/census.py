@@ -20,8 +20,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from clickhouse_connect.driver.exceptions import ClickHouseError
+
 from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
+from server.core.errors import BACKEND_NOT_NOW, EgressRefused
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
 from server.erasure.store import steps_held
@@ -81,10 +84,17 @@ from server.erasure.store.predicates import (
     session_pred,
 )
 from server.erasure.store.provider_copies import copy_residue
-from server.erasure.store.steps_memory import SESSION_OUTCOME_TABLES, TERM_AGGREGATE_TABLES
+from server.erasure.store.steps_memory import (
+    SESSION_OUTCOME_TABLES,
+    TERM_AGGREGATE_TABLES,
+    catalog_rows_without_bytes,
+)
 from server.erasure.store.steps_pg import (
+    GONE_ROWS_KEYS,
     GOVERNANCE_OUTBOX_REASON,
     PG_CENSUS,
+    GoneRows,
+    count_upload_records_as_read,
     erased_message_terms,
     erased_messages,
     pg_census,
@@ -1737,6 +1747,7 @@ async def residue_census(
                 held_documents=held,
                 held_namespaces=held_ns,
                 held_originals=originals,
+                gone=await _gone_rows(org, scope_type, held_ns, ch=ch),
             )
         )
         if scope_type != "session":
@@ -1789,6 +1800,61 @@ async def _pg_held(
     if not pg.enabled() or scope_type == "session":
         return [], [], []
     return await steps_held.held_addresses(org, scope_type, scope_value, spellings=spellings, ch=ch)
+
+
+async def _gone_rows(
+    org: str, scope_type: str, held_ns: Sequence[str], *, ch: _CHClient | None
+) -> GoneRows:
+    """What a namespace scope's `pg_document_catalog.delete` deletes in its held
+    namespaces by its walk (`steps_memory.catalog_rows_without_bytes`), counted a page
+    at a time as the walk goes: the catalog rows whose bytes are gone, and the upload
+    records the step deletes with each page of them. The census walks as the step
+    does, so it counts no row the step keeps. Nothing for another scope, and nothing
+    with no held namespace."""
+    if scope_type != "namespace" or not held_ns:
+        return GoneRows()
+    catalog = uploaders = 0
+    async for namespace, gone in catalog_rows_without_bytes(org, held_ns, ch=ch):
+        catalog += len(gone)
+        uploaders += await count_upload_records_as_read(org, namespace, gone)
+    return GoneRows(catalog, uploaders)
+
+
+def _unread_store(e: Exception) -> str:
+    """The store a walk of the held namespaces failed to read. The bucket for a listing:
+    one the store failed or refused, one the outbound host allowlist refused, since the
+    listing is the walk's only send that check sees, and one with no bucket client
+    installed. ClickHouse for an error of its driver or of its client, a statement past
+    its deadline and a busy pool among them (`BACKEND_NOT_NOW`). Postgres otherwise,
+    which holds the pages the walk reads and the upload records it counts. Both reads
+    are pooled, and a busy Postgres pool is checked before ClickHouse's errors, since
+    `BACKEND_NOT_NOW` holds its base class."""
+    if isinstance(e, (object_store.ObjectStoreError, EgressRefused)):
+        return "bucket"
+    if object_store.client_missing(e):
+        return "bucket"
+    if isinstance(e, pg.PgPoolBusyError):
+        return "postgres"
+    return "clickhouse" if isinstance(e, (ClickHouseError, *BACKEND_NOT_NOW)) else "postgres"
+
+
+async def _gone_rows_or_unread(
+    org: str,
+    scope_type: str,
+    held_ns: Sequence[str],
+    errors: dict[str, Exception],
+    *,
+    ch: _CHClient | None,
+) -> GoneRows | None:
+    """`_gone_rows` for evidence: a walk that fails answers None and files its error in
+    `errors` under the store it could not read, so every other count stands."""
+    try:
+        return await _gone_rows(org, scope_type, held_ns, ch=ch)
+    except pg.AuthorityMismatch:
+        raise  # another deployment's database: a refusal, not a store that failed
+    except Exception as e:  # noqa: BLE001 — the other counts stand; the caller reports the error
+        errors[_unread_store(e)] = e
+        return None
 
 
 async def table_residue(
@@ -1976,24 +2042,32 @@ async def evidence_census(
 ) -> tuple[dict[str, int], dict[str, Exception]]:
     """`residue_census` for evidence, not a verdict: ClickHouse's tables, then Postgres
     and the bucket each on its own, so a store that cannot be read (often why a step
-    failed) costs only its own counts. Returns the counts and each such store's error."""
+    failed) costs only its own counts. A walk of the held namespaces that fails costs what
+    it adds to the counts of its tables (`GONE_ROWS_KEYS`), which are short without it. A
+    short count above zero is answered: it is a lower bound, as `object_residue`'s is,
+    and reopens the table's step. A short count of zero is left out, as an unread
+    store's counts are, so a resume reads the ledger's count of that table.
+    Returns the counts and each such store's error."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
     try:
         held_ns, held, originals = await _pg_held(
             org, scope_type, scope_value, spellings or (), ch=ch
         )
-        out.update(
-            await pg_residue(
-                org,
-                scope_type,
-                scope_value,
-                spellings=spellings or (),
-                held_documents=held,
-                held_namespaces=held_ns,
-                held_originals=originals,
-            )
+        gone = await _gone_rows_or_unread(org, scope_type, held_ns, errors, ch=ch)
+        counts = await pg_residue(
+            org,
+            scope_type,
+            scope_value,
+            spellings=spellings or (),
+            held_documents=held,
+            held_namespaces=held_ns,
+            held_originals=originals,
+            gone=GoneRows() if gone is None else gone,
         )
+        if gone is None:
+            counts = {t: n for t, n in counts.items() if n or t not in GONE_ROWS_KEYS}
+        out.update(counts)
         if scope_type != "session":  # a pre-copy holds nothing of a session
             out.update(
                 await _pre_copy_residue(org, scope_type, scope_value, spellings or (), ch=ch)

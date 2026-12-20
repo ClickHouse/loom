@@ -13,21 +13,29 @@ import asyncio
 import contextlib
 import hashlib
 import json
-from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+import sys
+from collections.abc import AsyncIterator, Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import OperationalError
 
 from server import boot
 from server.cli import restore as cli_restore
 from server.core import authority_copy, ch_params, mode_steps, pg, pg_cursors
 from server.core import object_store as objects
-from server.core.errors import ValidationError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    EgressRefused,
+    OverloadedError,
+    ValidationError,
+)
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.scopes import Unfinished
-from server.erasure.store import mutations, org_scope, steps_pg
+from server.erasure.store import mutations, org_scope, steps_memory, steps_pg
 from server.knowledge.app import blobs_boot, originals_restore
 from server.knowledge.domain import sweep_cursors
 from server.knowledge.store import blobs, pg_blobs
@@ -36,7 +44,9 @@ from server.knowledge.store.documents import LIVE_ORIGINAL_SQL
 from server.knowledge.store.ingestions import HELD_SQL
 from server.knowledge.workers import blob_gc
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.no_egress import no_sockets
 
 ORG, NS = "acme", "team"
 SHA = "a" * 64
@@ -1266,8 +1276,10 @@ def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_orig
     """A user scope's count of upload records leaves out those of the held originals
     handed to it and names no namespace, so it counts every other record of the user's
     in a held namespace too, one the step left there among them; a namespace scope's
-    count leaves the held namespaces out."""
-    by_namespace = " AND NOT (namespace = ANY($3::text[]))"
+    count leaves the held namespaces out but for the upload records its own step deletes
+    there for having no catalog row."""
+    by_namespace = f" AND (NOT (namespace = ANY($3::text[])) OR {LONE_RECORDS.format(n=4)})"
+    age = float(settings.document_blob_min_age_seconds)
     count = "SELECT count(*) FROM loom.document_uploaders WHERE org = $1 AND "
 
     def counted(scope_type: str, scope: Any, **held: Any) -> list[tuple[str, tuple[Any, ...]]]:
@@ -1291,7 +1303,10 @@ def test_a_user_census_counts_a_held_namespaces_upload_records_but_the_held_orig
         (count + "user_id = $2" + NOT_HELD_ORIGINALS, ("o", "u", ["held"], [SHA]))
     ]
     assert counted("namespace", ["held", "open"], held_originals=[("held", SHA)]) == [
-        (count + "namespace = ANY($2::text[])" + by_namespace, ("o", ["held", "open"], ["held"]))
+        (
+            count + "namespace = ANY($2::text[])" + by_namespace,
+            ("o", ["held", "open"], ["held"], age),
+        )
     ]
 
 
@@ -1410,4 +1425,846 @@ def test_a_users_upload_records_are_read_for_the_namespaces_given(
     assert sent == [
         (every + " AND namespace = ANY($3::text[])", (ORG, "ana", [NS])),
         (every, (ORG, "ana")),
+    ]
+
+
+# ---- A namespace's catalog step beside a legal hold ----
+
+OTHER = "b" * 64
+LOCATED, LISTED = "c" * 64, "d" * 64
+REPLACED, UNNAMED = "e" * 64, "f" * 64
+PAGE_READ = (
+    "SELECT sha256, location, starts_with(location, $5) AND "
+    "cardinality(string_to_array(substr(location, length($5) + 1), '/')) = 4 AS under_root, "
+    "written_at FROM loom.document_catalog WHERE org = $1 AND namespace = $2 AND sha256 > $3 "
+    "ORDER BY sha256 LIMIT $4"
+)
+DELETE_AS_READ = (
+    "DELETE FROM loom.document_catalog WHERE org = $1 AND namespace = $2 AND "
+    "(sha256, location, written_at) IN "
+    "(SELECT * FROM unnest($3::text[], $4::text[], $5::timestamptz[])) "
+    "RETURNING sha256, written_at"
+)
+RECORDS_AS_READ = (
+    "unnest($3::text[], $4::timestamptz[]) AS g(sha256, written_at) "
+    "WHERE u.org = $1 AND u.namespace = $2 AND u.sha256 = g.sha256 "
+    "AND u.created_at <= g.written_at"
+)
+DELETE_RECORDS = "DELETE FROM loom.document_uploaders u USING " + RECORDS_AS_READ
+COUNT_RECORDS = "SELECT count(*) FROM loom.document_uploaders u, " + RECORDS_AS_READ
+# An upload record whose original has no catalog row, as old as the sweep's minimum age:
+# the age clause is the one the sweep deletes the same records under
+# (`pg_blobs.forget_uploads`).
+LONE_RECORDS = (
+    "NOT EXISTS (SELECT 1 FROM loom.document_catalog c WHERE c.org = "
+    "loom.document_uploaders.org AND c.namespace = loom.document_uploaders.namespace "
+    "AND c.sha256 = loom.document_uploaders.sha256) "
+    "AND " + pg_blobs._OLDER.format(col="created_at", n="{n}")
+)
+# When every catalog row of a case was written, and a time before and after it.
+WRITTEN = datetime(2026, 1, 1, 12, tzinfo=UTC)
+BEFORE, LATER = WRITTEN - timedelta(minutes=5), WRITTEN + timedelta(minutes=5)
+
+
+def _object(namespace: str, sha: str, write: str = "w1") -> str:
+    """Where a write of the original is stored, in Loom's layout under the bucket."""
+    return objects.Location(BUCKET, objects.original_prefix("o", namespace, sha) + write).uri()
+
+
+def _key(namespace: str, sha: str, write: str = "w1") -> str:
+    return objects.Location.parse(_object(namespace, sha, write)).key
+
+
+class _Catalog:
+    """Postgres as a namespace's walk meets it: each namespace's catalog rows (hash,
+    location), every one written at `WRITTEN` unless `written` says otherwise, and its
+    upload records (hash, time). A page is read in hash order; a delete takes the rows
+    whose location and write time are the ones bound, then the upload records of the
+    hashes it took that are no later than their row. Every statement is recorded, and
+    each transaction's statements."""
+
+    def __init__(
+        self,
+        rows: dict[str, list[tuple[str, str]]],
+        records: dict[str, list[tuple[str, datetime]]] | None = None,
+    ) -> None:
+        self.rows = rows
+        self.records = records or {}
+        self.written: dict[tuple[str, str], datetime] = {}
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+        self.transactions: list[list[str]] = []
+
+    def at(self, namespace: str, sha: str) -> datetime:
+        return self.written.get((namespace, sha), WRITTEN)
+
+    @contextlib.asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_Catalog]:
+        self.transactions.append([])
+        yield self
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, args))
+        if sql == PAGE_READ:
+            _, namespace, after, limit, root = args
+            page = sorted(r for r in self.rows.get(namespace, []) if r[0] > after)[:limit]
+            return [
+                {
+                    "sha256": sha,
+                    "location": at,
+                    "under_root": at.startswith(root) and len(at[len(root) :].split("/")) == 4,
+                    "written_at": self.at(namespace, sha),
+                }
+                for sha, at in page
+            ]
+        assert sql == DELETE_AS_READ
+        self.transactions[-1].append(sql)
+        _, namespace, shas, locations, times = args
+        bound = set(zip(shas, locations, times, strict=True))
+        doomed = [r for r in self.rows[namespace] if (*r, self.at(namespace, r[0])) in bound]
+        self.rows[namespace] = [r for r in self.rows[namespace] if r not in doomed]
+        return [{"sha256": sha, "written_at": self.at(namespace, sha)} for sha, _ in doomed]
+
+    def _as_read(self, namespace: str, shas: list[str], times: list[datetime]) -> list[Any]:
+        by = dict(zip(shas, times, strict=True))
+        found = self.records.get(namespace, [])
+        return [r for r in found if r[0] in by and r[1] <= by[r[0]]]
+
+    async def execute(self, sql: str, *args: Any) -> str:
+        self.sent.append((sql, args))
+        assert sql == DELETE_RECORDS
+        self.transactions[-1].append(sql)
+        _, namespace, shas, times = args
+        doomed = self._as_read(namespace, shas, times)
+        if doomed:
+            self.records[namespace] = [r for r in self.records[namespace] if r not in doomed]
+        return f"DELETE {len(doomed)}"
+
+    async def fetchval(self, sql: str, *args: Any) -> int:
+        self.sent.append((sql, args))
+        assert sql == COUNT_RECORDS
+        _, namespace, shas, times = args
+        return len(self._as_read(namespace, shas, times))
+
+    def deletes(self) -> list[tuple[Any, ...]]:
+        return [args for sql, args in self.sent if sql == DELETE_AS_READ]
+
+    def read(self) -> list[str]:
+        """The namespace of each page read."""
+        return [args[1] for sql, args in self.sent if sql == PAGE_READ]
+
+
+class _Bucket:
+    """The bucket as a listing meets it: its keys in order, a page of at most `size`
+    under a prefix and past a key, with each listing recorded as (prefix, the key it
+    starts after). With no keys given every listing fails."""
+
+    def __init__(self, keys: Iterable[str] | None, size: int = 1000) -> None:
+        self.keys = None if keys is None else sorted(keys)
+        self.size = size
+        self.listings: list[tuple[str, str]] = []
+
+    async def list_page(
+        self, _bucket: str, prefix: str, *, start_after: str = "", max_keys: int = 1000
+    ) -> objects.Page:
+        self.listings.append((prefix, start_after))
+        if self.keys is None:
+            raise objects.ObjectStoreError("refused", operation="list")
+        found = [k for k in self.keys if k.startswith(prefix) and k > start_after]
+        page = found[: min(self.size, max_keys)]
+        listed = [objects.Listed(key, WRITTEN) for key in page]
+        return objects.Page(listed, len(found) > len(page), WRITTEN)
+
+
+def _walk_world(
+    monkeypatch: pytest.MonkeyPatch,
+    rows: dict[str, list[tuple[str, str]]],
+    *,
+    keys: Iterable[str] | None = (),
+    bucket: str = BUCKET,
+    size: int = 1000,
+    records: dict[str, list[tuple[str, datetime]]] | None = None,
+) -> tuple[_Catalog, _Bucket]:
+    """The Postgres authority with `rows` as the catalog and `records` as the upload
+    records, and a bucket holding `keys`, whose listings fail with no `keys`."""
+    catalog, store = _Catalog(rows, records), _Bucket(keys, size)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", catalog.fetch)
+    monkeypatch.setattr(pg, "fetchval", catalog.fetchval)
+    monkeypatch.setattr(pg, "transaction", catalog.transaction)
+    monkeypatch.setattr(settings, "document_s3_bucket", bucket)
+    monkeypatch.setattr(objects, "list_page", store.list_page)
+    return catalog, store
+
+
+def _bytes_held(*shas: str, then: Callable[[], None] | None = None) -> RecordingCH:
+    """ClickHouse holding a bytes row of each of `shas`, and of no other original; `then`
+    runs once it answered."""
+
+    def no_row(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if then is not None:
+            then()
+        return [{"sha": sha} for sha in params["shas"] if sha not in shas]
+
+    return RecordingCH().on("FROM loom.document_blobs", no_row)
+
+
+def _walked(ch: RecordingCH, namespace: str = "held") -> list[Any]:
+    """Every page the walk of the namespace answers."""
+
+    async def pages() -> list[Any]:
+        walk = steps_memory.catalog_rows_without_bytes("o", [namespace], ch=ch)
+        return [(ns, [row.sha for row in gone]) async for ns, gone in walk]
+
+    return asyncio.run(pages())
+
+
+def test_a_namespaces_catalog_step_deletes_beside_a_hold_the_rows_neither_store_holds_bytes_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In a held namespace the walk deletes the catalog row of an original with no bytes
+    row in ClickHouse and no object under its prefix, whether or not the row names an
+    object. A row whose bytes row stands stays, also when it names an object that is
+    not there; so does a row with an object under its original's prefix, the one it
+    names or another write of the same bytes. Each delete is bound to the org, the
+    namespace and the hashes, and guarded by the location and the write time the page
+    read. A page sends ClickHouse every hash it holds and lists the bucket once, and a
+    namespace of the scope with no hold is not read."""
+    gone_object = _object("held", LOCATED)
+    rows = {
+        "held": [
+            (SHA, ""),
+            (OTHER, ""),
+            (LOCATED, gone_object),
+            (LISTED, _object("held", LISTED)),
+            (REPLACED, _object("held", REPLACED)),
+            (UNNAMED, _object("held", UNNAMED)),
+        ],
+        "open": [(SHA, "")],
+    }
+    # The object LISTED's row names, and another write of REPLACED's bytes.
+    keys = [_key("held", LISTED), _key("held", REPLACED, "w2")]
+    catalog, bucket = _walk_world(monkeypatch, rows, keys=keys)
+    ch = _bytes_held(SHA, UNNAMED)
+
+    with mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)):
+        deleted = asyncio.run(
+            steps_memory.delete_catalog_rows_without_bytes("o", ["held", "open"], ch=ch)
+        )
+
+    assert deleted == 2
+    assert catalog.deletes() == [
+        ("o", "held", [OTHER, LOCATED], ["", gone_object], [WRITTEN, WRITTEN])
+    ]
+    assert [sha for sha, _ in catalog.rows["held"]] == [SHA, LISTED, REPLACED, UNNAMED]
+    assert catalog.rows["open"] == [(SHA, "")]
+    assert catalog.read() == ["held"]
+    [read] = ch.calls
+    assert read.sql == steps_memory._NO_BYTES_ROW
+    assert read.params == {
+        "org": "o",
+        "ns": "held",
+        "shas": [SHA, OTHER, LOCATED, LISTED, REPLACED, UNNAMED],
+        "first": SHA,
+        "last": UNNAMED,
+    }
+    # One listing, from the first hash ClickHouse holds no bytes of.
+    assert bucket.listings == [
+        (objects.namespace_prefix("o", "held"), objects.original_prefix("o", "held", OTHER))
+    ]
+
+
+def test_a_page_deletes_with_its_rows_the_upload_records_written_no_later_than_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rows of a page and the upload records of their originals go in one
+    transaction: the delete of the catalog rows answers the hashes it took with their
+    write times, and the delete of the records is bound to those. A record written
+    after its original's catalog row stays, as one of an upload still storing its bytes
+    is, and so does every record of an original whose row stays."""
+    records = {"held": [(OTHER, BEFORE), (OTHER, WRITTEN), (OTHER, LATER), (SHA, BEFORE)]}
+    rows = {"held": [(SHA, ""), (OTHER, "")]}
+    catalog, _ = _walk_world(monkeypatch, rows, bucket="", records=records)
+
+    with mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)):
+        deleted = asyncio.run(
+            steps_memory.delete_catalog_rows_without_bytes("o", "held", ch=_bytes_held(SHA))
+        )
+
+    assert deleted == 3  # a catalog row and two upload records
+    assert catalog.transactions == [[DELETE_AS_READ, DELETE_RECORDS]]
+    assert catalog.sent[1:] == [
+        (DELETE_AS_READ, ("o", "held", [OTHER], [""], [WRITTEN])),
+        (DELETE_RECORDS, ("o", "held", [OTHER], [WRITTEN])),
+    ]
+    assert catalog.records == {"held": [(OTHER, LATER), (SHA, BEFORE)]}
+
+
+def test_a_row_written_again_since_its_page_was_read_keeps_its_row_and_its_records(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An upload of the same bytes lands after the page and ClickHouse were read: the
+    catalog row keeps its empty location and takes a new write time. The delete matches
+    no row, deletes no upload record, and the next run reads the row anew."""
+    rows = {"held": [(OTHER, "")]}
+    records = {"held": [(OTHER, BEFORE)]}
+    catalog, _ = _walk_world(monkeypatch, rows, bucket="", records=records)
+
+    def uploaded_again() -> None:
+        catalog.written["held", OTHER] = LATER
+        catalog.records["held"].append((OTHER, LATER))
+
+    with mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)):
+        deleted = asyncio.run(
+            steps_memory.delete_catalog_rows_without_bytes(
+                "o", "held", ch=_bytes_held(then=uploaded_again)
+            )
+        )
+
+    assert deleted == 0
+    assert catalog.deletes() == [("o", "held", [OTHER], [""], [WRITTEN])]
+    assert catalog.transactions == [[DELETE_AS_READ]]
+    assert catalog.rows == rows and catalog.records == {"held": [(OTHER, BEFORE), (OTHER, LATER)]}
+
+
+@pytest.mark.parametrize(
+    ("mode", "walked"),
+    [("exclude", ["held"]), ("by address", ["held"]), ("outside", ["held"]), ("include", [])],
+)
+def test_a_namespaces_walk_runs_once_per_held_namespace_and_not_in_a_page_of_originals(
+    monkeypatch: pytest.MonkeyPatch, mode: str, walked: list[str]
+) -> None:
+    """The walk runs in the step's single run under one filter, in a replay's run under
+    the filter by address, and past one filter in the run outside the held namespaces.
+    A run that keeps to a page of originals walks nothing, and neither does a run with
+    no hold."""
+    filters = {
+        "exclude": HELD.exclusion(ch_params.chunks),
+        "by address": HELD.by_address(set()),
+        "outside": HELD.outside(),
+        "include": include(ch_params.chunks, [], [], [], [("held", SHA)]),
+    }
+    catalog, _ = _walk_world(monkeypatch, {"held": [(OTHER, "")], "open": [(OTHER, "")]})
+
+    def run() -> int:
+        return asyncio.run(
+            steps_memory.delete_catalog_rows_without_bytes("o", ["held", "open"], ch=_bytes_held())
+        )
+
+    with mutations.doc_filter_scope(filters[mode]):
+        assert run() == len(walked)
+    assert catalog.read() == walked
+    assert run() == 0  # with no hold
+    assert catalog.read() == walked
+
+
+@pytest.mark.parametrize("bucket", [BUCKET, ""], ids=["another bucket and prefix", "no bucket"])
+def test_a_row_naming_an_object_the_walk_cannot_list_is_kept_and_not_counted(
+    monkeypatch: pytest.MonkeyPatch, bucket: str
+) -> None:
+    """A catalog row naming an object in another bucket, under another prefix, deeper
+    than Loom lays a key out or under the prefix of another original, and any located
+    row with no bucket configured: no store holds bytes of it, and the walk still
+    answers nothing, so the step keeps it and the census does not count it. Nothing is
+    listed for a page of such rows."""
+    elsewhere = [
+        (SHA, f"s3://former/{settings.document_s3_prefix}/o/held/{SHA}/w1"),
+        (OTHER, f"s3://{BUCKET}/former/o/held/{OTHER}/w1"),
+        (LOCATED, _object("held", LOCATED) + "/part"),
+        (LISTED, _object("held", REPLACED)),
+        (REPLACED, _object("open", REPLACED)),
+    ]
+    if not bucket:
+        elsewhere.append((UNNAMED, _object("held", UNNAMED)))
+    catalog, store = _walk_world(monkeypatch, {"held": elsewhere}, bucket=bucket)
+
+    assert _walked(_bytes_held()) == []
+    assert store.listings == [] and catalog.deletes() == []
+
+
+def test_a_listing_that_fails_fails_the_step_and_deletes_nothing_of_its_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page holds a row with no bytes row and a row naming an object, and the bucket
+    cannot be listed: the step raises, and both rows stay for the run that reads the
+    page again."""
+    rows = {"held": [(OTHER, ""), (LOCATED, _object("held", LOCATED))]}
+    catalog, store = _walk_world(monkeypatch, rows, keys=None)
+
+    with (
+        mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)),
+        pytest.raises(objects.ObjectStoreError),
+    ):
+        asyncio.run(steps_memory.delete_catalog_rows_without_bytes("o", "held", ch=_bytes_held()))
+
+    assert len(store.listings) == 1
+    assert catalog.deletes() == []
+    assert len(catalog.rows["held"]) == 2
+
+
+def test_the_walk_reads_a_namespace_in_pages_and_deletes_each_page_before_the_next(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Three rows with no bytes, a page of two rows: the walk reads past the last hash
+    of each page, the rows of the first page are deleted before the second is read, and
+    each page lists its own range of the bucket."""
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    catalog, store = _walk_world(monkeypatch, {"held": [(SHA, ""), (OTHER, ""), (LOCATED, "")]})
+
+    with mutations.doc_filter_scope(HELD.outside()):
+        assert (
+            asyncio.run(
+                steps_memory.delete_catalog_rows_without_bytes("o", "held", ch=_bytes_held())
+            )
+            == 3
+        )
+
+    root = objects.Location(BUCKET, objects.root_prefix()).uri()
+    assert catalog.sent == [
+        (PAGE_READ, ("o", "held", "", 2, root)),
+        (DELETE_AS_READ, ("o", "held", [SHA, OTHER], ["", ""], [WRITTEN, WRITTEN])),
+        (DELETE_RECORDS, ("o", "held", [SHA, OTHER], [WRITTEN, WRITTEN])),
+        (PAGE_READ, ("o", "held", OTHER, 2, root)),
+        (DELETE_AS_READ, ("o", "held", [LOCATED], [""], [WRITTEN])),
+        (DELETE_RECORDS, ("o", "held", [LOCATED], [WRITTEN])),
+    ]
+    under = objects.namespace_prefix("o", "held")
+    assert store.listings == [
+        (under, objects.original_prefix("o", "held", SHA)),
+        (under, objects.original_prefix("o", "held", LOCATED)),
+    ]
+
+
+def test_a_pages_listing_holds_the_first_and_the_last_original_and_ends_past_the_last(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of the hashes b, c and d, none with a bytes row. The bucket holds an object
+    of the first and of the last, so both rows stay and the middle one goes. An object
+    of a hash before the first is not listed; one of a hash between two rows, which no
+    row names, changes nothing; and the listing ends at the first key past the last
+    hash, so the objects after it are not read."""
+    rows = {"held": [(OTHER, _object("held", OTHER)), (LOCATED, ""), (LISTED, "")]}
+    between = "c" * 63 + "f"
+    keys = [
+        _key("held", SHA),
+        _key("held", OTHER),
+        _key("held", between),
+        _key("held", LISTED),
+        _key("held", REPLACED),
+        _key("held", UNNAMED),
+    ]
+    _, store = _walk_world(monkeypatch, rows, keys=keys, size=2)
+
+    assert _walked(_bytes_held()) == [("held", [LOCATED])]
+    under = objects.namespace_prefix("o", "held")
+    # Two keys a listing: b and the hash between, then d and the first key past it.
+    assert store.listings == [
+        (under, objects.original_prefix("o", "held", OTHER)),
+        (under, _key("held", between)),
+    ]
+
+
+def test_a_listing_reads_every_object_of_its_range_however_many_listings_that_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first original of the page holds five writes and the last holds one, two keys
+    a listing: the walk lists on until it has read the last original's prefix, and
+    both rows stay."""
+    rows = {"held": [(OTHER, ""), (LOCATED, "")]}
+    keys = [_key("held", OTHER, f"w{n}") for n in range(5)] + [_key("held", LOCATED)]
+    _, store = _walk_world(monkeypatch, rows, keys=keys, size=2)
+
+    assert _walked(_bytes_held()) == []
+    assert len(store.listings) == 3
+
+
+def test_a_namespaces_listing_reads_nothing_of_a_namespace_whose_name_starts_with_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The namespaces `held-2` and `held2` hold an object of the same bytes: the listing
+    of `held` is under its own prefix, which ends at the name, so the row of `held`
+    goes."""
+    rows = {"held": [(OTHER, _object("held", OTHER))]}
+    keys = [_key("held-2", OTHER), _key("held2", OTHER)]
+    _, store = _walk_world(monkeypatch, rows, keys=keys)
+
+    assert _walked(_bytes_held()) == [("held", [OTHER])]
+    assert store.listings == [
+        (objects.namespace_prefix("o", "held"), objects.original_prefix("o", "held", OTHER))
+    ]
+
+
+def test_a_page_whose_bytes_all_stand_in_clickhouse_lists_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With a bucket configured, a page whose every hash has a bytes row answers nothing
+    and costs no listing; its hashes go to ClickHouse a parameter's worth a statement."""
+    monkeypatch.setattr(steps_memory, "chunks", lambda shas: [shas[:2], shas[2:]])
+    rows = {"held": [(SHA, ""), (OTHER, _object("held", OTHER)), (LOCATED, "")]}
+    _, store = _walk_world(monkeypatch, rows)
+    ch = _bytes_held(SHA, OTHER, LOCATED)
+
+    assert _walked(ch) == []
+    assert store.listings == []
+    assert [(c.params["shas"], c.params["first"], c.params["last"]) for c in ch.calls] == [
+        ([SHA, OTHER], SHA, OTHER),
+        ([LOCATED], LOCATED, LOCATED),
+    ]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_the_read_of_missing_bytes_answers_a_hash_with_no_bytes_row_in_its_namespace() -> None:
+    """Run on the table: of a page's hashes it answers the one no row holds, the one
+    whose only row names an object, and the one only another namespace or org holds
+    the bytes of; not the first and the last, which each have a bytes row."""
+    insert = (
+        "INSERT INTO loom.document_blobs (org, namespace, sha256, data, size, location) VALUES "
+        f"('o', 'held', '{SHA}', 'x', 1, ''), "
+        f"('o', 'held', '{LOCATED}', '', 1, 's3://b/k'), "
+        f"('o', 'open', '{LISTED}', 'x', 1, ''), "
+        f"('p', 'held', '{LISTED}', 'x', 1, ''), "
+        f"('o', 'held', '{REPLACED}', 'x', 1, '')"
+    )
+    shas = [SHA, OTHER, LOCATED, LISTED, REPLACED]
+    rows = clickhouse_local.run(
+        [clickhouse_local.ddl("document_blobs"), insert],
+        steps_memory._NO_BYTES_ROW,
+        {"org": "o", "ns": "held", "shas": shas, "first": shas[0], "last": shas[-1]},
+    )
+    assert sorted(r["sha"] for r in rows) == [OTHER, LOCATED, LISTED]
+
+
+@pytest.mark.parametrize(
+    ("mode", "held"),
+    [("exclude", ["held"]), ("by address", ["held"]), ("outside", ["held"]), ("include", None)],
+)
+def test_a_namespaces_catalog_step_deletes_a_held_namespaces_old_upload_records_with_no_catalog_row(
+    monkeypatch: pytest.MonkeyPatch, mode: str, held: list[str] | None
+) -> None:
+    """Beside a hold the step sends, after its two paged deletes under the hold filter,
+    one paged delete of the upload records whose original has no catalog row and that
+    are as old as the sweep's minimum age, bound to the org, the held namespaces of the
+    scope alone and that age. A run that keeps to a page of originals sends only the
+    two paged deletes under its filter, and a run with no hold the two with no filter."""
+    filters = {
+        "exclude": HELD.exclusion(ch_params.chunks),
+        "by address": HELD.by_address(set()),
+        "outside": HELD.outside(),
+        "include": include(ch_params.chunks, [], [], [], [("held", SHA)]),
+    }
+    monkeypatch.setattr(pg_cursors, "delete_namespaces", _no_op)
+    monkeypatch.setattr(steps_pg, "_mark_step", _no_op)
+    monkeypatch.setattr(settings, "document_blob_min_age_seconds", 900)
+    rows = settings.pg_erasure_page_rows
+    paged = "DELETE FROM {t} WHERE ctid = ANY(ARRAY(SELECT ctid FROM {t} WHERE {where} LIMIT ${n}))"
+    scope = "org = $1 AND namespace = ANY($2::text[])"
+
+    def sent(f: Any) -> list[tuple[str, tuple[Any, ...]]]:
+        session = _Session()
+        _route(monkeypatch, session)
+        with mutations.doc_filter_scope(f):
+            asyncio.run(steps_pg.delete_pg_document_catalog_by_namespace("o", ["held", "open"]))
+        return session.sent
+
+    kept, kept_args = steps_pg._pg_blob_filter(filters[mode], 3)
+    filtered = [
+        (paged.format(t=table, where=scope + kept, n=3 + len(kept_args)), ("o", ["held", "open"]))
+        for table in ("loom.document_catalog", "loom.document_uploaders")
+    ]
+    beside = sent(filters[mode])
+    assert [(sql, args[:2]) for sql, args in beside[:2]] == filtered
+    lone = paged.format(
+        t="loom.document_uploaders", where=f"{scope} AND {LONE_RECORDS.format(n=3)}", n=4
+    )
+    assert beside[2:] == ([(lone, ("o", held, 900.0, rows))] if held else [])
+    unheld = paged.format(t="{t}", where=scope, n=3)
+    assert sent(None) == [
+        (unheld.format(t=table), ("o", ["held", "open"], rows))
+        for table in ("loom.document_catalog", "loom.document_uploaders")
+    ]
+
+
+async def _no_op(*_: Any, **__: Any) -> None:
+    return None
+
+
+def test_a_namespace_census_counts_in_a_held_namespace_the_rows_its_step_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A namespace scope's count of each table of originals takes the rows outside the
+    held namespaces and adds the rows the walk counted inside them; the count of upload
+    records also takes those of a held namespace whose original has no catalog row and
+    that are as old as the sweep's minimum age. No list of originals is bound."""
+    session = _Session({"SELECT DISTINCT hashtextextended": [{"k": 1}]})
+    _route(monkeypatch, session)
+    monkeypatch.setattr(settings, "document_blob_min_age_seconds", 900)
+    scope = " WHERE org = $1 AND namespace = ANY($2::text[]) AND "
+    outside = "NOT (namespace = ANY($3::text[]))"
+
+    def counted(**held: Any) -> tuple[list[tuple[str, tuple[Any, ...]]], list[int]]:
+        session.sent.clear()
+        residue = asyncio.run(
+            steps_pg.pg_residue(
+                "o", "namespace", ["held", "open"], held_namespaces=["held"], **held
+            )
+        )
+        tables = ("loom.document_catalog", "loom.document_uploaders")
+        sent = [found for t in tables for found in session.on(t, "SELECT count(*) FROM")]
+        return sent, [residue[f"pg:{t}"] for t in tables]
+
+    statements = [
+        ("SELECT count(*) FROM loom.document_catalog" + scope + outside, ["held"]),
+        (
+            "SELECT count(*) FROM loom.document_uploaders"
+            + scope
+            + f"({outside} OR {LONE_RECORDS.format(n=4)})",
+            ["held"],
+            900.0,
+        ),
+    ]
+    expected = [(sql, ("o", ["held", "open"], *args)) for sql, *args in statements]
+    assert counted(gone=steps_pg.GoneRows(catalog=2, uploaders=5)) == (expected, [2, 5])
+    assert counted() == (expected, [0, 0])
+
+
+def test_the_census_counts_what_the_walk_finds_gone_a_page_at_a_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The census walks the held namespaces of a namespace scope as the step does and
+    counts as it goes: the rows of each page, and the upload records the step deletes
+    with them, read with that page's hashes and write times bound. It runs no walk for
+    a user's scope or with no held namespace."""
+    from server.erasure.store import census
+
+    rows = {"held": [(SHA, ""), (OTHER, ""), (LOCATED, "")], "kept": [(SHA, "")]}
+    records = {"held": [(SHA, BEFORE), (SHA, WRITTEN), (LOCATED, BEFORE), (LOCATED, LATER)]}
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 2)
+    catalog, _ = _walk_world(monkeypatch, rows, bucket="", records=records)
+
+    def gone(scope_type: str, held: list[str]) -> steps_pg.GoneRows:
+        ch = _bytes_held()
+        return asyncio.run(census._gone_rows("o", scope_type, held, ch=ch))
+
+    assert gone("namespace", ["held", "kept"]) == steps_pg.GoneRows(catalog=4, uploaders=3)
+    assert [args for sql, args in catalog.sent if sql == COUNT_RECORDS] == [
+        ("o", "held", [SHA, OTHER], [WRITTEN, WRITTEN]),
+        ("o", "held", [LOCATED], [WRITTEN]),
+        ("o", "kept", [SHA], [WRITTEN]),
+    ]
+    assert catalog.deletes() == [] and catalog.rows == rows
+    catalog.sent.clear()
+    assert gone("user_id", ["held"]) == steps_pg.GoneRows()
+    assert gone("namespace", []) == steps_pg.GoneRows()
+    assert catalog.sent == []
+
+
+class _Census:
+    """A census of a namespace scope with one held namespace, whose reads of the stores
+    but the walk answer one fixed count each, and which records what the walk's counts
+    were when the Postgres residue was read. `no_walk`: what the Postgres residue counts
+    of the catalog and of the upload records by its own statements, with no walk."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, walk: Any, no_walk: tuple[int, int] = (0, 0)
+    ) -> None:
+        from server.erasure.store import census
+
+        self.census = census
+        self.handed: list[steps_pg.GoneRows] = []
+
+        async def tables(*_: Any, **__: Any) -> dict[str, int]:
+            return {"loom.documents": 1}
+
+        async def held(*_: Any, **__: Any) -> tuple[list[str], list[Any], list[Any]]:
+            return ["held"], [], []
+
+        async def residue(*_: Any, gone: steps_pg.GoneRows, **__: Any) -> dict[str, int]:
+            self.handed.append(gone)
+            return {
+                "pg:loom.document_catalog": no_walk[0] + gone.catalog,
+                "pg:loom.document_uploaders": no_walk[1] + gone.uploaders,
+                "pg:loom.knowledge_heads": 4,
+            }
+
+        async def none(*_: Any, **__: Any) -> dict[str, int]:
+            return {}
+
+        async def records(*_: Any) -> int:
+            return 3
+
+        monkeypatch.setattr(census, "table_residue", tables)
+        monkeypatch.setattr(census, "_pg_held", held)
+        monkeypatch.setattr(census, "pg_residue", residue)
+        monkeypatch.setattr(census.authority_copy, "residue", none)
+        monkeypatch.setattr(census, "bucket_residue", none)
+        monkeypatch.setattr(census, "catalog_rows_without_bytes", walk)
+        monkeypatch.setattr(census, "count_upload_records_as_read", records)
+
+
+async def _two_rows_gone(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
+    assert (org, list(namespaces)) == ("o", ["held"])
+    yield "held", [steps_pg.CatalogRow(sha, "", False, WRITTEN) for sha in (OTHER, LOCATED)]
+
+
+def test_both_censuses_count_what_the_walk_of_a_held_namespace_finds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The census that decides an erasure and the one read for evidence both hand the
+    Postgres residue what the walk of the scope's held namespace counted, so both count
+    the catalog rows whose bytes are gone and the upload records that go with them."""
+    world = _Census(monkeypatch, _two_rows_gone)
+    counts = {
+        "loom.documents": 1,
+        "pg:loom.document_catalog": 2,
+        "pg:loom.document_uploaders": 3,
+        "pg:loom.knowledge_heads": 4,
+    }
+
+    assert asyncio.run(world.census.residue_census("o", "namespace", ["held"])) == counts
+    assert asyncio.run(world.census.evidence_census("o", "namespace", ["held"])) == (counts, {})
+    assert world.handed == [steps_pg.GoneRows(catalog=2, uploaders=3)] * 2
+
+
+@pytest.mark.parametrize(
+    ("failure", "store"),
+    [
+        (objects.ObjectStoreError("refused", operation="list"), "bucket"),
+        (EgressRefused("the bucket's host is not on the outbound host allowlist"), "bucket"),
+        (OperationalError("no replica answered"), "clickhouse"),
+        (BackendUnavailableError("ClickHouse did not answer"), "clickhouse"),
+        (BackendTimeoutError("a read past its deadline", statement_class="read"), "clickhouse"),
+        (OverloadedError("every ClickHouse connection is busy"), "clickhouse"),
+        (pg.PostgresUnavailableError("Postgres did not answer"), "postgres"),
+        (pg.PgPoolBusyError("every pooled Postgres connection is in use"), "postgres"),
+        (RuntimeError("a statement Postgres refused"), "postgres"),
+    ],
+    ids=[
+        "a listing",
+        "a listing to a host that is not listed",
+        "a ClickHouse read",
+        "a ClickHouse reconnect",
+        "a ClickHouse read past its deadline",
+        "a busy ClickHouse pool",
+        "a page read",
+        "a busy Postgres pool",
+        "a count of records",
+    ],
+)
+def test_an_evidence_census_whose_walk_fails_leaves_out_the_walks_counts_and_names_the_store(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, store: str
+) -> None:
+    """A read of the walk fails: the evidence census files the error under the store that
+    failed and leaves out the counts of the two tables the walk adds to, zero here with
+    no walk, so a resume reads the ledger's counts of them. Every other count of Postgres
+    is answered. The census that decides an erasure raises."""
+
+    async def failing(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
+        raise failure
+        yield  # an async generator, as the walk is
+
+    world = _Census(monkeypatch, failing)
+
+    counts, errors = asyncio.run(world.census.evidence_census("o", "namespace", ["held"]))
+    assert counts == {"loom.documents": 1, "pg:loom.knowledge_heads": 4}
+    assert errors == {store: failure}
+    assert world.handed == [steps_pg.GoneRows()]
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ledger = {"pg:loom.document_catalog": 2, "pg:loom.knowledge_heads": 9}
+    reopened = world.census.steps_to_reopen({**ledger, **counts}, "namespace")
+    assert "pg_document_catalog.delete" in reopened
+    with pytest.raises(type(failure)):
+        asyncio.run(world.census.residue_census("o", "namespace", ["held"]))
+
+
+@pytest.mark.parametrize(
+    ("no_walk", "answered"),
+    [
+        ((0, 2), {"pg:loom.document_uploaders": 2}),
+        ((1, 0), {"pg:loom.document_catalog": 1}),
+        ((1, 2), {"pg:loom.document_catalog": 1, "pg:loom.document_uploaders": 2}),
+    ],
+    ids=["upload records", "catalog rows", "both"],
+)
+def test_an_evidence_census_whose_walk_fails_answers_a_count_that_needed_no_walk(
+    monkeypatch: pytest.MonkeyPatch, no_walk: tuple[int, int], answered: dict[str, int]
+) -> None:
+    """The Postgres residue counts part of the two tables by its own statements: the rows
+    outside the held namespaces, and the old upload records with no catalog row. With a
+    failed walk such a count above zero is a lower bound and is answered, so a resume
+    reopens the step on it with no count in the ledger. A count of zero is left out."""
+    failure = pg.PostgresUnavailableError("Postgres did not answer")
+
+    async def failing(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
+        raise failure
+        yield  # an async generator, as the walk is
+
+    world = _Census(monkeypatch, failing, no_walk)
+
+    counts, errors = asyncio.run(world.census.evidence_census("o", "namespace", ["held", "open"]))
+    others = {"loom.documents": 1, "pg:loom.knowledge_heads": 4}
+    assert counts == {**others, **answered}
+    assert errors == {"postgres": failure}
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert "pg_document_catalog.delete" in world.census.steps_to_reopen(counts, "namespace")
+    assert "pg_document_catalog.delete" not in world.census.steps_to_reopen(others, "namespace")
+
+
+@pytest.mark.parametrize(
+    ("hidden", "named"),
+    [
+        (("boto3", "botocore", "botocore.exceptions"), "botocore.exceptions"),
+        (("boto3",), "boto3"),
+    ],
+    ids=["boto3 and botocore", "boto3 alone"],
+)
+def test_a_walk_whose_listing_finds_no_bucket_client_names_the_bucket(
+    monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, ...], named: str
+) -> None:
+    """A process with no bucket client installed, as one that runs a read-only
+    `loom erasure-re-verify` may be: the walk's listing fails on the import, and the
+    evidence census files it under the bucket, the store the listing reads. `named`: the
+    module the error names with `hidden` out of reach: the listing's own import of
+    botocore's errors, or boto3 where botocore alone is installed."""
+    for name in hidden:
+        monkeypatch.setitem(sys.modules, name, None)
+    objects._client_for.cache_clear()
+
+    async def listing(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
+        await objects.keys_between(BUCKET, "o/held/", "o/held/a", "o/held/b")
+        yield  # an async generator, as the walk is
+
+    world = _Census(monkeypatch, listing)
+
+    with no_sockets():
+        counts, errors = asyncio.run(world.census.evidence_census("o", "namespace", ["held"]))
+    assert list(errors) == ["bucket"]
+    error = errors["bucket"]
+    assert isinstance(error, ModuleNotFoundError) and error.name == named
+    assert counts == {"loom.documents": 1, "pg:loom.knowledge_heads": 4}
+
+
+def test_a_namespaces_catalog_step_walks_the_held_namespaces_before_its_postgres_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The step first deletes the catalog rows whose bytes are gone, with their upload
+    records, then runs the Postgres deletes, which take the old upload records with no
+    catalog row and mark the step; it answers the rows of both."""
+    from server.erasure.app import saga_steps
+
+    ran: list[str] = []
+
+    async def walk(org: str, namespace: Any) -> int:
+        ran.append("delete the catalog rows whose bytes are gone")
+        return 2
+
+    async def delete(org: str, namespace: Any) -> int:
+        ran.append("delete the Postgres rows and mark the step")
+        return 3
+
+    monkeypatch.setattr(saga_steps.memory_steps, "delete_catalog_rows_without_bytes", walk)
+    monkeypatch.setattr(saga_steps.pg_steps, "delete_pg_document_catalog_by_namespace", delete)
+
+    assert asyncio.run(dict(NAMESPACE_STEPS)["pg_document_catalog.delete"]("o", ["held"])) == 5
+    assert ran == [
+        "delete the catalog rows whose bytes are gone",
+        "delete the Postgres rows and mark the step",
     ]

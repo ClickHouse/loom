@@ -711,3 +711,111 @@ async def test_a_restore_reads_the_rows_holding_bytes_and_the_bytes_still_held(c
     assert [(o, ns, e.sha) for o, ns, e in rest if o == org] == [(org, NS, kept)]
     keys = [(org, "other", freed), (org, NS, kept)]
     assert await blobs.bytes_held(keys, ch=ch) == {(org, NS, kept)}
+
+
+async def test_a_namespaces_step_beside_a_hold_deletes_the_rows_of_originals_whose_bytes_are_gone(
+    ch: Any,
+) -> None:
+    """A held namespace holds an original whose bytes row stands, two whose bytes rows
+    are deleted, one whose catalog row names an object while no bucket is configured,
+    and two upload records with no catalog row, one of them older than the sweep's age
+    bound; a second namespace of the scope has no hold. The census counts, in the held
+    namespace, each catalog row whose bytes are gone with its upload record and the old
+    record with no catalog row. A page is deleted as it was read: an original whose
+    bytes are uploaded again after the read keeps its row and its upload records, and
+    so does a row that names an object since. Beside the hold the namespace's step
+    deletes what the census counts and every row of the other namespace, keeps the rows
+    of the other originals and the young record, and the census then counts nothing."""
+    from server.core import ch_params
+    from server.erasure.app.saga_steps import NAMESPACE_STEPS
+    from server.erasure.domain.held_scope import HeldScope
+    from server.erasure.store import census, mutations, steps_memory
+
+    org, scope = unique_org("catalog-pg"), [NS, "open"]
+    kept = await blobs.put(org, NS, b"kept", uploader="ana", ch=ch)
+    gone = await blobs.put(org, NS, b"gone", uploader="ana", ch=ch)
+    again = await blobs.put(org, NS, b"again", uploader="ana", ch=ch)
+    moved = await blobs.put(org, NS, b"moved", uploader="ana", ch=ch)
+    free = await blobs.put(org, "open", b"free", uploader="ana", ch=ch)
+    await ch.execute(
+        "DELETE FROM loom.document_blobs WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND sha256 IN {shas:Array(String)}",
+        params={"org": org, "ns": NS, "shas": [gone, again, moved]},
+    )
+    loc = f"s3://b/documents/{org}/{NS}/{moved}/w"
+    await pg.execute(
+        "UPDATE loom.document_catalog SET location = $3 WHERE org = $1 AND sha256 = $2",
+        org,
+        moved,
+        loc,
+    )
+    young, old = "e" * 64, "f" * 64
+    for sha in (young, old):
+        await pg_blobs.record_upload(org, NS, sha, "bo", "")
+    await pg.execute(
+        "UPDATE loom.document_uploaders SET created_at = now() - make_interval(secs => $3) "
+        "WHERE org = $1 AND sha256 = $2",
+        org,
+        old,
+        float(settings.document_blob_min_age_seconds + 60),
+    )
+    written = {
+        r["sha256"]: r["written_at"]
+        for r in await pg.fetch(
+            "SELECT sha256, written_at FROM loom.document_catalog WHERE org = $1 "
+            "AND namespace = $2",
+            org,
+            NS,
+        )
+    }
+
+    # The page read: hash order, past a hash, the time each row was written and whether
+    # a location lies under a root.
+    first = await steps_pg.catalog_page(org, NS, "", 2, "s3://b/documents/")
+    assert [row.sha for row in first] == sorted(written)[:2]
+    rest = await steps_pg.catalog_page(org, NS, first[-1].sha, 10, "s3://b/documents/")
+    page = {row.sha: row for row in [*first, *rest]}
+    assert sorted(page) == sorted([kept, gone, again, moved])
+    assert page[moved] == steps_pg.CatalogRow(moved, loc, True, written[moved])
+    assert page[kept] == steps_pg.CatalogRow(kept, "", False, written[kept])
+    elsewhere = await steps_pg.catalog_page(org, NS, "", 10, "s3://b/former/")
+    assert not any(row.under_root for row in elsewhere)
+
+    async def counted() -> tuple[int, int]:
+        found = await census._gone_rows(org, "namespace", [NS], ch=ch)
+        residue = await steps_pg.pg_residue(
+            org, "namespace", scope, held_namespaces=[NS], gone=found
+        )
+        return residue["pg:loom.document_catalog"], residue["pg:loom.document_uploaders"]
+
+    # Outside the hold a row of each table; inside, the two rows of `gone`, the two of
+    # `again` and the old record with no catalog row.
+    assert await counted() == (3, 4)
+    walked = [rows async for _, rows in steps_memory.catalog_rows_without_bytes(org, [NS], ch=ch)]
+    assert [[row.sha for row in rows] for rows in walked] == [sorted([gone, again])]
+    read = [row for row in walked[0] if row.sha == again]
+
+    # The same bytes are uploaded between the read of the page and its delete.
+    assert await blobs.put(org, NS, b"again", uploader="cy", ch=ch) == again
+    assert await steps_pg.delete_catalog_rows_as_read(org, NS, read) == 0
+    as_read = page[moved]._replace(location="", under_root=False)
+    assert await steps_pg.delete_catalog_rows_as_read(org, NS, [as_read]) == 0
+    assert (NS, again, 5, "") in await _catalog(org)
+    both = [("ana", NS, again, ""), ("cy", NS, again, "")]
+    assert [record for record in await _uploaders(org) if record[2] == again] == both
+    assert await counted() == (2, 3)
+
+    beside = HeldScope(namespaces=(NS,)).exclusion(ch_params.chunks)
+    with mutations.doc_filter_scope(beside):
+        await dict(NAMESPACE_STEPS)["pg_document_catalog.delete"](org, scope)
+
+    assert await _catalog(org) == sorted(
+        [(NS, kept, 4, ""), (NS, again, 5, ""), (NS, moved, 5, loc)]
+    )
+    assert await _uploaders(org) == sorted(
+        [("ana", NS, kept, ""), *both, ("ana", NS, moved, ""), ("bo", NS, young, "")]
+    )
+    assert await counted() == (0, 0)
+    # The step erases no bytes: the rows `documents.tombstone` did not delete stand.
+    stored = [(r["namespace"], str(r["sha"])) for r in await _bytes_rows(ch, org)]
+    assert stored == sorted([(NS, kept), (NS, again), ("open", free)])
