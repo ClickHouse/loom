@@ -444,7 +444,9 @@ namespace a three-hop walk can exceed the ClickHouse memory limit. Trimming per 
 | `rank_by`               | `LOOM_FACTS_TRAVERSE_RANK_BY` (`cosine`) | Per-hop trim: `co_occur`, `specificity` (`via_co_occur / degree`) or `cosine` (`via_co_occur / sqrt(degree)`). |
 
 Each node reports `hop`, `cumulative_weight`, `via_co_occur`, `path` (the stored chain to the node), `valid_from` /
-`valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight.
+`valid_to`, `degree`, and `community_id` when communities exist. Nodes are ordered by hop, then weight. `valid_from` /
+`valid_to` span the intervals of the observations behind the edge that reached the node, and a bound is empty when any
+of those observations leaves it open.
 
 **What a walk over pairs follows.** A walk without `labeled` or `relations` follows a pair under
 [the rule above](#what-a-graph-read-serves): only while a live row names both of its entities in its current value.
@@ -485,11 +487,11 @@ tail before setting it.
 ### `facts.path`
 
 A bounded bidirectional breadth-first search over the same edges, meeting in the middle. `max_hops` (1–4, default 3)
-bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity. A path
-over pairs crosses a pair under the test a walk follows it by, now and with `as_of`. Every path reads with
-sequential consistency inside the replication window after the namespace's last graph write, as a walk does.
-`truncated=true` means the answer may be incomplete. `found=false` with `truncated=false` means no connection within
-`max_hops`.
+bounds the total length. The answer is `found`, `path` and `edges` with each pair's `co_occur` and validity, spanned as
+a walk's node spans it (`null` for an open bound). A path over pairs crosses a pair under the test a walk follows it by,
+now and with `as_of`. Every path reads with sequential consistency inside the replication window after the namespace's
+last graph write, as a walk does. `truncated=true` means the answer may be incomplete. `found=false` with
+`truncated=false` means no connection within `max_hops`.
 
 ### One rule for every other reader
 

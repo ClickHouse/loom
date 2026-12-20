@@ -9,15 +9,25 @@ live in `server/memory/app/facts.py`.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 
 from server.core.read_envelope import Coverage
 from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 
 _MAX_LIMIT = 500
 _DEFAULT_LIMIT = 50
+
+
+def _named(relations: list[str]) -> list[str]:
+    return [r for r in relations if r.strip()]
+
+
+# The relations a typed walk or path keeps. A blank entry names none and is left out, so
+# a list of blanks walks as no list does: the edge set, the relation filter and the walk's
+# memo key all read this one list.
+Relations = Annotated[list[str], AfterValidator(_named)]
 
 
 # ============================================================
@@ -208,7 +218,7 @@ class FactsTraverseInput(BaseModel):
     # of the edge that reached it, and `via_direction` ("out" = seed side is
     # the subject, "in" = seed side is the object). Default off: the
     # co-occurrence walk.
-    relations: list[str] = Field(default_factory=list, max_length=20)
+    relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge a live memory states (see `relations` above); False
     # walks co-occurrence.
     labeled: bool = False
@@ -327,7 +337,7 @@ class FactsPathInput(BaseModel):
     # restricts to those labels, `labeled=True` walks every typed edge. Each
     # returned edge then carries `relation` and `direction` ("out" = entity_a
     # is the subject). Same switch, same meaning as facts.traverse.
-    relations: list[str] = Field(default_factory=list, max_length=20)
+    relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge (see `relations` above); False walks co-occurrence.
     labeled: bool = False
 
