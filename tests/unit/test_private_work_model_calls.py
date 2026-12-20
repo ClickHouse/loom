@@ -35,6 +35,7 @@ from server.llm import endpoint_posture as ep
 from server.memory.app import rerank as R
 from server.observability import degradations, genai
 from server.settings import catalog, settings
+from tests.unit.not_public import NOT_PUBLIC, not_public
 from tests.unit.switch_state import switch_off
 from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
 from tests.unit.test_model_cache_per_org import _CH, _settle
@@ -46,7 +47,6 @@ from tests.unit.test_model_client_posture import (  # noqa: F401
     assistant,
     sent,
 )
-from tests.unit.test_observability_egress import _not_public
 
 OFF = "off"  # an org whose admin switched its model calls off
 
@@ -198,7 +198,6 @@ def _plain_search(
     from server.knowledge.app import knowledge_search as app
     from server.knowledge.app import source_access, source_search_passes
     from server.knowledge.app.search import ChunkHit
-    from server.observability import degradations
 
     hits = [(namespace, [ChunkHit(namespace, f"doc:{n}", 0, n, [], 0.1, score=0.9) for n in "ab"])]
     proofs = SimpleNamespace(mirrored=False)
@@ -759,7 +758,7 @@ def spans(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
     provider.shutdown()
 
 
-@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     plain_http_wire: list[httpx.Request],
     spans: InMemorySpanExporter,
@@ -771,7 +770,7 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     _admitted(ORG)
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     with caplog.at_level(logging.WARNING, logger=ep.__name__):
-        with _not_public(kind):
+        with not_public(kind):
             assert genai.admitted_org() == ORG
             assert genai.cache_org() == ("" if kind == "private_work" else ORG)
             await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held

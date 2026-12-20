@@ -259,21 +259,26 @@ mirror](document-sources.md#the-mirror)). This is all of it
 source's sync turn and backfill, the retirement pass and `loom rechunk` over a mirror):
 
 - a read whose plan source access marks, because a namespace it reads holds an active
-  mirrored source or its registrations cannot be read, runs that way once the plan is
-  made: `knowledge.search` (not the read of its sources' states for the coverage, which
-  runs beside it), `synthesize`, `knowledge.inspect`'s namespace report and
-  `knowledge.source.inspect`, the `search.query` sections and the response built from
-  them, the whole `memory.ask` answer, `memory.stack`, `context.pack` and the repository
-  docs, with source access's own reads of the mirrors and their publication checks, and
-  `knowledge.list` from its row reads on (its copy-freshness stamps and its `stale` and
-  `mine` selection are read first, outside it);
+  mirrored source or its registrations cannot be read, from the plan on: `synthesize`,
+  `knowledge.inspect`'s namespace report, `knowledge.source.inspect`, the whole
+  `memory.ask` answer, `memory.stack`, `context.pack` and the repository docs; the
+  `search.query` sections; `knowledge.search`'s search and the page it renders, while
+  the read of its sources' states beside it, its coverage and its metrics run outside
+  it; and `knowledge.list` from its row reads on, its copy-freshness stamps and its
+  `stale` and `mine` selection read first, outside it; with source access's own reads of
+  the mirrors and their publication checks;
+- the response of a mirror-marked `search.query`, built from its sections: one whose plan
+  is marked, or a session-protected `live: true` search, which its live leg marks;
 - a read that reaches a mirror's copy or counts runs that part alone: `knowledge.get`,
   `outline` and `download` look up and admit a mirror's copy when the namespace holds no
   document at the address (a download then serves the copy's bytes there too), and the
-  rest of the read, the namespace's own document and the marks, discussion, drafts and
-  holds it serves included, runs outside it; in `knowledge.catalog` that part is the read
-  of a mirror's item counts, before which it marks the request itself when its plan was
-  not marked and the caller administers the source's items;
+  report reads (`knowledge.reports.submit`, `get`, `list`, a resolve through `update`, and
+  `run.revision_runs` naming a report) look up or admit a report's target or filed copy
+  the same way when it is a mirror's copy; the rest of each read runs outside it, for
+  `knowledge.get` the namespace's own document and the marks, discussion, drafts and holds
+  it serves included; in `knowledge.catalog` that part is the read of a mirror's item
+  counts, before which it marks the request itself when its plan was not marked and the
+  caller administers the source's items;
 - a mirrored source's private sync pass and its turn backfill, and `loom rechunk` over a
   mirror's documents;
 - the source retirement pass (`knowledge_source_retire`), an assigned source's copy-age
@@ -303,10 +308,11 @@ row shows, and the source, which `knowledge.source.list` lists to every reader o
 namespace.
 
 A model call made under private work skips the embedding, query-entity and verb-synonym
-caches and is otherwise judged as one outside it: [the switch, the customer and the
-endpoint check](llm-architecture.md#the-customer-of-a-model-call) read the org the
-request was admitted for or, in a worker pass or `loom rechunk`, the org
-`customer.for_org` names.
+caches, and a marked `memory.ask` also bypasses the LLM response cache
+(`llm.cache.bypass`) and writes no precedent. Otherwise a call is judged as one outside
+it: [the switch, the customer and the endpoint
+check](llm-architecture.md#the-customer-of-a-model-call) read the org the request was
+admitted for or, in a worker pass or `loom rechunk`, the org `customer.for_org` names.
 
 ## Fresh reads
 

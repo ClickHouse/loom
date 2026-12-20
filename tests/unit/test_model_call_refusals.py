@@ -30,8 +30,8 @@ from server.observability import genai, provider_health
 from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.model_client import through_the_model_client
+from tests.unit.not_public import NOT_PUBLIC, not_public
 from tests.unit.switch_state import switch_off
-from tests.unit.test_observability_egress import _not_public
 
 _BUSY = "The agent has too many inference requests in progress. Retry later."
 
@@ -225,7 +225,7 @@ def test_a_budget_refusal_is_the_requests_error_and_touches_nothing_else(wire) -
     assert wire.agents == ["agent-a", "agent-b", "agent-a"]
 
 
-@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
 def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
     wire, caplog, kind: str
 ) -> None:
@@ -236,7 +236,7 @@ def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a
         return [r.getMessage() for r in caplog.records if r.name == gateway.log.name]
 
     _as("agent-a")
-    with _not_public(kind), pytest.raises(ModelCallRefused):
+    with not_public(kind), pytest.raises(ModelCallRefused):
         _complete()
     assert logged() == []
     with pytest.raises(ModelCallRefused):

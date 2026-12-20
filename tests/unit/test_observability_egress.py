@@ -5,7 +5,6 @@ problem built from those rows, and the egress state `ops.capabilities` reports."
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import re
 import threading
@@ -17,12 +16,13 @@ from typing import Any
 import pytest
 
 from server.core import hosts, request_work
-from server.core.diagnostics import private_work, public_diagnostics, public_log
+from server.core.diagnostics import public_diagnostics, public_log
 from server.observability import egress, events, metrics
 from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.not_public import NOT_PUBLIC, not_public
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -89,22 +89,7 @@ def test_a_row_belongs_to_the_deployment_and_holds_no_content(
     assert (reported.success, reported.error_code) == (True, "")
 
 
-@contextlib.contextmanager
-def _not_public(kind: str) -> Iterator[None]:
-    """Private work, or a request whose HTTP owner a mirror leg marked, the call running
-    under a later bag of its own: outside private work."""
-    if kind == "private_work":
-        with private_work():
-            yield
-        return
-    with request_work.http_owner({"type": "http"}):
-        with request_work.bind(request_work.RequestWork()):
-            assert request_work.mark_mirrored()
-        with request_work.bind(request_work.RequestWork()):
-            yield
-
-
-@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
 def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row_to_a_public_one(
     world: tuple[_Counter, _Emitter],
     monkeypatch: pytest.MonkeyPatch,
@@ -118,7 +103,7 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
     monkeypatch.setattr(emitter, "emit_threadsafe", lambda event: rows.append(public_diagnostics()))
     caplog.set_level(logging.WARNING, logger=egress.log.name)
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
-    with _not_public(kind):
+    with not_public(kind):
         assert not public_diagnostics()
         egress.observe("unlisted.example.com", "web", "report")
     with request_work.http_owner({"type": "http"}):
@@ -130,7 +115,7 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
     assert len(counter.ticks) == 1
 
 
-@pytest.mark.parametrize("kind", ["private_work", "mirror_marked_owner"])
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_bucket_call_while_diagnostics_are_not_public_is_not_observed_on_its_thread(
     world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -171,7 +156,7 @@ async def test_a_bucket_call_while_diagnostics_are_not_public_is_not_observed_on
     )
     client.meta.events.register("before-send", answer)  # after the guard: nothing leaves
     monkeypatch.setattr(object_store, "_client", lambda: client)
-    with _not_public(kind):
+    with not_public(kind):
         await object_store.delete("docs", ["k"])
     await object_store.delete("docs", ["k"])
     hosts._allow_cache.clear()
