@@ -3,38 +3,30 @@
 A new branch built from a base keeps what it knows about the build in one control-state
 document (`server/core/control_state.py`), key `seed/<org>:<namespace>`, version `rev`:
 
-    phase         offered at `choose`, then `copy`, `heal`, `edges`, `dependents`, `finish`,
-                  and `done` once the build ended or was given up; `giving_up` while a
-                  give-up discards the copy
+    phase         offered at `choose`, then `copy`, `repair`, and `done` once the build
+                  ended or was given up; `giving_up` while a give-up discards the copy
     candidates    the bases the add offered (`choose`); `named` when the add named the one
                   it offers
+    head          the commit the branch is built at, fixed when the base was chosen
     base          the base the build runs from; `differing` the files that differ from it
     chunk_id_seed the seed the branch's chunk ids are computed with (the base's), "" for none
-    carried_from  the base whose owed state the branch holds
-    copy_mark     the row version the copy landed at
-    head, tries, unindexable, retired, through
-                  where the heal and the edge pass stopped, for the head they reconciled
-    payload_empty path -> whether the ingest that wrote its error row left no usable
-                  payload: the heal's per-file verdict, kept across the build's phases
     full          why the branch takes the full build
     discard       whether a give-up discards copied rows and resets the file cursor
     at            when the document was last written
 
-Every change is one compare-and-set on `rev` (`advance`, `note`, `settle`, `offer`): a step
-writes its intent, does the content work, which a repeat of the step can redo, and writes
-the completion. A step that finds the document in another phase than it began in (a clear,
-a give-up, another seeder) does not write and raises `SeedMoved`, so a stale seeder never
-moves a cursor past a clear.
+Every change is one compare-and-set on `rev`: a step writes its intent, does the content
+work, which a repeat of the step can redo, and writes the completion. A step that finds the
+document in another phase than it began in (a give-up, another seeder) does not write and
+raises `SeedMoved`.
 
 The document is also where a namespace's chunk-id seed lives for as long as the namespace
-does: published branches keep a `done` document with their seed. A namespace that is gone
-(erased, retired) has its document deleted with the rest of its rows
+does: a branch built from a base keeps a `done` document with its seed. A namespace that is
+gone (erased, retired) has its document deleted with the rest of its rows
 (`forget`, `forget_org`).
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import time
 from collections.abc import Iterator
@@ -44,32 +36,13 @@ from server.code.domain.index.seed_document import PREFIX, key_for, split_key
 from server.core import control_state as cs
 from server.core.listed_names import quoted_name
 
-CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH = (
-    "choose",
-    "copy",
-    "heal",
-    "edges",
-    "dependents",
-    "finish",
-)
+CHOOSE, COPY, REPAIR = "choose", "copy", "repair"
 GIVING_UP = "giving_up"
 DONE = "done"
-# The phases that hold copied rows no reader may see until the build publishes.
-UNPUBLISHED = (COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
 # The phases a step of the build runs in: only these may be advanced.
-RUNNING = (COPY, HEAL, EDGES, DEPENDENTS, FINISH)
-# What a change of phase keeps: the facts fixed when the base was chosen or copied, and
-# the heal's per-file payload verdicts — an error row's file is owed the same retirement
-# under every head the branch moves to, so the verdict outlives the head it was decided
-# at; a settle drops it with the copy's mark, the rows it named gone with the build.
-_STABLE = (
-    "base",
-    "differing",
-    "chunk_id_seed",
-    "carried_from",
-    "copy_mark",
-    "payload_empty",
-)
+RUNNING = (COPY, REPAIR)
+# What a change of phase keeps: the facts fixed when the base was chosen.
+_STABLE = ("head", "base", "differing", "chunk_id_seed")
 
 
 def _check_held() -> None:
@@ -105,11 +78,6 @@ async def body(org: str, ns: str) -> dict[str, Any]:
     return doc.body if doc else {}
 
 
-async def read_many(pairs: list[tuple[str, str]]) -> list[cs.Versioned | None]:
-    state = cs.control_state()
-    return list(await asyncio.gather(*(state.read(key_for(o, n)) for o, n in pairs)))
-
-
 async def offer(org: str, ns: str, candidates: list[str], *, named: bool = False) -> None:
     """The bases a new branch may be built from, replacing what the name's last life left.
     No candidates deletes the document: a namespace name registered afresh starts its index
@@ -128,7 +96,7 @@ async def offer(org: str, ns: str, candidates: list[str], *, named: bool = False
                 named,
             ):
                 return cs.keep(None)
-            if phase in UNPUBLISHED:
+            if phase in (*RUNNING, GIVING_UP):
                 return cs.keep(None)
         return cs.write(
             {
@@ -156,36 +124,18 @@ async def advance(
     (`_STABLE`) and dropping the rest, when the document is in a phase of `expect`. Returns
     the new `rev`; raises `SeedMoved` otherwise."""
 
-    def _merged(have: dict[str, Any]) -> dict[str, Any]:
-        out = dict(detail)
-        for k in ("tries", "unindexable", "retired"):
-            if k not in out or k not in have:
-                continue
-            old, new = have[k], out[k]
-            if k == "tries" and isinstance(old, dict) and isinstance(new, dict):
-                out[k] = {
-                    p: max(int(old.get(p, 0)), int(new.get(p, 0))) for p in set(old) | set(new)
-                }
-            elif k == "unindexable" and isinstance(old, dict) and isinstance(new, dict):
-                out[k] = {**new, **old}
-            elif k == "retired" and isinstance(old, list) and isinstance(new, list):
-                out[k] = sorted(set(old) | set(new))
-        return out
-
     async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
         have = cur.body if cur else {}
         have_phase = str(have.get("phase") or "")
-        same_head = str(have.get("head") or "") == str(detail.get("head") or "")
-        merged = _merged(have) if have_phase == phase and same_head else dict(detail)
         if have_phase == phase:
-            if all(have.get(k) == v for k, v in merged.items()):
+            if all(have.get(k) == v for k, v in detail.items()):
                 return cs.keep(True)
             if phase not in expect:
                 return cs.keep(False)
         elif have_phase not in expect:
             return cs.keep(False)
         kept = {k: have[k] for k in _STABLE if k in have}
-        return cs.write({**kept, "phase": phase, **merged, "at": int(time.time())}, True)
+        return cs.write({**kept, "phase": phase, **detail, "at": int(time.time())}, True)
 
     with _fenced_writes():
         done = await cs.mutate(
@@ -194,22 +144,6 @@ async def advance(
     if not done.result:
         raise SeedMoved(f"{quoted_name(ns)}: the build is no longer in {'/'.join(expect)}")
     return done.rev
-
-
-async def note(org: str, ns: str, **fields: Any) -> None:
-    """Merge `fields` into the document, whatever its phase, creating it when there is
-    none."""
-
-    async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
-        have = cur.body if cur else {}
-        if cur is not None and all(have.get(k) == v for k, v in fields.items()):
-            return cs.keep(None)
-        if have.get("phase") == DONE and ("phase" in fields or "carried_from" in fields):
-            return cs.keep(None)
-        return cs.write({**have, **fields, "at": int(time.time())}, None)
-
-    with _fenced_writes():
-        await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
 
 
 async def settle(org: str, ns: str, **fields: Any) -> None:
@@ -223,9 +157,7 @@ async def settle(org: str, ns: str, **fields: Any) -> None:
         have = cur.body
         kept: dict[str, Any] = {k: have[k] for k in ("base", "differing") if k in have}
         ended: dict[str, Any] = {**kept, "phase": DONE, **fields}
-        if all(have.get(k) == v for k, v in ended.items()) and not (
-            have.get("chunk_id_seed") or have.get("carried_from") or have.get("copy_mark")
-        ):
+        if all(have.get(k) == v for k, v in ended.items()) and not have.get("chunk_id_seed"):
             return cs.keep(None)
         return cs.write({**ended, "at": int(time.time())}, None)
 

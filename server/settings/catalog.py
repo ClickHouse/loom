@@ -85,9 +85,6 @@ class AssistantSettings(BaseModel):
     assistant_max_tokens: int = Field(default=100000, ge=1024, le=1000000)
     # Seconds one assistant answer may run, and how long its delegated token lives.
     assistant_answer_ttl_s: int = Field(default=600, ge=60, le=3600)
-    # Seconds within which an upstream refusal's error body is read: only its start names
-    # the error, so a stalled or trickled body never holds the failed answer.
-    assistant_error_body_timeout_s: float = Field(default=5.0, gt=0)
     # The share of a namespace's daily model cost cap the assistant may spend, so
     # questions cannot spend what the capped workers and request steps need.
     assistant_budget_share: float = Field(default=0.5, gt=0, le=1)
@@ -2038,9 +2035,8 @@ class CodeSettings(BaseModel):
     # Dependents re-extracted at once; the batch is bound by ClickHouse read
     # throughput, so more is not faster.
     code_ingest_dependents_concurrency: int = Field(default=4, ge=1, le=64)
-    # Size cap of the dependents re-extraction overflow queue. A commit drops the paths
-    # past it and counts them; a build from a base queues what has room, and the branch
-    # takes the full build for the rest.
+    # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
+    # and counted.
     code_ingest_dependents_pending_max: int = 5000
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without

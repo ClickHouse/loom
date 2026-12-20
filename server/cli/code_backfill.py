@@ -32,28 +32,6 @@ if TYPE_CHECKING:
 log = logging.getLogger("loom.cli.code")
 
 
-class SeedUnknown(Exception):
-    """The branch's chunk-id seed was not read: a write could replace inherited chunk ids
-    with the branch's own."""
-
-
-async def seed_refusal(org: str, ns: str, action: str) -> str:
-    """Read the chunk-id seed of `ns` (`id_seed.confirm`) before `action` writes it: why
-    `action` refuses when the read fails, else ""."""
-    from server.code.app.index import id_seed
-    from server.core.errors import caller_text
-
-    try:
-        await id_seed.confirm(org, ns)
-    except Exception as e:  # noqa: BLE001 — the command refuses, whatever kept the seed unread
-        return (
-            f"the chunk-id seed of {ns} was not read ({caller_text(e)}): refusing to {action} "
-            "until a read succeeds (rows written now could take chunk ids from the branch name "
-            "and lose inherited ones)"
-        )
-    return ""
-
-
 def _count_record(counters: dict[str, int], recorded: FileIngestStats | Literal[False]) -> None:
     """Count an oversize file's record as `_Run.one` counts an ingested file."""
     key = "errors" if recorded is False else "excluded" if recorded.excluded else "files"
@@ -184,12 +162,11 @@ class _Run:
         ns: str,
         embedder: Any,
     ) -> _Run:
-        from server.code.app.index import gitrepo
+        from server.code.app.index import gitrepo, id_seed
         from server.code.app.index.denylist import load_denylist
         from server.embedding.embedder import get_embedder
 
-        if refused := await seed_refusal(org, ns, "write the backfill"):
-            raise SeedUnknown(refused)
+        await id_seed.confirm(org, ns)
         return cls(
             repo=repo,
             cfg=cfg,
@@ -477,11 +454,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
             return 2
         return await _backfill_embed(CodeRepo(), *_identity(args), args)
     if (worker := getattr(args, "backfill_worker", None)) is not None:
-        try:
-            run = await worker_run(args, worker.head, worker.started)
-        except SeedUnknown as e:
-            print(e, file=sys.stderr)
-            return 2
+        run = await worker_run(args, worker.head, worker.started)
         return await code_backfill_workers.serve(run, worker)
     # Before declaring the org: an unconfigured entry records nothing.
     cfg = _local_entry(_repo_cfg(args))
@@ -548,11 +521,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
         reused=bool(indexed) or cfg.embed_reuse_from not in ("", ns),  # as the ingest reads it
     )
     size = _batch_files(len(paths), args.workers)
-    try:
-        run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)
-    except SeedUnknown as e:
-        print(e, file=sys.stderr)
-        return 2
+    run = await _Run.open(repo, cfg, args, head, org=org, ns=ns, embedder=embedder)
     model_name = run.model_name
     if suffix:
         print(f"twin label: rows written under embedding_model={model_name!r}")

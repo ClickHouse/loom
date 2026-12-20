@@ -282,8 +282,6 @@ async def _serve(
                 )
                 break
             pass_context.set_namespace(cfg.namespace)  # Where a cut pass stopped
-            if not await _seed_confirmed(cfg, result):
-                continue
             if await customer.switched_off(cfg.org):
                 # Its chunks are embedded and described: the repository waits,
                 # watermark unmoved, until the org's model calls are back on.
@@ -312,65 +310,35 @@ async def _serve(
         for org, ns in [k for k in held if k not in planned]:
             await _give_up(org, ns, result, held)
         await ingest_round_robin(plans, result, commit_budget)
-        await _run_legs(result, budget, entries, plans, starts, held)
+        legs = (
+            ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
+            ("walk", _walk_leg, [p for p in plans if p.walk]),
+            ("documents", _documents_leg, [p for p in plans if p.documents]),
+        )
+        # The leg after which each entry has no unit left, '' for none after its commits.
+        last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
+        for leg, _, owing in legs:
+            last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
+        finished: set[tuple[str, str]] = set()
+
+        async def finish_leased(plan: RepoPass, leg: str) -> None:
+            key = (plan.cfg.org, plan.cfg.namespace)
+            if key in held and last_leg[key] == leg:
+                await _finish(plan, result, held)
+                finished.add(key)
+
+        for plan in plans:
+            await finish_leased(plan, "")
+        for leg, run, owing in legs:
+            ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
+            await _run_leg(result, budget, ordered, leg, run, finish_leased)
+        # The rest: every entry without a lease, and a leased one a budget cut left a leg.
+        for plan in plans:
+            if (plan.cfg.org, plan.cfg.namespace) not in finished:
+                await _finish(plan, result, held)
     result.elapsed_s = round(budget.elapsed(), 1)
     if result.partial:
         pass_context.set_cursor(result.resume)
-
-
-async def _run_legs(
-    result: CodeIngestResult,
-    budget: PassBudget,
-    entries: list[Any],
-    plans: list[RepoPass],
-    starts: Mapping[str, str],
-    held: dict[tuple[str, str], leases.Lease],
-) -> None:
-    """The bootstrap, walk and documents legs over `plans`, each entry's post-steps and
-    lease release following its last leg (or at the end for a leased entry a budget cut
-    left a leg)."""
-    legs = (
-        ("bootstrap", _bootstrap_leg, [p for p in plans if p.bootstrap]),
-        ("walk", _walk_leg, [p for p in plans if p.walk]),
-        ("documents", _documents_leg, [p for p in plans if p.documents]),
-    )
-    # The leg after which each entry has no unit left, '' for none after its commits.
-    last_leg = {(p.cfg.org, p.cfg.namespace): "" for p in plans}
-    for leg, _, owing in legs:
-        last_leg.update({(p.cfg.org, p.cfg.namespace): leg for p in owing})
-    finished: set[tuple[str, str]] = set()
-
-    async def finish_leased(plan: RepoPass, leg: str) -> None:
-        key = (plan.cfg.org, plan.cfg.namespace)
-        if key in held and last_leg[key] == leg:
-            await _finish(plan, result, held)
-            finished.add(key)
-
-    for plan in plans:
-        await finish_leased(plan, "")
-    for leg, run, owing in legs:
-        ordered = _in_order(entries, starts.get(leg, ""), {cut_key(p.cfg): p for p in owing})
-        await _run_leg(result, budget, ordered, leg, run, finish_leased)
-    # The rest: every entry without a lease, and a leased one a budget cut left a leg.
-    for plan in plans:
-        if (plan.cfg.org, plan.cfg.namespace) not in finished:
-            await _finish(plan, result, held)
-
-
-async def _seed_confirmed(cfg: Any, result: CodeIngestResult) -> bool:
-    """Read the entry's chunk-id seed from its own document before anything of the pass
-    writes it (`id_seed.confirm`). An entry whose document cannot be read now waits, cut
-    as a budget cut leaves it, and the next pass reads it again: written now, it could
-    lose the ids a copy gave its chunks."""
-    from server.code.app.index import id_seed
-
-    try:
-        await id_seed.confirm(cfg.org, cfg.namespace)
-    except Exception as e:  # noqa: BLE001 — the entry waits for a pass that can read it
-        logger.warning("code_ingest: %s: chunk id seed not confirmed: %s", cfg.label, e)
-        result.cut(f"{cfg.namespace}:commits", cfg=cfg)
-        return False
-    return True
 
 
 async def _finish(
@@ -451,7 +419,7 @@ async def _run_leg(
 async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudget) -> None:
     """The first index is built a slice per pass with a cursor; the slice's
     rounds stop starting at the budget."""
-    from server.code.app.index import seed, seed_state
+    from server.code.app.index import seed
     from server.code.app.index.bootstrap import CURSOR_KEY, index_slice
 
     cursor = await plan.repo.get_state(plan.cfg.org, plan.cfg.namespace, CURSOR_KEY)
@@ -459,19 +427,7 @@ async def _bootstrap_leg(plan: RepoPass, result: CodeIngestResult, budget: PassB
     with git_text_source(plan.cfg.git_dir, plan.head):
         progress = await seed.build_step(
             plan.cfg, plan.repo, plan.head, result=result, stop_after=budget.stop_after
-        )
-        if progress is None:
-            # Another pass may have published since this one planned: a newer head, or a
-            # build from a base (`built_from`) whose copied rows a full build would replace.
-            org, ns = plan.cfg.org, plan.cfg.namespace
-            published = await plan.repo.get_state(org, ns, "git_head")
-            if published and (
-                published != plan.head or (await seed_state.body(org, ns)).get("built_from")
-            ):
-                return
-            progress = await index_slice(
-                plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after
-            )
+        ) or await index_slice(plan.cfg, plan.repo, plan.head, stop_after=budget.stop_after)
     done = int(progress.get("done") or 0)
     total = int(progress.get("total") or 0)
     planned = min(int(settings.code_bootstrap_files_per_pass), max(0, total - before))
@@ -603,10 +559,11 @@ async def _run_repo(
     later legs need, or None when nothing more is owed this pass."""
     import os
 
-    from server.code.app.index import gitrepo
+    from server.code.app.index import gitrepo, id_seed
     from server.code.store.index import CodeRepo
 
     org, ns = cfg.org, cfg.namespace
+    await id_seed.confirm(org, ns)  # before anything of the pass writes a chunk
     git_dir = cfg.git_dir
     # Provider spans (llm.code_describe, embed.*) created below read this to
     # carry loom.org/namespace/operation — without it they would be nameless
@@ -664,15 +621,6 @@ async def _run_repo(
         walk=bool(watermark),
         documents=bool(state.get(REPO_DOCUMENTS_KEY)),
     )
-    if watermark and await _seeding_head(org, ns):
-        # A watermark a build did not publish, under a seed document that still holds
-        # copied rows (a manual `code.reindex` that landed while the build moved on, a
-        # reset or a backfill): the read gate is closed until the build publishes, and a
-        # walk from that head would never open it. The build's own step takes the entry:
-        # it clears the stale head when it heals (`seed._clear_watermark`) and goes on
-        # from its phase, so the walk is not planned over rows it is still healing.
-        plan.bootstrap, plan.walk = True, False
-        return plan
     if not watermark:
         if self_service:
             # The first index is built a slice per pass, with a
@@ -702,15 +650,6 @@ async def _run_repo(
         return plan
     plan.pending = commits  # Ingested round-robin across entries
     return plan
-
-
-async def _seeding_head(org: str, ns: str) -> bool:
-    """Whether the namespace's read gate is closed on a head: its seed document holds
-    copied rows and the `git_head` is not a build's publication (`common.seeding_among`,
-    the gate every code read passes)."""
-    from server.code.app.common import seeding_among
-
-    return await seeding_among([(org, ns)]) is not None
 
 
 async def _steady_state(
@@ -999,6 +938,7 @@ async def _drain_dependents(
     found: Any,
     result: CodeIngestResult,
     budget: PassBudget | None,
+    files: int | None = None,
 ) -> tuple[Any, int]:
     """Re-extract the queued dependents (`dependents_pending`) inside the reconcile's
     heal budget, ahead of its heal (`found`, the reconcile's measure; None outside a
@@ -1008,7 +948,7 @@ async def _drain_dependents(
     that could take the whole budget would hold the next heals at zero for as many
     reconciles as the queue is long. Returns the drain (None when dependents are off)
     and the budget left for the heal, backfill and tombstones."""
-    heal_budget = int(settings.code_reconcile_heal_per_pass)
+    heal_budget = int(settings.code_reconcile_heal_per_pass) if files is None else files
     if not settings.code_ingest_dependents_enabled:
         return None, heal_budget
     from server.code.app.index.reconcile import drain_dependents_pending
@@ -1102,13 +1042,17 @@ async def _maybe_reconcile(
     result: CodeIngestResult,
     *,
     budget: PassBudget | None = None,
+    files: int | None = None,
+    files_only: bool = False,
 ) -> None:
     """Once per `code_reconcile_interval_seconds` per namespace: measure the
     paths whose chunks predate their last change and heal a bounded batch.
     The count lands in code_index_state (key `reconcile`, value = stale
     count, detail = JSON) so the `loom.code.entries_with_stale_files` gauge
     reads it without re-running git. Failures are logged, never fatal to the
-    pass."""
+    pass. A build from a base (`seed._repair`) runs it now, over `files` paths instead of
+    `code_reconcile_heal_per_pass`; `files_only` leaves the queued and the owed dependents
+    for a later call."""
     import json
 
     if not settings.code_reconcile_enabled:
@@ -1121,7 +1065,8 @@ async def _maybe_reconcile(
             detail = json.loads(str(last.get("detail") or "{}"))
         except ValueError:
             detail = {}
-        if time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds:
+        since = time.time() - float(detail.get("at") or 0)
+        if files is None and since < settings.code_reconcile_interval_seconds:
             return
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import (
@@ -1144,7 +1089,11 @@ async def _maybe_reconcile(
             in_scope=await _scope_of(cfg, head),
             unindexable=prior,
         )
-        drained, heal_budget = await _drain_dependents(repo, cfg, head, found, result, budget)
+        drained, heal_budget = (
+            (None, files)
+            if files_only and files is not None
+            else await _drain_dependents(repo, cfg, head, found, result, budget, files)
+        )
         healed = None
         if found.stale and heal_budget:
             result.files_planned += len(found.stale[:heal_budget])
@@ -1177,14 +1126,16 @@ async def _maybe_reconcile(
         gone_budget = max(0, left - (backfilled.files if backfilled else 0))
         await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
         gone_stats = await _tombstone_gone(repo, cfg, head, gone_paths[:gone_budget])
-        deps = await resolve_owed_dependents(
-            repo,
-            cfg,
-            head,
-            owed,
-            result=result,
-            stop_after=budget.stop_after if budget is not None else None,
-        )
+        deps = None
+        if not files_only:
+            deps = await resolve_owed_dependents(
+                repo,
+                cfg,
+                head,
+                owed,
+                result=result,
+                stop_after=budget.stop_after if budget is not None else None,
+            )
         remaining = found.stale_count - (healed.files if healed else 0)
         await repo.set_state(
             cfg.org,

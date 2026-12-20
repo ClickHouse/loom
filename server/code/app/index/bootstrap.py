@@ -624,7 +624,7 @@ async def index_slice(
     start = int(cursor) if cursor.isdigit() else 0
     total = len(paths)
     if start >= total:
-        await finish_first_index(repo, org, ns, head, total)
+        await _finish(repo, org, ns, head, total)
         return {"done": total, "total": total, "stage": "ready"}
 
     model_name = get_embedder().model_name
@@ -696,7 +696,7 @@ async def index_slice(
     rate = counters["files"] / max(time.monotonic() - started, 1e-9)
     _note_embed_outcome(cfg, embedder, counters)
     if done >= total:
-        stage = await finish_first_index(repo, org, ns, head, total)
+        stage = await _finish(repo, org, ns, head, total)
         return {"done": total, "total": total, "stage": stage}
     await set_stage(
         repo,
@@ -842,27 +842,14 @@ async def record_backfill_stamps(repo: Any, org: str, ns: str) -> None:
         )
 
 
-async def finish_first_index(
-    repo: Any, org: str, ns: str, head: str, total: int, *, seeded: bool = False
-) -> str:
-    """The last slice of a first index, or the end of a build from a base (`seeded`):
-    stamps, then `ready` when the vector leg already covers the chunks (a slice embedded
-    inline), else `embedding` with the coverage (`maybe_finish_embedding` moves it on
-    later), then the watermark. Returns the stage.
-
-    A finish that is not the seed's leaves the namespace with no seed state (`seed.clear`),
-    before the watermark: a crash between the two would leave a namespace whose rows are
-    built in full with the seed armed, and the next ingest of every file it touches would
-    read the base's namespace (rule 4). The watermark and then the slice cursor go last: a
-    crash before them replays the finish instead of indexing from zero."""
-    from server.code.app.index import seed as seed_build
-
-    if not seeded:
-        await seed_build.clear(org, ns)
+async def _finish(repo: Any, org: str, ns: str, head: str, total: int) -> str:
+    """The last slice: watermark, stamps, then `ready` when the vector leg
+    already covers the chunks (a slice embedded inline), else `embedding`
+    with the coverage; `maybe_finish_embedding` moves it on later."""
+    await repo.set_state(org, ns, "git_head", head, detail="bootstrap")
+    await repo.set_state(org, ns, CURSOR_KEY, "")
     await record_backfill_stamps(repo, org, ns)
     stage = await _write_embed_stage(repo, org, ns, total=total, head=head[:12])
-    await repo.set_state(org, ns, "git_head", head, detail="seeded" if seeded else "bootstrap")
-    await repo.set_state(org, ns, CURSOR_KEY, "")
     logger.info(
         "bootstrap: %s/%s initial index complete at %s (%d files) → %s",
         org,

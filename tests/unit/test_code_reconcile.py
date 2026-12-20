@@ -30,10 +30,6 @@ class _Repo:
     async def all_state(self, org, ns):
         return self.state
 
-    async def state_values_for_keys(self, keys):
-        """No namespace holds a seed row: the CLI heal loads them before it heals."""
-        return {k: {} for k in keys}
-
     async def set_state(self, org, ns, key, value, detail=""):
         self.state[key] = {"value": value, "detail": detail}
 
@@ -1250,64 +1246,6 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     )
 
 
-async def test_a_dropped_dependents_step_leaves_the_owed_record_for_recovery(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A build from a base takes the full build when the step dropped paths, and until that
-    build has run, recovery must still see the owed work: with `keep_on_drop` a step that
-    dropped paths does not settle the record."""
-    import json
-
-    from server.code.app.index import dependents, reconcile
-    from tests.unit.code_fixtures import repo_config
-
-    cfg = repo_config(org="o", namespace="n", git_dir="/git", embed_reuse_from="")
-    owed = {"src/a.py": [["f", "s1"]]}
-
-    class _Owed:
-        def __init__(self) -> None:
-            self.record: dict = {}
-
-        async def all_state(self, org: str, ns: str) -> dict:
-            return {dependents.OWED_KEY: {"detail": json.dumps({"at": 0, "paths": self.record})}}
-
-        async def rewrite_state(
-            self, org: str, ns: str, key: str, value: str, detail: str = ""
-        ) -> None:
-            self.record = json.loads(detail)["paths"]
-
-    repo = _Owed()
-    repo.record.update(owed)
-
-    async def keys(_repo: object, _org: str, _ns: str, paths: list) -> dict:
-        return {p: [] for p in paths}
-
-    monkeypatch.setattr(reconcile, "symbol_keys", keys)
-
-    async def step(*_a: object, **_k: object) -> object:
-        # the queue had room for one of the two enqueued callers: one was dropped
-        return dependents.DependentsResult(candidates=2, reingested=1, queued=1, dropped=1)
-
-    monkeypatch.setattr(reconcile, "resolve_heal_dependents", step, raising=False)
-    result = reconcile.ReconcileResult(head="a" * 40)
-    deps = await reconcile.resolve_owed_dependents(
-        repo, cfg, "a" * 40, owed, result=result, keep_on_drop=True
-    )
-    assert deps is not None and deps.dropped == 1
-    assert list(repo.record) == ["src/a.py"], (
-        "a step that dropped paths leaves the owed record for recovery: the full build"
-        " that replaces this seed must still see the work the queue could not hold"
-    )
-
-    # the healthy step (nothing dropped) still settles the record
-    async def clean_step(*_a: object, **_k: object) -> object:
-        return dependents.DependentsResult(candidates=2, reingested=2)
-
-    monkeypatch.setattr(reconcile, "resolve_heal_dependents", clean_step, raising=False)
-    await reconcile.resolve_owed_dependents(repo, cfg, "a" * 40, owed, result=result)
-    assert repo.record == {}, "a step that covered every path clears its owed work"
-
-
 @pytest.mark.parametrize("failure", ["partial", "outright", "settle"])
 def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     monkeypatch: pytest.MonkeyPatch, failure: str
@@ -1770,60 +1708,3 @@ def test_a_heal_attests_only_to_the_tombstones_it_flushed(unwritten):
     assert out.errors == int(unwritten)
     expected = set() if unwritten else {RetiredRow("a.py", "code_files", "", "", "", 7)}
     assert repo.repair_done == expected
-
-
-def test_a_cli_heal_whose_seed_read_failed_refuses_to_write(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """`loom code reconcile --heal` refuses to heal while the branch's chunk-id seed cannot be
-    read: a heal would re-ingest stale paths with branch chunk ids, replacing the ids
-    copied from the base. A failed read is not permission to write."""
-    import argparse
-
-    from server.cli import code_maintenance
-    from server.code.app.index import gitrepo, ingest, reconcile, seed_state
-    from server.code.store import index as code_index
-
-    repo = _Generations()
-
-    async def down(org: str, ns: str) -> dict[str, Any]:
-        raise RuntimeError("seed documents unavailable")
-
-    async def nothing(*_a: Any, **_k: Any) -> None:
-        return None
-
-    async def head_sha(*_a: Any) -> str:
-        return HEAD
-
-    async def show_file(git_dir, sha, path, max_bytes=0):
-        return b"int x;"
-
-    async def ingest_file(*_a: Any, **_k: Any) -> Any:
-        return _Moved()
-
-    class _Found:
-        stale = ["src/a.cpp"]
-        stale_count, paths_total, commits_distinct, commits_checked = 1, 1, 1, 1
-        commits_failed, truncated, took_ms = 0, False, 1
-
-    async def find(*_a: Any, **_k: Any) -> Any:
-        return _Found()
-
-    monkeypatch.setattr(seed_state, "body", down)
-    monkeypatch.setattr(code_maintenance, "_repo_cfg", _heal_cfg)
-    monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
-    monkeypatch.setattr("server.core.ch.get_client", lambda: None)
-    monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
-    monkeypatch.setattr(gitrepo, "head_sha", head_sha)
-    monkeypatch.setattr(gitrepo, "show_file", show_file)
-    monkeypatch.setattr(ingest, "ingest_file", ingest_file)
-    monkeypatch.setattr(reconcile, "find_stale_paths", find)
-    monkeypatch.setattr(reconcile, "resolve_heal_dependents", nothing, raising=False)
-    monkeypatch.setattr("server.code.app.index.denylist.load_denylist", nothing)
-    monkeypatch.setattr("server.embedding.embedder.get_embedder", _Emb)
-    args = argparse.Namespace(heal=True, no_fetch=True, max_commits=10, show=0, limit=0)
-
-    # The state store itself can be written; only the seed read failed.
-    assert asyncio.run(code_maintenance._reconcile(args)) == 2
-    assert "chunk-id seed" in capsys.readouterr().err
-    assert not repo.state and not repo.writes, "a heal wrote while the seed was unknown"

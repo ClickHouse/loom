@@ -265,17 +265,15 @@ async def resolve_heal_dependents(
     *,
     result: CodeIngestResult,
     stop_after: float | None = None,
-    max_files: int | None = None,
     reraise: bool = False,
 ) -> DependentsResult | None:
     """The files a heal re-ingested, backfilled or tombstoned at `head` (their `stats`)
     change the name table as a commit's files do, so the untouched files whose edges or
     declined sites name what they added, removed or retired are re-resolved the same way
     (`pass_commit.resolve_dependents`): the per-commit caps, the overflow queued in
-    `dependents_pending` for the next reconcile to drain; `max_files` raises the
-    per-commit cap for a caller that owes more (a build from a base). None when nothing
-    ran; with `reraise`, a failed step raises once it is recorded. A failure reading
-    what the step needs (the denylist, the embedder) is recorded the same way."""
+    `dependents_pending` for the next reconcile to drain. None when nothing ran; with
+    `reraise`, a failed step raises once it is recorded. A failure reading what the step
+    needs (the denylist, the embedder) is recorded the same way."""
     if not stats:
         return None
     from server.code.app.index import gitrepo
@@ -307,7 +305,6 @@ async def resolve_heal_dependents(
         denylist=denylist,
         result=result,
         stop_after=stop_after,
-        max_files=max_files,
         reraise=reraise,
     )
 
@@ -366,8 +363,6 @@ async def resolve_owed_dependents(
     *,
     result: CodeIngestResult,
     stop_after: float | None = None,
-    max_files: int | None = None,
-    keep_on_drop: bool = False,
     reraise: bool = False,
 ) -> DependentsResult | None:
     """The dependents step over the files a reconcile changed, from `owed`: each
@@ -375,10 +370,7 @@ async def resolve_owed_dependents(
     writing the path. The delta is what the rows say changed since, so the record, not
     memory, carries the work: its paths are cleared once the step has run, and a
     reconcile that died after its writes, or whose step failed, leaves them for the next
-    one. `max_files` is `resolve_heal_dependents`' cap. A build from a base passes
-    `keep_on_drop`: when the step dropped paths from the queue it takes the full build, and
-    the record stays until that build has run. With `reraise`, a failed step raises once it
-    is recorded."""
+    one. With `reraise`, a failed step raises once it is recorded."""
     if not owed:
         return None
     from server.code.app.index.dependents import settle_owed
@@ -392,15 +384,12 @@ async def resolve_owed_dependents(
             changes_since(owed, now),
             result=result,
             stop_after=stop_after,
-            max_files=max_files,
             reraise=True,
         )
     except Exception:  # recorded in result.errors; the record stays
         if reraise:
             raise
         return None
-    if keep_on_drop and deps is not None and deps.dropped:
-        return deps
     await settle_owed(repo, cfg.org, cfg.namespace, owed)
     return deps
 

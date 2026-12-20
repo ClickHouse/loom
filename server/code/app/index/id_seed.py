@@ -29,38 +29,11 @@ def remember(org: str, ns: str, seed: str) -> None:
 
 
 async def confirm(org: str, ns: str) -> None:
-    """Read the seed `ns` computes its chunk ids with from its own document, and use it.
-    A document left at `finish` is completed first when the branch is published. A read
-    that fails raises, and so does a completion another pass holds: the caller writes
-    nothing of `ns`."""
+    """Read the seed `ns` computes its chunk ids with from its own document, and use it. A
+    read that fails raises: the caller writes nothing of `ns`."""
     from server.code.app.index import seed_state
 
-    body = await seed_state.body(org, ns)
-    if body.get("phase") == seed_state.FINISH:
-        await _complete_published(org, ns)
-    remember(org, ns, str(body.get("chunk_id_seed") or ""))
-
-
-async def _complete_published(org: str, ns: str) -> None:
-    """Complete a build that died between `git_head` and the document's completion. Such a
-    branch is read and walked as published, so no step of its build runs again, and its
-    next commit would move the head off the build's own. Any other head under `finish` is
-    the build's to replace (`seed.build_step`)."""
-    from server.code.app.index import seed_state
-    from server.code.app.index.entry_lock import pass_lease
-    from server.code.store.index import CodeRepo
-
-    async with pass_lease("code_seed", org, ns):
-        body = await seed_state.body(org, ns)
-        rows, _now = await CodeRepo().state_rows_for_keys(["git_head"], pairs=[(org, ns)])
-        head = rows["git_head"].get((org, ns))
-        if (
-            body.get("phase") == seed_state.FINISH
-            and head is not None
-            and head["detail"] == "seeded"
-            and head["value"] == body.get("head")
-        ):
-            await seed_state.complete(org, ns, built_from=str(body.get("base") or ""))
+    remember(org, ns, str((await seed_state.body(org, ns)).get("chunk_id_seed") or ""))
 
 
 def reset() -> None:

@@ -11,28 +11,33 @@ from dataclasses import dataclass
 
 from server.code.store.index.base import CodeRepoBase, _fenced
 from server.code.store.index.rows import version_now
+from server.code.store.index.sql import _batched
+from server.core.ch import sequential_reads
+
+# not a setting: a server takes a bound parameter up to a size (128 KiB where the HTTP
+# interface sets one), and a path of a source tree is some 60 bytes
+_PATHS_PER_STATEMENT = 500
 
 
 @dataclass(frozen=True)
 class SeedTable:
-    """One table a build from a base copies: its name, the extra filter of its rows
-    (the fast tier only, where the compiler tier shares the table) and the column
-    that names a row's file ('' when the rows are not per file)."""
+    """One table a build from a base copies: its name, the extra filter of its rows (the
+    fast tier only, where the compiler tier shares the table) and whether a file's rows are
+    derived against the names other files hold (`bound`)."""
 
     table: str
     where: str = ""
-    path_column: str = "path"
+    bound: bool = False
 
 
-# The manifest first, then content, then the graph: a content or graph row without its
-# file row is healed at the branch head, a file row without its chunks is never
-# published. The chunk tables (one per vector table) are added by `seed_tables`.
+# The manifest first: it says which files the content and the graph are copied for. The
+# chunk tables (one per vector table) are added by `seed_tables`.
 MANIFEST = SeedTable("loom.code_files")
 GRAPH: tuple[SeedTable, ...] = (
     SeedTable("loom.code_symbols", where="tier = 'treesitter'"),
-    SeedTable("loom.code_edges", where="tier = 'treesitter'"),
-    SeedTable("loom.code_call_sites_unresolved"),
-    SeedTable("loom.code_caller_guards"),
+    SeedTable("loom.code_edges", where="tier = 'treesitter'", bound=True),
+    SeedTable("loom.code_call_sites_unresolved", bound=True),
+    SeedTable("loom.code_caller_guards", bound=True),
     SeedTable("loom.code_test_facets"),
     SeedTable("loom.code_contract_facets"),
 )
@@ -50,42 +55,44 @@ def chunk_tables() -> list[str]:
     return tables
 
 
-def served_chunk_tables(served_model: str) -> set[str]:
-    """The tables holding the served model's chunk rows: the table its label maps to
-    (`code_vector_table`) and its configured prefix twins (a twin mirrors the
-    served-label rows, not another model)."""
-    from server.code.domain.index.prefix_twin import prefix_twins_for
-    from server.core.vectors.code_tables import code_vector_table
-
-    tables = {code_vector_table(served_model)}
-    for _label, _dim, table in prefix_twins_for(served_model):
-        tables.add(table)
-    return tables
-
-
 def seed_tables() -> list[SeedTable]:
     """Every table a build from a base copies, in copy order: the manifest, the chunk
     rows of every vector table (`chunk_tables`), then the fast-tier graph."""
     return [MANIFEST, *(SeedTable(t) for t in chunk_tables()), *GRAPH]
 
 
+# The files the branch's manifest holds, and the symbols and files an edge of the branch may
+# name: an `includes` edge names the file itself (`treesitter.file_symbol_id`).
+_TARGET = "org = {org:String} AND namespace = {target:String} AND tombstoned_at IS NULL"
+_HELD = f"SELECT path FROM loom.code_files FINAL WHERE {_TARGET}"
+_NAMED = (
+    f"SELECT symbol_id FROM loom.code_symbols FINAL WHERE {_TARGET} AND tier = 'treesitter'"
+    " UNION ALL SELECT substring(lower(hex(SHA256(concat('file:', path)))), 1, 32)"
+    f" FROM loom.code_files FINAL WHERE {_TARGET}"
+)
+# The copied files with an edge to what the branch does not hold.
+_UNBOUND = (
+    "SELECT DISTINCT path FROM loom.code_edges FINAL WHERE org = {org:String}"
+    " AND namespace = {base:String} AND tombstoned_at IS NULL AND tier = 'treesitter'"
+    f" AND path IN ({_HELD}) AND to_symbol_id NOT IN ({_NAMED})"
+)
+
+
 def _live_rows_sql(t: SeedTable) -> str:
-    """The base's live rows of `t`: the newest version of each key, not tombstoned,
-    the files whose last ingest recorded an error left out (the branch's heal retries
-    them, as a full build would)."""
-    where = [
-        "org = {org:String}",
-        "namespace = {base:String}",
-        "tombstoned_at IS NULL",
-    ]
+    """The base's live rows of `t` the copy takes: the newest version of each key, not
+    tombstoned. The manifest names its files, a batch at a time, and leaves out one whose
+    last ingest recorded an error (the branch tries it again, as a full build would); every
+    other table takes the files the branch's manifest then holds, and a `bound` one leaves
+    out the files with an edge to what the branch does not hold (`_UNBOUND`)."""
+    where = ["org = {org:String}", "namespace = {base:String}", "tombstoned_at IS NULL"]
     if t.where:
         where.append(t.where)
-    if t.path_column:
-        where.append(
-            f"{t.path_column} NOT IN (SELECT path FROM loom.code_files FINAL"
-            " WHERE org = {org:String} AND namespace = {base:String}"
-            " AND tombstoned_at IS NULL AND index_error != '')"
-        )
+    if t == MANIFEST:
+        where.append("path IN {paths:Array(String)} AND index_error = ''")
+    else:
+        where.append(f"path IN ({_HELD})")
+    if t.bound:
+        where.append(f"path NOT IN ({_UNBOUND})")
     return f"SELECT * FROM {t.table} FINAL WHERE " + " AND ".join(where)
 
 
@@ -93,62 +100,59 @@ class SeedCopyMixin(CodeRepoBase):
     """The copy of a base's live rows, its check, the base's write mark and the
     discard of a copy."""
 
-    async def seed_copy_table(self, t: SeedTable, org: str, base: str, target: str) -> int:
-        """Copy the base's live rows of `t` into `target`, every row under one new
-        `version`. Returns the rows copied; raises `SeedCopyMismatch` when the rows that
-        landed under that version are not the rows the base held (a write to the base
-        between the count and the copy)."""
+    async def seed_copy_table(
+        self, t: SeedTable, org: str, base: str, target: str, head: str, paths: list[str]
+    ) -> int:
+        """Copy the base's live rows of `t` for `paths` into `target`, every row under one
+        new `version` and at `head`, where the file holds the same bytes. Returns the rows
+        copied; raises `SeedCopyMismatch` when the rows that landed under that version are
+        not the rows the base held (a write to the base between the count and the copy)."""
         inner = _live_rows_sql(t)
-        params = {"org": org, "base": base, "target": target, "v": version_now()}
-        row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
-        expected = int(row["n"]) if row else 0
-        if expected:
-            # The inner query filters; the outer SELECT only rewrites the two columns
-            # (a REPLACE alias in a WHERE would filter on the new value).
-            with _fenced():
-                await self._ch.execute(
-                    f"INSERT INTO {t.table} SELECT * REPLACE "
-                    "({target:String} AS namespace, {v:UInt64} AS version) "
-                    f"FROM ({inner})",
-                    params,
-                )
-        landed = await self._ch.query_one(
-            f"SELECT count() AS n FROM {t.table} WHERE org = {{org:String}}"
-            " AND namespace = {target:String} AND version = {v:UInt64}",
-            params,
-        )
+        version = version_now()
+        expected = 0
+        # The target's manifest, just written, says which files the other tables take.
+        with sequential_reads():
+            for batch in _batched(paths, _PATHS_PER_STATEMENT) if t == MANIFEST else [[]]:
+                params = {
+                    "org": org,
+                    "base": base,
+                    "target": target,
+                    "v": version,
+                    "head": head,
+                    "paths": batch,
+                }
+                row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
+                if not (n := int(row["n"]) if row else 0):
+                    continue
+                expected += n
+                # The inner query filters; the outer SELECT only rewrites the three columns
+                # (a REPLACE alias in a WHERE would filter on the new value).
+                with _fenced():
+                    await self._ch.execute(
+                        f"INSERT INTO {t.table} SELECT * REPLACE "
+                        "({target:String} AS namespace, {v:UInt64} AS version,"
+                        " toFixedString({head:String}, 40) AS indexed_commit) "
+                        f"FROM ({inner})",
+                        params,
+                    )
+            landed = await self._ch.query_one(
+                f"SELECT count() AS n FROM {t.table} WHERE org = {{org:String}}"
+                " AND namespace = {target:String} AND version = {v:UInt64}",
+                {"org": org, "target": target, "v": version},
+            )
         copied = int(landed["n"]) if landed else 0
         if copied != expected:
             raise SeedCopyMismatch(t.table, expected, copied)
         return copied
 
-    async def seed_orphan_paths(self, org: str, ns: str) -> list[str]:
-        """The paths `ns` holds live payload for (a row of any table a build from a base
-        copies, `seed_tables`) and no live manifest row of: what an ingest that stopped
-        after its chunks and symbols and before its `code_files` row leaves, in the base
-        the copy took it from or in the branch's own heal. The manifest is the one list of
-        what the namespace holds, so such a path is searchable and no reconcile can name
-        it: it is gone from the head, or about to be indexed over. Sorted."""
-        paths: set[str] = set()
-        for t in seed_tables():
-            if t.table == MANIFEST.table or not t.path_column:
-                continue
-            where = [
-                "org = {org:String}",
-                "namespace = {ns:String}",
-                "tombstoned_at IS NULL",
-                f"{t.path_column} NOT IN (SELECT path FROM {MANIFEST.table} FINAL"
-                " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL)",
-            ]
-            if t.where:
-                where.append(t.where)
+    async def seed_unbound_paths(self, org: str, base: str, target: str) -> list[str]:
+        """The files copied from `base` without their edges, declined sites and guards, since
+        one of the edges names what `target` does not hold (`_UNBOUND`). Sorted."""
+        with sequential_reads():
             rows = await self._ch.query_all(
-                f"SELECT DISTINCT {t.path_column} AS p FROM {t.table} FINAL WHERE "
-                + " AND ".join(where),
-                {"org": org, "ns": ns},
+                _UNBOUND + " ORDER BY path", {"org": org, "base": base, "target": target}
             )
-            paths.update(str(r["p"]) for r in rows)
-        return sorted(paths)
+        return [str(r["path"]) for r in rows]
 
     async def seed_write_mark(self, org: str, ns: str) -> tuple[int, ...]:
         """The newest row version of `ns` in every table a build from it copies. Every
@@ -182,64 +186,6 @@ class SeedCopyMixin(CodeRepoBase):
                 with _fenced():
                     await self._ch.execute(
                         f"INSERT INTO {t.table} SELECT * REPLACE "
-                        "(now() AS tombstoned_at, {v:UInt64} AS version) "
-                        f"FROM ({inner})",
-                        params,
-                    )
-            total += n
-        return total
-
-    async def seed_retire_chunks(
-        self,
-        org: str,
-        ns: str,
-        paths: list[str],
-        *,
-        max_version: int | None = None,
-        include_served: bool = True,
-        served_model: str = "",
-    ) -> int:
-        """Tombstone every live chunk row of `paths` in every chunk table, whatever its
-        model: the copy brought each table's rows, and `ingest.tombstone_file` retires
-        the served model's rows of the default table alone. With `max_version`, only rows
-        at or below it (the copy's mark): the heal's fresh rows of the same paths stay.
-        With `include_served` False the served model's table (`served_model`) and its
-        prefix twins (the mirrors of the served-label rows) are left to the reconcile: the
-        table `code_vector_table(served_model)` and the twins are skipped, and in the
-        default table only rows of other labels (`embedding_model != served_model`) are
-        retired, so an alternate label stored there still goes with the file.
-        Returns the rows tombstoned.
-        """
-        from server.core.vectors.code_tables import DEFAULT_TABLE
-
-        if not paths:
-            return 0
-        tables = chunk_tables()
-        served = served_chunk_tables(served_model) if not include_served else set()
-        if not include_served:
-            tables = [t for t in tables if t == DEFAULT_TABLE or t not in served]
-        total = 0
-        for table in tables:
-            params = {"org": org, "ns": ns, "paths": paths, "v": version_now()}
-            ceiling = ""
-            if max_version is not None:
-                ceiling = " AND version <= {max_v:UInt64}"
-                params["max_v"] = int(max_version)
-            by_model = ""
-            if not include_served and table == DEFAULT_TABLE:
-                by_model = " AND embedding_model != {served_model:String}"
-                params["served_model"] = served_model
-            inner = (
-                f"SELECT * FROM {table} FINAL WHERE org = {{org:String}}"
-                " AND namespace = {ns:String} AND path IN {paths:Array(String)}"
-                " AND tombstoned_at IS NULL" + by_model + ceiling
-            )
-            row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
-            n = int(row["n"]) if row else 0
-            if n:
-                with _fenced():
-                    await self._ch.execute(
-                        f"INSERT INTO {table} SELECT * REPLACE "
                         "(now() AS tombstoned_at, {v:UInt64} AS version) "
                         f"FROM ({inner})",
                         params,

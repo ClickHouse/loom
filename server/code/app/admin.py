@@ -59,14 +59,6 @@ async def handle_code_reindex(input: CodeReindexInput) -> CodeReindexOutput:
             "instance ships",
             code="INDEXED_ELSEWHERE",
         )
-    # The watermark is the branch's publication: moving it while a build from a base
-    # still holds copied rows would make unreconciled rows readable mid-seed. The move
-    # waits for the seed (`seeding_refusal`, retryable), like every other read. The
-    # detail it writes names the move as manual, so a reader never reads such a head
-    # under an open phase as a publication.
-    from server.code.app.common import require_published
-
-    await require_published(org, [ns])
     repo = CodeRepo()
     previous = await repo.get_state(org, ns, "git_head")
     await repo.set_state(
@@ -161,15 +153,9 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     their distractors' 90th percentile reaches their answers' 75th.
     Raises `ValidationError` when the probes are too few or the embedder cannot be
     probed; the stored row stays."""
-    from server.code.app.common import require_published
     from server.memory.app.embedder_calibration import persist_namespace_calibration
 
     repo = CodeRepo()
-    # The probes read the namespace's rows, and the row this writes gates its search:
-    # a build from a base that has not published yet holds copied rows the probes would
-    # sample and thresholds that would then gate them (the read-only transport gate
-    # skips this op because it also writes, so the refusal lives here).
-    await require_published(org, [ns])
     # The chunk stamp the probes are drawn at, read before them: a chunk stage that
     # converges during the calibration leaves a fixed-corpus row owed another try.
     chunks_at = await repo.get_state(org, ns, "extractor_stamp_chunk")

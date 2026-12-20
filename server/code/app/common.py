@@ -20,7 +20,6 @@ from server.code.app.spans import (
 )
 from server.core.background import create_deferred_task
 from server.core.errors import PreconditionFailedError, ValidationError, caller_text
-from server.core.listed_names import quoted_name
 from server.core.relative_paths import without_dot_slashes
 from server.core.ttl_cache import TtlCache
 from server.observability import degradations
@@ -230,100 +229,6 @@ _AS_OF_CACHE: TtlCache[tuple[str, str], tuple[dict[str, Any], str]] = TtlCache(
 
 def invalidate_index_as_of(org: str, ns: str) -> None:
     _AS_OF_CACHE.pop((org, ns))
-
-
-async def seeding(org: str, ns: str) -> bool:
-    """Whether `ns` is being built from a base: its seed document is at `choose` or past it
-    (`seed_state.CHOOSE`, `seed_state.UNPUBLISHED`) and the first index has not finished."""
-    return await seeding_among([(org, ns)]) is not None
-
-
-async def seeding_among(pairs: list[tuple[str, str]]) -> tuple[str, str] | None:
-    """The first of `pairs` (org, namespace) that is `seeding` (`seeding_each`)."""
-    held = await seeding_each(pairs)
-    return held[0] if held else None
-
-
-async def require_published(org: str, namespaces: Sequence[str]) -> None:
-    """Refuse a read of a namespace that is being built from a base: raises
-    `seeding_refusal` for the first of `namespaces` that is `seeding`, one batched read
-    for all of them. Every code read that does not pass the transport gate
-    (`gates.refuse_unpublished`) calls this before it reads: a caller outside
-    `server/code/` and `server/transport/` that reads a namespace's code rows, and a
-    handler that reads a namespace its input does not name. The source guard in
-    `tests/unit/test_code_read_guard.py` holds the list."""
-    if held := await seeding_among([(org, ns) for ns in namespaces]):
-        raise seeding_refusal(held[1])
-
-
-def seeding_refusal(ns: str) -> Exception:
-    """The refusal of a read of `ns` while it is `seeding`: BackendUnavailableError, which
-    names the retry. The transport gate and the fan-out choke points raise this one."""
-    from server.core.errors import BackendUnavailableError
-
-    return BackendUnavailableError(
-        f"{quoted_name(ns)} is being built from another branch and is not readable until it is "
-        "published; retry once its first index is done (code.index_status)"
-    )
-
-
-# The details a build's own publication writes on the `git_head` row (`head_is_publication`
-# says in which phase each counts): the finish's `seeded`/`bootstrap`
-# (`bootstrap.finish_first_index`), and the empty detail a head written before details were
-# recorded carries. A head under a phase past `choose` with any other detail was moved by a
-# writer that reconciled nothing: it is no publication.
-_BUILD_HEAD_DETAILS = frozenset({"seeded", "bootstrap", ""})
-
-
-def head_is_publication(phase: Any, detail: str) -> bool:
-    """Whether a head row with `detail` is a build's publication under a seed document at
-    `phase` (past `choose`). A `bootstrap` head and a legacy empty one are a full build's
-    (a give-up's replacement) in any such phase. A `seeded` head is the seeded finish's,
-    written in `finish` before the document says `done`, and in no other phase: a rewind
-    that advanced the document to `heal` and died before it cleared the head leaves the
-    finish's `seeded` head under rows the heal is still rewriting, which is no
-    publication, whatever the detail says."""
-    if detail == "seeded":
-        return bool(phase == "finish")
-    return detail in _BUILD_HEAD_DETAILS
-
-
-async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Every one of `pairs` (org, namespace) that is `seeding`, in order, read from the
-    store on every call, one statement for the heads of all of them. The as-of cache is no
-    answer here: it is per process and keyed by name.
-
-    A namespace is seeding from the add that offered it a base until its first index is
-    finished: its seed document is at `choose` and it has no `git_head`, or it is past
-    `choose` (`UNPUBLISHED`) and its head is no build's publication. A document at `choose`
-    with a head is served: those rows are an older release's or a backfill's full build,
-    nothing was copied. The head's value and its detail come from one row version. A head
-    under a phase past `choose` is a publication only when a build wrote it: every other
-    writer moves the watermark without reconciling the copied rows (`code.reindex (was
-    ...)`, `watermark reset`, `base <sha>`, `backfill`)."""
-    from server.code.app.index import seed_state
-    from server.code.store.index import CodeRepo
-
-    unique = list(dict.fromkeys(pairs))
-    phases: dict[tuple[str, str], Any] = {}
-    for pair, doc in zip(unique, await seed_state.read_many(unique), strict=True):
-        phase = doc.body.get("phase") if doc else None
-        if phase == seed_state.CHOOSE or phase in seed_state.UNPUBLISHED:
-            phases[pair] = phase
-    if not phases:
-        return []
-    entries, _now = await CodeRepo().state_rows_for_keys(["git_head"], pairs=list(phases))
-    rows = entries["git_head"]
-    held: set[tuple[str, str]] = set()
-    for pair, phase in phases.items():
-        row = rows.get(pair)
-        if row is None or not row.get("value"):
-            held.add(pair)
-        elif phase != seed_state.CHOOSE and not head_is_publication(
-            phase, str(row.get("detail", ""))
-        ):
-            held.add(pair)
-    return [pair for pair in unique if pair in held]
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count

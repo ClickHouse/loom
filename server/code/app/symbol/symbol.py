@@ -67,7 +67,6 @@ from server.code.app.symbol.resolve import (
 from server.code.app.symbol.test_links import LINK_DEPTH, definition_gate, mirror_tests
 from server.code.app.symbol.uses import _mention_leg, _symbol_uses
 from server.code.domain.lesson import code_lessons
-from server.code.domain.repo_groups import named_group
 from server.code.store.index import CodeRepo
 from server.core.errors import ValidationError
 from server.identity.app.request_scope import request_narrowed
@@ -1600,7 +1599,7 @@ async def handle_code_symbol(
     include_related_source: bool = True,
 ) -> CodeSymbolOutput:
     require_code_intel()
-    if named_group(input.repo_group) and not input.presence:
+    if input.repo_group.strip() and not input.presence:
         raise ValidationError(
             "code.symbol: repo_group works with presence: true (which repositories define "
             "it); for the definition, call code.symbol with namespace set to one member"

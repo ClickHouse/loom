@@ -854,23 +854,10 @@ def _file_row(
 
 
 async def tombstone_file(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    *,
-    path: str,
-    embedding_model: str,
-    keep_row: bool = False,
-    strict_disclosure: bool = False,
+    repo: CodeRepo, org: str, ns: str, *, path: str, embedding_model: str
 ) -> FileIngestStats:
     """A file deleted at HEAD: tombstone its chunks, treesitter symbols, edges, declined
-    sites, contract facts and the file row. `keep_row` retires the payload
-    alone: the row that names the target's blob and its `index_error` stays, which is what
-    a full build leaves for a file it cannot index. `strict_disclosure` is a seed
-    retirement's: a failed read or tombstone of the copied call and guard rows fails the
-    delete before the manifest row goes, so the next heal still finds the path and a
-    `code.callers` cannot count a copied row from a deleted file; the ingest's own delete
-    leaves the disclosure tables best effort. Returns the names and ids it retired, so the
+    sites, contract facts and the file row. Returns the names and ids it retired, so the
     commit's dependents set can re-resolve the files that called into this one."""
     stats = FileIngestStats(path=path)
     forget_header(org, ns, path)
@@ -898,9 +885,7 @@ async def tombstone_file(
                 [CodeRepo.tombstone_of("code_caller_guards", r) for r in guards],
             )
             stats.guards_tombstoned = len(guards)
-    except Exception as guard_exc:  # a disclosure table must never fail the ingest's delete
-        if strict_disclosure:  # a seed retirement's delete is different: it fails there
-            raise
+    except Exception as guard_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: call-guard tombstones failed for %s: %s", path, guard_exc)
     try:
         misses = await repo.live_call_misses_for_path(org, ns, path)
@@ -909,9 +894,7 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_call_sites_unresolved", r) for r in misses],
         )
         stats.misses_tombstoned = len(misses)
-    except Exception as miss_exc:  # a disclosure table must never fail the ingest's delete
-        if strict_disclosure:  # a seed retirement's delete is different: it fails there
-            raise
+    except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
     # Contract rows go with the file: one left live names a cross-repository caller at a
     # path that no longer exists. Not best effort like the two steps above: a failed read
@@ -923,8 +906,6 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_contract_facets", r) for r in contracts],
         )
     stats.contracts_tombstoned = len(contracts)
-    if keep_row:
-        return stats
     files = await repo.live_files_for_path(org, ns, path)
     await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
     return stats
