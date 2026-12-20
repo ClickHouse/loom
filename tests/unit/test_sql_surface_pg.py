@@ -1042,9 +1042,9 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(
     doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch, password: str, fix: str
 ) -> None:
     """A connection limit changed in Postgres after `loom migrate` fails the doctor, and so
-    does a grant beyond the three views. `loom migrate` sets a role Loom owns again, but
-    refuses an admin's role (LOOM_SQL_SURFACE_PG_PASSWORD) and closes the surface, so an
-    admin fixes that one first. The doctor only reads the role."""
+    does a grant in schema loom beyond the three views. `loom migrate` resets both in a role
+    Loom owns, but refuses an admin's role (LOOM_SQL_SURFACE_PG_PASSWORD) that differs and
+    closes the surface, so an admin fixes that one first. The doctor only reads the role."""
     monkeypatch.setattr(settings, "sql_surface_pg_password", password)
     doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "conn_limit": 40}])
     name, grade, text = (await app.doctor_checks(_doctored()))[0]
@@ -1062,6 +1062,28 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(
         f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, beyond SELECT on the "
         f"three views: {fix}"
     )
+    assert doctor["conn"].sent == []
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"member_of": ["pg_read_all_data"]}, "it is a member of pg_read_all_data"),
+        ({"attributes": ["CREATEDB"]}, "it holds CREATEDB"),
+        (
+            {"privileges": [*GOOD_ROLE["privileges"], "public.other SELECT"]},
+            "it holds public.other SELECT, beyond SELECT on the three views",
+        ),
+    ],
+)
+async def test_the_doctor_sends_an_admin_to_what_migrate_leaves_in_a_role_loom_owns(
+    doctor: dict[str, Any], change: dict[str, Any], problem: str
+) -> None:
+    """`loom migrate` resets a role Loom owns only in its limit, bounds and grants in schema
+    loom, then refuses anything else and closes the surface."""
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, **change}])
+    text = (await app.doctor_checks(_doctored()))[0][2]
+    assert text == f"the Postgres role {ROLE}: {problem}: {_ADMIN_FIX}"
     assert doctor["conn"].sent == []
 
 

@@ -125,13 +125,15 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
 
 
 def role_access_sql(role: str, version_num: int) -> list[str]:
-    """The role's bounds and its SELECT on the three views alone."""
+    """The role's bounds and its SELECT on the three views, with every other privilege on a
+    relation in schema loom revoked."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
         f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'",
         f"ALTER ROLE {role} SET {bound} = '{bound_s}s'",
         f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role}",
+        f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA loom FROM {role}",
         f"GRANT USAGE ON SCHEMA loom TO {role}",
         f"GRANT SELECT ON {views} TO {role}",
     ]
@@ -217,6 +219,13 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
     if state.attributes:
         return f"it holds {', '.join(state.attributes)}"
     return ""
+
+
+def holds_beyond_setup(state: RoleState) -> bool:
+    """Whether the role holds what `role_spec_sql` leaves in place: a membership, an
+    attribute or a privilege on a relation outside schema loom."""
+    outside = any(not p.startswith("loom.") for p in state.privileges)
+    return bool(state.member_of or state.attributes or outside)
 
 
 @dataclass(frozen=True)
