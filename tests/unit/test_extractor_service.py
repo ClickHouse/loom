@@ -388,9 +388,7 @@ async def test_a_child_sees_no_environment_and_cannot_write_files(
     }
     # macOS sets it in every process it starts: the user id and the text encoding.
     system = {"__CF_USER_TEXT_ENCODING"} if sys.platform == "darwin" else set()
-    # Set by the child itself as it imports the package, not passed to it.
-    own = {"ORT_DISABLE_TELEMETRY"}
-    allowed = {"PYTHONPATH", "PATH", "LC_ALL", "LC_CTYPE", *native, *system, *own}
+    allowed = {"PYTHONPATH", "PATH", "LC_ALL", "LC_CTYPE", *native, *system}
     assert set(names) <= allowed and wrote == "no"
 
 
