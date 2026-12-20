@@ -82,6 +82,11 @@ class _FakeLoom:
         # Keys bulk_get answers with another row (`resolved_from`), as for a chunk id whose
         # row is gone.
         self.answered_by_another: set[str] = set()
+        # Raw chunks and session digests memory.export_evidence serves, and whether the
+        # digests go past the one call the server answers.
+        self.chunks: list[dict[str, Any]] = []
+        self.digests: list[dict[str, Any]] = []
+        self.more_digests = False
 
     def put(self, agent: str, key: str, session_id: str = "-", **row: Any) -> None:
         self.version += 1
@@ -140,6 +145,10 @@ class _FakeLoom:
             return {"results": got}
         if op == "memory.verify":
             return {"found": True}
+        if op == "memory.export_evidence" and body["kind"] == "chunks":
+            return {"chunks": self.chunks, "has_more": False}
+        if op == "memory.export_evidence" and body["kind"] == "digests":
+            return {"digests": self.digests, "has_more": self.more_digests}
         if op == "memory.export_evidence":
             return {"edges": self.edges, "has_more": False}
         if op == "memory.set":
@@ -238,13 +247,14 @@ def loom(monkeypatch: pytest.MonkeyPatch) -> _FakeLoom:
     return fake
 
 
-def _export(out: Path, *flags: str) -> dict[str, Any]:
+def _export(out: Path, *flags: str, evidence: bool = False) -> dict[str, Any]:
     """Export namespace `dst` from the fake and return the root index's pointer."""
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
         ["export-okf", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
-        + ["--out", str(out), "--no-evidence", "--no-links", *flags]
+        + ["--out", str(out), "--no-links", *flags]
+        + ([] if evidence else ["--no-evidence"])
     )
     assert int(args.func(args)) == 0
     return okf_lint.generation_pointer(okf_lint.read_bundle(out))
@@ -708,7 +718,10 @@ def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
     # One machine exports into a git checkout, another imports it with --prune.
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
     src, dst = _FakeLoom(), _FakeLoom()
-    use = lambda fake: monkeypatch.setattr(cli_okf, "_Client", lambda *_a: fake)  # noqa: E731
+
+    def use(fake: _FakeLoom) -> None:
+        monkeypatch.setattr(cli_okf, "_Client", lambda *_a: fake)
+
     use(src)
     seed = [_entry("a"), _entry("gone"), _entry("moved", memory_type="procedural")]
     assert _run(_bundle(tmp_path / "seed", seed), agent="writer-a") == 0
@@ -723,10 +736,11 @@ def test_an_export_into_its_last_directory_carries_deletes_to_the_copy(
     src.rows[("writer-a", "-", "moved")]["memory_type"] = "preference"
     capsys.readouterr()
     _export(repo, "--dry-run")
-    assert "  remove procedural/moved.md\n  remove semantic/gone.md\n" in capsys.readouterr().out
+    removals = ["procedural/index.md", "procedural/moved.md", "semantic/gone.md"]
+    assert "".join(f"  remove {rel}\n" for rel in removals) in capsys.readouterr().out
     assert (repo / "semantic" / "gone.md").exists()
     pointer = _export(repo)
-    assert "2 removed" in capsys.readouterr().out
+    assert "3 removed" in capsys.readouterr().out
     assert pointer["corpus_digest"] == okf_lint.bundle_digest(okf_lint.read_bundle(repo))
     assert not (repo / "semantic" / "gone.md").exists()
     assert not (repo / "procedural").exists()  # emptied, with the index it held
@@ -752,6 +766,10 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
         "notes.md": "plain notes\n",
         "semantic/broken.md": "---\nloom: [unclosed\n---\nbody\n",
         "semantic/other.md": "---\ntype: Fact\ntitle: Other\n---\nbody\n",
+        # valid YAML the concept parser cannot read
+        "semantic/odd.md": "---\nverified: true\nsources: 3\n---\nbody\n",
+        # a concept another namespace's export wrote
+        "semantic/theirs.md": "---\ntype: Fact\nloom:\n  namespace: other\n  memory_key: t\n---\n",
     }
     for rel, text in mine.items():
         (repo / rel).write_text(text)
@@ -761,6 +779,36 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
     _export(repo)
     assert not (repo / "semantic" / "b.md").exists()
     assert all((repo / rel).read_text() == text for rel, text in mine.items())
+
+
+def test_a_complete_export_removes_the_evidence_of_rows_that_left(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    assert _run(_bundle(tmp_path / "seed", [_entry("a")])) == 0
+    for sid in ("s1", "s2"):
+        loom.chunks.append(
+            {"session_id": sid, "chunk_index": 0, "content": f"{sid} said a", "memory_keys": ["a"]}
+        )
+        loom.digests.append({"session_id": sid, "summary_text": f"{sid} digest"})
+    repo = tmp_path / "repo"
+    _export(repo, evidence=True)
+    chunk, digest = repo / "evidence" / "s1" / "00000.md", repo / "digests" / "s1.md"
+    assert chunk.exists() and digest.exists()
+    del loom.chunks[0], loom.digests[0]
+    # Without evidence, or with digests past the server's one call, those files stay.
+    _export(repo)
+    assert chunk.exists() and digest.exists()
+    loom.more_digests = True
+    _export(repo, evidence=True)
+    assert not chunk.exists() and not chunk.parent.exists()
+    assert digest.exists()
+    loom.more_digests = False
+    _export(repo, evidence=True)
+    assert not digest.exists()
+    assert (repo / "evidence" / "s2" / "00000.md").exists() and (
+        repo / "digests" / "s2.md"
+    ).exists()
 
 
 def test_prune_needs_an_explicit_agent(tmp_path: Path, loom: _FakeLoom) -> None:
