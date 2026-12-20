@@ -26,12 +26,14 @@ FROM pg_roles WHERE rolname = $1
 # option on to, down the chain; `held` is each of those the setup's cascade leaves the
 # option; `lost` is the rest. As Postgres's aclmask() counts an option, a role in `passed`
 # keeps it when it has the privileges of the owner, or of a role, itself included, that
-# holds the option from a grantor outside the chain or from a held role. One whose other
-# option comes only through a role it inherits, from the role or a role in `lost`, is read
-# as losing it, which Postgres may not do; the setup checks the role again after its
-# revokes. The cascade runs in each ACL alone, so it leaves the column grants of a role that
-# loses the option on the table and holds none on the column. An object is named by
-# pg_identify_object's identity, which qualifies a name whatever the search_path.
+# holds the option from a grantor outside the chain or from a held role; the role $1 loses
+# its own option first, so it does not count. A lost role that has the privileges of
+# another lost role holding the option is `unsure`: the cascade leaves it the option or not
+# by the order of the ACL, so its grants are marked held, which leaves them to an admin. The
+# cascade runs in each ACL alone, so it leaves the column grants of a role that loses the
+# option on the table, unless the role has the privileges of a role that keeps the option
+# on the column. An object is named by pg_identify_object's identity, which qualifies a
+# name whatever the search_path.
 _ENTRIES = """
 WITH RECURSIVE me AS (
   SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
@@ -65,26 +67,37 @@ WITH RECURSIVE me AS (
   FROM acl a JOIN passed p USING (classid, objid, objsubid, privilege_type)
   WHERE a.grantor = p.grantee AND a.is_grantable
 ), held AS (
+  SELECT p.* FROM passed p JOIN objects o USING (classid, objid, objsubid)
+  WHERE pg_has_role(p.grantee, o.owner, 'USAGE')
+  UNION
   SELECT p.* FROM passed p JOIN acl a USING (classid, objid, objsubid, privilege_type), me
-  WHERE pg_has_role(p.grantee, a.owner, 'USAGE')
-     OR a.is_grantable AND a.grantor <> me.oid AND pg_has_role(p.grantee, a.grantee, 'USAGE')
-        AND (classid, objid, objsubid, privilege_type, a.grantor) NOT IN (SELECT * FROM passed)
+  WHERE a.is_grantable AND pg_has_role(p.grantee, a.grantee, 'USAGE')
+    AND me.oid NOT IN (a.grantee, a.grantor)
+    AND (classid, objid, objsubid, privilege_type, a.grantor) NOT IN (SELECT * FROM passed)
   UNION
   SELECT p.* FROM passed p JOIN acl a USING (classid, objid, objsubid, privilege_type)
        JOIN held h USING (classid, objid, objsubid, privilege_type)
   WHERE a.grantor = h.grantee AND a.is_grantable AND pg_has_role(p.grantee, a.grantee, 'USAGE')
 ), lost AS (
   SELECT * FROM passed EXCEPT SELECT * FROM held
+), unsure AS (
+  SELECT p.* FROM lost p JOIN acl a USING (classid, objid, objsubid, privilege_type)
+  WHERE a.is_grantable AND a.grantee <> p.grantee AND pg_has_role(p.grantee, a.grantee, 'USAGE')
+    AND (classid, objid, objsubid, privilege_type, a.grantee) IN (SELECT * FROM lost)
 ), chosen AS (
   SELECT acl.* FROM acl, me, here
-  WHERE (me.oid IN (grantee, grantor) OR surface AND (grantee = 0 OR grantor <> owner)
+  WHERE (me.oid IN (grantee, grantor)
+         OR (surface AND (grantee = 0 OR grantor <> owner))
          OR (classid, objid, objsubid, privilege_type, grantor) IN (SELECT * FROM lost)
-         OR objsubid > 0 AND (classid, objid, 0, privilege_type, grantor) IN (SELECT * FROM lost)
-            AND NOT EXISTS (
-              SELECT FROM acl c
-              WHERE (c.classid, c.objid, c.objsubid, c.privilege_type)
-                    = (acl.classid, acl.objid, acl.objsubid, acl.privilege_type)
-                AND c.is_grantable AND pg_has_role(acl.grantor, c.grantee, 'USAGE')))
+         OR (objsubid > 0 AND (classid, objid, 0, privilege_type, grantor) IN (SELECT * FROM lost)
+             AND NOT EXISTS (
+               SELECT FROM acl c
+               WHERE (c.classid, c.objid, c.objsubid, c.privilege_type)
+                     = (acl.classid, acl.objid, acl.objsubid, acl.privilege_type)
+                 AND c.is_grantable AND c.grantee <> me.oid
+                 AND pg_has_role(acl.grantor, c.grantee, 'USAGE')
+                 AND (c.classid, c.objid, c.objsubid, c.privilege_type, c.grantee)
+                     NOT IN (SELECT * FROM lost))))
     AND NOT (classid = 'pg_database'::regclass AND objid = here.oid
              AND grantee = me.oid AND privilege_type = 'CONNECT' AND NOT is_grantable)
 )
@@ -100,7 +113,8 @@ SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, o
        CASE WHEN objsubid > 0 AND grantor <> owner THEN NOT has_column_privilege(
          grantor, objid, objsubid::int2, privilege_type || ' WITH GRANT OPTION') ELSE false END
          AS orphan,
-       (classid, objid, objsubid, privilege_type, grantor) IN (SELECT * FROM held) AS held
+       (classid, objid, objsubid, privilege_type, grantor)
+         IN (SELECT * FROM held UNION SELECT * FROM unsure) AS held
 FROM chosen
 UNION ALL
 SELECT 'role ' || quote_ident(g.rolname), 'membership', quote_ident(me.rolname),

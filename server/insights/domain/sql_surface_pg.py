@@ -186,9 +186,9 @@ class Entry(NamedTuple):
     option on to, directly or down a chain. The entries:
 
     - an ACL entry, an owner's own aside, that names the surface role as grantee or grantor;
-    - a grant by a chain grantee that loses its option when the surface role does: in the
-      same ACL, or on a column of a table whose option it loses while it holds none on that
-      column;
+    - a grant by a chain grantee that loses, or may lose, its option when the surface role
+      does: in the same ACL, or on a column of a table whose option it loses while it holds
+      none on that column that the cascade leaves it;
     - an entry on a surface relation to PUBLIC or by a grantor other than its owner;
     - a membership of the surface role, or a member that inherits it or may SET it, Loom's
       own role aside;
@@ -207,10 +207,12 @@ class Entry(NamedTuple):
     # A column grant whose grantor holds no grant option for it: Postgres refuses the
     # grantor's own revoke of it.
     orphan: bool = False
-    # The grantor is a chain grantee that keeps this privilege's option in this ACL through
-    # the setup's cascade: it has the privileges of the owner, or of a role, itself included,
-    # that holds the option from a grantor outside the chain or from a chain grantee that
-    # keeps it.
+    # The grantor is a chain grantee that keeps, or may keep, this privilege's option in this
+    # ACL through the setup's cascade. It keeps it when it has the privileges of the owner,
+    # or of a role, itself included, that holds the option from a grantor outside the chain
+    # or from a chain grantee that keeps it; the surface role loses its option first. It may
+    # keep it when it has the privileges of another chain grantee holding the option, as the
+    # ACL's order decides.
     held: bool = False
 
     def line(self) -> str:
@@ -292,9 +294,10 @@ def _taken(role: str, entries: Sequence[Entry]) -> set[Entry]:
     schema loom and of its relations, they take each grant the owner made the surface role
     there, on a column too. Their CASCADE then takes, in the same ACL, each grant by a role
     that so loses its last grant option for that privilege: the surface role, then each chain
-    grantee down the chain. The cascade stops at a chain grantee that keeps the option by
-    other grants (`Entry.held`). A column grant made through an option on the table stays:
-    the column's ACL holds no option to take."""
+    grantee down the chain. The cascade stops at a chain grantee that keeps, or may keep, the
+    option by other grants (`Entry.held`), so what it may leave goes to an admin. A column
+    grant made through an option on the table stays: the column's ACL holds no option to
+    take."""
     taken = {e for e in entries if e.ours and e.grantee == role and e.by_owner}
     held = {(e.object, e.grantor, e.privilege.removesuffix(_OPTION)) for e in entries if e.held}
     while True:
