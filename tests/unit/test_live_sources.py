@@ -31,6 +31,7 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.listed_names import quoted_name, quoted_scope
 from server.core.secrets_at_rest import seal, unseal
 from server.knowledge.app import gaps
 from server.live.api.models_sources import (
@@ -1045,6 +1046,17 @@ async def test_rotate_refusals(store: Store, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setitem(engines.ENGINES, "clickhouse", _adapter(needs_secret=lambda c: False))
     e = await _refusal(handlers.handle_rotate(_rotate(credential="x")))
     assert e.message == "this source holds no credential"
+
+
+async def test_an_unknown_source_is_refused_with_its_name_and_scope_quoted(store: Store) -> None:
+    # The name pattern admits no quote mark; a namespace may hold one, written escaped.
+    ns = "o'team"
+    e = await _refusal(handlers.handle_rotate(_rotate(namespace=ns, credential="x")))
+    assert isinstance(e, NotFoundError)
+    assert e.message == (
+        f"no live source named {quoted_name('events')} in {quoted_scope('acme', ns)}"
+    )
+    assert ns not in e.message
 
 
 async def test_registration_hosts_vet_through_one_function(store: Store) -> None:

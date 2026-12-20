@@ -9760,9 +9760,9 @@ export interface RuleInput {
 }
 
 export interface KnowledgeSourceRateBudget {
-  /** Requests a second, 0.01 to 10000, of each kind of request the source's client sends that `classes` does not name; null: the upstream's documented rate, else lea */
+  /** Requests a second, 0.01 to 10000, of each kind of request the source's client sends that `classes` does not name; null: the documented rate, else a learned one. */
   declared_rps?: number | null;
-  /** Requests sent back to back at most, beside declared_rps or classes, and at most 100 times the lowest of those rates; null: the larger of 1 and the rate. A large */
+  /** Requests sent back to back at most, with declared_rps or classes set, up to 100 times the lowest of those rates; null: the larger of 1 and the rate. */
   burst?: number | null;
   /** Requests a second, 0.01 to 10000, per method class of the kind's client, such as a chat method; a class not named runs at declared_rps, else its documented rate */
   classes?: Record<string, number>;

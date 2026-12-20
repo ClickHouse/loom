@@ -45949,7 +45949,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_burst",
                "required": false,
-               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate",
                "metavar": "N"
               },
               {
@@ -46609,7 +46609,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_declared_rps",
                "required": false,
-               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it",
+               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it; an update keeps the stored burst and class rates",
                "metavar": "RPS"
               },
               {
@@ -46624,7 +46624,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_burst",
                "required": false,
-               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate declared; default the larger of 1 and the rate; an update keeps the stored rate and class rates",
                "metavar": "N"
               },
               {
@@ -46639,7 +46639,7 @@
                "nargs": null,
                "type": "server.cli.knowledge_source:_class_rps",
                "required": false,
-               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
+               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable; an update keeps the stored rate, burst and other classes",
                "metavar": "CLASS=RPS"
               },
               {
@@ -46654,7 +46654,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Clear the source's declared rate: each request runs at its documented rate",
+               "help": "Clear the source's declared rate, its burst and every class rate: each request runs at its documented rate. To drop one class rate or the burst, clear the rate, then declare again what stays",
                "metavar": null
               }
              ]
@@ -58499,8 +58499,7 @@
      "add_help": true,
      "allow_abbrev": true,
      "defaults": {
-      "func": "server.cli.serve:_cmd_lite",
-      "port": 7777
+      "func": "server.cli.serve:_cmd_lite"
      },
      "groups": [
       {
@@ -58518,6 +58517,9 @@
         "port",
         "path",
         "open",
+        "ephemeral",
+        "ready_file",
+        "stop_on_stdin_close",
         "restore_cleanup",
         "apply"
        ]
@@ -58547,13 +58549,13 @@
        ],
        "dest": "port",
        "action": "_StoreAction",
-       "default": 7777,
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": "builtins:int",
        "required": false,
-       "help": "Loopback port to serve on (default: 7777)",
+       "help": "Loopback port to serve on (default: 7777). 0 takes a free port, for a start in the foreground",
        "metavar": null
       },
       {
@@ -58584,6 +58586,51 @@
        "type": null,
        "required": false,
        "help": "Open the dashboard in a browser once it is up",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ephemeral"
+       ],
+       "dest": "ephemeral",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Serve a new temporary directory, removed when Lite stops, on a free port unless --port names one: for a test or a run that keeps nothing",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--ready-file"
+       ],
+       "dest": "ready_file",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Once Lite serves, write {\"pid\", \"server_pid\", \"port\", \"url\", \"path\"} to FILE, and remove it when Lite stops. A FILE an earlier start left is removed first",
+       "metavar": "FILE"
+      },
+      {
+       "option_strings": [
+        "--stop-on-stdin-close"
+       ],
+       "dest": "stop_on_stdin_close",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Stop Lite when its standard input closes, for a caller that holds a pipe to it: Lite then stops when the caller closes the pipe or exits",
        "metavar": null
       },
       {

@@ -9,7 +9,6 @@ import plistlib
 import re
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -24,6 +23,15 @@ from server.cli._paths import write_private
 _UNIT = "loom-lite.service"
 _TIMEOUT = int(lite._STOP_S) + 5
 _MANUAL = "Run clickhouse-loom-lite in a terminal to serve in the foreground."
+# `loom lite` flags of a start in the foreground, or of no start at all.
+_FOREGROUND_FLAGS = (
+    "open",
+    "apply",
+    "restore_cleanup",
+    "ephemeral",
+    "ready_file",
+    "stop_on_stdin_close",
+)
 
 
 class ServiceError(Exception):
@@ -275,18 +283,8 @@ def _check_start(config: _Config, running: _Config | None) -> None:
         if lock is None:
             raise ServiceError(f"Another Loom Lite holds {config.data}. Stop it first.")
         os.close(lock)
-    if not running or running.port != config.port:
-        with socket.socket() as probe:
-            # On Windows SO_REUSEADDR can take over another listener's port.
-            if not lite._WINDOWS:
-                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                probe.bind(("127.0.0.1", config.port))
-                probe.listen()
-            except OSError as exc:
-                raise ServiceError(
-                    f"Port {config.port} is unavailable. Pass --port. {exc}"
-                ) from exc
+    if (not running or running.port != config.port) and (exc := lite._port_error(config.port)):
+        raise ServiceError(f"Port {config.port} is unavailable. Pass --port. {exc}") from exc
 
 
 def _wait_ready(manager: _Manager, config: _Config) -> None:
@@ -369,8 +367,9 @@ def _manage(manager: _Manager, args: argparse.Namespace) -> int | _Config:
 
 def run(args: argparse.Namespace) -> int:
     lite._configure_output()
-    if args.open or args.apply or args.restore_cleanup:
-        print("Run service without --open, --apply or --restore-cleanup", file=sys.stderr)
+    if any(getattr(args, flag) for flag in _FOREGROUND_FLAGS):
+        named = ", ".join(f"--{flag.replace('_', '-')}" for flag in _FOREGROUND_FLAGS)
+        print(f"Run service without {named}", file=sys.stderr)
         return 2
     try:
         manager = _manager()

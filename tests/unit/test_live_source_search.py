@@ -14,6 +14,7 @@ import pytest
 import pytest_asyncio
 
 from server.auth.session_protection import protected_for, request_declaration
+from server.clients import _vendor
 from server.core import request_tail, request_work
 from server.core.diagnostics import codes_only
 from server.core.read_envelope import SUMMARY_VIEW_MAX_CHARS, Coverage, CoverageNotes
@@ -21,6 +22,7 @@ from server.knowledge.app import live_search
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.live.domain.model import Limits
 from server.memory.api.models_loom_search import SearchInput
+from server.observability import degradations
 from tests.unit._search_plan import turns_found
 from tests.unit.principals import acting_as, principal
 
@@ -1096,6 +1098,31 @@ async def test_no_selection_tells_a_failure_from_nothing_to_search(named):
     async with _request(named.auth, protected=False):
         refused = await live_search.search("org", ["allowed"], "question", top_k=2)
         assert refused is not None and refused.hits == () and refused.reason == "not_declared"
+
+
+async def test_an_unnamed_search_notes_a_source_a_rate_limit_refused(named):
+    """Fails when a search that names no source, and so answers no outcome per source,
+    leaves a source a rate limit refused unnoted, or when a named search, whose outcome
+    reads rate_limited, notes it as well."""
+    named.add("zeta")
+    named.add("alpha")
+    named.answers["zeta"] = _vendor.RateLimited("live search", status=429)
+    async with _request(named.auth):
+        degradations.begin()
+        result = await live_search.search("org", ["allowed"], "question", top_k=2)
+        assert result is not None and [hit.id for hit in result.hits] == ["alpha-0"]
+        assert [(r.source_name, r.state) for r in result.legs] == [
+            ("zeta", "rate_limited"),
+            ("alpha", "searched"),
+        ]
+        assert degradations.current() == [
+            "knowledge: live_results_dropped",
+            "knowledge: live_rate_limited",
+        ]
+        degradations.begin()
+        result = await _named_search(["zeta", "alpha"])
+        assert _outcomes(result) == [("zeta", "rate_limited", 0, ""), ("alpha", "searched", 1, "")]
+        assert degradations.current() == ["knowledge: live_results_dropped"]
 
 
 @pytest.mark.asyncio(loop_scope="function")
