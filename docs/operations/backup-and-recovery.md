@@ -716,8 +716,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   of since
   ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules)). A
   user erasure the reconcile then runs again revokes the user's grants, takes the user off
-  the invitations they made and out of their groups, retires their personal collection and
-  takes their id off the collections they made;
+  the invitations they made and out of their groups, retires their personal collection,
+  takes their id off the collections they made and blanks them as the admin who added an
+  entry of a namespace's attribution opt-out list, which keeps the entry;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -738,10 +739,13 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   again: a memory written and erased after that point keeps its refusals in Postgres alone,
   which a later Postgres restore to a point between the write and the erasure loses
   ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
-- after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
-  on the restored copy, and every redaction ClickHouse records after the point; a
-  redacted version that is the copy's live head again (the write that replaced it was
-  lost) is scrubbed in place. What was written after the point is lost, as with any
+- after a Postgres restore: runs the erasures' Postgres steps, the replay answers' and a
+  user erasure's step that blanks the admin who added an attribution opt-out entry
+  (`namespaces.forget_optout_adder`, which rewrites the registry head and records itself
+  in no ledger row, so it runs with every such erasure and changes only a list that still
+  names the user) on the restored copy, and every redaction ClickHouse records after the
+  point; a redacted version that is the copy's live head again (the write that replaced
+  it was lost) is scrubbed in place. What was written after the point is lost, as with any
   point-in-time restore; ClickHouse still holds copies of it. Search serves none under a
   key Postgres no longer holds; under a key it still holds, a hit and `memory.history`
   can show the lost rewrite
@@ -866,8 +870,9 @@ it held are listed as parked by `GET /v1/health?include=postgres` until a run co
 An `--apply` run rebuilds the `namespaces` mirror from the registry head before the
 erasures. After a Postgres restore it rebuilds it again after them when the registry has a
 delivery owed or parked, as a replayed user erasure's rewrite of a registry row owes (the
-user's personal collection, the collections they made), so a run with every process stopped
-ends with the mirror equal to the head.
+user's personal collection, the collections they made, a namespace whose attribution
+opt-out list they added an entry to), so a run with every process stopped ends with the
+mirror equal to the head.
 
 ### Republication
 

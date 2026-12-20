@@ -26,8 +26,13 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   completed, or when the journal dropped a memory write of that scope committed then, which
   it can no longer count (`later_writes`), since running it again would delete what no
   writer asked to delete. Either way the replay answers' step runs too: it drops the org's
-  whole cache, in both stores, as in any erasure. A step that fails is reported, and the
-  reconcile is run again; the next run selects the erasure again from the other store.
+  whole cache, in both stores, as in any erasure. So does a user erasure's
+  `namespaces.forget_optout_adder`: the registry row that holds an attribution opt-out
+  list is a Postgres head, and the step marks nothing in the ledger row, so it runs
+  whenever the erasure does and rewrites only a list that still names the user as an
+  adder (an entry the user added since loses its adder too, and stays). A step that fails
+  is reported, and the reconcile is run again; the next run selects the erasure again
+  from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
   ClickHouse restore its checkpoint is written again with every step to run but the
   Postgres ones the ledger records as committed (when the restored row shows it ended,
@@ -55,7 +60,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
 
-from server.core import pg
+from server.core import pg, pg_lease, pg_registry
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
@@ -106,9 +111,15 @@ async def still_open(restored: Restored) -> list[dict[str, Any]]:
 
 
 # The steps with a Postgres side: the authority's own, the replay answers' (a cache with
-# a Postgres copy), which a Postgres restore undoes, and a speaker saga's that write
-# through the memory and knowledge funnels (`speaker.suppress` is ClickHouse only).
-PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"} | speaker_saga.SPEAKER_PG_STEPS
+# a Postgres copy) and the attribution opt-out adder's (the registry row it rewrites is a
+# head), which a Postgres restore undoes, and a speaker saga's that write through the
+# memory and knowledge funnels (`speaker.suppress` is ClickHouse only). A saga of either
+# authority runs the two named here, and neither marks the ledger row.
+PG_STEPS = (
+    PG_ONLY_STEPS
+    | {"idempotency.delete", "namespaces.forget_optout_adder"}
+    | speaker_saga.SPEAKER_PG_STEPS
+)
 
 # The refusal captures. Under the Postgres authority their rows are Postgres rows, one
 # transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint
@@ -247,7 +258,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         # run again, it would delete what the user wrote after it.
         marked = await pg_ledger.pg_steps(input.org, erasure_id)
         steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in marked]
-        await _run_steps(input, erasure_id, steps, row)
+        await _run_restored_steps(input, erasure_id, steps, row)
         await pg_ledger.complete(input.org, erasure_id, completed_at)
         return "completed"
     # What the restored ledger says, from a row checkpointed before the point (its steps'
@@ -295,6 +306,25 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
         request_id=erasure_id,
     )
     return "completed"
+
+
+async def _run_restored_steps(
+    input: ErasureRequestInput, erasure_id: str, steps: list[tuple[str, Any]], row: RequestRow
+) -> None:
+    """`_run_steps` on a restored Postgres. A step that writes a registry row whole (the
+    opt-out adder's) answers once a sender landed the row's mirror delivery, and a
+    reconcile of a stopped deployment runs beside no sender. The deliveries' wait is left
+    to the end of the steps, and one that runs out fails nothing: the heads are committed,
+    and the reconcile rebuilds the mirror from them once the erasures ran
+    (`server.cli.restore`)."""
+    ran = False
+    try:
+        async with pg_registry.landing():
+            await _run_steps(input, erasure_id, steps, row)
+            ran = True
+    except pg_lease.PublicationPending:
+        if not ran:  # raised while the steps ran: not the wait for the mirror rows
+            raise
 
 
 async def _run_steps(

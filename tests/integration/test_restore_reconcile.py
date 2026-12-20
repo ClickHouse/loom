@@ -1532,6 +1532,128 @@ async def test_a_postgres_restore_takes_an_erased_user_off_their_invitations_aga
         assert await stored() == erased
 
 
+# -- The admin who added an attribution opt-out entry ------------------------------------
+
+
+async def _opt_out(o: _Org, mint: Any, admin: str, person: str) -> None:
+    """`person` added to the namespace's attribution opt-out list by the person `admin`:
+    the dry run, then the confirm with its hash."""
+    token = mint(
+        org=o.org, namespaces=[o.ns], roles=["admin"], subject=admin, is_service_account=False
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+    change = {
+        "org": o.org,
+        "namespace": o.ns,
+        "owner_email": "owner@example.com",
+        "attribution_opt_out_add": [person],
+    }
+    async with httpx.AsyncClient(base_url=o.url, timeout=90, headers=headers) as c:
+        dry = await c.post("/v1/namespace.register", json={**change, "dry_run": True})
+        assert dry.status_code == 200, dry.text
+        sha = dry.json()["attribution_preview"]["preview_sha256"]
+        done = await c.post("/v1/namespace.register", json={**change, "preview_sha256": sha})
+        assert done.status_code == 200, done.text
+
+
+def _adders(stored: object) -> list[tuple[str, str]]:
+    """Each entry of a stored attribution opt-out list: its person's hash and its adder."""
+    from server.knowledge.domain.attribution_optout import decode
+
+    return [(e.sha256, e.added_by) for e in decode(stored)]
+
+
+async def test_a_postgres_restore_takes_an_erased_user_off_the_opt_out_entries_they_added_again(
+    control_plane_url: str,
+    mint_test_token: Any,
+    stores: Any,
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a namespace's attribution opt-out list is a column of
+    its registry head. A user erasure blanks the user as the admin who added an entry and
+    keeps the entry. A Postgres restore to a point before the erasure puts the head back
+    as it was, and the reconcile runs the step again: the head and its mirror row name no
+    adder on the user's entry, both entries stay, another admin's keeps its adder, no
+    registry delivery of the org is owed, and a second run changes nothing. The reconcile
+    runs beside no sender of the org's registry mirror, as with every process stopped
+    (the `erased` fixture parks its deliveries the same way)."""
+    from server.core import pg, pg_mirrors, pg_registry
+
+    o = _Org(control_plane_url, mint_test_token)
+    user, other = f"ada-{uuid.uuid4().hex[:8]}", f"bea-{uuid.uuid4().hex[:8]}"
+    await o.set(user, "k1", "the harbour office opens at nine")
+    await _opt_out(o, mint_test_token, user, "Cy Moss <cy.moss@example.com>")
+    await _opt_out(o, mint_test_token, other, "Di Vale <di.vale@example.com>")
+
+    async def head() -> list[tuple[str, str]]:
+        return _adders(
+            await pg.fetchval(
+                "SELECT attribution_opt_out FROM loom.namespaces WHERE org = $1 AND namespace = $2",
+                o.org,
+                o.ns,
+            )
+        )
+
+    def mirror() -> list[tuple[str, str]]:
+        [(stored,)] = ch_client.query(
+            "SELECT attribution_opt_out FROM loom.namespaces FINAL"
+            " WHERE org = {o:String} AND namespace = {n:String}",
+            settings=_SEQUENTIAL,
+            parameters={"o": o.org, "n": o.ns},
+        ).result_rows
+        return _adders(stored)
+
+    await _settled(o.org)
+    await _registry_landed(o.org)
+    added = await head()
+    assert [adder for _, adder in added] == [f"human:{user}", f"human:{other}"]
+    assert mirror() == added
+    tables = (*_PG_TABLES, "namespaces")
+    tag = await _copy_authority_rows(o.org, tables=tables)
+    point = datetime.now(UTC)
+    done = await o.call(
+        "erasure.request",
+        {"scope_type": "user_id", "scope_value": user, "purge": True, "requester": "drill"},
+    )
+    assert done["status"] == "completed", done
+    erased = [(added[0][0], ""), added[1]]
+    assert await head() == erased
+    await _settled(o.org)
+    await _registry_landed(o.org)
+    assert mirror() == erased
+
+    await _put_back(o.org, tag, tables=tables)
+    assert await head() == added  # the user is the adder of the first entry again
+
+    owe = pg_mirrors.owe
+
+    async def parked(conn: Any, org: str, table: str, key: Any) -> int:
+        seq = await owe(conn, org, table, key)
+        if org == o.org and table == pg_registry.TABLE:
+            await conn.execute(
+                "UPDATE loom.mirror_deliveries SET lease_until = 'infinity', fenced_until = now()"
+                " WHERE org = $1 AND seq = $2",
+                org,
+                seq,
+            )
+        return seq
+
+    monkeypatch.setattr(pg_mirrors, "owe", parked)
+    try:
+        for _ in range(2):
+            rc = await reconciled_live("postgres", point, apply=True, ch=stores)
+            assert rc == 0
+            assert await head() == erased
+            assert mirror() == erased
+            owed = await pg.fetchval(
+                "SELECT count(*) FROM loom.mirror_deliveries WHERE org = $1", o.org
+            )
+            assert owed == 0
+    finally:
+        await pg.execute("DELETE FROM loom.mirror_deliveries WHERE org = $1", o.org)
+
+
 # What a user erasure's access steps rewrite, beside the tables a memory drill restores; a
 # group before its members (the put-back deletes in reverse order and inserts in order).
 _ACCESS_TABLES = (
