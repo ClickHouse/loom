@@ -819,8 +819,12 @@ alone: the `host/owner/name` and every part of the path after it, lowercased, wi
 scheme, user info, port or `.git`. Every part is sent since the server derives the id
 from the first three and matches a name by the last two, so a repository whose path has
 more than two parts is found by either. `loom why`, `loom catch-up` and `loom runs`
-name the origin of a checkout, and a `--repo` of `loom why` or `loom catch-up` that
-names it, by its `host/owner/name`. A `loom docs` command that looks
+name the origin of a checkout as they name a `--repo`, by its host and every part of
+its path. `loom why` and `loom catch-up` name it so for a `--repo` they read as the
+checkout they run in too: one that gives the origin's host and every part of its path,
+or, given as an `owner/name`, the last two parts of that path. They read any other
+value as outside the checkout: it is sent as any `--repo` is, with the path as given.
+A `loom docs` command that looks
 the repository up before it acts (`check`, `enable`, a path named with `--repo`, a file
 of the checkout, `stale`, `confirm --commit`) asks `code.repos` by the `owner/name` of
 the reference, the last two parts of its reduction, and matches the host the reference
