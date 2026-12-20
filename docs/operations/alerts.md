@@ -273,7 +273,10 @@ hours, for an hour (gauge `loom.knowledge.slack_follow_lag_seconds`, by `check`:
 reads `slack_changes_reflected_at`, the oldest finished daily walk of the source's
 channels; `recent_replies` reads `slack_reply_edits_reflected_at`, the recent reply
 round's served time). Messages of today and the two UTC days before still leave at the
-next sync; older deletions and edits wait for the walk.
+next sync; older deletions and edits wait for the walk. It also fires when a channel a
+Slack source follows by name has waited for its notice longer than
+`knowledge_source_pending_notice_incident_days`, for an hour (check `notice_overdue`: the
+seconds past that bound); nothing of such a channel is read yet.
 
 First step: `loom knowledge source list` (`knowledge.source.list`) prints a line per Slack
 source with its follow times, and names the one past 26 hours. Its `status` and `error`
@@ -298,6 +301,46 @@ Causes and remedies:
 - **A walk that grows with the source's age.** The walk lists every message since each
   channel was added, so an old, busy source's walk needs more turns each month
   ([sizing](../guides/slack-channels.md#sizing)).
+- **Channels waiting for their notice** (`notice_overdue`). `ops.incidents` names the
+  sources in `notice_waiting_sample`, and
+  `loom worklist --namespace <ns> --kind channel_pending_notice` lists the channels to a
+  namespace admin, who posts the notice in each and confirms it from the source's
+  details on the dashboard or with `loom knowledge source update --confirm-channel`. A
+  channel not to be read is settled by removing the app from it (it leaves the list
+  after two syncs, nothing read) or by an `exclude` pattern
+  ([follow channels by name](../guides/slack-channels.md#follow-channels-by-name)). A
+  confirmation made while a sync of the source runs leaves the work list at once, but
+  `notice_overdue` and `ops.incidents` can keep counting the source until a later sync
+  lists its channels: the running sync writes back the oldest waiting channel it found
+  from the confirmations it read when it started.
+
+## LoomCatalogCardProbeFailing
+
+One or more active sources have a card whose examples last failed, for 30 minutes (gauge
+`loom.catalog.cards_probe_failing`, counted by each `knowledge_source_governance` pass).
+A card's examples are the questions an admin says the source answers. They run as a plain
+reader of the namespace when they change, daily, and again after a complete listing of a
+source whose card they flag. An example fails when its search finds nothing. A card also
+fails when an example relies on a field the source's last complete listing did not provide
+([card examples](../features/knowledge.md#card-examples-and-field-checks)). An example the
+probe could not run, such as during an embedder outage, flags nothing.
+
+First step: `ops.incidents` names each source as a `source_contract` incident with the
+reason `card_probe_failing`, such as "1 of 3 examples found nothing". `knowledge.catalog`
+with `fields: ["probe"]` shows the card's examples, each one's outcome and
+`missing_fields`.
+
+Causes and remedies:
+
+- **The source has not finished its first listing.** An example run before the source's
+  copies exist finds nothing. The flag clears after the first complete listing, or at the
+  next daily run.
+- **The data moved.** The upstream renamed a field or stopped sending it, or the source's
+  items no longer hold what the example asks for. Fix the source, or change the example
+  with `knowledge.source.update` (`examples`), which runs it at once.
+- **A mirrored source's items are private.** The probe reads as a viewer in no group, so
+  it finds nothing a mirror's access lists keep to their readers. Choose examples any
+  reader of the namespace can find, or remove them.
 
 ## LoomCodeTiersFailing
 

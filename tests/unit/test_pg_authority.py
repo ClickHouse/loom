@@ -10356,8 +10356,8 @@ def _gap_publication(
     """Fakes for an absorb over `gap`: the `unpublished` seqs owe ClickHouse the targets
     `owes` maps them to, by default their memory row, audit row and search document, until
     the help pass numbered `lands_on_help` (None: never) publishes the ones it is asked for;
-    ClickHouse holds `vector()` for each key measured (when given). Returns the seqs each
-    help pass was asked for."""
+    `published_vectors` returns `vector()` for each key measured (when given). Returns the
+    seqs each help pass was asked for."""
     from server.memory.app import pg_delivery
     from server.memory.store import embeddings
 
@@ -10471,17 +10471,19 @@ async def test_an_absorb_waits_for_every_gap_revision_of_a_key_it_measures(
     """A revision that copies its key's content (an unpin) owes no search document: the
     key's vector in ClickHouse is the one of the revision it copies. With both in the
     gap, the absorb waits for the earlier one too before it measures the key, so the
-    key joins on the vector of the value it holds, not on the one before the gap."""
+    key joins on the vector of the value it holds. Until the earlier one is published,
+    ClickHouse holds the vector of the text before the gap, which `published_vectors`
+    returns as empty (another text's) and which would leave the key out."""
     revised = _gap_peer("near", version=2, pinned=1, seq=11)  # a new value, owed to search
     unpinned = _gap_peer("near", version=3, memory_id=revised["memory_id"], pinned=0, seq=12)
     unpublished = {11}
-    before_gap, revised_vector = [0.0, 1.0], [1.0, 0.0]
+    revised_vector = [1.0, 0.0]
     helped = _gap_publication(
         monkeypatch,
         [revised, unpinned],
         unpublished,
         lands_on_help=1,
-        vector=lambda: before_gap if unpublished else revised_vector,
+        vector=lambda: [] if unpublished else revised_vector,
     )
 
     out = await _absorb_gap(time.monotonic() + 2)
@@ -10510,8 +10512,8 @@ def _staging(
 def _clickhouse_reads(
     monkeypatch: pytest.MonkeyPatch, vector: list[float] | None
 ) -> list[list[str]]:
-    """ClickHouse holding `vector` as each key's live vector (None: no live vector). Returns
-    the keys each read asked for."""
+    """`published_vectors` returning `vector` for each key (None: a placeholder hash, which
+    tells no text apart). Returns the keys each read asked for."""
     from server.memory.store import embeddings
 
     asked: list[list[str]] = []

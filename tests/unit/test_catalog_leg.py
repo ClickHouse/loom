@@ -300,7 +300,12 @@ def test_the_leg_takes_every_namespace_wide_source_and_repository_set_of_an_acti
         ]
     )
     assert (tally.owners, tally.rewritten, tally.pending, tally.behind) == (3, 9, 0, False)
-    assert tally.counts() == {"tags_rewritten": 9, "tags_pending": 0, "cards_refreshed": 0}
+    assert tally.counts() == {
+        "tags_rewritten": 9,
+        "tags_pending": 0,
+        "cards_refreshed": 0,
+        "cards_probed": 0,
+    }
     assert leg.gauge == [0]
 
 

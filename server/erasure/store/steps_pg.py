@@ -2458,8 +2458,9 @@ _SESSION_RESIDUE = (
     "AND j.session_id = $3 AND j.kind = 'extraction'"
 )
 _SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
-# A thread head's `updated_at` is its write's time floored to the second: the write may be
-# up to a second later.
+# A thread head's `updated_at` is its write's second or later (`pg_threads._NEXT_S`), so a
+# count of the heads written after a point may take in one from before it but never misses
+# one after it.
 _THREAD_WRITTEN = "updated_at + interval '1 second'"
 # What each session step deletes that was written after $4 (`pg_session_written_after`).
 _SESSION_WRITES = {

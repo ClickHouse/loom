@@ -1480,16 +1480,17 @@ def test_the_follow_gauge_reads_the_oldest_time_of_each_check(
 
     now = datetime(2026, 12, 15, 12, tzinfo=UTC)
     rows = [
-        ("2026-12-14T12:00:00+00:00", "2026-12-15T11:00:00+00:00"),
-        ("2026-12-13T12:00:00+00:00", ""),  # a recent round that never finished
-        ("", "not a time"),
-        ("2026-12-15T00:00:00", "2026-12-15T10:00:00+00:00"),  # a naive time is skipped
+        ("2026-12-14T12:00:00+00:00", "2026-12-15T11:00:00+00:00", ""),
+        ("2026-12-13T12:00:00+00:00", "", ""),  # a recent round that never finished
+        ("", "not a time", "not a time"),
+        ("2026-12-15T00:00:00", "2026-12-15T10:00:00+00:00", ""),  # a naive time is skipped
     ]
-    assert otel_probes._slack_follow_series(rows, now) == [
+    series = otel_probes._slack_follow_series
+    assert series(rows, now, notice_bound_s=3 * 86400.0) == [
         (172800.0, {"check": "walk"}),
         (7200.0, {"check": "recent_replies"}),
     ]
-    assert otel_probes._slack_follow_series([("", "")], now) == []
+    assert series([("", "", "")], now, notice_bound_s=3 * 86400.0) == []
 
     class _Client:
         sql = ""
@@ -1506,11 +1507,39 @@ def test_the_follow_gauge_reads_the_oldest_time_of_each_check(
             (3600.0, {"check": "recent_replies"}),
         ]
     }
-    assert "source_kind = 'slack'" in _Client.sql and "active" in _Client.sql
+    assert "source_kind = 'slack'" in _Client.sql and "follow_pending_oldest" in _Client.sql
     monkeypatch.setattr(otel_probes.settings, "knowledge_source_sync_enabled", False)
     _Client.sql = ""
     assert otel_probes._probe_slack_follow(now) == {"slack_follow_lag_s": []}
     assert _Client.sql == ""
+
+
+def test_the_follow_gauge_reads_how_long_past_its_bound_a_channel_waits_for_its_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `notice_overdue` is not the longest wait past the bound, a wait inside
+    the bound is not 0, a source with no channel waiting adds a point, or the bound is not
+    the live setting read at each probe."""
+    from datetime import UTC
+
+    from server.observability import otel_probes
+
+    now = datetime(2026, 12, 15, 12, tzinfo=UTC)
+    series = otel_probes._slack_follow_series
+    bound = 3 * 86400.0
+    past = [
+        ("", "", "2026-12-12T11:00:00+00:00"),  # three days and an hour
+        ("", "", "2026-12-14T12:00:00+00:00"),
+        ("", "", "not a time"),
+        ("", "", "2026-12-01T00:00:00"),  # a naive time is skipped
+    ]
+    assert series(past, now, notice_bound_s=bound) == [(3600.0, {"check": "notice_overdue"})]
+    inside = [("", "", "2026-12-14T12:00:00+00:00")]
+    assert series(inside, now, notice_bound_s=bound) == [(0.0, {"check": "notice_overdue"})]
+    assert series([("", "", "")], now, notice_bound_s=bound) == []
+
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_pending_notice_incident_days", 1)
+    assert otel_probes._notice_bound_s() == 86400.0
 
 
 def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
@@ -1536,8 +1565,9 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
         times = {
             "slack_changes_reflected_at": "2026-12-14T12:00:00+00:00",
             "slack_reply_edits_reflected_at": "2026-12-15T11:00:00+00:00",
+            "follow_pending_oldest": {"id": "C01", "since": "2026-12-11T12:00:00+00:00"},
         }
-        return [json.dumps(times), "not an object"]
+        return [json.dumps(times), json.dumps({"follow_pending_oldest": "C01"}), "not an object"]
 
     async def _copied(record: str) -> None:
         return None
@@ -1558,10 +1588,12 @@ def test_under_postgres_a_sync_pass_feeds_the_follow_gauge(
     assert not probe.reads_here() and probe(now) is None
     assert asyncio.run(sync_worker.run_pass()) == source_sync.PassResult()
     assert probe.reads_here()
+    monkeypatch.setattr(otel_probes.settings, "knowledge_source_pending_notice_incident_days", 3)
     assert probe(now) == {
         "slack_follow_lag_s": [
             (86400.0, {"check": "walk"}),
             (3600.0, {"check": "recent_replies"}),
+            (86400.0, {"check": "notice_overdue"}),
         ]
     }
     # Fresh for twice the longest gap between two passes' ends: the longer of the interval

@@ -248,6 +248,9 @@ type CalibrationGetInput = wire.CalibrationGetInput
 // CalibrationGetOutput is the response from calibration.get.
 type CalibrationGetOutput = wire.CalibrationGetOutput
 
+// CardExample is a model used by Loom operations.
+type CardExample = wire.CardExample
+
 // CardLintFinding is a model used by Loom operations.
 type CardLintFinding = wire.CardLintFinding
 
@@ -1705,6 +1708,9 @@ type EvidenceDigest = wire.EvidenceDigest
 
 // EvidenceEdge is a model used by Loom operations.
 type EvidenceEdge = wire.EvidenceEdge
+
+// ExampleResult is a model used by Loom operations.
+type ExampleResult = wire.ExampleResult
 
 // ExperimentRecordInput is the request to experiment.record.
 type ExperimentRecordInput = wire.ExperimentRecordInput
@@ -4106,6 +4112,9 @@ type OpsIncidentsInput = wire.OpsIncidentsInput
 // OpsIncidentsOutput is the response from ops.incidents.
 type OpsIncidentsOutput = wire.OpsIncidentsOutput
 
+// OpsNoticeWaiting is a model used by Loom operations.
+type OpsNoticeWaiting = wire.OpsNoticeWaiting
+
 // OpsObjective is a model used by Loom operations.
 type OpsObjective = wire.OpsObjective
 
@@ -4420,6 +4429,9 @@ type PrecisionBucket = wire.PrecisionBucket
 
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
+
+// ProbeView is a model used by Loom operations.
+type ProbeView = wire.ProbeView
 
 // ProcedureAddInput is the request to procedure.add.
 type ProcedureAddInput = wire.ProcedureAddInput
@@ -14566,7 +14578,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"namespace.register":         {{"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"link_suggestions", ""}, {"protected_prefixes", "document_rules"}},
 	"namespace.list_mine":        {{"include_review_counts", ""}},
 	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
-	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
+	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"tags", "card"}},
 	"knowledge.add":              {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
 	"knowledge.bulk_add":         {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
 	"knowledge.delete":           {{"expected_revision", "outcome"}},

@@ -8092,6 +8092,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "optout_reaction": "",
         "authority": "card",
         "description": "card",
+        "examples": "",
         "item_descriptions": "card",
         "item_tags": "card",
         "kind_options": "",
@@ -11634,6 +11635,7 @@ class SourceCardSummary(TypedDict, total=False):
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     tags_pending: NotRequired[Optional[bool]]
+    examples: NotRequired[list["CardExample"]]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -11641,6 +11643,12 @@ class CardLintFinding(TypedDict, total=False):
     action: Required[Literal["refuse", "advise"]]
     field: Required[str]
     detail: Required[str]
+
+
+class CardExample(TypedDict, total=False):
+    query: Required[str]
+    tags: NotRequired[list[str]]
+    fields: NotRequired[list[str]]
 
 
 class CodeRepoSetPrDecisionsInput(TypedDict, total=False):
@@ -17712,6 +17720,9 @@ class CatalogCard(TypedDict, total=False):
     items: NotRequired[list["CatalogItem"]]
     tags_pending: NotRequired[Optional[bool]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
+    examples: NotRequired[list["CardExample"]]
+    probe: NotRequired[Optional["ProbeView"]]
+    missing_fields: NotRequired[list[str]]
 
 
 class ModeView(TypedDict, total=False):
@@ -17766,6 +17777,18 @@ class CatalogItem(TypedDict, total=False):
     oldest_at: NotRequired[Optional[str]]
     newest_at: NotRequired[Optional[str]]
     content_state: NotRequired[Optional[str]]
+
+
+class ProbeView(TypedDict, total=False):
+    ran_at: Required[str]  # date-time as ISO-8601 text
+    failing: Required[bool]
+    examples: NotRequired[list["ExampleResult"]]
+
+
+class ExampleResult(TypedDict, total=False):
+    example: Required[int]
+    outcome: Required[Literal["ok", "no_hit", "unknown"]]
+    reason: NotRequired[str]
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
@@ -22436,6 +22459,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     authority: NotRequired[
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
+    examples: NotRequired[Optional[list["CardExample"]]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -22469,6 +22493,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     authority: NotRequired[
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
+    examples: NotRequired[Optional[list["CardExample"]]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -32450,10 +32475,12 @@ class OpsIncident(TypedDict, total=False):
 
 
 class OpsIncidentSources(TypedDict, total=False):
-    "The org's own document sources whose last sync turn failed."
+    "The org's own document sources that need its attention."
 
     failing: NotRequired[int]
     sample: NotRequired[list["OpsFailingSource"]]
+    notice_waiting: NotRequired[int]
+    notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -32461,6 +32488,17 @@ class OpsFailingSource(TypedDict, total=False):
     namespace: Required[str]
     name: Required[str]
     status: Required[str]
+
+
+class OpsNoticeWaiting(TypedDict, total=False):
+    "A Slack source whose oldest followed channel waits past the bound for its notice."
+
+    namespace: Required[str]
+    name: Required[str]
+    channel_id: Required[str]
+    channel_name: Required[str]
+    waiting_since: Required[str]
+    status: NotRequired[Literal["source_notice_waiting"]]
 
 
 class OpsObjective(TypedDict, total=False):

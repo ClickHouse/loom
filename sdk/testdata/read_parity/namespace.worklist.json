@@ -210,6 +210,12 @@
         "code": ""
       },
       {
+        "kind": "channel_pending_notice",
+        "cause": "role",
+        "listing_role": "admin",
+        "code": ""
+      },
+      {
         "kind": "correction",
         "cause": "role",
         "listing_role": "writer",

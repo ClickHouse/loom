@@ -3597,7 +3597,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `authority` LowCardinality(String) DEFAULT 'unrated',
     `updated_by` String DEFAULT '',
     `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `examples` String DEFAULT '[]'
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)

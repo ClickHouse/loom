@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from server.core import pg, pg_registry
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.grant_sql import LIVE_GRANT
-from server.core.naming import WILDCARD_REFUSED, fits_rule
+from server.core.naming import WILDCARD_REFUSED, fits_rule, sent_name_refusal
 from server.identity.app import me_callers, me_service_accounts
 from server.identity.app.namespace_autoregister import NewNameRefused, refuse_new_name
 from server.memory.app import served_reads
@@ -35,12 +35,13 @@ async def me_set_default_namespace(
 
     The MCP transport reads `loom.user_state` to resolve the caller's
     default workspace, so the dashboard's selection becomes the default for MCP
-    clients too — single source of truth across surfaces. A new name of another
-    alphabet than the rule's is refused as a first write into it is
-    (`namespace_autoregister.refuse_new_name`); any other name is stored as
-    given: the read (`caller_home._gate_view`) counts it only where the token making
-    the call reaches it by its claims and the caller's grants, never by platform
-    reach, which also covers a grant revoked later.
+    clients too — single source of truth across surfaces. Three names are refused, in
+    this order: one past the bound a call may send (`sent_name_refusal`), before
+    anything is read of it; the name `*`; and a new name of another alphabet than the
+    rule's, as a first write into it is (`namespace_autoregister.refuse_new_name`).
+    Any other name is stored as given: the read (`caller_home._gate_view`) counts it
+    only where the token making the call reaches it by its claims and the caller's
+    grants, never by platform reach, which also covers a grant revoked later.
     """
     import time as _time
 
@@ -53,6 +54,15 @@ async def me_set_default_namespace(
         raise HTTPException(
             status_code=422,
             detail={"code": "VALIDATION_FAILED", "message": "namespace required"},
+        )
+    if reason := sent_name_refusal("namespace", namespace):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "VALIDATION_FAILED",
+                "message": f"`namespace`: {reason}",
+                "field": "namespace",
+            },
         )
     if namespace == "*":
         raise HTTPException(

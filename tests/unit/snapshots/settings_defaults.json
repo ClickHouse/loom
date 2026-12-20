@@ -759,6 +759,7 @@
  "knowledge_source_governance_behind_interval_seconds": 30,
  "knowledge_source_max_documents": 50000,
  "knowledge_source_mirror_documents_per_pass": 40,
+ "knowledge_source_pending_notice_incident_days": 3,
  "knowledge_source_probe_timeout_s": 20.0,
  "knowledge_source_push_cleanup_timeout_s": 5.0,
  "knowledge_source_push_enabled": false,

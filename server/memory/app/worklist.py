@@ -54,6 +54,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    channels_waiting,
     corrections_waiting,
     document_drafts_waiting,
     open_reports,
@@ -77,6 +78,7 @@ from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    CHANNEL_PENDING_NOTICE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     EVIDENCE_CHANGED,
@@ -348,6 +350,7 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    CHANNEL_PENDING_NOTICE: channels_waiting,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     "definition_dispute": _definition_disputes,
@@ -373,6 +376,7 @@ LISTERS: dict[str, Lister] = {
 # row's suggestions only to who sees the held row.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        CHANNEL_PENDING_NOTICE,
         CURATOR_DRAFT_KIND,
         "definition_dispute",
         DISCUSSION_DECISION,

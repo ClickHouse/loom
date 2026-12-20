@@ -136,6 +136,17 @@ class _Store:
     ) -> dict[str, Any]:
         return {n: self.states[n] for n in names if n in self.states}
 
+    async def read_follow_states(
+        self, org: str, ns: str, names: dict[str, str]
+    ) -> dict[str, dict[str, Any]]:
+        details = {
+            n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
+        }
+        return {
+            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
+            for n, d in details.items()
+        }
+
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
     ):

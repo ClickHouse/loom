@@ -11283,7 +11283,72 @@ in ClickHouse as before.
      `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
      mixed-version gate does not check this rule.
 
-543. **A reconcile after a Postgres restore ends each instance transfer the org index
+543. **A call names a namespace of at most 128 characters and an org of at most 2,048
+     bytes** (no migration, no stored form): while both builds serve, an N-1 server
+     admits a call that names a longer one and stores rows under it. N refuses a longer
+     namespace in `namespace`, `from_namespace`, `to_namespace` or `target_namespace` and
+     a longer org in `org` or `from_org` with 422 `VALIDATION_FAILED` on `POST /v1/{op}`
+     and on MCP. Of the routes outside the op registry that the
+     [security invariants](security.md#invariants) list, the admin routes,
+     `GET /v1/task/watch` and `POST /v1/me/set-default-namespace` answer that 422, the
+     upload, the download and the assistant chat route 403 `AUTH_INSUFFICIENT`, the source
+     push hook a 403 with no body, and an owner claim as a claim no org has. The bound
+     counts length alone and N asks it before anything is read of the name: a name past
+     it gets this refusal whatever its characters, and a new name within it is judged by
+     rule 492. N answers a read by id of a row stored under such a name as for a missing
+     row.
+     `/v1/admin/ratelimit.set` on N installs no override for a longer namespace and clears
+     one an N-1 server stored, and `/v1/admin/cell.ratelimit_namespace_set` on N refuses
+     the same install as `invalid_arguments`, where N-1 installs it. Where a governance
+     journal store is configured, a clear that lowers the limit is recorded first with
+     its whole key, and one whose record would pass the 16,384 bytes of a record body
+     answers 500 and leaves the override. A token whose saved
+     default namespace an N-1 server stored past the bound is refused that name by N's
+     gate, so N's default pick takes the caller's next candidate where N-1 picks the saved
+     name. `erasure.status` of a namespace or session erasure of a longer namespace
+     answers on N with auth off, to a platform admin, and to an org admin from whom an
+     org-wide read does not hide the namespace. Of a namespace-list erasure that names one
+     it answers on N with auth off and, as rule 430 states for a namespace list, to a flat
+     token of the erasure's org or of every org that has the org-wide view or a `*` claim
+     that is not delegated, where an org-wide read hides no namespace of the list from it.
+     It answers no caller that reads a list only where the gate admits it to every name,
+     since N's gate admits no caller to a longer namespace. `erasure.export` of such a
+     namespace answers on N only with auth off, and of a namespace list that names one as
+     of any namespace list: with auth off and to the org-wide view. N-1 answers each as it
+     answers any namespace's. Nothing is migrated or deleted. Rows under a longer
+     namespace stay until an erasure names it in `scope_value`: N takes that request with
+     auth off, from a platform admin, and from an org admin from whom an org-wide read
+     does not hide the namespace, and N-1 from an admin of the namespace as well. No call
+     on N names a longer org, `erasure.request` included (it names its org in `org`): rows
+     under one are erased on an N-1 server before the upgrade ends, and rows left after it
+     are removed in ClickHouse or by serving N-1 again. A rollback needs no step.
+     `tests/unit/test_sent_names_bounded.py` and
+     `tests/integration/test_sent_names_bounded.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+544. **Card examples and their probe** (`loom.knowledge_source_cards.examples`, migration
+     `302_card_examples.sql`; the `knowledge.source.update` field `examples`; the
+     `knowledge.catalog` part `probe`; the `probe` and `fields` rows of
+     `loom.knowledge_source_stats`; the `source_contract` reason `card_probe_failing`):
+     the column defaults to `'[]'`, and N-1 carries it through its own card writes
+     (`rmt_carry`), so an N-1 edit of a card's description keeps the examples N stored.
+     N-1 names `examples` in `ignored_args` of `knowledge.source.update` and stores
+     nothing of it, and each SDK raises its not-applied error. N reads stored examples
+     leniently: an entry it cannot read is skipped, and a key a later build adds is left
+     out. A probe row names its examples by a digest that leaves out each field an
+     example keeps at its default, so a field a later build adds with a default changes
+     no digest of an example that leaves it unset, and each build shows the probe rows
+     the other wrote. The probe and fields rows are new kinds of a table N-1 never
+     reads, written only past rule 541's fleet gate. N lists a failing probe as an `ops.incidents` entry
+     of kind `source_contract` with the reason `card_probe_failing`; N-1 lists none, so
+     the entry comes and goes as polls reach either build, as rule 541's does. A
+     complete listing that N-1 records reads no fields, so a card's missing fields wait
+     for one that N records. A rollback leaves the column, which N-1 carries, and rows
+     the table's TTL removes. `tests/unit/test_card_columns.py` and
+     `tests/unit/test_catalog_probe.py` check N's side; the mixed-version gate does not
+     check this rule.
+
+545. **A reconcile after a Postgres restore ends each instance transfer the org index
      does not name for every org of it** (`loom reconcile --restored postgres`, the
      `transfers` step; no migration, no stored form): N's reconcile ends every transfer
      job that names an org for which `loom.instance_transfer_orgs` holds no row of that

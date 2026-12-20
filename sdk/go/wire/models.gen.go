@@ -871,6 +871,13 @@ type CalibrationGetOutput struct {
 	RuleDistractorP90         *float64           `json:"rule_distractor_p90,omitempty"`
 }
 
+// CardExample is a model used by Loom operations.
+type CardExample struct {
+	Query  string    `json:"query"`
+	Tags   *[]string `json:"tags,omitempty"`
+	Fields *[]string `json:"fields,omitempty"`
+}
+
 // CardLintFinding is a model used by Loom operations.
 type CardLintFinding struct {
 	Rule   string `json:"rule"`
@@ -917,6 +924,9 @@ type CatalogCard struct {
 	Items         *[]CatalogItem              `json:"items,omitempty"`
 	TagsPending   Optional[bool]              `json:"tags_pending,omitempty"`
 	CardLint      Optional[[]CardLintFinding] `json:"card_lint,omitempty"`
+	Examples      *[]CardExample              `json:"examples,omitempty"`
+	Probe         Optional[ProbeView]         `json:"probe,omitempty"`
+	MissingFields *[]string                   `json:"missing_fields,omitempty"`
 }
 
 // CatalogColumn is a model used by Loom operations.
@@ -7395,6 +7405,13 @@ type EvidenceEdge struct {
 	CreatedAt   *string  `json:"created_at,omitempty"`
 }
 
+// ExampleResult is a model used by Loom operations.
+type ExampleResult struct {
+	Example int64   `json:"example"`
+	Outcome string  `json:"outcome"`
+	Reason  *string `json:"reason,omitempty"`
+}
+
 // ExperimentRecordInput is the request to experiment.record.
 type ExperimentRecordInput struct {
 	Org          string              `json:"org"`
@@ -11184,6 +11201,7 @@ type KnowledgeSourceUpdateInput struct {
 	ItemDescriptions     Optional[map[string]string]           `json:"item_descriptions,omitempty"`
 	ItemTags             Optional[map[string][]string]         `json:"item_tags,omitempty"`
 	Authority            Optional[string]                      `json:"authority,omitempty"`
+	Examples             Optional[[]CardExample]               `json:"examples,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
@@ -17415,9 +17433,11 @@ type OpsIncident struct {
 
 // OpsIncidentSources is a model used by Loom operations.
 type OpsIncidentSources struct {
-	Failing *int64              `json:"failing,omitempty"`
-	Sample  *[]OpsFailingSource `json:"sample,omitempty"`
-	Read    *string             `json:"read,omitempty"`
+	Failing             *int64              `json:"failing,omitempty"`
+	Sample              *[]OpsFailingSource `json:"sample,omitempty"`
+	NoticeWaiting       *int64              `json:"notice_waiting,omitempty"`
+	NoticeWaitingSample *[]OpsNoticeWaiting `json:"notice_waiting_sample,omitempty"`
+	Read                *string             `json:"read,omitempty"`
 }
 
 // OpsIncidentsInput is the request to ops.incidents.
@@ -17437,6 +17457,16 @@ type OpsIncidentsOutput struct {
 	Requests      string                   `json:"requests"`
 	Sources       *OpsIncidentSources      `json:"sources,omitempty"`
 	Objectives    Optional[[]OpsObjective] `json:"objectives,omitempty"`
+}
+
+// OpsNoticeWaiting is a model used by Loom operations.
+type OpsNoticeWaiting struct {
+	Namespace    string  `json:"namespace"`
+	Name         string  `json:"name"`
+	ChannelID    string  `json:"channel_id"`
+	ChannelName  string  `json:"channel_name"`
+	WaitingSince string  `json:"waiting_since"`
+	Status       *string `json:"status,omitempty"`
 }
 
 // OpsObjective is a model used by Loom operations.
@@ -18358,6 +18388,13 @@ type Principal struct {
 	LastSeen       Optional[string] `json:"last_seen,omitempty"`
 	CanAlreadyPost *bool            `json:"can_already_post,omitempty"`
 	Listed         *bool            `json:"listed,omitempty"`
+}
+
+// ProbeView is a model used by Loom operations.
+type ProbeView struct {
+	RanAt    string           `json:"ran_at"`
+	Failing  bool             `json:"failing"`
+	Examples *[]ExampleResult `json:"examples,omitempty"`
 }
 
 // ProcedureAddInput is the request to procedure.add.
@@ -21695,6 +21732,7 @@ type SourceCardSummary struct {
 	CardLint         Optional[[]CardLintFinding]   `json:"card_lint,omitempty"`
 	Authority        *string                       `json:"authority,omitempty"`
 	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
+	Examples         *[]CardExample                `json:"examples,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.

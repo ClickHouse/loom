@@ -302,11 +302,16 @@ def _run_with_retags(
     monkeypatch.setattr(catalog_tags, "retag", retag)
     monkeypatch.setattr(catalog_leg, "CATALOG_CONCURRENCY", 1)
     monkeypatch.setattr(catalog_leg.metrics_gauges, "set_tags_pending", lambda n: None)
+    monkeypatch.setattr(catalog_leg, "probe_lane", _no_probes)  # test_catalog_probe_lane.py
     return asyncio.run(
         catalog_leg.run_once(
             refresh_stop_at=phase.clock.t + 30, stop_at=phase.clock.t + 90, reads=object()
         )
     )
+
+
+async def _no_probes(*_: Any, **__: Any) -> None:
+    return None
 
 
 def test_the_refresh_phase_runs_before_a_retag_that_takes_its_whole_budget(

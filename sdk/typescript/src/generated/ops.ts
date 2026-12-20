@@ -2569,6 +2569,7 @@ export interface SourceCardSummary {
   card_lint?: CardLintFinding[] | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
   tags_pending?: boolean | null;
+  examples?: CardExample[];
 }
 
 export interface CardLintFinding {
@@ -2576,6 +2577,15 @@ export interface CardLintFinding {
   action: "refuse" | "advise";
   field: string;
   detail: string;
+}
+
+export interface CardExample {
+  /** A question the source answers, at most 200 characters. */
+  query: string;
+  /** Facet tags the question filters by, at most 4, each <prefix>:<value> such as label:bug. */
+  tags?: string[];
+  /** Fields the question relies on, at most 8, each a facet tag's prefix such as label or state. */
+  fields?: string[];
 }
 
 export interface CodeRepoSetDocumentsOutput {
@@ -6811,6 +6821,9 @@ export interface CatalogCard {
   items?: CatalogItem[];
   tags_pending?: boolean | null;
   card_lint?: CardLintFinding[] | null;
+  examples?: CardExample[];
+  probe?: ProbeView | null;
+  missing_fields?: string[];
 }
 
 export interface ModeView {
@@ -6865,6 +6878,18 @@ export interface CatalogItem {
   oldest_at?: string | null;
   newest_at?: string | null;
   content_state?: string | null;
+}
+
+export interface ProbeView {
+  ran_at: string; // date-time
+  failing: boolean;
+  examples?: ExampleResult[];
+}
+
+export interface ExampleResult {
+  example: number;
+  outcome: "ok" | "no_hit" | "unknown";
+  reason?: string;
 }
 
 export interface KnowledgeCatalogOutput {
@@ -10781,6 +10806,8 @@ export interface KnowledgeSourceUpdateInput {
   item_tags?: Record<string, string[]> | null;
   /** How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. */
   authority?: "primary" | "authoritative" | "corroborating" | "unrated" | null;
+  /** Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. */
+  examples?: CardExample[] | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -17876,6 +17903,8 @@ export interface OpsIncident {
 export interface OpsIncidentSources {
   failing?: number;
   sample?: OpsFailingSource[];
+  notice_waiting?: number;
+  notice_waiting_sample?: OpsNoticeWaiting[];
   read?: "read" | "not_permitted" | "unread";
 }
 
@@ -17883,6 +17912,15 @@ export interface OpsFailingSource {
   namespace: string;
   name: string;
   status: string;
+}
+
+export interface OpsNoticeWaiting {
+  namespace: string;
+  name: string;
+  channel_id: string;
+  channel_name: string;
+  waiting_since: string;
+  status?: "source_notice_waiting";
 }
 
 export interface OpsObjective {
@@ -22956,7 +22994,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },

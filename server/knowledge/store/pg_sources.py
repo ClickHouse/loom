@@ -597,12 +597,11 @@ async def mirrored_registrations(
     return [dict(r) for r in found]
 
 
-def _failing(scope: str) -> str:
-    """The org's sources every reader of their namespace sees whose last turn failed, with
-    their heads (`sources._failing_sources_sql`): the registry's filters, `scope` and the
-    namespace heads among them, inside; the sync heads' status outside."""
+def _served(scope: str) -> str:
+    """The org's sources every reader of their namespace sees, each with its sync head
+    (`sources._SERVED_STATES`): the registry's filters, `scope` and the namespace
+    heads, inside."""
     return f"""
-SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
     WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
@@ -613,11 +612,51 @@ FROM (
       ){scope}
 ) s
 JOIN loom.cursors c ON c.org = s.org AND c.consumer = $2 AND c.namespace = s.namespace
-    AND c.scope = s.name AND c.source_id = s.source_id
+    AND c.scope = s.name AND c.source_id = s.source_id"""
+
+
+def _failing(scope: str) -> str:
+    """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
+    heads' status outside `_served`."""
+    return f"""
+SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
 WHERE c.status <> ALL($3::text[])
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
 """
+
+
+# The served sources whose oldest followed channel waits for its notice since $3 or earlier
+# (`sources._notice_waiting_sql`). `detail` is JSON text that jsonb may refuse whole (an
+# upstream string's NUL or lone surrogate escape), so only the small object
+# `follow_pending_oldest` ({id, name, since}, a time and a channel's id and name) is cast:
+# the writer's `json.dumps` spells the key once, as `"follow_pending_oldest": {`.
+def _notice_waiting(scope: str) -> str:
+    return f"""
+SELECT s.namespace, s.name,
+       coalesce(o.oldest ->> 'id', '') AS channel_id,
+       coalesce(o.oldest ->> 'name', '') AS channel_name,
+       o.oldest ->> 'since' AS waiting_since,
+       count(*) OVER () AS waiting{_served(scope)}
+CROSS JOIN LATERAL (
+    SELECT substring(c.detail FROM '"follow_pending_oldest": ([{{][^{{}}]*[}}])')::jsonb AS oldest
+) o
+WHERE o.oldest ->> 'since' <> '' AND (o.oldest ->> 'since') COLLATE "C" <= $3
+ORDER BY (o.oldest ->> 'since') COLLATE "C", s.namespace, s.name
+LIMIT $4
+"""
+
+
+def _readable(readable: Mapping[str, Any] | None) -> tuple[str, list[Any]]:
+    """The scope term on the registry and its two parameters, after the statement's four,
+    that leave out the collections the caller cannot read ({col_prefix, col_readable},
+    `collection_clause`); none for a caller that reads every one."""
+    if readable is None:
+        return "", []
+    return (
+        " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))",
+        [str(readable["col_prefix"]), _names(readable["col_readable"])],
+    )
 
 
 async def failing_sources(
@@ -633,14 +672,38 @@ async def failing_sources(
     `collection_clause`), None for a caller that reads every one."""
     if not _held(org):
         return 0, []
-    scope, extra = "", []
-    if readable is not None:
-        scope = " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))"
-        extra = [str(readable["col_prefix"]), _names(readable["col_readable"])]
+    scope, extra = _readable(readable)
     found = await pg.fetch(_failing(scope), org, consumer, list(passed), limit, *extra)
     failing = int(found[0]["failing"]) if found else 0
     return failing, [
         {"namespace": str(r["namespace"]), "name": str(r["name"]), "status": str(r["status"])}
+        for r in found
+    ]
+
+
+async def notice_waiting_sources(
+    org: str,
+    consumer: str,
+    *,
+    readable: Mapping[str, Any] | None,
+    cutoff: str,
+    limit: int,
+) -> tuple[int, list[dict[str, str]]]:
+    """One statement over the registry, the namespace heads and the sync heads, `readable`
+    as `failing_sources` takes it."""
+    if not _held(org):
+        return 0, []
+    scope, extra = _readable(readable)
+    found = await pg.fetch(_notice_waiting(scope), org, consumer, cutoff, limit, *extra)
+    waiting = int(found[0]["waiting"]) if found else 0
+    return waiting, [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["name"]),
+            "channel_id": str(r["channel_id"]),
+            "channel_name": str(r["channel_name"]),
+            "waiting_since": str(r["waiting_since"]),
+        }
         for r in found
     ]
 

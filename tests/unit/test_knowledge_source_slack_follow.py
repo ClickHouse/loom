@@ -413,6 +413,42 @@ def test_a_channel_the_app_left_stops_after_two_turns_and_is_read_again_on_rejoi
     assert docs.written() == [uri]
 
 
+def test_a_waiting_channel_the_app_left_leaves_the_work_list_after_two_turns_nothing_read(
+    world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removing the app from a channel settles its wait without a notice: fails when the
+    channel is read or looked up, still waits after two turns, or still counts in the
+    pending count, the oldest wait or the admin work list."""
+    from server.knowledge.app import worklist as knowledge_worklist
+
+    src = _following(world)
+    _turn(world, src, monkeypatch)
+    world.slack.channel(ENG_API, "eng-api", member=False)
+    world.advance(900)
+    _turn(world, _stored(world), monkeypatch)
+    assert _entries(world)[ENG_API]["follow"] == "pending_notice"
+    world.advance(900)
+    _turn(world, _stored(world), monkeypatch)
+
+    assert ENG_API not in _entries(world)
+    assert ENG_API not in {
+        r.url.params.get("channel")
+        for method in ("conversations.history", "conversations.info", "conversations.replies")
+        for r in _requests_of(world, method)
+    }
+    detail = _detail(world)
+    assert detail["follow_pending_count"] == 1
+    assert detail["follow_pending_oldest"]["id"] == ENG_WEB
+    assert docs.items == []
+    monkeypatch.setattr(knowledge_worklist, "sources_store", world.store)
+    total, capped, entries = asyncio.run(knowledge_worklist.channels_waiting(ORG, NS, 10, None))
+    assert (total, capped, [(e.target_key, e.ref) for e in entries]) == (
+        1,
+        False,
+        [("eng-slack", ENG_WEB)],
+    )
+
+
 def test_a_followed_channel_deleted_is_removed_as_a_deleted_channel(
     world: _World, docs: _Docs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -612,11 +648,20 @@ def test_a_channel_confirmed_before_the_notice_changed_is_confirmed_again(
 def test_a_channel_confirmed_for_a_notice_changed_since_is_shown_waiting(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when inspect shows a channel confirmed for an older notice as read: no turn
-    reads it until the current notice is confirmed."""
+    """Fails when inspect or the admin work list shows a channel confirmed for an older
+    notice as settled: no turn reads it until the current notice is confirmed."""
+    from server.knowledge.app import worklist as knowledge_worklist
+
+    monkeypatch.setattr(knowledge_worklist, "sources_store", world.store)
+
+    def listed() -> list[str]:
+        _, _, entries = asyncio.run(knowledge_worklist.channels_waiting(ORG, NS, 10, None))
+        return sorted(e.ref for e in entries)
+
     _turn(world, _following(world), monkeypatch)
     world.advance(60)
     _confirm(world, monkeypatch, ENG_API)
+    assert listed() == [ENG_WEB]
     world.titles[0] = "Platform"  # the notice names the namespace by its new title
     seen = asyncio.run(
         app.handle_knowledge_source_inspect(
@@ -628,6 +673,7 @@ def test_a_channel_confirmed_for_a_notice_changed_since_is_shown_waiting(
         (ENG_WEB, "pending_notice", ""),
     ]
     assert seen.follow is not None and seen.follow.pending == 2
+    assert listed() == [ENG_API, ENG_WEB]
 
 
 @pytest.mark.parametrize(
