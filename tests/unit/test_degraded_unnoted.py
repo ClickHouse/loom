@@ -34,6 +34,7 @@ _INGEST_PASS = {
     "ingest_pass",
     "pass_stream",
     "entry_lock",
+    "seed",
     "erasing",
     "ingest",
     "ingest_chunks",
