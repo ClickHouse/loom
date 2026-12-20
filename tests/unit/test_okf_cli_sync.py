@@ -770,8 +770,13 @@ def test_an_export_removes_only_files_loom_wrote_and_only_when_complete(
         "semantic/odd.md": "---\nverified: true\nsources: 3\n---\nbody\n",
         # a concept another namespace's export wrote
         "semantic/theirs.md": "---\ntype: Fact\nloom:\n  namespace: other\n  memory_key: t\n---\n",
+        # a date YAML cannot build
+        "semantic/dated.md": "---\ndate: 2024-02-30\n---\nbody\n",
+        # an older export kept in a subfolder
+        "old/semantic/b.md": (repo / "semantic" / "b.md").read_text(),
     }
     for rel, text in mine.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
         (repo / rel).write_text(text)
     # Short of every row, a missing file says nothing about its row.
     assert "complete" not in _export(repo, "--limit", "1")
