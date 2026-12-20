@@ -163,6 +163,7 @@ PURGED_TABLES: Final = (
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_drafts",
+    "loom.decision_proposals",
     "loom.document_blobs",
     "loom.documents",
     "copy:loom.knowledge_heads",
@@ -199,8 +200,10 @@ VER: Final = "doc_version < " + _FLOOR % "vers"
 PVER: Final = "version < " + _FLOOR % "pvers"
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
-# only a whole purge deletes their rows, so a purge below a live head's revision keeps
-# the live document's ingestions, marks, links and drafts.
+# only a whole purge deletes their rows. A purge below a live head's revision keeps the
+# live document's ingestions, marks, links and drafts, and every decision proposal that
+# quotes the address, one mined from a purged revision too: a proposal stores no
+# revision.
 WHOLE_ONLY: Final = (
     "loom.knowledge_ingestions",
     "loom.document_open_marks",
@@ -209,6 +212,7 @@ WHOLE_ONLY: Final = (
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_drafts",
+    "loom.decision_proposals",
 )
 # The tables of WHOLE_ONLY a new write at an address reaches before any `loom.documents`
 # row (a queued ingestion, a draft of a document not yet published): a whole purge takes
@@ -218,6 +222,11 @@ WRITTEN_FIRST: Final = ("loom.knowledge_ingestions", "loom.document_drafts")
 _BEFORE_REMOVAL: Final = (
     " AND created_at < transform(source_uri, {full:Array(String)},"
     " {removed_at:Array(DateTime64(3))}, toDateTime64(0, 3))"
+)
+# A decision proposal's `namespace` is its decision's; the quoted document's is
+# `doc_namespace`, and a proposal of a decision in any namespace may quote it.
+_QUOTING_SCOPE: Final = (
+    "org = {org:String} AND doc_namespace = {ns:String} AND source_uri IN {full:Array(String)}"
 )
 # Each table `residue_by_uri` counts below a floor, the floor array it binds, and its
 # predicate. `loom.chunk_terms` has no source column: its rows go with their chunks'.
@@ -248,6 +257,7 @@ _MUTATED: Final = (
     "document_links",
     "document_link_targets",
     "document_drafts",
+    "decision_proposals",
     "documents",
     "document_blobs",
 )
@@ -339,12 +349,15 @@ def _whole_only(
     org: str, namespace: str, full: list[str], removed_at: Mapping[str, datetime]
 ) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """Each table of `WHOLE_ONLY` with its predicate over the whole addresses `full` and
-    its parameters: a table of `WRITTEN_FIRST` only below each address's removal time."""
+    its parameters: a table of `WRITTEN_FIRST` only below each address's removal time,
+    and the decision proposals by the document they quote."""
     scope = {"org": org, "ns": namespace, "full": full}
     before = {**scope, "removed_at": [removed_at[u] for u in full]}
     for table in WHOLE_ONLY:
         if table in WRITTEN_FIRST:
             yield table, _WHOLE_SCOPE + _BEFORE_REMOVAL, before
+        elif table == "loom.decision_proposals":
+            yield table, _QUOTING_SCOPE, scope
         else:
             yield table, _WHOLE_SCOPE, scope
 

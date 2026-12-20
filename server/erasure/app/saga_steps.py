@@ -1041,7 +1041,7 @@ async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
 
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     """The index rows of a namespace that has no index: what a write left that put its
-    rows in after the step above, or under a method that was turned off and whose
+    rows in after `_step_drop_chunk_vectors_by_ns`, or under a method that was turned off and whose
     index the build has dropped since. No search reads them and no build fills them,
     so there is no wait, and no reset unless the caller finds the method turned on
     once the drop is done. The caller leaves an index the build has still to drop to

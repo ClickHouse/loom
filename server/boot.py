@@ -1013,10 +1013,11 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     # a record a head holds. The ClickHouse rows stay, the projection the heads publish to.
     "heads_copied:records": _records,
     "heads_copied:record_fields": _record_fields,
-    # The shared copies' heads from loom.shared, then loom.shared rebuilt unpartitioned.
+    COPY_INSTANCES: _copy_instances,
+    # Last: the shared copies' heads from loom.shared, then loom.shared rebuilt
+    # unpartitioned.
     "shared_copy": _shared_copy,
     "shared_unpartition": _shared_unpartition,
-    COPY_INSTANCES: _copy_instances,
 }
 
 
