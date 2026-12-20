@@ -6,7 +6,7 @@ import { ApiError } from "../lib/errors";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 
 // A superseded row (Loom retired it, or a later write replaced it) offers Restore to a
 // role that reaches `memory.restore`; it calls the op with the row's identity and re-reads.
@@ -92,6 +92,7 @@ describe("MemoryInspector restore of a superseded row", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    resetMemoryWrites();
     vi.mocked(getMemory).mockResolvedValue(SUPERSEDED);
   });
   afterEach(() => {

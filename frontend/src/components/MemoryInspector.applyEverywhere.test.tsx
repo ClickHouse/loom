@@ -5,7 +5,7 @@ import type { MemoryDetail, MyNamespaceEntry, WhoAmI } from "../api";
 import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { ApiError } from "../lib/errors";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 import { toast } from "./Toast";
 
 // "Apply everywhere" makes a memory kept for one session, branch or person apply everywhere,
@@ -91,6 +91,7 @@ describe("MemoryInspector apply everywhere", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    resetMemoryWrites();
     vi.mocked(getMemory).mockResolvedValue(SCOPED);
     useStore.setState({
       authed: true,

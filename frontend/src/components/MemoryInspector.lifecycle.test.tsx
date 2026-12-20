@@ -8,7 +8,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { axeViolations } from "../test/axe";
 import { REVIEWS_UNREAD_LINE } from "./DecisionTrust";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 
 // The drawer's lifecycle actions write through the row's own identity, and each is
 // offered only to a role the server lets call it.
@@ -134,6 +134,7 @@ async function menu() {
 beforeEach(() => {
   vi.clearAllMocks();
   resetNamespaceRoleCache();
+  resetMemoryWrites();
   sessionStorage.clear();
 });
 afterEach(() => {

@@ -425,12 +425,13 @@ describe("MemoryInspector reads what is open", () => {
       served_count: 2,
       last_served_at: new Date().toISOString(),
     } as MemoryDetail;
-    vi.mocked(getMemory).mockResolvedValueOnce(served).mockResolvedValueOnce(served);
+    vi.mocked(getMemory).mockResolvedValue(served);
     open();
     await screen.findByText(/^2× · /);
     fireEvent.click(screen.getByRole("button", { name: /^Edit$/ }));
     fireEvent.click(await screen.findByRole("button", { name: /Save new version/ }));
-    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(2));
+    // The drawer's read, the save's read of the row it writes over, and the read after it.
+    await waitFor(() => expect(getMemory).toHaveBeenCalledTimes(3));
     for (const call of vi.mocked(getMemory).mock.calls) {
       expect(call[2]).toMatchObject({ include_recall_breakdown: true });
     }

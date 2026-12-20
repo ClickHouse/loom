@@ -1712,14 +1712,18 @@ export function MemoryInspector({
       // is out is written after it, and refused there when the text it read changed.
       const decides = !!detail.kept_tags?.length && !keepUndecided;
       const saved = await queueWrite(async () => {
+        // The row as the writes before it left it: its tags, which a scope, a pin or a failed
+        // tag edit may have changed, go with the new text. A read that finds the row gone or
+        // another row of the key refuses the save; one that fails leaves the shown tags.
+        const now = await readMemory().catch(() => null);
+        if (now && (!now.found || now.memory_id !== detail.memory_id)) throw new Error(CHANGED_SINCE);
         // The person read the text and saved it: that decides a row that reads undecided by
-        // its tags, unless they kept it undecided to reword the idea only. Its kept tags are
-        // read in the save's turn, so they hold a tag edit sent just before it.
-        const now = decides ? await readMemory().catch(() => null) : null;
-        const kept = now?.found && now.memory_id === detail.memory_id ? now.kept_tags : detail.kept_tags;
+        // its tags, unless they kept it undecided to reword the idea only. A row a person
+        // attested since reads no kept tags: the drawer's stand.
+        const kept = now?.kept_tags?.length ? now.kept_tags : detail.kept_tags;
         return setMemory(rowIdentity(identity, detail), memoryKey, nextValue, {
           memoryType: detail.memory_type || "semantic",
-          tags: decides && kept?.length ? kept : detail.tags,
+          tags: decides && kept?.length ? kept : (now ?? detail).tags,
           charLimit: detail.char_limit ?? undefined,
         });
       });
@@ -1741,6 +1745,8 @@ export function MemoryInspector({
         toast(editNotSaved(moved, errorLine(e)), "error");
         return;
       }
+      // The row went, or another row of the key stands, since the drawer read it.
+      if (await refusedAsChanged(e)) return;
       if (!committedAnyway("Save failed", e)) return;
     }
     // A save that answers after another Edit leaves that editor open.
@@ -2308,6 +2314,7 @@ export function MemoryInspector({
                       contentSha256={detail.content_sha256 ?? ""}
                       fields={detail}
                       onReviewed={() => void reread()}
+                      inTurn={queueWrite}
                     />
                   )}
                   {!editing && detail.memory_type === "decision" && detail.memory_id && (

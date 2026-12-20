@@ -67,7 +67,12 @@ vi.mock("../api", async (importOriginal) => {
     listMine: vi.fn(async () => []),
   };
 });
+vi.mock("../api/decisionReview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api/decisionReview")>()),
+  reviewDecision: vi.fn(),
+}));
 import * as api from "../api";
+import { reviewDecision } from "../api/decisionReview";
 import { confirmAction } from "./ConfirmDialog";
 import { toast, toastError, toastWithId } from "./Toast";
 
@@ -123,21 +128,27 @@ async function open(detail: MemoryDetail = MARKED, whoami: WhoAmI = bob, role: M
 
 const stillTrue = (events: HTMLElement) => within(events).getByRole("button", { name: "Still true" });
 
-/** The row as the server keeps it behind the drawer's reads and writes. A write sent with a
- *  hash the row no longer has is refused with 409. A tag or expiry write stores its tags, its
- *  expiry and the recheck time it sends; one that sends no time, an attestation and a pin
- *  confirm the time (`CONFIRMED`); new text gets a new hash; a pin stores the kept tags it
- *  is sent, or else its tags; an undecided row's kept tags are its tags without the
- *  `decision:` ones. `hold`, `holdWrite`, `holdVerify` and `holdPin` keep the next read,
- *  write, attestation or pin out until the function they answer is called: a held read
- *  answers the row as it was when sent, the others land when released. */
+/** The row as the server keeps it behind the drawer's reads and writes. A write, pin or
+ *  attestation sent with a hash the row no longer has, or a write with a hash after a
+ *  delete, is refused with 409; a write with none after a delete stores a live row again. A
+ *  tag or expiry write stores its tags, its expiry and the recheck time it sends; one that
+ *  sends no time, an attestation and a pin confirm the time (`CONFIRMED`); new text gets a
+ *  new hash; a pin stores the kept tags it is sent, or else its tags. An undecided row's
+ *  kept tags are its tags without `decision:proposed`, with `source_role:user`; a pin of
+ *  them or an attestation decides it, and a decided row reads none. `hold`, `holdWrite`,
+ *  `holdVerify` and `holdPin` keep the next read, write, attestation or pin out until the
+ *  function they answer is called: a held read answers the row as it was when sent, the
+ *  others land when released. */
 function serve(start: MemoryDetail) {
   let stored = start;
   const confirm = () => (stored.recheck_at ? CONFIRMED : {});
-  const keep = (tags: string[]) =>
-    stored.stage === "undecided" ? { tags, kept_tags: tags.filter((t) => !t.startsWith("decision:")) } : { tags };
+  const adopted = (tags: string[]) => {
+    const kept = tags.filter((t) => t !== "decision:proposed");
+    return kept.includes("source_role:user") ? kept : [...kept, "source_role:user"];
+  };
+  const keep = (tags: string[]) => (stored.stage === "undecided" ? { tags, kept_tags: adopted(tags) } : { tags });
   const check = (sha?: string | null) => {
-    if (sha && sha !== stored.content_sha256)
+    if (sha && (sha !== stored.content_sha256 || !stored.found))
       throw new ApiError({
         status: 409,
         code: "PRECONDITION_FAILED",
@@ -146,6 +157,7 @@ function serve(start: MemoryDetail) {
   };
   const write = (value: unknown, opts: Parameters<typeof api.setMemory>[3] = {}) => {
     check(opts.ifMatchSha256);
+    if (!stored.found) stored = { ...stored, found: true };
     const kept = opts.recheckAt ? { recheck_at: opts.recheckAt, recheck_due: opts.recheckAt < TODAY } : confirm();
     const expiry = opts.ttlSeconds
       ? { expires_at: `in ${opts.ttlSeconds} s` }
@@ -156,9 +168,11 @@ function serve(start: MemoryDetail) {
     stored = { ...stored, ...keep(opts.tags ?? []), ...kept, ...expiry, ...text };
     return { version: 4, pinned: stored.pinned };
   };
-  const attest = () => {
+  const attest = (sha?: string) => {
+    check(sha);
     const { verified_by, verified_at, verification } = ATTESTED;
-    stored = { ...stored, ...confirm(), verified_by, verified_at, verification };
+    const decided = stored.stage === "undecided" ? { stage: "decided" as const, kept_tags: [] } : {};
+    stored = { ...stored, ...confirm(), ...decided, verified_by, verified_at, verification };
     return ATTESTED;
   };
   const pin = (row: MemoryDetail) => {
@@ -170,11 +184,16 @@ function serve(start: MemoryDetail) {
   };
   vi.mocked(api.getMemory).mockImplementation(async () => stored);
   vi.mocked(api.setMemory).mockImplementation(async (_id, _key, value, opts) => write(value, opts));
-  vi.mocked(api.verifyMemory).mockImplementation(async () => attest());
+  vi.mocked(api.verifyMemory).mockImplementation(async (_id, _key, opts) => attest(opts?.ifMatchSha256));
   vi.mocked(api.pinMemory).mockImplementation(async (_id, _key, row) => pin(row));
+  vi.mocked(api.deleteMemory).mockImplementation(async () => {
+    stored = { ...stored, found: false };
+    return { tombstoned: true, version: 4 };
+  });
   onTestFinished(() => {
     vi.mocked(api.setMemory).mockImplementation(async () => ({ version: 4, pinned: false }));
     vi.mocked(api.pinMemory).mockImplementation(async () => ({ version: 4, pinned: true }));
+    vi.mocked(api.deleteMemory).mockImplementation(async () => ({ tombstoned: true, version: 4 }));
     vi.mocked(api.verifyMemory).mockReset();
   });
   // The next call of `fn` waits until the answered function is called, then does `land`.
@@ -210,7 +229,7 @@ function serve(start: MemoryDetail) {
       return () => answer();
     },
     holdWrite: () => holdNext(api.setMemory, (_id, _key, value, opts) => write(value, opts)),
-    holdVerify: () => holdNext(api.verifyMemory, () => attest()),
+    holdVerify: () => holdNext(api.verifyMemory, (_id, _key, opts) => attest(opts?.ifMatchSha256)),
     holdPin: () => holdNext(api.pinMemory, (_id, _key, row) => pin(row)),
   };
 }
@@ -1006,9 +1025,9 @@ describe("MemoryInspector recheck due", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
     land();
     await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["x", "ops"]);
+    expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["x", "ops", "source_role:user"]);
     await waitFor(() => expect(row.stored().value).toBe("PR #4127 merged; the release is unblocked"));
-    expect(row.stored().tags).toEqual(["x", "ops"]);
+    expect(row.stored().tags).toEqual(["x", "ops", "source_role:user"]);
   });
 
   it("shows a tag another writer added once a tag edit writes it", async () => {
@@ -1020,6 +1039,124 @@ describe("MemoryInspector recheck due", () => {
     await waitFor(() => expect(row.stored().tags).toEqual(["release", "q3", "ops"]));
     expect(await screen.findByText("q3")).toBeVisible();
     expect(screen.getByText("ops")).toBeVisible();
+  });
+
+  it("saves an undecided memory as decided when a person attested it while the save waited", async () => {
+    const undecided: MemoryDetail = {
+      ...MARKED,
+      events: [],
+      verification: "none",
+      verified_by: "",
+      verified_at: null,
+      stage: "undecided",
+      tags: ["coding", "decision:proposed", "source_role:assistant"],
+      kept_tags: ["coding", "source_role:assistant", "source_role:user"],
+    };
+    await openDrawer(undecided);
+    const row = serve(undecided);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const attest = row.holdVerify();
+    await userEvent.click(screen.getByRole("button", { name: "More actions" }));
+    await userEvent.click(
+      within(await screen.findByRole("menu", { name: "More actions" })).getByRole("menuitem", { name: "Verify" }),
+    );
+    await waitFor(() => expect(api.verifyMemory).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    attest();
+    // The attested row reads no kept tags: the save sends the ones the drawer showed.
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.setMemory).mock.calls[0][3]?.tags).toEqual(undecided.kept_tags);
+  });
+
+  it("refuses a save that waited in turn when the memory was deleted meanwhile", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    const answer = row.hold(); // the read before an expiry change, which holds the queue
+    await userEvent.click(screen.getByRole("button", { name: "Change" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "1 hour" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(api.deleteMemory).toHaveBeenCalledTimes(1));
+    answer();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "This memory changed since it was opened. Check the current content, then try again.",
+        "info",
+      ),
+    );
+    // The expiry's write is refused by its hash, and the save is never sent.
+    await new Promise((r) => setTimeout(r, 20));
+    expect(vi.mocked(api.setMemory).mock.calls.map((c) => c[2])).not.toContain(
+      "PR #4127 merged; the release is unblocked",
+    );
+    expect(row.stored().found).toBe(false);
+  });
+
+  it("saves the tags a failed tag edit left on the row, not the ones the drawer showed", async () => {
+    const plain: MemoryDetail = { ...MARKED, events: [], tags: ["release"] };
+    await openDrawer(plain);
+    const row = serve(plain);
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(api.setMemory).mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    );
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByLabelText("Memory value");
+    await userEvent.clear(box);
+    await userEvent.type(box, "PR #4127 merged; the release is unblocked");
+    await userEvent.click(screen.getByRole("button", { name: "Save new version" }));
+    fail(new Error("network"));
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.setMemory).mock.calls[1][3]?.tags).toEqual(["release"]);
+    await waitFor(() => expect(row.stored().value).toBe("PR #4127 merged; the release is unblocked"));
+    expect(row.stored().tags).toEqual(["release"]);
+  });
+
+  it("writes a tag added while a review's Confirm is out after it, with the time it moved", async () => {
+    const decision: MemoryDetail = {
+      ...DUE,
+      memory_type: "decision",
+      origin: "recorded",
+      tags: ["release"],
+      review_actions: ["confirm"],
+      review_refusals: {},
+      review_refusal_text: {},
+    };
+    await openDrawer(decision);
+    const row = serve(decision);
+    let land: () => void = () => {};
+    vi.mocked(reviewDecision).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = () => {
+            row.change(CONFIRMED);
+            resolve({ changed: true, memory_id: "m-1", namespace: "team", version: 4, content_sha256: "abc" } as never);
+          };
+        }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(reviewDecision).toHaveBeenCalledTimes(1));
+    const write = row.holdWrite(); // ops's write
+    await userEvent.type(screen.getByLabelText("Add a tag"), "ops{Enter}");
+    await new Promise((r) => setTimeout(r, 20));
+    land();
+    await waitFor(() => expect(api.setMemory).toHaveBeenCalledTimes(1));
+    write();
+    await waitFor(() => expect(row.stored().tags).toEqual(["release", "ops"]));
+    expect(row.stored()).toMatchObject(CONFIRMED);
   });
 
   it("pins the tags a failed tag removal left on the row", async () => {

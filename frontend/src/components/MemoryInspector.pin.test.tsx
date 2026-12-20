@@ -6,7 +6,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { ApiError } from "../lib/errors";
 import { UNDECIDED_TIP } from "../lib/format";
-import { MemoryInspector } from "./MemoryInspector";
+import { MemoryInspector, resetMemoryWrites } from "./MemoryInspector";
 import { toast } from "./Toast";
 
 // Pin writes the inspected row back through memory.pin, which stores a whole new
@@ -78,6 +78,7 @@ describe("MemoryInspector pin", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    resetMemoryWrites();
     vi.mocked(getMemory).mockResolvedValue(LIVE);
     useStore.setState({
       authed: true,
@@ -165,6 +166,7 @@ describe("MemoryInspector on an undecided memory", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetNamespaceRoleCache();
+    resetMemoryWrites();
     vi.mocked(getMemory).mockResolvedValue(IDEA);
     useStore.setState({
       authed: true,
