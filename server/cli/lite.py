@@ -54,6 +54,8 @@ if sys.platform != "win32":
     _TERMINATION += (signal.SIGHUP,)
 _SECRET_MIN_BYTES = 32  # server.auth.keyring.MIN_HMAC_BYTES
 _HEALTH_POLL_S = 0.25  # not a setting: a poll interval of this command
+# not a setting: what `subprocess.run` gives a child to act on the terminal's Ctrl-C
+_DOWNLOAD_EXIT_S = 0.25
 _PROGRESS_S = 10.0  # not a setting: how often this command says what it waits for
 # The stop bound of Lite's children, above the server's stop at Lite's ready delay of 0.
 _STOP_S = 30.0  # not a setting: this command's grace for the processes it started
@@ -254,7 +256,7 @@ def _fetch_model(settings: Any, env: dict[str, str], service_stop: Path | None =
             # file, and is killed even when a second Ctrl-C ends that wait.
             try:
                 with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(_HEALTH_POLL_S)
+                    proc.wait(_DOWNLOAD_EXIT_S)
             finally:
                 proc.kill()
             raise
@@ -903,7 +905,7 @@ def _until_exit(
         _check_stop(data, service_stop, stop_on_stdin_close)
         if extractor is not None:
             extractor.keep_up()
-        # No longer: a sleep goes on after a stop signal, whose handler raises nothing.
+        # Kept short: a sleep goes on after a stop signal, whose handler raises nothing.
         time.sleep(_HEALTH_POLL_S)
     return server.returncode
 

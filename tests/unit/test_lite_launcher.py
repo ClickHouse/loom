@@ -131,13 +131,15 @@ _UP = {"status": "ok", "instance": "server", "build_commit": "abc"}
 
 @pytest.fixture(autouse=True)
 def started_from_a_terminal() -> Iterator[None]:
-    """Each test starts with Ctrl-C and the hangup as a start from a terminal has them,
-    whatever this test run started with (a script's background job starts out ignoring
-    Ctrl-C, `nohup` the hangup), and leaves the stop signals' handlers as it found them."""
+    """Each test starts with neither Ctrl-C nor the hangup ignored, as a start from a
+    terminal has them, whatever this test run started with (a script's background job
+    starts out ignoring Ctrl-C, `nohup` the hangup), and leaves the stop signals'
+    handlers as it found them. The hangup gets a handler that does nothing: its default
+    action would end a test run whose terminal closes."""
     before = {s: signal.getsignal(s) for s in (signal.SIGINT, *lite._TERMINATION)}
     signal.signal(signal.SIGINT, signal.default_int_handler)
     for signum in lite._TERMINATION[1:]:
-        signal.signal(signum, signal.SIG_DFL)
+        signal.signal(signum, lambda signum, frame: None)
     yield
     for signum, handler in before.items():
         signal.signal(signum, handler)
@@ -910,7 +912,7 @@ def test_a_stop_request_during_the_model_fetch_ends_the_download_and_the_start(
             lite._fetch_model(settings, {})
     finally:
         lite._STOPPING.clear()
-    assert [(d.killed, d.waited) for d in made] == [(True, [lite._HEALTH_POLL_S])]
+    assert [(d.killed, d.waited, d.looks) for d in made] == [(True, [lite._DOWNLOAD_EXIT_S], 3)]
 
 
 def test_the_local_model_is_fetched_before_the_server_only_when_missing(
