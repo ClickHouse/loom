@@ -2877,8 +2877,8 @@ A batch's build ran from its base, so its move would vouch for the files its win
 not hold. When the commit its tier's watermark holds is not that base, as when a batch of
 a later window applies before the batch of the window between, the batch marks stale at
 its commit each file of its tier with compiler rows that it does not list and whose bytes
-differ between the watermark's commit and its base, outside its own window, before it
-moves; the batch of the window between, late then, applies them and ends the marks. For
+differ between the watermark's commit and its base, but a file of its own window that the
+watermark's commit holds as the batch's commit does, before it moves; the batch of the window between, late then, applies them and ends the marks. For
 the TypeScript tier it also marks each file of a name an added or deleted file of that
 window has beside it (`view.tsx` beside an added `view.ts`), as a project's `include` keeps
 one file of a name. Where that window changes a file the tier's build reads beside its

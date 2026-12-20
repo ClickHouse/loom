@@ -22,7 +22,7 @@ import logging
 import re
 import sys
 import time
-from collections.abc import Callable, Collection, Generator
+from collections.abc import Callable, Collection, Generator, Mapping
 from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 from pathlib import Path
@@ -864,11 +864,12 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     hold the batch's commit. Empty for a tier dated by indexed_at, a batch with no base or a
     full one, one built from the commit its rows stand for, while the watermark is unset,
     and, logged, where no mirror here holds the batch's commit, the watermark's and the
-    base, or one of them is no full commit id. Where the base does not descend from the
-    watermark's commit, as after another batch of the same build, as each Go module's is,
-    moved it to the batch's commit, a file the batch's own window changes is that build's
-    and is not marked; from a commit before the base, the window's change of such a file,
-    which no build of the batch's commit built, counts as any other. Where the window
+    base, or one of them is no full commit id. A file the batch's own window changes is
+    its build's, and is not marked, where the window's commit holds it as the batch's
+    commit does, as after another batch of the same build, as each Go module's is, moved
+    the watermark to the batch's commit (`_own_window`); where the two hold it
+    differently, the window's change of it, which no build of the batch's commit built,
+    counts as any other. Where the window
     between changes a file the tier's build reads beside its sources (`build_input`), or
     for the TypeScript tier adds or deletes a path, which can move a package's export where
     the base holds a `package.json`, each file of the tier holding compiler rows that
@@ -979,19 +980,24 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
 async def _own_window(
     git_dir: str, commits: tuple[str, str, str], commit: str
 ) -> tuple[set[str], set[str]]:
-    """The files a batch's own window, from its base to `commit`, changes, to leave out of
+    """The paths a batch's own window, from its base to `commit`, changes, to leave out of
     the window from the watermark's commit and of the one from the kept commit
-    (`commits`: the watermark's, the kept and the base), each empty where the base
-    descends from that window's commit: they are the build's, or a batch of the same
-    build's (one Go module's), which a watermark that batch moved to `commit` reads as
-    the window, but no build of `commit` built an earlier window's change of them. A
-    failed ancestry read leaves them in that window."""
+    (`commits`: the watermark's, the kept and the base): of those, each one that window's
+    commit holds as `commit` holds it, so the build of `commit` covers the window's change
+    of it, as where another batch of the same build, one Go module's, moved the watermark
+    to `commit`, or where the own window put back what the earlier window changed. A path
+    the two commits hold differently is the earlier window's change, which no build of
+    `commit` built, and stays in that window."""
     from server.code.app.index import gitrepo
 
     held, kept, base = commits
     own = set(await gitrepo.diff_name_only(git_dir, base, commit, limit=sys.maxsize))
-    held_own = own if await gitrepo.is_ancestor(git_dir, held, base) is False else set()
-    kept_own = own if kept and await gitrepo.is_ancestor(git_dir, kept, base) is False else set()
+    if not own:
+        return set(), set()
+    held_own = own - set(await gitrepo.diff_name_only(git_dir, held, commit, limit=sys.maxsize))
+    kept_own: set[str] = set()
+    if kept:
+        kept_own = own - set(await gitrepo.diff_name_only(git_dir, kept, commit, limit=sys.maxsize))
     return held_own, kept_own
 
 
@@ -1187,6 +1193,7 @@ def _reach(
     (`scip_ts_projects.sources_moved`): the server reads no manifest, so it counts each
     path a window adds or deletes. An edit of a file moves no export."""
     out: set[str] = set()
+    manifest = False
     for path in changed:
         if not build_input(tier, path):
             continue
@@ -1195,10 +1202,12 @@ def _reach(
             out |= _in_workspace(directory, modules)
         elif tier == "go" and name in ("go.mod", "go.sum"):
             out.add(directory)
-            for w in workspaces or ():
-                out |= _in_workspace(w, modules)
+            manifest = True
         else:
             out.add("")
+    if manifest:  # whichever changed, once
+        for w in workspaces or ():
+            out |= _in_workspace(w, modules)
     if tier == "typescript" and moved:
         out.add("")
     return out
@@ -1326,7 +1335,11 @@ async def window_files_named(
 
 
 async def built_against(
-    org: str, ns: str, commit: str, rows: dict[str, set[str]], reach: dict[str, set[str]]
+    org: str,
+    ns: str,
+    commit: str,
+    rows: dict[str, set[str]],
+    reach: Mapping[str, Collection[str]],
 ) -> set[str]:
     """Of the files `reach` names, each with the files beside it that its build reads (a Go
     module's `go.mod`), those whose newest build read each of them as `commit` holds it, by
@@ -1336,14 +1349,17 @@ async def built_against(
     commit, unchanged or not (`_apply_file`), so the file's rows are that build's. No file
     is among them where no mirror here holds `commit` or a read of it fails (logged), nor
     one whose rows hold a commit the mirror lacks, or none that contains the others, nor
-    one with no such file beside it or one whose name a batch read cannot carry."""
+    one with no such file beside it or one whose name a batch read cannot carry. Files that
+    share their set of files beside them (`scip_apply._reaching` gives a module's files
+    one) are compared once per newest commit."""
     from server.code.app.index import gitrepo
 
     if not reach or not (git_dir := await _mirror_for(org, ns, commit)):
         return set()
     at = commit.strip().lower()
     built = {p: frozenset(c.strip().lower() for c in rows.get(p, ())) for p in reach}
-    names = {f for files in reach.values() for f in files}
+    beside = {p: frozenset(files) for p, files in reach.items()}  # a frozenset is kept as is
+    names = set().union(*set(beside.values()))
     try:
         shas = {c for commits in built.values() for c in commits if _FULL_SHA.fullmatch(c)}
         held = shas - set(await gitrepo.missing_commits(git_dir, sorted(shas)))
@@ -1366,13 +1382,19 @@ async def built_against(
             caller_text(e),
         )
         return set()
+    same: dict[tuple[str, frozenset[str]], bool] = {}
+
+    def agrees(last: str, files: frozenset[str]) -> bool:
+        if (last, files) not in same:
+            same[last, files] = (
+                bool(files)
+                and not any("\n" in f or "\r" in f for f in files)
+                and all(blobs[last].get(f) == blobs[at].get(f) for f in files)
+            )
+        return same[last, files]
+
     return {
-        p
-        for p, files in reach.items()
-        if (last := newest.get(built[p]))
-        and files
-        and not any("\n" in f or "\r" in f for f in files)
-        and all(blobs[last].get(f) == blobs[at].get(f) for f in files)
+        p for p, files in beside.items() if (last := newest.get(built[p])) and agrees(last, files)
     }
 
 

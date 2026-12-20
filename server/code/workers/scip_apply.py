@@ -1074,7 +1074,7 @@ def _reaching(
     *,
     workspaces: Collection[str] = (),
     cut: bool = False,
-) -> dict[str, set[str]]:
+) -> dict[str, frozenset[str]]:
     """Each Go file among `paths` that a change of one of `manifests` reaches, with those
     that reach it, by its module, the nearest of `modules` (every `go.mod` directory, ''
     for the root) above the file (`scip_go_delta._nearest`): the module's own `go.mod`; a
@@ -1087,8 +1087,8 @@ def _reaching(
     here tells from one it does not use. Where `cut`, the read of `modules` stopped at its cap
     (`go_named_dirs`), and for a file no module holds, which module holds a file is not
     known, and the file's own directories stand for its module's. A file costs its depth,
-    whatever the number of manifests: a caller with a namespace's files calls it in a
-    thread; pure."""
+    whatever the number of manifests, and the files of a module share one set of those
+    that reach them: a caller with a namespace's files calls it in a thread; pure."""
     from server.code.domain.index.compiler_tiers import owns_path
     from server.code.workers.scip_go_delta import _dirs_up, _nearest
 
@@ -1096,21 +1096,25 @@ def _reaching(
     named = [p.rpartition("/") for p in changed]
     works = {*workspaces, *(d for d, _, name in named if name == "go.work")}
     used = {p for p in changed if p.rpartition("/")[2] == "go.mod"}
-    out: dict[str, set[str]] = {}
+    out: dict[str, frozenset[str]] = {}
+    # (module, the directory the walk starts at) -> the manifests that reach its files
+    found_hits: dict[tuple[str | None, str], frozenset[str]] = {}
     for path in paths:
         if not owns_path("go", path):
             continue
         found = _nearest(path, modules)
         module = "" if found == "." else found
-        hits: set[str] = set()
-        if module is not None and (own := posixpath.join(module, "go.mod")) in changed:
-            hits.add(own)
-        ups = _dirs_up(posixpath.dirname(path)) if cut or module is None else _dirs_up(module)
-        for d in ups:
-            if (work := posixpath.join(d, "go.work")) in changed:
-                hits.add(work)
-            if d in works:
-                hits |= used
+        start = posixpath.dirname(path) if cut or module is None else module
+        if (hits := found_hits.get((module, start))) is None:
+            got: set[str] = set()
+            if module is not None and (own := posixpath.join(module, "go.mod")) in changed:
+                got.add(own)
+            for d in _dirs_up(start):
+                if (work := posixpath.join(d, "go.work")) in changed:
+                    got.add(work)
+                if d in works:
+                    got |= used
+            hits = found_hits[(module, start)] = frozenset(got)
         if hits:
             out[path] = hits
     return out
@@ -1121,7 +1125,7 @@ async def _built_at(
     org: str,
     ns: str,
     commit: str,
-    reach: dict[str, set[str]],
+    reach: dict[str, frozenset[str]],
     written: list[str],
 ) -> set[str]:
     """Of the files a manifest change reaches, each with the manifests that reach it

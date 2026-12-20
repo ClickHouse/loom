@@ -3964,6 +3964,124 @@ async def test_a_batch_marks_the_importer_a_window_moved_whose_cause_its_own_win
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["source", "manifest"])
+async def test_a_batch_marks_the_importer_another_build_from_its_base_moved(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str
+) -> None:
+    """`a` deletes `packages/lib/src/api.ts`, so `./dist/api.js` resolves to `api.ts`, or
+    retargets that export to `./dist/api2.js`, and `b` adds the file back, beside an edit
+    of `packages/app/src/z.ts`, or puts the export back with a `version`. Both are built
+    from `base` and apply in order: `a`'s build rebuilt `packages/app/src/a.ts` with its
+    call into the moved file, and `b`'s, over a window that moved no alias, does not list
+    it. The window from `a` to `b`'s base undoes `a`'s move, and `a` and `b` hold the
+    changed file differently, so `b`'s batch marks the importer with that window, though
+    its own window changed the file too."""
+    manifest = '{"name": "lib", "exports": {"./api": "./dist/api.js"}}\n'
+    base_files = {
+        _LIB_API: "export const b = 1\n",
+        "packages/lib/api2.ts": "export const b = 9\n",
+        _APP: "import { b } from 'lib/api'\n",
+        _APP_OTHER: "// base\n",
+        _LIB_MANIFEST[0]: manifest,
+    }
+    if cause == "source":
+        base_files[_LIB_SRC_API] = "export const b = 0\n"
+        a: dict[str, str | None] = {_LIB_SRC_API: None}
+        b: dict[str, str | None] = {_LIB_SRC_API: "export const b = 5\n", _APP_OTHER: "// b\n"}
+        target = "packages.lib.api::b"
+    else:
+        a = {_LIB_MANIFEST[0]: manifest.replace("api.js", "api2.js")}
+        b = {_LIB_MANIFEST[0]: manifest.replace('"lib",', '"lib", "version": "2",')}
+        target = "packages.lib.api2::b"
+    root = tmp_path / "mirror"
+    c = _commits(root, [("base", base_files), ("a", a), ("b", b)])
+    org, ns = unique_org("scip-ts-two-builds"), "code-ts-two-builds"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in (_APP, _APP_OTHER)}
+    _fast_tier_writes(ch_client, org, ns, [_APP, _APP_OTHER], _ago(180), c["b"], blobs)
+    seeded_paths = [_APP, _APP_OTHER, _LIB_API] + ([_LIB_SRC_API] if cause == "source" else [])
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in seeded_paths])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    call = ScipEdge(from_qualified_name=_APP, to_qualified_name=target)
+    importer = ScipFile(path=_APP, symbols=_symbol_file(_APP, _APP).symbols, edges=[call])
+    deleted = [_LIB_SRC_API] if cause == "source" else []
+    built_a = ScipDelta(commit=c["a"], base=c["base"], files=[importer], deleted_files=deleted)
+    await _stage_and_apply(repo, org, ns, monkeypatch, built_a, 150)
+    if cause == "source":  # the files its window changed
+        listed = [_symbol_file(_APP_OTHER, "z.b"), _symbol_file(_LIB_SRC_API, "src.api.b")]
+    else:  # the member whose manifest changed, whole
+        listed = [_symbol_file(_LIB_API, "api.b"), _symbol_file("packages/lib/api2.ts", "api2.b")]
+    built_b = ScipDelta(commit=c["b"], base=c["base"], files=listed)
+    await _stage_and_apply(repo, org, ns, monkeypatch, built_b, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["b"]
+    assert len(await repo.live_edges_for_path(org, ns, _APP, "scip")) == 1
+    window = f"window:{c['a']}..{c['base']}"
+    assert _APP in await repo.scip_stale_marks(org, ns, "typescript", value=window)
+    assert await repo.scip_stale_paths(org, ns, [_APP]) == {_APP}
+
+
+_GO_X, _GO_Y, _GO_LIB = "w/a/x.go", "b/y.go", "lib/l.go"
+_GO_OUTSIDE = {
+    "w/go.work": "go 1.22\n\nuse (\n\t./a\n\t../b\n)\n",
+    "w/a/go.mod": "module example.com/a\n\nrequire example.com/dep v1.0.0\n",
+    _GO_X: "package a\n",
+    "b/go.mod": "module example.com/b\n\nreplace example.com/dep => ../v1\n",
+    _GO_Y: "package b\n",
+    "lib/go.mod": "module lib\n",
+    _GO_LIB: "package lib\n",
+}
+_GO_REPLACED = "module example.com/b\n\nreplace example.com/dep => ../v2\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["unbuilt", "module-batches"])
+async def test_a_go_batch_marks_a_workspace_s_files_for_a_module_it_uses_from_outside(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, order: str
+) -> None:
+    """`w/go.work` uses `./a` and `../b`, and a commit changes only the `replace` in
+    `b/go.mod`, which the workspace's MVS reads for `w/a`. Past a window no build covered
+    that holds the change, a batch of `lib` marks `w/a/x.go` and `b/y.go` with the window;
+    and with each module applied at `c1`, `b`'s batch of `c2` marks `w/a/x.go`, which it
+    does not list. `lib/l.go`, below no `go.work`, is not marked."""
+    if order == "unbuilt":
+        steps = [("base", _GO_OUTSIDE), ("a", {"b/go.mod": _GO_REPLACED}), ("b", {_GO_LIB: "//\n"})]
+    else:
+        steps = [("c1", _GO_OUTSIDE), ("c2", {"b/go.mod": _GO_REPLACED})]
+    root = tmp_path / "mirror"
+    c = _commits(root, steps)
+    org, ns = unique_org("scip-go-outside"), "code-go-outside"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = [_GO_X, _GO_Y, _GO_LIB]
+    written = [*paths, "w/go.work", "w/a/go.mod", "b/go.mod", "lib/go.mod"]
+    head = steps[-1][0]
+    blobs = {p: _git(root, "rev-parse", f"{c[head]}:{p}") for p in written}
+    _fast_tier_writes(ch_client, org, ns, written, _ago(180), c[head], blobs)
+
+    async def apply(delta: ScipDelta, ago: int) -> None:
+        await _stage(repo, org, ns, delta, producer="go")
+        await _apply_uploads(org, monkeypatch, _ago(ago))
+
+    if order == "unbuilt":
+        await apply(ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths]), 170)
+        await apply(
+            ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file(_GO_LIB, "l.b")]), 150
+        )
+        assert await repo.get_state(org, ns, "scip_commit_go") == c["b"]
+        window = f"window:{c['base']}..{c['a']}"
+        assert {_GO_X, _GO_Y} <= await repo.scip_stale_marks(org, ns, "go", value=window)
+        assert _GO_LIB not in await repo.scip_stale_paths(org, ns, paths)
+    else:
+        for i, path in enumerate(paths):
+            await apply(ScipDelta(commit=c["c1"], files=[_symbol_file(path, path)]), 170 - i)
+        replaced = ScipDelta(commit=c["c2"], base=c["c1"], files=[_symbol_file(_GO_Y, "y.c2")])
+        await apply(replaced, 120)
+        assert await repo.get_state(org, ns, "scip_commit_go") == c["c2"]
+        assert await repo.scip_stale_paths(org, ns, paths) == {_GO_X}
+
+
+@pytest.mark.asyncio
 async def test_a_batch_past_a_window_that_moved_a_file_where_no_package_is_marks_no_importer(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

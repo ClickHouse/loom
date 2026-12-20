@@ -551,6 +551,19 @@ def test_a_path_is_under_a_directory_its_own_directories_name() -> None:
     assert not under("x.go", {"x"}) and not under("a/b/c.go", set())
 
 
+def test_the_files_of_a_module_share_the_manifests_that_reach_them() -> None:
+    """A dependency bump changes the `go.mod` of 400 modules below a root `go.work`, each
+    module of 25 files: each file is reached by all 400, and the files of a module share
+    one set of them, 400 sets in all, not one per file (10,000)."""
+    modules = {f"m{i:03}" for i in range(400)}
+    files = [f"{m}/p{j % 3}/f{j}.go" for m in sorted(modules) for j in range(25)]
+    manifests = [f"{m}/go.mod" for m in modules]
+    reach = scip_apply._reaching(files, manifests, modules, workspaces={""})
+    assert set(reach) == set(files)
+    assert all(hits == set(manifests) for hits in reach.values())
+    assert len({id(hits) for hits in reach.values()}) == len(modules)
+
+
 def test_a_module_file_change_outside_a_workspace_reaches_every_module_of_it() -> None:
     """A `go.work` can use a module outside its directory: `w/go.work` uses `./a` and
     `../b`, so a change to the `replace` in `b/go.mod` alone moves the dependency `w/a`
