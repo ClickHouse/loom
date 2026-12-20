@@ -50,7 +50,13 @@ With `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` only a platform admin can
 the rules below).
 The remote can be `owner/name` (GitHub shorthand), an HTTPS URL, or an SSH/scp-style
 Git URL. GitHub, GitLab and Bitbucket are labelled explicitly; other servers use the
-generic adapter. Local paths and `file://` URLs are refused. The remote must answer
+generic adapter. Local paths and `file://` URLs are refused. A URL can name its host in
+brackets: `https://[2001:db8::1]:8443/owner/name.git` and
+`ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written, and the repository
+is named `[2001:db8::1]/owner/name`, with the id a checkout of that remote names. Such
+a host is added by its URL: `git@[2001:db8::1]:owner/name.git` is refused. A URL whose
+port is no number, or whose host in brackets is no address, is refused with `BAD_REPO`
+in words that hold no part of it. The remote must answer
 `git ls-remote`, using the optional access token for HTTPS or the worker's SSH setup.
 When branch is blank, Loom follows the remote's symbolic `HEAD`; there is no `master`
 assumption. The namespace is `code-<name>` for the default branch,
@@ -717,6 +723,9 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
+A host written in brackets is that host with its brackets
+(`[2001:db8::1]/owner/name`): write the remote of an entry on such a host as a URL with
+the brackets, as `code.repo.add` stores one, so the entry has the id a checkout names.
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
 repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)

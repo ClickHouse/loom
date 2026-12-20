@@ -11,10 +11,12 @@ from server.code.app import repo_scope
 from server.code.app.repos import repo_slug
 from server.code.domain.index.remote import (
     PUBLIC_HOST,
+    forgejo_api_repo,
     host_owner_name,
     identity_parts,
     parse_remote,
     reference_tag,
+    remote_host,
     remote_parts,
     repo_key,
     repo_tag,
@@ -95,6 +97,8 @@ def test_parse_remote(value: str, repo: str, url: str, provider: str) -> None:
         "https://\uff47ithub.com/acme/widget",
         "git@\uff47ithub.com:acme/widget.git",
         "https://github%2ecom/acme/widget",
+        # A host in brackets is added by its URL.
+        "git@[2001:db8::1]:acme/api.git",
     ],
 )
 def test_parse_remote_refuses_unsafe_or_local_values(value: str) -> None:
@@ -217,6 +221,78 @@ def test_an_entry_of_a_login_at_host_remote_has_the_tag_of_its_url() -> None:
     assert (spec.repo, spec.url) == ("git.example/1234/api", "git@git.example:1234/api.git")
     assert repo_tag(spec.url or spec.repo) == repo_tag(spec.repo) == "repo:3fa11b5fb7"
     assert repo_tag("https://git.example/1234/api.git") == "repo:3fa11b5fb7"
+
+
+@pytest.mark.parametrize(
+    ("value", "url", "key", "api"),
+    [
+        (
+            "https://[2001:db8::1]:8443/acme/api.git",
+            "https://[2001:db8::1]:8443/acme/api.git",
+            "[2001:db8::1]:8443/acme/api",
+            "https://[2001:db8::1]:8443/api/v1/repos/acme/api",
+        ),
+        (
+            "https://[2001:DB8::1]/acme/api",
+            "https://[2001:db8::1]/acme/api.git",
+            "[2001:db8::1]/acme/api",
+            "https://[2001:db8::1]/api/v1/repos/acme/api",
+        ),
+        (
+            "ssh://git@[2001:db8::1]:2222/acme/api.git",
+            "ssh://git@[2001:db8::1]:2222/acme/api.git",
+            "[2001:db8::1]:2222/acme/api",
+            "https://[2001:db8::1]/api/v1/repos/acme/api",
+        ),
+        (
+            "ssh://git@[2001:db8::1]/acme/api.git",
+            "ssh://git@[2001:db8::1]/acme/api.git",
+            "[2001:db8::1]/acme/api",
+            "https://[2001:db8::1]/api/v1/repos/acme/api",
+        ),
+    ],
+)
+def test_a_host_written_in_brackets_keeps_them_in_the_name_the_url_and_the_key(
+    monkeypatch: pytest.MonkeyPatch, value: str, url: str, key: str, api: str
+) -> None:
+    """Fails when `parse_remote` writes a host that holds a `:` without its brackets in
+    the name, the URL or the host of the entry it gives, or `repo_key` in the entry's
+    key: the URL would then be none git reads with that host and port, `remote_host`
+    would name no host for a job to be checked against, a Forgejo API URL built from
+    the host would be no URL, and the entry would have another id than the one a
+    checkout of the remote names."""
+    spec = parse_remote(value)
+    assert (spec.repo, spec.url) == ("[2001:db8::1]/acme/api", url)
+    assert (spec.host, spec.provider) == ("[2001:db8::1]", "git")
+    assert parse_remote(spec.url) == spec
+    assert repo_key(spec.repo, spec.url) == repo_key("", value) == key
+    assert remote_host(spec.url) == "2001:db8::1"
+    assert forgejo_api_repo(spec.url) == api
+    tags = _tags(monkeypatch, entry("code-api", spec.repo, spec.url))
+    assert tags == [reference_tag(value)] == ["repo:fb62a7ab5f"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https://ci:made-up%40git.example/acme/api.git",
+        "ssh://ci:made-up%40git.example/acme/api.git",
+        "https://[made-up]/acme/api.git",
+        "https://git.example:made-up/acme/api.git",
+    ],
+)
+def test_a_url_whose_port_or_host_in_brackets_does_not_parse_is_refused_in_fixed_words(
+    value: str,
+) -> None:
+    """Fails when `parse_remote` refuses a URL whose port is no number, or whose host in
+    brackets is no address, with another text than its first line, which holds no part
+    of the value, or chains the error that holds one: `code.repo.add` and
+    `code.repo.remote_branches` answer that text."""
+    with pytest.raises(ValueError) as refused:
+        parse_remote(value)
+    assert str(refused.value) == "repository must be owner/name or an HTTPS/SSH Git URL"
+    assert "made-up" not in str(refused.value)
+    assert refused.value.__cause__ is None and refused.value.__suppress_context__
 
 
 @pytest.mark.parametrize(

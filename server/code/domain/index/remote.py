@@ -61,16 +61,24 @@ def _clean_path(path: str) -> str:
     return clean
 
 
+_NOT_A_REMOTE = "repository must be owner/name or an HTTPS/SSH Git URL"
+
+
 def parse_remote(value: str) -> RemoteSpec:
     """Return a credential-free canonical identity and clone URL.
 
     A bare ``owner/name`` is a GitHub repository. HTTPS and
     SSH remotes may point at any host; local paths and URLs containing credentials
-    are refused because the registry is shared server state.
+    are refused because the registry is shared server state. A host that holds a
+    ``:`` is one a URL writes in brackets, and keeps them in the name, the URL and
+    the host: the port stands after them, and the name starts with the part the
+    reduction of the URL gives its host (``remote_parts``), so the entry has the id
+    a checkout of the repository names. Each refusal is a fixed text, which holds no
+    part of the value.
     """
     raw = (value or "").strip().rstrip("/")
     if not raw or any(c in raw for c in ("\n", "\r", "\0")):
-        raise ValueError("repository must be owner/name or an HTTPS/SSH Git URL")
+        raise ValueError(_NOT_A_REMOTE)
     if (
         _SLUG_RE.fullmatch(raw)
         and ".." not in raw
@@ -86,7 +94,13 @@ def parse_remote(value: str) -> RemoteSpec:
         repo = path if provider == "github" else f"{host}/{path}"
         return RemoteSpec(repo, raw if raw.endswith(".git") else f"{raw}.git", provider, host)
 
-    parsed = urlsplit(raw)
+    # The split refuses a host in brackets that is no address, and the read of the port
+    # one that is no number, each with a text that quotes the value.
+    try:
+        parsed = urlsplit(raw)
+        port = parsed.port
+    except ValueError:
+        raise ValueError(_NOT_A_REMOTE) from None
     if parsed.scheme not in {"https", "ssh"} or not parsed.hostname:
         raise ValueError("repository must use HTTPS or SSH; local and file remotes are not allowed")
     if parsed.username and parsed.scheme == "https":
@@ -98,12 +112,14 @@ def parse_remote(value: str) -> RemoteSpec:
     host = parsed.hostname.lower()
     if not host.isascii() or "%" in host:
         raise ValueError("repository host must be an ASCII name (punycode for any other)")
+    if ":" in host:
+        host = f"[{host}]"
     path = _clean_path(parsed.path)
     provider = _KNOWN_HOSTS.get(host, "git")
     repo = path if provider == "github" else f"{host}/{path}"
     netloc = host
-    if parsed.port:
-        netloc = f"{host}:{parsed.port}"
+    if port:
+        netloc = f"{host}:{port}"
     if parsed.scheme == "ssh" and parsed.username:
         netloc = f"{parsed.username}@{netloc}"
     url = urlunsplit((parsed.scheme, netloc, f"/{path}.git", "", ""))
@@ -165,9 +181,10 @@ def repo_key(repo: str, git_remote: str) -> str:
     mirror leaves the entry's `repo` to decide (a bare `owner/name` is GitHub unless its
     first segment holds a dot, which makes it the host).
     The host is lower-cased and IDNA-folded, its trailing dot, default port (any port on
-    github.com, gitlab.com and bitbucket.org) and aliases dropped; the path is
-    percent-decoded, its dot segments and empty parts folded, its leading and trailing
-    `/` and `.git` dropped, and lower-cased."""
+    github.com, gitlab.com and bitbucket.org) and aliases dropped, and one that holds a
+    `:` is written in brackets, as `parse_remote` names it, so a port stands after
+    them; the path is percent-decoded, its dot segments and empty parts folded, its
+    leading and trailing `/` and `.git` dropped, and lower-cased."""
     raw = (repo or "").strip()
     parts = _remote_parts((git_remote or "").strip()) or _remote_parts(raw)
     if parts is None:
@@ -181,6 +198,8 @@ def repo_key(repo: str, git_remote: str) -> str:
             parts = ("github.com" if _SLUG_RE.fullmatch(raw) else "", None, raw)
     host, port, path = parts
     host = _host_key(host)
+    if ":" in host:
+        host = f"[{host}]"
     if port not in _DEFAULT_PORTS and host not in _ANY_PORT_HOSTS:
         host = f"{host}:{port}"
     path = posixpath.normpath("/" + unquote(path)).strip("/").lower()

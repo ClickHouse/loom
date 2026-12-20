@@ -81,15 +81,19 @@ const HOST_ALIASES = {
  *  without the port that key keeps, which `ownRepository` drops from the key
  *  before it compares the two. The remote is read by `readReference`, as
  *  every other field of a candidate is. The host is the one the URL
- *  spells: an alias of the SSH configuration is not resolved. "" for a local
- *  path, for anything that names no host, for a remote longer than a
+ *  spells: an alias of the SSH configuration is not resolved. A host written
+ *  in brackets is read whole, with its brackets and the `:` it holds, after a
+ *  login as in a URL: the key names such a host the same way, so
+ *  `git@[2001:db8::1]:owner/name.git` gives `[2001:db8::1]/owner/name`. "" for
+ *  a local path, for anything that names no host, for a remote longer than a
  *  reference may be, and for a path that holds an `@`: a remote that is a
  *  candidate has none in its path (`identityParts`), so the text before the
  *  `:` is no host. */
 export function remoteAt(remoteUrl) {
   const url = readReference(remoteUrl);
-  // `[user@]host:path`; a host of one letter is a Windows drive.
-  const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?([^:/@\s]{2,}):([^\s]+)$/);
+  // `[user@]host:path`; a host of one letter is a Windows drive, and one in
+  // brackets ends at its `]`.
+  const scp = url.includes("://") ? null : url.match(/^(?:[^@/\s]+@)?(\[[^\]/?#@\s]*\]|[^:/@\s]{2,}):([^\s]+)$/);
   let host = scp ? scp[1] : "";
   let at = scp ? scp[2] : "";
   if (!scp) {

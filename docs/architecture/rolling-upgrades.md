@@ -12226,6 +12226,47 @@ in ClickHouse as before.
      `tests/unit/test_code_draft_doc.py` and `tests/unit/test_repo_ref.py` check N's
      side; the mixed-version gate does not check this rule.
 
+572. **`code.repo.add` keeps the brackets of a host written in brackets** (no
+     migration; the stored form is a registry entry's name and remote): N stores the
+     name and the remote of a repository whose URL names its host in brackets with
+     the brackets. `https://[2001:db8::1]:8443/owner/name.git` and
+     `ssh://git@[2001:db8::1]:2222/owner/name.git` are stored as written and named
+     `[2001:db8::1]/owner/name`. N-1, the build before this rule, registers no
+     repository on such a host: its `code.repo.add` and its
+     `code.repo.remote_branches` refuse the URL before any remote job. So the
+     registry holds no row of such a host without its brackets, and no row is
+     rewritten. While both builds serve, a replica of N takes the add a replica of
+     N-1 refuses, and both read the row N stored: its remote is the URL as written,
+     which git reads; `code.repo.add_branch` on either build copies the name and the
+     remote as stored; and the entry's id is derived at each read from the remote by
+     the reduction both builds hold (the rule "A host in brackets, a login that holds
+     an `@` and a remote-helper prefix reduce to the host, owner and name git
+     reads"), so both derive the id a checkout of the remote names. The registry key
+     (`repo_key`) is derived at each read and stored nowhere: N writes a host that
+     holds a `:` in brackets, with a port after them
+     (`[2001:db8::1]:8443/owner/name`), for a registry row and for an operator's
+     entry whose remote is such a URL, and N-1 writes it without them. Each build
+     compares the keys it derives itself, in the duplicate check of an add and where
+     it groups the branches of one repository, so a replica agrees with itself.
+     `code.repos` answers a row's `repo_key` as the build that serves the call
+     derives it. The coding-agent plugins compare it with the host and path of the
+     checkout's origin: they take the entry as the checkout's own repository from an
+     answer of N, and from an answer of N-1 they find the entry by its name and do
+     not take it as the checkout's own, so `prompt_pack` `auto` searches a prompt
+     only where N answered the lookup, until every replica runs N. The plugins read
+     `git@[2001:db8::1]:owner/name.git` as that host and path from the plugin version
+     that carries the rule; a plugin without it reads the text before the first `:`
+     of that form as its host, and answers such a checkout as one this server does
+     not index. A URL whose port is
+     no number, or whose host in brackets is no address, is refused by both builds
+     with the code `BAD_REPO`: N answers it in the fixed words it answers a value
+     that is no remote with. No fleet gate. After a rollback N-1 reads the rows N
+     stored as above and registers no further repository on such a host.
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_code_repo_self_service.py`
+     and `tests/unit/test_code_repo_remote_branches.py` check N's side, and
+     `integrations/claude-code-plugin/tests/fork-upstream.test.mjs` the plugins; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

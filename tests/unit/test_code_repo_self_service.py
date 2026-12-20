@@ -25,6 +25,7 @@ from server.code.api.models_repos import (
     CodeRepoAddInput,
     CodeRepoRemoteBranchesInput,
 )
+from server.code.domain.index.remote import entry_tag, reference_tag
 from server.core.errors import AuthInsufficientError, RepoQuotaError, ValidationError
 from server.operations.base import Role
 
@@ -343,6 +344,36 @@ async def test_code_repo_add_restricted_is_never_open_and_stores_the_token_encry
     assert out.join_policy == "approval" and out.classification == "restricted"
     row = next(r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows)
     assert row["github_token_enc"] and "ghp_zzz" not in row["github_token_enc"]
+
+
+@pytest.mark.asyncio
+async def test_code_repo_add_names_no_part_of_a_url_it_cannot_parse(plane) -> None:
+    """Fails when the `BAD_REPO` answer of `code.repo.add` for a URL whose port is no
+    number holds a part of the value sent, or when such a URL is registered."""
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="https://ci:made-up%40git.example/acme/api.git")
+        )
+    detail = ei.value.to_detail()
+    assert detail["code"] == "BAD_REPO"
+    assert detail["message"] == "repository must be owner/name or an HTTPS/SSH Git URL"
+    assert "made-up" not in json.dumps(detail) and "made-up" not in str(ei.value)
+    assert not plane.ch.inserted
+
+
+@pytest.mark.asyncio
+async def test_code_repo_add_stores_a_host_in_brackets_as_written(plane) -> None:
+    """Fails when `code.repo.add` stores the name or the remote of a repository on a
+    host written in brackets without the brackets: the stored remote would be none git
+    reads with that host and port, and the entry's id would not be the one a checkout
+    of the repository names."""
+    remote = "ssh://git@[2001:db8::1]:2222/acme/api.git"
+    out = await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo=remote, branch="main"))
+    assert out.namespace == "code-api"
+    row = next(r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows)
+    assert (row["repo"], row["git_remote"]) == ("[2001:db8::1]/acme/api", remote)
+    added = next(c for c in repos.configured_repos() if c.namespace == "code-api")
+    assert entry_tag(added.git_remote, added.repo) == reference_tag(remote) == "repo:fb62a7ab5f"
 
 
 @pytest.mark.asyncio

@@ -669,6 +669,58 @@ test("a checkout whose origin ends in a slash is matched to its index entry", as
   assert.deepEqual([none.remotes, none.sent, none.entry.indexed], [[], undefined, false]);
 });
 
+test("a checkout whose origin names a host in brackets is matched to its index entry in every form", async () => {
+  // The entry `code.repo.add` stores for a URL on such a host, as `code.repos`
+  // lists it: the host keeps its brackets in the name and in the key.
+  const listed = {
+    repo: "[2001:db8::1]/acme/api",
+    org: "o",
+    namespace: "code-api",
+    branch: "main",
+    source: "registry",
+    repo_key: "[2001:db8::1]:8443/acme/api",
+  };
+  for (const url of [
+    "git@[2001:db8::1]:acme/api.git",
+    "[2001:db8::1]:acme/api.git",
+    "git@[2001:DB8::1]:Acme/Api.git",
+    "https://[2001:db8::1]:8443/acme/api.git",
+    "ssh://git@[2001:db8::1]:2222/acme/api.git",
+  ]) {
+    // The host is the text in the brackets, whole: no `:` in it ends it.
+    assert.equal(remoteAt(url), "[2001:db8::1]/acme/api", url);
+    const dir = checkout([["origin", `'${url}'`]]);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-brackets-"));
+    // A server that sends the entry's key, and one that sends the name alone.
+    for (const row of [listed, { ...listed, repo_key: undefined }]) {
+      const { calls, post } = server([row]);
+      const { entry, remotes } = await lookupIndexedRepo(dir, {
+        env: NO_OVERRIDE,
+        token: "t",
+        post,
+        tmp,
+        cache: false,
+      });
+      assert.deepEqual([remotes[0].slug, remotes[0].at], ["acme/api", "[2001:db8::1]/acme/api"], url);
+      assert.deepEqual(calls[0]?.[1].repos, ["acme/api"], url);
+      assert.deepEqual(
+        [entry.indexed, entry.namespace, entry.matchedVia, entry.own],
+        [true, "code-api", "origin", true],
+        url,
+      );
+    }
+  }
+  // The same owner and name on another host in brackets is another repository.
+  const elsewhere = [
+    { slug: "acme/api", via: "origin", name: "acme/api", at: remoteAt("git@[2001:db8::2]:acme/api.git") },
+  ];
+  assert.deepEqual(candidateLookupOutcome({ repos: [listed] }, elsewhere, "main"), { indexed: false });
+  // A `[` that no `]` closes right before the `:` opens no host in brackets:
+  // the host ends at the first `:`.
+  assert.equal(remoteAt("git@[2001:db8::1]x:acme/api.git"), "[2001/db8::1]x:acme/api");
+  assert.equal(remoteAt("git@[2001:db8::1:acme/api.git"), "[2001/db8::1:acme/api");
+});
+
 /** The parts of a URL's user info that `value`, as JSON, holds. */
 function userInfoIn(value) {
   const text = JSON.stringify(value);
