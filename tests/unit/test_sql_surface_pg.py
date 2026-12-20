@@ -960,7 +960,7 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         ),
         # A column grant the role made is named before the option `loom migrate` resets.
         (_state(privileges=(*GOOD_ROLE["privileges"], _SCOPE_OPTION), made=(_MADE,)), _GRANTED),
-        # Two grants, by a role a revoke of the option left them with: one list, one step.
+        # Two grants, left after a revoke of the option: one list, one step.
         (
             _state(made=(_MADE, "loom.sql_surface_scope.org SELECT to g")),
             f"it granted {_MADE}, loom.sql_surface_scope.org SELECT to g; {_OWNERS_STEP}",
