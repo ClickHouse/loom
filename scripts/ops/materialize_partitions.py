@@ -17,11 +17,12 @@ in partition order (the oldest month first for a monthly key):
 1. One mutation, `MATERIALIZE COLUMN ... IN PARTITION ID` and `MATERIALIZE
    INDEX ... IN PARTITION ID` for what that partition misses, so a mutation
    issued meanwhile (an erasure purge) waits on one partition's build at most.
-2. Wait for it in system.mutations, which it finds by the partition its
-   command names; a mutation that reports a failure stops the run. On a
-   replicated table the replica that answers a read may not list the
-   mutation yet: the run waits up to `--settle-s` for it to be listed, then
-   stops, and also stops when it goes unlisted that long (a KILL MUTATION).
+2. Wait for it in system.mutations, which lists it as a MATERIALIZE COLUMN or
+   INDEX that names the partition. A mutation that reports a failure stops the
+   run, and every rerun while it fails: KILL MUTATION removes it. On a
+   replicated table the replica that answers a read may not list the mutation
+   yet: the run waits up to `--settle-s` for it to be listed, then stops, and
+   also stops when it goes unlisted that long (a KILL MUTATION).
 3. Check every active part of the partition now stores each column
    (system.parts_columns) and each index (a lookup of a token no row holds
    keeps no part that has the index, `server.core.schema.build_check`),
@@ -116,17 +117,14 @@ class Build:
                     out.setdefault(partition, []).append(name)
         return out
 
-    def materialize(self, partition: str, names: list[str], known: set[str]) -> str:
+    def materialize(self, partition: str, names: list[str]) -> str:
         """Issue one mutation building `names` in `partition` and wait for it,
         or wait for the partition's mutation a stopped run left running; the
-        failure reason, or ''. `known` gathers the ids of the partition's
-        mutations this run has listed, so a read that lists one of them late
-        does not pass it off as a new one."""
+        failure reason, or ''."""
         if not _PARTITION_ID.match(partition):
             raise Refused(f"unexpected partition id {partition!r}")
         listed = self.mutations(partition)
-        running = sorted(m for m, (done, _) in listed.items() if not done and m not in known)
-        known |= listed.keys()
+        running = sorted(m for m, (done, _) in listed.items() if not done)
         if running:
             log(f"partition {partition}: waiting for its running mutation {', '.join(running)}")
             return self.wait(partition, set(running))
@@ -139,14 +137,13 @@ class Build:
         # A replica of a replicated table lists a new mutation when it has
         # fetched it, so the first reads may not show it yet.
         deadline = time.monotonic() + self.args.settle_s
-        while not (ours := self.mutations(partition).keys() - known):
+        while not (ours := self.mutations(partition).keys() - listed.keys()):
             if time.monotonic() >= deadline:
                 return (
                     f"no new mutation is listed after {self.args.settle_s:g} s; "
                     "a rerun waits for it once system.mutations lists it"
                 )
             time.sleep(self.args.poll_s)
-        known |= ours
         return self.wait(partition, ours)
 
     def wait(self, partition: str, ours: set[str]) -> str:
@@ -159,7 +156,10 @@ class Build:
             for m in sorted(ours & listed.keys()):
                 done, why = listed[m]
                 if why and not done:
-                    return f"mutation {m} reports: {why}"
+                    return (
+                        f"mutation {m} reports: {why}; "
+                        "KILL MUTATION it before a rerun, which stops on it while it fails"
+                    )
             if ours <= listed.keys():
                 if all(listed[m][0] for m in ours):
                     return ""
@@ -180,13 +180,15 @@ class Build:
             time.sleep(self.args.poll_s)
 
     def mutations(self, partition: str) -> dict[str, tuple[bool, str]]:
-        """id -> (done, latest failure) of the partition's mutations, as the
-        replica that answers lists them. The command names the partition,
-        which leaves out other partitions' builds and an erasure's DELETE."""
+        """id -> (done, latest failure) of the builds of the partition, as the
+        replica that answers lists them: a MATERIALIZE COLUMN or INDEX whose
+        command names the partition. That leaves out other partitions' builds,
+        an erasure's DELETE and a retention recalculation's MATERIALIZE TTL."""
         rows = self.q(
             "SELECT mutation_id, is_done, latest_fail_reason FROM system.mutations "
             "WHERE database = currentDatabase() AND table = {table:String} "
-            "AND position(command, {tag:String}) > 0",
+            "AND position(command, {tag:String}) > 0 "
+            "AND match(command, 'MATERIALIZE (COLUMN|INDEX) ')",
             table=self.table,
             tag=f"IN PARTITION ID '{partition}'",
         )
@@ -204,11 +206,10 @@ class Build:
             return UNCONFIRMED
         for partition in sorted(todo):
             names = todo[partition]
-            known: set[str] = set()
             for attempt in (1, 2):
                 log(f"partition {partition}: building {', '.join(names)} (attempt {attempt})")
                 started = time.monotonic()
-                why = self.materialize(partition, names, known)
+                why = self.materialize(partition, names)
                 if why:
                     log(f"FAILED: partition {partition}: {why}")
                     return MUTATION_FAILED

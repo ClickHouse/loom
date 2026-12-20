@@ -6,6 +6,7 @@ second mutation, and neither does a partition whose mutation still runs."""
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -97,9 +98,12 @@ class FakeCH:
             kept = 0 if "content_excerpt_cased_text" in self.view[p] else 1
             return self._Result([(_plan("content_excerpt_cased_text", kept),)])
         if "system.mutations" in sql:
+            kind = re.search(r"match\(command, '([^']+)'\)", sql)
             rows = []
             for m in self.mutations:
                 if "position(command" in sql and parameters["tag"] not in m.command:
+                    continue
+                if kind and not re.search(kind[1], m.command):
                     continue
                 shown = m.reads[min(m.times_read, len(m.reads) - 1)]
                 m.times_read += 1
@@ -182,10 +186,15 @@ def test_a_build_that_writes_nothing_is_issued_once_more_then_fails():
     assert len(ch.alters) == 2
 
 
-def test_a_mutation_that_reports_a_failure_stops_the_run():
+def test_a_mutation_that_reports_a_failure_stops_the_run(capsys):
     ch = FakeCH({"202401": set(), "202402": set()}, reads="rf")
     assert mp.main([*ARGS, "--yes"], ch=ch) == 8
     assert len(ch.alters) == 1
+    assert "mutation m0 reports: Code: 241" in capsys.readouterr().out
+    # A rerun stops on it as well, issuing nothing.
+    assert mp.main([*ARGS, "--yes"], ch=ch) == 8
+    assert len(ch.alters) == 1
+    assert "KILL MUTATION it before a rerun" in capsys.readouterr().out
 
 
 # A replica of a replicated table can list a mutation late, drop it from a
@@ -207,13 +216,15 @@ def test_a_replica_that_lags_gets_one_mutation_per_partition(reads, stale):
 
 
 def test_a_mutation_the_run_did_not_issue_is_not_taken_for_its_own():
-    # The run's own mutation is listed from the third read after its ALTER.
-    # An erasure's DELETE and another partition's build are listed from the
-    # read after the ALTER on, and an earlier build of the partition all along.
+    # The run's own mutation is listed from the third read after its ALTER. An
+    # erasure's DELETE and another partition's build are listed from the read
+    # after the ALTER on, an earlier build of the partition all along, and a
+    # retention recalculation of the partition fails all along.
     ch = FakeCH({"202401": set(), "202402": set()}, reads="--d")
     ch.add("DELETE WHERE org = 'o'", reads="-d")
     ch.add("MATERIALIZE INDEX content_excerpt_cased_text IN PARTITION ID '202312'", reads="-d")
     ch.add("MATERIALIZE INDEX other_text IN PARTITION ID '202401'", reads="d")
+    ch.add("MATERIALIZE TTL IN PARTITION ID '202401'", reads="f")
     assert mp.main([*ARGS, "--yes"], ch=ch) == 0
     assert _partitions(ch.alters) == ["202401", "202402"]
     assert all(names == BOTH for names in ch.built.values())
