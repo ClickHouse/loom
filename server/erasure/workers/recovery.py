@@ -339,7 +339,12 @@ async def _abandon(
     stops `list_unabandoned_exhausted` from returning the saga: a failure
     between the two re-runs both next pass (an audit row may repeat; one is
     never missing). A speaker saga then hands back the removal requests it took
-    (`speaker_saga.after_abandoned`)."""
+    (`speaker_saga.after_abandoned`).
+
+    A session saga whose latest row is `loom restore-carry apply`'s is left as it is: the
+    listing was behind that row, or the run's read of it failed, and a failed row over the
+    apply's checkpoint would have the next resume run every step (`saga._run_steps`). That
+    read raises when it fails, before either write."""
     from server.erasure.app.saga import (
         RECOVERY_WORKER_ACTOR,
         audit_namespace,
@@ -347,8 +352,13 @@ async def _abandon(
         input_from_ledger_row,
         request_row_template,
     )
+    from server.erasure.store import ledger as erasure_ledger
 
     erasure_id = str(row["id"])
+    if row["scope_type"] == "session":
+        if await erasure_ledger.carried_head(str(row["org"]), erasure_id) is not None:
+            log.info("erasure_recovery: id=%s ends at an apply's row; not abandoned", erasure_id)
+            return
     reason = f"{ABANDONED_REASON_PREFIX}{cfg.max_attempts}) exceeded"
     if last_error:
         reason = f"{reason}{LAST_REASON_SEP}{last_error}"

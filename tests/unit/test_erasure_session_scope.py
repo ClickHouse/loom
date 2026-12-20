@@ -934,6 +934,71 @@ async def test_a_resume_listed_before_the_apply_s_rows_runs_no_step(
         assert written == ["erasure.completed", "completed"] and result.completed == 1
 
 
+@pytest.mark.parametrize("read", ["read", "fails"])
+@pytest.mark.parametrize("listed", ["exhausted", "fifth attempt"])
+async def test_an_abandon_leaves_the_apply_s_checkpoint_in_place(
+    monkeypatch: pytest.MonkeyPatch, listed: str, read: str
+) -> None:
+    """A recovery pass abandons a session saga whose attempts it spent: a listing behind
+    the apply's checkpoint at five attempts, or a fifth attempt whose read of the saga's
+    latest row timed out. Its abandon reads that row before it writes: while it is the
+    apply's checkpoint it writes no `erasure.abandoned` row and no failed checkpoint, which
+    `carried_head` does not take, so a later resume would run every step and delete the
+    turns the copy kept. A read that fails writes neither, and the pass notes it."""
+    saga_runner(monkeypatch)
+    ran = _recorded_steps(monkeypatch)
+    erasure_id = "00000000-0000-0000-0000-000000000006"
+    asked = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    applier = f"{erasure_ledger.APPLY_ACTOR_PREFIX}x"
+    verified = datetime(2026, 1, 2, 3, 4, 5)
+    carried = {**_ledger_row(erasure_id, asked, steps_completed=STEP_NAMES), "actor": applier}
+    head = {**carried, "status": "in_progress", "verified_at": verified.isoformat(sep=" ")}
+    stale = _ledger_row(erasure_id, asked, steps_completed=STEP_NAMES[:1])
+    stale["attempts"] = 5 if listed == "exhausted" else 4
+    reads: list[str] = []
+    written: list[str] = []
+
+    class Ledger:
+        """The saga's latest row, as `carried_head` reads it: the apply's checkpoint. The
+        run's own read times out; the abandon's read with it when `read` fails."""
+
+        async def query_one(self, sql: str, params: dict[str, Any]) -> Any:
+            assert sql == erasure_ledger._HEAD_ROW and params["id"] == erasure_id
+            reads.append(sql)
+            if read == "fails" or (listed == "fifth attempt" and len(reads) == 1):
+                raise TimeoutError("the head read timed out")
+            return {**head, "requested_at": asked.isoformat(sep=" ")}
+
+    def listing(rows: list[dict[str, Any]]) -> Any:
+        async def lists(**_: Any) -> list[dict[str, Any]]:
+            return [dict(r) for r in rows]
+
+        return lists
+
+    async def checkpoint_row(row: Any) -> None:
+        written.append(str(row["status"]))
+
+    async def emitted(event_type: str, **kw: Any) -> str:
+        written.append(event_type)
+        return ""
+
+    exhausted = [stale] if listed == "exhausted" else []
+    stuck = [stale] if listed == "fifth attempt" else []
+    monkeypatch.setattr(erasure_ledger, "list_stuck_in_progress", listing(stuck))
+    monkeypatch.setattr(erasure_ledger, "list_unabandoned_exhausted", listing(exhausted))
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(erasure_ledger, "_default_client", Ledger)
+    monkeypatch.setattr(recovery.audit, "emit", emitted)
+    monkeypatch.setattr(saga.audit, "emit_strict", emitted)
+    noted: list[str] = []
+    monkeypatch.setattr(recovery.pass_context, "note_failure", lambda e, what: noted.append(what))
+    result = await recovery.run_pass()
+    assert ran == [] and written == [] and result.failed_permanently == 0
+    assert len(reads) == (1 if listed == "exhausted" else 2)
+    assert (noted == ["erasure.abandon"]) is (read == "fails")
+    assert {e["erasure_id"] for e in result.errors} <= {erasure_id}
+
+
 @needs_clickhouse
 async def test_the_carried_head_is_the_saga_s_latest_row_an_apply_wrote(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

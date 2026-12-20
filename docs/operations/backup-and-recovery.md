@@ -1254,7 +1254,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   receipt and the completed row and runs no step, whatever a census of the session counts,
   and one that reads a completed row of the apply writes nothing; while the receipt cannot
   be written, the worker writes nothing, notes the failure on its pass and tries again on
-  its next, for the 6 days it reads a session saga's rows. A saga still without a receipt
+  its next, for the 6 days it reads a session saga's rows. Nor does it abandon the saga at
+  its attempts budget, from a listing behind the checkpoint or after a read of it failed:
+  it reads the saga's latest row first and writes no failed row over the apply's. A saga still without a receipt
   then leaves the ledger, and a later export refuses on its start. A restore of a backup
   taken before the apply replaces the checkpoint: the saga's runs there count the session
   again and run the steps its census reopens. A delete of the session while the checkpoint
