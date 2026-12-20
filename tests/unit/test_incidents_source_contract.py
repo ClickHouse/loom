@@ -107,9 +107,11 @@ async def test_the_read_runs_the_callers_collection_scope(monkeypatch, active) -
 
     await _incidents()
 
-    [failing] = ch.statements("loom.code_index_state")
+    # The two state reads: the failing sources and the sources waiting for a notice.
+    states = ch.statements("loom.code_index_state")
     [read] = ch.statements("loom.knowledge_source_stats")
-    assert read.params["col_readable"] == failing.params["col_readable"] == ["col-board"]
+    assert len(states) == 2
+    assert [s.params["col_readable"] for s in [read, *states]] == [["col-board"]] * 3
     assert "startsWith(namespace, {col_prefix:String})" in read.sql
 
 
