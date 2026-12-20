@@ -210,7 +210,8 @@ def test_tool_projects_never_run_vendor_lifecycle_scripts() -> None:
         assert all("--ignore-scripts" in command for command in commands), filename
 
 
-def test_bench_sandbox_binds_with_the_installer_helper() -> None:
-    assert (
-        ROOT / "bench/issue_fix_long/agent-cli/bind-native.cjs"
-    ).read_bytes() == HELPER.read_bytes()
+def test_bench_sandbox_binds_the_agent_cli_with_the_installer_helper() -> None:
+    bench = ROOT / "bench/issue_fix_long"
+    assert (bench / "agent-cli/bind-native.cjs").read_bytes() == HELPER.read_bytes()
+    bind = "RUN node /opt/agent-cli/bind-native.cjs /opt/agent-cli claude\n"
+    assert bind in (bench / "Dockerfile").read_text()
