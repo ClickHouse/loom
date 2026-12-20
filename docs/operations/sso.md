@@ -340,7 +340,7 @@ provisioning decision (30 seconds, or a smaller positive `LOOM_CH_TIMEOUT_READ_S
 is how long a server process that did not write the link may still answer from a decision
 it read before the link landed: 66 seconds by default. Run every server process with the
 same two values: the margin a process applies is computed from its own, and after
-lowering either it holds again once the last process on the higher value has restarted.
+changing either it holds again once every process has restarted on the new value.
 A session signed in under an address its
 account no longer names ends at its next refresh. A person whose accounts in two orgs
 share a name and no verified email signs in to each org on its own. A platform admin

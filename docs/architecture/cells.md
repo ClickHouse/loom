@@ -719,8 +719,8 @@ write the link answers that long from a decision it read before the link landed,
 or in flight, and a refresh answered from that decision mints a token. At the defaults
 the margin is 66 seconds. The margin a process applies is computed from its own
 `LOOM_GRANT_CACHE_TTL_SECONDS` and `LOOM_CH_TIMEOUT_READ_S`, and it holds while every
-server process runs the same values: after lowering either, it holds again once the last
-process on the higher value has restarted. A link counts by the match that verifies its
+server process runs the same values: after changing either, it holds again once every
+process has restarted on the new value. A link counts by the match that verifies its
 account: its address is the one the account names, as both are stored. An unlinked row,
 a row of an address its account no longer names, a passwordless account's row and a row
 of another owner, an inactive account or another org do not count. A name on a token

@@ -1246,29 +1246,53 @@ def test_the_margin_of_a_link_covers_a_decision_another_process_still_answers(
     assert scim_people.link_margin_seconds() == 1 + revocation.CLOCK_SKEW_S + 30 + kept
 
 
-def _functions_calling(path: str, called: str, **keyword: int) -> dict[str, ast.AST]:
-    """The functions of `path` that call `called` (a name or an attribute), with the
-    keyword `keyword` when one is given: each by its name."""
-    found: dict[str, ast.AST] = {}
-    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
-    for function in ast.walk(tree):
-        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+def _calls(node: ast.AST, called: str, **keyword: int) -> list[ast.Call]:
+    """The calls of `called` (a name or an attribute) under `node`, with the keyword
+    `keyword` when one is given."""
+    found = []
+    for call in ast.walk(node):
+        if not isinstance(call, ast.Call):
             continue
-        for call in ast.walk(function):
-            if not isinstance(call, ast.Call):
-                continue
-            name = getattr(call.func, "attr", None) or getattr(call.func, "id", None)
-            given = {k.arg: getattr(k.value, "value", None) for k in call.keywords}
-            if name == called and all(given.get(k) == v for k, v in keyword.items()):
-                found[function.name] = function
+        name = getattr(call.func, "attr", None) or getattr(call.func, "id", None)
+        given = {k.arg: getattr(k.value, "value", None) for k in call.keywords}
+        if name == called and all(given.get(k) == v for k, v in keyword.items()):
+            found.append(call)
     return found
+
+
+def _functions_calling(path: str, called: str, **keyword: int) -> dict[str, ast.AST]:
+    """The functions of `path` that call `called` (`_calls`): each by its name."""
+    tree = ast.parse((REPO_ROOT / path).read_text(encoding="utf-8"))
+    return {
+        function.name: function
+        for function in ast.walk(tree)
+        if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef)
+        and _calls(function, called, **keyword)
+    }
+
+
+def _inside_a_claim(function: ast.AST, call: ast.Call) -> bool:
+    """Whether `call` lies in an `async with` block of `function` that names
+    `account_change` before it: the block takes the claim and holds it over the call."""
+    at = (call.lineno, call.col_offset)
+    for block in ast.walk(function):
+        if not isinstance(block, ast.AsyncWith):
+            continue
+        inside = list(ast.walk(block))
+        if any(n is call for n in inside) and any(
+            isinstance(n, ast.Name) and n.id == "account_change" and (n.lineno, n.col_offset) < at
+            for n in inside
+        ):
+            return True
+    return False
 
 
 def test_every_live_link_is_stamped_inside_an_account_claim() -> None:
     """The margin holds the bound within which a link's write lands, which is the bound
     of the account claim it is stamped under (`grant_claims.account_change`). Fails when
     a function stamps a live link outside one: `sso_links.link` is the one writer that
-    holds no claim itself, and each function that calls it does."""
+    holds no claim itself, and each function that calls it does, inside the `async with`
+    block that takes the claim."""
     links = "server/auth/sso_links.py"
     writers = _functions_calling(links, "_write", linked=1)
     assert set(writers) == {"link", "attest_domain"}
@@ -1286,10 +1310,14 @@ def test_every_live_link_is_stamped_inside_an_account_claim() -> None:
         "server/identity/app/account_admin.py::link_account",
         "server/identity/app/password_link.py::set_password",
     }
+    stamps = {name: _calls(function, "link") for name, function in callers.items()}
+    stamps[f"{links}::attest_domain"] = _calls(writers["attest_domain"], "_write", linked=1)
     claimed = {**callers, f"{links}::attest_domain": writers["attest_domain"]}
     for name, function in claimed.items():
-        held = [n for n in ast.walk(function) if getattr(n, "id", None) == "account_change"]
-        assert held, f"{name} writes a live link outside an account claim"
+        loose = [call.lineno for call in stamps[name] if not _inside_a_claim(function, call)]
+        assert stamps[name] and not loose, (
+            f"{name} writes a live link outside an account claim, at line {loose}"
+        )
     # No other module calls the writer that holds no claim.
     others = [
         path.relative_to(REPO_ROOT).as_posix()
