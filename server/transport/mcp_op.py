@@ -40,6 +40,7 @@ from server.core.listed_names import (
     quoted_name,
     shown_name,
 )
+from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
@@ -457,6 +458,7 @@ _INSTEAD: dict[str, str] = {
         "credential",
         "the CLI's `loom call` with this operation",
     ),
+    "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,

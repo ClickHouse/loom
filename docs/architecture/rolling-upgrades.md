@@ -10283,14 +10283,16 @@ in ClickHouse as before.
      ClickHouse restore needs nothing more, since no grant read reaches them. A user erasure
      erases the head and the registry's personal and collection rows (rule 445) in Postgres
      steps of their own, `pg_grants.revoke`, `pg_personal.retire` and
-     `pg_collections.forget_owner`, each marking itself in `erasure_ledger.pg_steps`, and
-     takes the user off the frozen rows and the invitations in the ClickHouse step
-     `grants.revoke` and off the collection tree in `collections.forget_owner`;
-     `personal.retire` has no ClickHouse half under Postgres. `loom reconcile` runs only the
-     restored store's steps again. N-1 reads and writes the ClickHouse table; N is part of
-     the full stop after 1.4, so no N-1 process serves beside it. Under the ClickHouse
-     authority N reads and writes the table as N-1. A rollback is the full stop's restore of
-     both stores. The mixed-version gate does not check this rule.
+     `pg_collections.forget_owner`, and takes the user off the invitations they made in the
+     Postgres step `pg_invites.forget_maker`, each marking itself in
+     `erasure_ledger.pg_steps`; it takes the user off the frozen rows in the ClickHouse step
+     `grants.revoke`, which rewrites no invitation under Postgres, and off the collection
+     tree in `collections.forget_owner`; `personal.retire` has no ClickHouse half under
+     Postgres. `loom reconcile` runs only the restored store's steps again. N-1 reads and
+     writes the ClickHouse table; N is part of the full stop after 1.4, so no N-1 process
+     serves beside it. Under the ClickHouse authority N reads and writes the table as N-1. A
+     rollback is the full stop's restore of both stores. The mixed-version gate does not
+     check this rule.
 
 497. **A run counts its client's closes** (`closes` in a run's metadata; no migration):
      from a client's second `run.complete` on a run, N writes how many times the client
@@ -11266,6 +11268,20 @@ in ClickHouse as before.
      namespace on N-1 leaves its rows until then. `tests/unit/test_catalog_stats.py` and
      `tests/unit/test_catalog_refresh_phase.py` check the gate; the mixed-version gate
      does not check this rule.
+
+542. **An org other than a token's own decides the token's names by the person's
+     account** (`scim.refuses_auth`, on a cell that requires SCIM provisioning; no
+     migration, no stored form): on N an org other than a token's own decides a name of
+     the token (its subject, creator, parents and bearer, where one is neither an
+     address nor an `sa:` subject) through the account the token's org holds under it
+     and one owner of its own accounts that holds, verified, an address that account
+     holds verified. A call is answered by the build of the replica it reaches, so the
+     rule holds for every call once every replica runs N. A token, a session and a
+     refresh grant are the same on both builds, and the decision is memoized per
+     process and stored nowhere, so a rollback needs no step.
+     `tests/unit/test_scim_people.py` and
+     `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

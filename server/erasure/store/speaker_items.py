@@ -305,7 +305,7 @@ class ItemBatch:
     rest."""
 
     def __init__(self, write: Callable[[list[Item]], Awaitable[None]]) -> None:
-        self._write_rows = write
+        self._write_page = write
         self._rows: list[Item] = []
         self._bytes = 0
         self._lock = asyncio.Lock()
@@ -328,7 +328,7 @@ class ItemBatch:
     async def _write(self) -> None:
         rows, self._rows, self._bytes = self._rows, [], 0
         if rows:
-            await self._write_rows(rows)
+            await self._write_page(rows)
 
 
 class PreviewWriter(ItemBatch):

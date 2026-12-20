@@ -1175,6 +1175,20 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "live.source.set_spec",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
+        "live.source.approve",
+        false,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
     ("help.search", true, true, &["org"], &[]),
     ("help.get", true, true, &["org"], &[]),
     (
@@ -57320,6 +57334,107 @@ pub enum LiveSourceRowServing {
     Stale,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOperationCardKind {
+    #[serde(rename = "query")]
+    Query,
+    #[serde(rename = "get")]
+    Get,
+    #[serde(rename = "status")]
+    Status,
+    #[serde(rename = "search")]
+    Search,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveParamInType {
+    #[serde(rename = "string")]
+    String,
+    #[serde(rename = "int")]
+    Int,
+    #[serde(rename = "float")]
+    Float,
+    #[serde(rename = "bool")]
+    Bool,
+    #[serde(rename = "datetime")]
+    Datetime,
+    #[serde(rename = "duration")]
+    Duration,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "array_string")]
+    ArrayString,
+    #[serde(rename = "array_int")]
+    ArrayInt,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveParamIn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: LiveParamInType,
+    #[serde(default = "default_live_param_in_required")]
+    pub required: bool,
+    #[serde(default = "default_live_param_in_min")]
+    pub min: Option<f64>,
+    #[serde(default = "default_live_param_in_max")]
+    pub max: Option<f64>,
+    #[serde(default = "default_live_param_in_max_length")]
+    pub max_length: Option<Integer>,
+    #[serde(default = "default_live_param_in_pattern")]
+    pub pattern: Option<String>,
+    #[serde(default = "default_live_param_in_values")]
+    pub values: Vec<String>,
+    #[serde(default = "default_live_param_in_max_range_s")]
+    pub max_range_s: Option<f64>,
+    #[serde(default = "default_live_param_in_pair")]
+    pub pair: Option<String>,
+    #[serde(default = "default_live_param_in_narrows")]
+    pub narrows: bool,
+    #[serde(default = "default_live_param_in_description")]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveColumnIn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub r#type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOperationCardProbeState {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "failing")]
+    Failing,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveOperationCard {
+    pub id: String,
+    pub address: String,
+    pub kind: LiveOperationCardKind,
+    pub title: String,
+    pub description: String,
+    #[serde(default = "default_live_operation_card_tags")]
+    pub tags: Vec<String>,
+    #[serde(default = "default_live_operation_card_params")]
+    pub params: Vec<LiveParamIn>,
+    #[serde(default = "default_live_operation_card_columns")]
+    pub columns: Vec<LiveColumnIn>,
+    #[serde(default = "default_live_operation_card_probe_state")]
+    pub probe_state: LiveOperationCardProbeState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct LiveCheckItem {
@@ -57443,6 +57558,12 @@ pub struct LiveSourceRow {
         deserialize_with = "present_value"
     )]
     pub pending_spec: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub operations: Option<Vec<LiveOperationCard>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -57911,6 +58032,50 @@ impl LiveSourceAddInput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct LiveSourceApproveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub digest: String,
+}
+impl LiveSourceApproveInput {
+    pub fn new(name: impl Into<String>, digest: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            digest: digest.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceRow>, crate::CallFailure> {
+        client.call("live.source.approve", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LiveSourceCheckInput {
     #[serde(
         default,
@@ -58062,6 +58227,12 @@ pub struct LiveSourceListOutputLiveSourceRow {
         deserialize_with = "present_value"
     )]
     pub pending_spec: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub operations: Option<Vec<LiveOperationCard>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -58338,6 +58509,114 @@ impl LiveSourceRotateInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<LiveSourceRow>, crate::CallFailure> {
         client.call("live.source.rotate", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveSourceSetSpecOutputState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "unchanged")]
+    Unchanged,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LiveOpChangeChange {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "changed")]
+    Changed,
+    #[serde(rename = "removed")]
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveOpChange {
+    pub id: String,
+    pub change: LiveOpChangeChange,
+    #[serde(default = "default_live_op_change_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_live_op_change_before")]
+    pub before: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_op_change_after")]
+    pub after: Option<std::collections::HashMap<String, Value>>,
+    #[serde(default = "default_live_op_change_widens_audience")]
+    pub widens_audience: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveHeaderChange {
+    #[serde(default = "default_live_header_change_fields")]
+    pub fields: Vec<String>,
+    #[serde(default = "default_live_header_change_before")]
+    pub before: std::collections::HashMap<String, Value>,
+    #[serde(default = "default_live_header_change_after")]
+    pub after: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceSetSpecOutput {
+    pub name: String,
+    pub digest: String,
+    pub state: LiveSourceSetSpecOutputState,
+    #[serde(default = "default_live_source_set_spec_output_added")]
+    pub added: Vec<String>,
+    #[serde(default = "default_live_source_set_spec_output_changed")]
+    pub changed: Vec<String>,
+    #[serde(default = "default_live_source_set_spec_output_removed")]
+    pub removed: Vec<String>,
+    #[serde(default = "default_live_source_set_spec_output_changes")]
+    pub changes: Vec<LiveOpChange>,
+    #[serde(default = "default_live_source_set_spec_output_header")]
+    pub header: Option<LiveHeaderChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LiveSourceSetSpecInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub name: String,
+    pub spec: std::collections::HashMap<String, Value>,
+}
+impl LiveSourceSetSpecInput {
+    pub fn new(name: impl Into<String>, spec: std::collections::HashMap<String, Value>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            name: name.into(),
+            spec,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<LiveSourceSetSpecOutput>, crate::CallFailure> {
+        client.call("live.source.set_spec", &self, options).await
     }
 }
 
@@ -115648,6 +115927,48 @@ fn default_learnings_review_output_knowledge_source_uri() -> String {
 fn default_learnings_review_output_report_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_live_operation_card_tags() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_param_in_required() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_live_param_in_min() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_in_max() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_in_max_length() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_in_pattern() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_in_values() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_param_in_max_range_s() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_in_pair() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_param_in_narrows() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_live_param_in_description() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_live_operation_card_params() -> Vec<LiveParamIn> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_operation_card_columns() -> Vec<LiveColumnIn> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_operation_card_probe_state() -> LiveOperationCardProbeState {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
 fn default_live_check_item_statement() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -115686,6 +116007,42 @@ fn default_live_source_list_output_sources() -> Vec<LiveSourceListOutputLiveSour
 }
 fn default_live_source_remove_output_operations() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_live_source_set_spec_output_added() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_source_set_spec_output_changed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_source_set_spec_output_removed() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_op_change_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_op_change_before() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_op_change_after() -> Option<std::collections::HashMap<String, Value>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_live_op_change_widens_audience() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_live_source_set_spec_output_changes() -> Vec<LiveOpChange> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_header_change_fields() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_live_header_change_before() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_live_header_change_after() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_live_source_set_spec_output_header() -> Option<LiveHeaderChange> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_aggregate_row_group() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")

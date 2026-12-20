@@ -1290,6 +1290,70 @@ async def test_forget_deletes_only_an_open_ledger_row(stores: Any) -> None:
     await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
 
 
+async def test_a_postgres_restore_takes_an_erased_user_off_their_invitations_again(
+    control_plane_url: str, mint_test_token: Any, stores: Any
+) -> None:
+    """Under the Postgres authority a user erasure takes the user off the invitations they
+    made in a Postgres step that marks itself in the ledger row. A Postgres restore to a
+    point before the erasure brings the invitations back as they were, with no mark, and
+    the reconcile runs the step again: the open one is closed and names no maker, the
+    accepted one keeps its state and names no maker, another maker's is as it was, and a
+    second run changes nothing."""
+    import time
+    from datetime import timedelta
+
+    from server.core import pg
+    from server.identity.domain.invites import Invite
+    from server.identity.store import invites
+
+    o = _Org(control_plane_url, mint_test_token)
+    await o.set("u1", "k1", "the harbour office opens at nine")
+    await _settled(o.org)
+
+    def invitation(invite_id: str, maker: str) -> Invite:
+        return Invite(
+            org=o.org,
+            namespace=o.ns,
+            invite_id=invite_id,
+            email="m@example.com",
+            role="writer",
+            created_by=maker,
+            created_at=datetime.now(UTC).replace(microsecond=123000) - timedelta(days=1),
+            expires_at=int(time.time()) + 86400,
+        )
+
+    opened = invitation("a" * 64, "user:u1")
+    accepted = invitation("b" * 64, "user:u1").accepted("user:lee")
+    other = invitation("c" * 64, "user:bea")
+    for invite in (opened, accepted, other):
+        await invites.put(invite)
+
+    async def stored() -> list[Invite | None]:
+        return [await invites.get(o.org, o.ns, i.invite_id) for i in (opened, accepted, other)]
+
+    tables = (*_PG_TABLES, "namespace_invites")
+    tag = await _copy_authority_rows(o.org, tables=tables)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)
+    done = await o.call(
+        "erasure.request",
+        {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"},
+    )
+    assert done["status"] == "completed", done
+    marked = await pg.fetchval("SELECT pg_steps FROM loom.erasure_ledger WHERE org = $1", o.org)
+    assert "pg_invites.forget_maker" in set(marked)
+    erased = [opened.forgotten(), accepted.forgotten(), other]
+    assert await stored() == erased
+
+    await _put_back(o.org, tag, tables=tables)
+    assert await stored() == [opened, accepted, other]  # the user's name is back on two
+
+    for _ in range(2):
+        rc = await reconciled_live("postgres", point, apply=True, ch=stores)
+        assert rc == 0
+        assert await stored() == erased
+
+
 # What a user erasure's access steps rewrite, beside the tables a memory drill restores; a
 # group before its members (the put-back deletes in reverse order and inserts in order).
 _ACCESS_TABLES = (

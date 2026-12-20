@@ -2,8 +2,9 @@
 
 An adapter says what its engine accepts on an add (its credential modes, the fields it
 needs and the ones it refuses, the defaults a field left unset takes), whether it seals a
-secret, how it keeps its own options and which checklist proves a candidate. The add and
-rotate handlers name no engine: they read the adapter.
+secret, how it keeps its own options, which checklist proves a candidate, and how it
+parses a spec and proves its operations with their golden parameters. The handlers name
+no engine: they read the adapter.
 """
 
 from __future__ import annotations
@@ -16,10 +17,17 @@ from typing import Any
 from server.live.api.models_sources import LiveSourceAddInput
 from server.live.app import checklist
 from server.live.app.checklist import Candidate
+from server.live.domain import spec
 from server.live.domain.checks import CheckResult
+from server.live.domain.model import Spec
+from server.live.domain.spec import SpecRefusal
 
 # (candidate, secret, *, principal) -> (results, the target's version, objects JSON)
 Checklist = Callable[..., Awaitable[tuple[list[CheckResult], str, str]]]
+# (raw, *, namespace, source_name, limits, now, cluster_reads) -> the spec or its refusals
+SpecParser = Callable[..., Spec | list[SpecRefusal]]
+# (row, spec, *, deadline, principal) -> the golden check's result
+SpecCheck = Callable[..., Awaitable[CheckResult]]
 
 
 def _no_options(_: LiveSourceAddInput) -> str:
@@ -49,6 +57,10 @@ class EngineAdapter:
     option_fields_of: Callable[[str], Mapping[str, Any]] = _no_option_fields
     # An engine whose credential mode follows from its options; None: the input's.
     mode_of: Callable[[LiveSourceAddInput], str] | None = None
+    # How a spec of the engine is parsed, and its golden check; None: the engine serves
+    # no spec.
+    parse_spec: SpecParser | None = None
+    check_spec: SpecCheck | None = None
 
 
 def _always(_: Candidate) -> bool:
@@ -64,6 +76,8 @@ ENGINES: dict[str, EngineAdapter] = {
         needs_secret=_always,
         checklist=checklist.run_full,
         defaults=MappingProxyType({"port": 8443, "database": "default"}),
+        parse_spec=spec.parse_spec,
+        check_spec=checklist.check_spec,
     ),
 }
 

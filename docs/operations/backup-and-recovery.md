@@ -710,7 +710,10 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   to a point before a copy ended it copies again the ClickHouse rows that copy left frozen:
   the rows as they were at the copy, less what a user erasure deleted or took the user out
   of since
-  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules));
+  ([rolling-upgrade rules 496 and 504](../architecture/rolling-upgrades.md#the-rules)). A
+  user erasure the reconcile then runs again revokes the user's grants, takes the user off
+  the invitations they made and out of their groups, retires their personal collection and
+  takes their id off the collections they made;
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, after the cleanup step (step `source_requests`): records a
@@ -917,9 +920,9 @@ delete the write, which no writer asked for. The refusal names each such erasure
 restore Postgres to the restore point from a backup instead ([restoring one
 store](#restoring-one-store)) and run the reconcile on that copy: what was written after the
 point is lost, as after any restore. A grant, a group and a collection tree row are dated by
-their `version`, and a registry row by `updated_at`. A user erasure's rewrite of a group or
-a grant takes one version above the row and keeps its date, so it is not such a write. The
-count dates a memory revision by its oldest row in
+their `version`, an invitation by `created_at`, and a registry row by `updated_at`. A user
+erasure's rewrite of a group or a grant takes one version above the row and keeps its date,
+so it is not such a write. The count dates a memory revision by its oldest row in
 `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it

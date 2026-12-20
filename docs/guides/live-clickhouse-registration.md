@@ -104,7 +104,8 @@ logged.
 | 10 `objects`      | Each table or view in `objects` answers a read of no rows and is listed in `system.tables` or `system.columns`.                                                                                                                                                                            | `GRANT SELECT ON <db>.<table> TO <login>`                            |
 | 11 `profile`      | Only when `LOOM_CH_PROFILE_LIVE` names a settings profile: the user has it enabled, directly or inherited (`enabledProfiles()`).                                                                                                                                                           | `INHERIT '<profile>'` in the user's settings profile                 |
 
-Item 12, `golden`, runs when an operation is approved: each approved operation returns its
+Item 12, `golden`, runs when a namespace admin approves a spec
+([named operations](#named-operations)): each operation's golden parameters return its
 declared columns.
 
 `LOOM_CH_PROFILE_LIVE` holds the operator's own profile for live reads, created on each
@@ -117,7 +118,7 @@ item that ran, and stores nothing. The whole run is bounded at 40 seconds (`reas
 `check_timeout`). A passing run stores each object's columns, keys and comments; a row
 count only for an object in `attested_objects`, since a row policy may hide rows.
 
-A passing source reads `check_state: pending` until an operation is approved for it.
+A passing source reads `check_state: pending` until a namespace admin approves its spec.
 
 ### Checks on a schedule
 
@@ -155,6 +156,175 @@ the time the last passing run stands until.
 
 At most `live_sources_max_per_namespace` sources (50 by default) live in one namespace.
 
+## Named operations
+
+Agents call a live source through the named operations of its spec. A namespace admin sets
+the spec, Loom checks it and answers its digest, and the spec serves once an admin
+approves that digest.
+
+### Write the spec
+
+A spec holds the source card's `description`, card text for allowed tables in `cards`,
+and up to 64 `operations`. This operation counts each service's errors in a time window:
+
+```json
+{
+  "description": "Error events of the example services, one row per logged error.",
+  "cards": {
+    "analytics.errors": {
+      "description": "One row per error event, by service and time.",
+      "columns": { "service": "The service that logged the error." }
+    }
+  },
+  "operations": [
+    {
+      "id": "errors_by_service",
+      "title": "Errors by service",
+      "description": "How many errors each service logged in a time window, the most first.",
+      "tags": ["topic:errors"],
+      "sql": "SELECT service, count() AS n\nFROM errors\nWHERE ts >= {start:DateTime64(3)} AND ts < {end:DateTime64(3)}\n  AND ({service:Nullable(String)} IS NULL OR service = {service:Nullable(String)})\nGROUP BY service\nORDER BY n DESC",
+      "params": [
+        {
+          "name": "start",
+          "type": "datetime",
+          "required": true,
+          "pair": "end",
+          "max_range_s": 86400,
+          "description": "The window's start, included."
+        },
+        {
+          "name": "end",
+          "type": "datetime",
+          "required": true,
+          "pair": "start",
+          "description": "The window's end, excluded."
+        },
+        {
+          "name": "service",
+          "type": "string",
+          "max_length": 128,
+          "narrows": true,
+          "description": "One service's errors only."
+        }
+      ],
+      "columns": [
+        { "name": "service", "type": "String" },
+        { "name": "n", "type": "UInt64" }
+      ],
+      "golden_params": { "start": "now-1h", "end": "now" },
+      "ingestion_lag_s": 300
+    }
+  ]
+}
+```
+
+Each operation has:
+
+- `id`, lower-case and unique in the spec, and `kind`: `query` (the default), `get`,
+  `status` or `search`.
+- `title`, `description` and `tags`: the card an agent reads. Loom lints them, and each
+  parameter's `description`, as it lints a catalog card: a text that names an operation,
+  tells an agent what to do or links anywhere is refused with `description_lint`.
+- One body. `sql` is one `SELECT` or `WITH` statement with no `SETTINGS` or `FORMAT`
+  clause and no comment after a closing `;`. `view` names a parameterized view,
+  `<db>.<view>`, which Loom calls with each parameter in declared order:
+  `SELECT * FROM <db>.<view>(start = {start:DateTime64(3)})`.
+  An `endpoint` operation is not served and is refused.
+- `params`, each with a `type`: `string`, `int`, `float`, `bool`, `datetime`, `duration`,
+  `enum`, `array_string` or `array_int`. `min` and `max` bound a number or a duration in
+  seconds, `max_length` and `pattern` a string, and `values` lists an enum's values. A
+  time range is two `datetime` parameters that name each other in `pair`; `max_range_s`
+  on the first bounds the span, and the source's `limits.max_range_s` bounds it too.
+- `columns`: each column the statement returns, in order, with its type exactly as the
+  target reports it.
+- `golden_params`: the values item 12 binds when the spec is approved.
+- Optionally `audience` (empty: every reader of the namespace; `role:writer`,
+  `role:admin` or `subject:<subject>`), `cache_ttl_s`, `ingestion_lag_s`,
+  `estimate_max_rows`, which must stay within the source's, and `cluster_reads`, only on a
+  source registered with it.
+
+A placeholder is `{name:Type}`:
+
+- Each placeholder names a declared parameter, and each parameter is in a placeholder.
+- Its type is one the parameter binds: `String` for a string or an enum, an `Int` or
+  `UInt` type for an int, `Float32` or `Float64` for a float, `Bool` or `UInt8` for a bool,
+  `DateTime`, `DateTime('<zone>')` or `DateTime64(<p>[, '<zone>'])` for a datetime,
+  `Int32`, `Int64`, `UInt32`, `UInt64` or `Float64` for a duration in seconds, and
+  `Array(String)` or an `Array` of a 32- or 64-bit integer type for an array.
+- An optional parameter's placeholders are `Nullable(...)`, bound to `NULL` when a call
+  leaves the parameter out. An optional array is never `Nullable` and is bound to `[]`.
+- A call's values keep their JSON types: the string `"5"` is not an int. A datetime is
+  `now`, `now-1h` or `now+2d` (units `s`, `m`, `h`, `d`, `w`), or an ISO 8601 time with
+  `Z` or an offset; one without a zone is refused. A duration is a whole number of
+  seconds or `30m`, bound as an integer.
+
+Copy the column types from the target, as the registered user. The statement reads no
+rows, so any values of the parameters' types give its columns:
+
+```bash
+clickhouse client --user loom_live_reader --database analytics \
+  --param_start '2026-01-01 00:00:00' --param_end '2026-01-01 01:00:00' \
+  --param_service '\N' \
+  --query "SELECT * FROM (<the statement>) LIMIT 0 FORMAT JSONCompactEachRowWithNamesAndTypes"
+```
+
+The second line holds the types. `DateTime64(3, 'UTC')` and `DateTime64(3)` are different
+types.
+
+### Set and approve it
+
+```bash
+jq -n --slurpfile spec spec.json '{name: "events", spec: $spec[0]}' \
+  | loom call live.source.set_spec --namespace analytics --data -
+```
+
+Loom checks the spec and stores it pending under its `digest`. A refused spec answers 422
+with `reason` `spec_invalid` and `findings`, each naming a field path such as
+`operations[0].params[1].pair`, the `operation` id it is in and a fixed sentence, and
+stores nothing. The answer lists the operations approval would add, change and remove, and
+in `changes` the fields that differ with their approved and new values, the audience
+first; `widens_audience` marks a changed operation that may admit someone the approved one
+did not. A newer spec replaces a pending one. The approved spec sent again reads `state:
+unchanged` and withdraws a pending one; where its golden check does not stand, after a
+move to another target, it reads `state: pending` and waits for approval there.
+
+```bash
+loom call live.source.approve --namespace analytics \
+  --data '{"name": "events", "digest": "<digest>"}'
+```
+
+Approval takes the digest, never the text. It reads the pending spec back, checks it
+against the source's limits as they are now, and runs item 12. A spec those limits refuse
+answers `spec_invalid`, whose paths count the operations in id order, as the stored spec
+holds them; each finding's `operation` names the one refused.
+
+- Each operation's statement, bound to its golden parameters, runs as
+  `SELECT * FROM (<statement>) LIMIT 0` as the registered user, at most
+  `limits.max_in_flight` at once, each statement bounded at 10 seconds and the check at 60.
+- The columns it returns must match the declared `columns`, names and types, in order.
+- On the target, each statement's `log_comment` is `{"loom_check": 12, "op": "<id>"}` and
+  its `query_id` is `loom_check_<hex>_golden`.
+
+A failing check answers 422 with `reason` `check_failed` and the item, which names the
+operation and, for a column mismatch, the first column that differs ("column ts: the
+target reports DateTime64(3, 'UTC'), the spec declares DateTime64(3)"). A connection the
+check cannot make fails the item of its cause instead, in that item's words: item 1 for a
+host Loom may no longer reach, item 3 for a stored credential that cannot be opened or a
+login that fails, which a rotate fixes. Nothing is stored, and the approved spec keeps
+serving. A digest other than the pending one answers `digest_mismatch`.
+
+A passing check activates the spec, raises the source's `generation` and answers the
+source with every operation of the spec. The source is ready once items 1 to 11 and item
+12 pass. Approval keeps `checked_at` and `check_ok_at`: it runs no other item, so it never
+extends serving past the check age (`live_registration_check_max_age_s`). A re-add or
+rotate that moves the source to another target makes the approved digest pending again,
+unless another spec is pending, which stays pending: approve the pending digest to run
+item 12 there, or set the approved spec again to make its digest the pending one.
+
+`live.source.list` shows each source's approved `operations` that the caller's audience
+admits, each with its `address` (`<namespace>/<source>/<operation>`), card text,
+parameters and columns. The answer to an add, rotate, check or approval lists every one.
+
 ## Where to use it
 
 - `live.source.add` ([reference](../reference/operations/live.md#livesourceadd)): register
@@ -172,3 +342,9 @@ At most `live_sources_max_per_namespace` sources (50 by default) live in one nam
 - `live.source.check` ([reference](../reference/operations/live.md#livesourcecheck)): run a
   source's checklist again now with `loom call live.source.check`, or over MCP through
   `loom_op`.
+- `live.source.set_spec` ([reference](../reference/operations/live.md#livesourceset_spec)):
+  set a source's spec for approval with `loom call live.source.set_spec`, or over MCP
+  through `loom_op`.
+- `live.source.approve` ([reference](../reference/operations/live.md#livesourceapprove)):
+  approve a source's spec by its digest with `loom call live.source.approve`. Not served
+  over MCP: a person approves a spec by its digest.

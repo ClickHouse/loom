@@ -12058,6 +12058,19 @@ type LiveCheckItem struct {
 	Subject   *string `json:"subject,omitempty"`
 }
 
+// LiveColumnIn is a model used by Loom operations.
+type LiveColumnIn struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// LiveHeaderChange is a model used by Loom operations.
+type LiveHeaderChange struct {
+	Fields *[]string                   `json:"fields,omitempty"`
+	Before *map[string]json.RawMessage `json:"before,omitempty"`
+	After  *map[string]json.RawMessage `json:"after,omitempty"`
+}
+
 // LiveLimits is a model used by Loom operations.
 type LiveLimits struct {
 	EstimateMaxRows    *int64   `json:"estimate_max_rows,omitempty"`
@@ -12068,6 +12081,45 @@ type LiveLimits struct {
 	MaxSeries          *int64   `json:"max_series,omitempty"`
 	MaxInFlight        *int64   `json:"max_in_flight,omitempty"`
 	PermissionLagS     *float64 `json:"permission_lag_s,omitempty"`
+}
+
+// LiveOpChange is a model used by Loom operations.
+type LiveOpChange struct {
+	ID             string                               `json:"id"`
+	Change         string                               `json:"change"`
+	Fields         *[]string                            `json:"fields,omitempty"`
+	Before         Optional[map[string]json.RawMessage] `json:"before,omitempty"`
+	After          Optional[map[string]json.RawMessage] `json:"after,omitempty"`
+	WidensAudience *bool                                `json:"widens_audience,omitempty"`
+}
+
+// LiveOperationCard is a model used by Loom operations.
+type LiveOperationCard struct {
+	ID          string          `json:"id"`
+	Address     string          `json:"address"`
+	Kind        string          `json:"kind"`
+	Title       string          `json:"title"`
+	Description string          `json:"description"`
+	Tags        *[]string       `json:"tags,omitempty"`
+	Params      *[]LiveParamIn  `json:"params,omitempty"`
+	Columns     *[]LiveColumnIn `json:"columns,omitempty"`
+	ProbeState  *string         `json:"probe_state,omitempty"`
+}
+
+// LiveParamIn is a model used by Loom operations.
+type LiveParamIn struct {
+	Name        string            `json:"name"`
+	Type        string            `json:"type"`
+	Required    *bool             `json:"required,omitempty"`
+	Min         Optional[float64] `json:"min,omitempty"`
+	Max         Optional[float64] `json:"max,omitempty"`
+	MaxLength   Optional[int64]   `json:"max_length,omitempty"`
+	Pattern     Optional[string]  `json:"pattern,omitempty"`
+	Values      *[]string         `json:"values,omitempty"`
+	MaxRangeS   Optional[float64] `json:"max_range_s,omitempty"`
+	Pair        Optional[string]  `json:"pair,omitempty"`
+	Narrows     *bool             `json:"narrows,omitempty"`
+	Description *string           `json:"description,omitempty"`
 }
 
 // LiveSearchHit is a model used by Loom operations.
@@ -12110,6 +12162,17 @@ type LiveSourceAddInput struct {
 
 // LiveSourceAddOutput is the response from live.source.add.
 type LiveSourceAddOutput = LiveSourceRowHTTPResponse
+
+// LiveSourceApproveInput is the request to live.source.approve.
+type LiveSourceApproveInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Digest    string `json:"digest"`
+}
+
+// LiveSourceApproveOutput is the response from live.source.approve.
+type LiveSourceApproveOutput = LiveSourceRowHTTPResponse
 
 // LiveSourceCheckInput is the request to live.source.check.
 type LiveSourceCheckInput struct {
@@ -12202,6 +12265,7 @@ type LiveSourceRow struct {
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
 	PendingSpec     *string                     `json:"pending_spec,omitempty"`
+	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
 	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
 	Host            Optional[string]            `json:"host,omitempty"`
 	Login           Optional[string]            `json:"login,omitempty"`
@@ -12235,6 +12299,7 @@ type LiveSourceRowHTTPResponse struct {
 	ClusterReads    *bool                       `json:"cluster_reads,omitempty"`
 	ActiveSpec      *string                     `json:"active_spec,omitempty"`
 	PendingSpec     *string                     `json:"pending_spec,omitempty"`
+	Operations      *[]LiveOperationCard        `json:"operations,omitempty"`
 	Checks          Optional[[]LiveCheckItem]   `json:"checks,omitempty"`
 	Host            Optional[string]            `json:"host,omitempty"`
 	Login           Optional[string]            `json:"login,omitempty"`
@@ -12246,6 +12311,30 @@ type LiveSourceRowHTTPResponse struct {
 	AttestedObjects Optional[[]string]          `json:"attested_objects,omitempty"`
 	ValueColumns    Optional[[]string]          `json:"value_columns,omitempty"`
 	RequiredFilters Optional[map[string]string] `json:"required_filters,omitempty"`
+}
+
+// LiveSourceSetSpecInput is the request to live.source.set_spec.
+type LiveSourceSetSpecInput struct {
+	Org       string                     `json:"org"`
+	Namespace string                     `json:"namespace"`
+	Name      string                     `json:"name"`
+	Spec      map[string]json.RawMessage `json:"spec"`
+}
+
+// LiveSourceSetSpecOutput is the response from live.source.set_spec.
+type LiveSourceSetSpecOutput struct {
+	IgnoredArgs *[]string                  `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string         `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                      `json:"mirrored,omitempty"`
+	Degraded    *[]string                  `json:"degraded,omitempty"`
+	Name        string                     `json:"name"`
+	Digest      string                     `json:"digest"`
+	State       string                     `json:"state"`
+	Added       *[]string                  `json:"added,omitempty"`
+	Changed     *[]string                  `json:"changed,omitempty"`
+	Removed     *[]string                  `json:"removed,omitempty"`
+	Changes     *[]LiveOpChange            `json:"changes,omitempty"`
+	Header      Optional[LiveHeaderChange] `json:"header,omitempty"`
 }
 
 // LostName is a model used by Loom operations.
