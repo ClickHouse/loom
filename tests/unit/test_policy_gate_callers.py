@@ -23,12 +23,13 @@ GATE_FILE = "server/identity/app/policy_gate.py"
 ASKS: dict[tuple[str, str], tuple[str, str]] = {
     ("server/transport/gates.py", "policy"): (
         "the three the call's ledger row is filed under (`ledger_identity`)",
-        "the validated input's three, `-` for an empty one and for one the input lacks",
+        "the validated input's agent and session and the user the token is pinned to, else "
+        "the validated input's, `-` for an empty one and for one the input lacks",
     ),
     (GATE_FILE, "gate_row"): (
         "the kept call's, which are the three its ledger row is filed under",
         "none: a `breadth_within` leaf is bound to the labels asked with, a user and a "
-        "session without the white space around them (`-` when nothing is left)",
+        "session without the white space around them and an empty one of the three as `-`",
     ),
     ("server/code/app/lead.py", "_policy"): (
         "the kept call's (`kept_labels`), which are the three the ledger row of the call "
