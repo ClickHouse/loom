@@ -95,11 +95,41 @@ class SearchPlan:
     # with an empty access; None when the knowledge section does not run. A read of
     # mirrored items runs every section as private work.
     knowledge: tuple[RepoSearchRequest | Exception, ReadPlan] | None
+    # The similarity under which the knowledge section leaves a hit out: `min_similarity`,
+    # else `mcp_loom_search_knowledge_min_similarity`; 0 keeps every hit.
+    min_similarity: float
     # Seconds the live section may take: `live_deadline_ms`, else
     # `knowledge_live_search_timeout_s`, at most `knowledge_live_search_timeout_max_s`.
     live_deadline_s: float | None = None
     # `live_deadline_ms` as the clamp served it; None when it was served as sent.
     live_applied: Applied | None = None
+
+
+# A literal filter of the request (`plan_filters`), which a section either honours or
+# reports itself skipped for (`filter_skip`).
+PlanFilter = Literal["contains", "contains_whole", "match_all", "uri_prefix"]
+
+
+def plan_filters(input: SearchInput) -> frozenset[PlanFilter]:
+    """The literal filters `input` sets. `contains_whole` without `contains` sets none."""
+    on: dict[PlanFilter, bool] = {
+        "contains": input.contains is not None,
+        "contains_whole": input.contains is not None and input.contains_whole,
+        "match_all": input.match == "all",
+        "uri_prefix": bool(input.uri_prefix),
+    }
+    return frozenset(name for name, set_ in on.items() if set_)
+
+
+def filter_skip(
+    name: str, plan: SearchPlan, honours: frozenset[PlanFilter] = frozenset()
+) -> LegCoverage | None:
+    """The skipped leg of section `name` when the request sets a literal filter outside
+    `honours`, the ones the section applies: it serves no hit lacking the literal. None
+    when it honours every one the request sets."""
+    if plan_filters(plan.input) - honours:
+        return LegCoverage(leg=name, state="skipped", reason="filtered_out")
+    return None
 
 
 class Deadline(Protocol):

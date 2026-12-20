@@ -9623,6 +9623,7 @@ export interface KnowledgeSearchInput {
   contains?: string | null;
   /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
   contains_whole?: boolean;
+  literal?: "auto" | "off";
   lexical_weight?: number;
   narrow_spans?: boolean;
   include_turns?: boolean;
@@ -20053,7 +20054,13 @@ export interface SearchQueryInput {
   namespace: string;
   agent?: string;
   query: string;
-  phrase?: string | null;
+  contains?: string | null;
+  /** With contains: match the literal only where no ASCII letter, digit, '_', '-', or '.' or ':' before a letter or digit continues it on either side; default false. */
+  contains_whole?: boolean;
+  match?: "any" | "all";
+  uri_prefix?: string[];
+  literal?: "auto" | "off";
+  min_similarity?: number | null;
   top_k?: number;
   tags?: string[];
   tags_every?: boolean;
@@ -23505,7 +23512,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "since": "", "tags_every": "", "until": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"contains": "", "contains_whole": "", "exclude_tags": "", "include_turns": "", "lifecycle": "", "live_deadline_ms": "", "match": "", "since": "", "tags_every": "", "until": "", "uri_prefix": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

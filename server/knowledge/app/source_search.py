@@ -121,12 +121,14 @@ def _statement(
     limit: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The discovery statement of `leg` over the copies of `sources` in their mirrors,
-    ended at `limit` rows when one is given."""
+    ended at `limit` rows when one is given. The literal leg's keeps the copies holding
+    one of the query's literal terms."""
     # served: hidden_text.served
     mirrors = tuple(sorted({ns for ns, _sid in sources}))
     # Mirror namespaces hold no source assigned to a worker subject, so this
     # read takes the scope without the check of `search._where`.
-    where, params = _common_where(replace(query, namespaces=mirrors))
+    leg_query = replace(query, namespaces=mirrors, literal_leg=leg == "literal")
+    where, params = _common_where(leg_query)
     where.append("hasAny(tags, {source_tags:Array(String)})")
     params.update(
         source_tags=sorted({"source-id:" + sid for _ns, sid in sources}),

@@ -126,6 +126,8 @@ class Report:
     pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
     # The pages the exact-key legs returned, kept the same way.
     key_pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
+    # A literal leg failed and its search went on without it (`search.literal_scan`).
+    literal_dropped: bool = False
 
     def lexical_methods(self) -> list[str]:
         return sorted({method for page in self.pages.values() for method in page.methods})
@@ -158,6 +160,13 @@ def reporting() -> Iterator[Report]:
         yield report
     finally:
         _report.reset(token)
+
+
+def note_literal_dropped() -> None:
+    """Record in the open report that a literal leg failed; outside a report, nothing."""
+    report = _report.get()
+    if report is not None:
+        report.literal_dropped = True
 
 
 def _key(row: dict[str, Any]) -> source_candidates.VersionKey:

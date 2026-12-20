@@ -216,7 +216,7 @@ _TECH_STOP = {
 }
 
 
-def _technical_identifiers(text: str) -> list[str]:
+def technical_identifiers(text: str) -> list[str]:
     """Identifier shapes a coding agent's questions and rows carry that the
     number/@handle set (retrieval_calibration._salient_identifiers) and the
     planner's UUID/hex/mixed tokens both miss: PascalCase and
@@ -290,7 +290,7 @@ def _injectable_identifiers(query_text: str) -> list[str]:
     except Exception as exc:  # noqa: BLE001 — injection is additive; the shapes above still apply
         degradations.partial("memory.ask", "identifiers_dropped", exc)
     # Symbols, file names and quoted phrases.
-    for t in _technical_identifiers(query_text or ""):
+    for t in technical_identifiers(query_text or ""):
         if t.lower() not in seen:
             seen.add(t.lower())
             out.append(t)
@@ -325,7 +325,7 @@ def next_identifiers(hits: list[Any], *, seen: list[str]) -> list[str]:
         text = str(getattr(h, "content_excerpt", "") or "")
         # A symbol, file or quoted error string the window names
         # is a hop too — that is where a coding agent's mechanism rows live.
-        for tok in list(identifier_tokens(text)) + _technical_identifiers(text):
+        for tok in list(identifier_tokens(text)) + technical_identifiers(text):
             t = tok.lower()
             if any(t == x or t in x for x in seen_l) or t in (o.lower() for o in out):
                 continue

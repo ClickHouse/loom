@@ -11,6 +11,8 @@ from server.core.errors import ValidationError
 from server.core.past_time import Instants, Kind
 from server.core.read_envelope import UNREAD_REASONS, Coverage, finish_coverage
 from server.core.request_work import mirror_marked
+from server.knowledge.app import bm25 as knowledge_bm25
+from server.knowledge.domain.search_match import check_every_token
 from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time
@@ -21,7 +23,7 @@ from server.memory.app.loom_search.fanout import (
     search_sections,
 )
 from server.memory.app.loom_search.plan import build_plan
-from server.memory.app.loom_search.sections import BudgetDeadline
+from server.memory.app.loom_search.sections import BudgetDeadline, plan_filters
 from server.memory.app.search import date_window
 from server.observability import degradations, metrics
 
@@ -76,6 +78,8 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         raise ValidationError("reviewed_only cannot be combined with bodies")
     # Refused before any leg runs, so no section answers it as its own error.
     date_window.window(input)  # refuses `until` earlier than `since`
+    if input.match == "all":
+        check_every_token(knowledge_bm25.tokenize(input.query))
     # A time field reads the version history of the addressed namespace by its own
     # short path: nothing below serves a request that carries one.
     instants = past_time.instants_of(
@@ -90,6 +94,10 @@ async def handle_search(input: SearchInput) -> SearchOutput:
             "reviewed_only": input.reviewed_only,
             "since": input.since is not None,
             "until": input.until is not None,
+            # The memory section that answers there applies no literal filter.
+            "contains": input.contains is not None,
+            "match": input.match == "all",
+            "uri_prefix": bool(input.uri_prefix),
             # The memory section alone answers at another time.
             "sections": input.sections is not None and "memory" not in input.sections,
         },
@@ -130,7 +138,7 @@ def _record_gap_miss(
 
     if not settings.knowledge_gaps_enabled:
         return
-    if input.reviewed_only or date_window.asked(input):
+    if input.reviewed_only or date_window.asked(input) or plan_filters(input):
         return  # a filtered search that finds nothing is no gap in the namespace
     if payload.get("live"):
         return  # a live answer must not become a persisted unanswered-query contribution

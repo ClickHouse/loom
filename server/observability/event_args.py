@@ -105,9 +105,13 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "sections",
         "coverage",
         "search_mode",
-        # knowledge.search: whether its literal matched as a whole identifier; never the
-        # literal itself.
+        # knowledge.search and search.query: whether a literal matched as a whole
+        # identifier, whether every query word must match, whether the literal pass ran,
+        # and the similarity floor asked for; never the literal itself.
         "contains_whole",
+        "match",
+        "literal",
+        "min_similarity",
         "as_of",
         "as_of_basis",
         "from_org",
@@ -392,6 +396,9 @@ UNPLACED_ROW_KEYS: frozenset[str] = frozenset(
         "coverage",
         "search_mode",
         "contains_whole",
+        "match",
+        "literal",
+        "min_similarity",
         "read_scope",
         "namespace_scope",
         "as_of",
@@ -528,6 +535,8 @@ TEXT_KEYS: frozenset[str] = frozenset(
         "code",
         # knowledge.citations.check: each citation carries the quoted words.
         "citations",
+        # The literal text a search's hits must hold.
+        "contains",
     }
 )
 

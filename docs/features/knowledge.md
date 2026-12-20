@@ -3521,6 +3521,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
 | `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
 | `lifecycle`         | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
+| `literal`           | `off`       | `auto` looks the query's identifiers up as whole identifiers and ranks a chunk holding one first ([identifiers in the query](#identifiers-in-the-query)).                                                                                        |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -3783,6 +3784,28 @@ a primary-key range. `bench/documents_scale.py --leg literal`
 measures both part states and holds the lookups on merged parts to a p95 of 1,500 ms
 over a namespace of 1,500,000 chunks and 500 ms inside a source of 500,000, one search
 at a time.
+
+### Identifiers in the query
+
+`literal: "auto"` adds a literal leg to a hybrid search ordered by relevance that sends
+no `contains`. It takes up to 3 identifiers of the query, such as a ticket code
+(`x-ab-12`) or a dotted or camelCase name, each matched as `contains_whole` matches a
+string: in any case, and only where it does not continue into an identifier character.
+The leg is one statement over `loom.chunks` that keeps the chunks holding any of them,
+nearest the query first, under the request's other filters. It fuses with the other legs
+by reciprocal rank, and its matches rank first, in their fused order, through the
+reranker and the noise section; each carries `literal` in `matched_by`. A query that
+names no identifier runs no such statement. The default, `off`, runs none either, and the
+MCP tool schemas do not list the field.
+
+The text index takes from each identifier its whole inner tokens, or the runs of ASCII
+letters and digits at its ends when it has none, so the leg can miss a chunk where a `~` or
+a letter outside ASCII touches the identifier; the other legs still rank that chunk. In
+one mode, ordered by date, or at a record time no literal leg runs, and `applied` names
+`literal` served `off`. A literal leg that fails leaves the search to the other legs,
+names `knowledge: literal_dropped` in `degraded`, and sets the documents leg's `literal`
+to `dropped` ([read envelope](../reference/read-envelope.md#legs)). A cursor carries the
+field: a page read with it is not continued by the same search without it.
 
 ### Filtering by date
 

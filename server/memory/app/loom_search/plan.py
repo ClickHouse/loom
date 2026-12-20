@@ -23,7 +23,7 @@ from server.identity.app.request_scope import request_scope
 from server.knowledge.app import repo_docs
 from server.knowledge.app.source_access import ReadPlan, prepare
 from server.memory.api.models_loom_search import SearchInput, SectionName
-from server.memory.app.loom_search.sections import SearchPlan
+from server.memory.app.loom_search.sections import SearchPlan, plan_filters
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, prepare_tracker_search
 from server.memory.app.search import date_window
 from server.observability import degradations
@@ -67,7 +67,10 @@ async def build_plan(input: SearchInput) -> SearchPlan:
     repo_namespace = await repo_namespace_in_scope(input.org)
     narrowed = request_scope().narrowed
     sections = set(input.sections or SECTION_NAMES)
-    prepared = "tracker" in sections and not (input.reviewed_only or narrowed)
+    # Under a literal filter the tracker section is skipped (`filter_skip`): no discovery.
+    prepared = "tracker" in sections and not (
+        input.reviewed_only or narrowed or plan_filters(input)
+    )
     tracker = await _tracker(input) if prepared else None
     consent = [*read, repo_namespace] if repo_namespace else list(read)
     if isinstance(tracker, TrackerSearchPlan) and tracker.org == input.org:
@@ -113,6 +116,11 @@ async def build_plan(input: SearchInput) -> SearchPlan:
         narrowed=narrowed,
         view=input.coverage,
         knowledge=knowledge,
+        min_similarity=float(
+            settings.mcp_loom_search_knowledge_min_similarity
+            if input.min_similarity is None
+            else input.min_similarity
+        ),
         live_deadline_s=live_deadline_s,
         live_applied=live_applied,
     )
@@ -162,6 +170,11 @@ def _knowledge_input(
         since=input.since,
         until=input.until,
         lifecycle=input.lifecycle,
+        contains=input.contains,
+        contains_whole=input.contains_whole,
+        match=input.match,
+        uri_prefix=list(input.uri_prefix),
+        literal=input.literal,
     )
 
 
