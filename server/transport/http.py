@@ -257,7 +257,7 @@ def _stamp_timing(
 ) -> None:
     """`Server-Timing` on a successful answer, which the browser's network
     panel renders and the SDKs read (`server_timing_header`). `narrowed` is whether the
-    request reads below the whole namespace: each stamp says, none defaults."""
+    request reads below the whole namespace: every call passes it, and it has no default."""
     response.headers["Server-Timing"] = server_timing_header(
         elapsed_ms, handler_ms, narrowed=narrowed
     )

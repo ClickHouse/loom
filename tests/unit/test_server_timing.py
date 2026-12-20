@@ -81,6 +81,19 @@ def test_the_endpoint_sets_server_timing() -> None:
     assert r.headers["Server-Timing"] == "app;dur=42" and "X-Server-Timing-Ms" not in r.headers
 
 
+def test_a_stamp_that_names_no_scope_is_refused() -> None:
+    """`narrowed` has no default on the header or its stamp: a call that leaves it out
+    raises. A default put back on either fails here."""
+    from starlette.responses import Response
+
+    from server.transport import http as http_mod
+
+    with pytest.raises(TypeError):
+        server_timing_header(1)
+    with pytest.raises(TypeError):
+        http_mod._stamp_timing(Response(), 1)
+
+
 def test_the_header_of_a_narrowed_request_keeps_the_provider_wait() -> None:
     """`narrowed` leaves out the two store parts and nothing else: the provider wait
     stays. A header that drops `provider` with them fails here."""
