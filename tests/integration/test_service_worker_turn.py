@@ -51,6 +51,8 @@ class _Site:
     """A reader class: it serves the pages its profile names, whose text the test edits
     between turns. A page's revision is its text's length and first word."""
 
+    budgeted = True
+
     def __init__(self, profile: Profile) -> None:
         self.pages: dict[str, str] = dict(profile.config["pages"])
 

@@ -739,8 +739,8 @@ admin reads `knowledge.suites.get`, `knowledge.suites.list`,
 `knowledge.citations.check`,
 `knowledge.add`,
 `code`, `insights.query`, `assistant.ask` (its chat route too), `skill.delete`,
-`source.worker.poll` (`knowledge.source.worker.claim` and
-`knowledge.source.worker.stored`), `source.worker.write`
+`source.worker.poll` (`knowledge.source.worker.claim`, `knowledge.source.worker.stored`
+and `knowledge.source.worker.renew`), `source.worker.write`
 (`knowledge.source.worker.commit` and `knowledge.source.worker.put`), `run.progress` and `default` (`server/core/ratelimit.py`,
 `DEFAULT_LIMITS`). Every tier that applies to the call must admit it:
 

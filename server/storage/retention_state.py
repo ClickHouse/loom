@@ -106,8 +106,8 @@ def reads_stamps(targets: frozenset[str], done: frozenset[tuple[str, str]], tabl
 
 
 async def older_build_live(ch: Any) -> bool:
-    """Whether a live process of any deployment on this ClickHouse runs a schema below
-    this release's: its writers stamp without the send deadline and its leader could
+    """Whether a live process that beats into the same `loom.instances` runs a schema
+    below this release's: its writers stamp without the send deadline and its leader could
     put a multiIf clause back."""
     from server.core import instances
 

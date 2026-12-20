@@ -332,7 +332,7 @@ _READ_MODIFY_WRITE = {
     ("app.source_sync", "_write_state"),
     ("app.source_sync", "_write_mined"),
     ("app.sources", "request_full_turn"),
-    ("app.source_worker_turns", "handle_knowledge_source_worker_commit"),
+    ("app.source_worker_turns", "_commit"),
     ("app.source_worker_turns", "_record"),
     *_HANDED,
 }
