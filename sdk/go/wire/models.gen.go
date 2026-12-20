@@ -18340,6 +18340,7 @@ type PolicyCheckOutput struct {
 	DidYouMean       *map[string]string           `json:"did_you_mean,omitempty"`
 	Mirrored         *bool                        `json:"mirrored,omitempty"`
 	Degraded         *[]string                    `json:"degraded,omitempty"`
+	Judged           *bool                        `json:"judged,omitempty"`
 	Decision         string                       `json:"decision"`
 	WouldEnforce     bool                         `json:"would_enforce"`
 	Mode             string                       `json:"mode"`
@@ -18433,16 +18434,17 @@ type PolicyPayload struct {
 
 // PolicyRuleOut is a model used by Loom operations.
 type PolicyRuleOut struct {
-	PolicyID    string                     `json:"policy_id"`
-	Effect      string                     `json:"effect"`
-	Actions     []string                   `json:"actions"`
-	Condition   map[string]json.RawMessage `json:"condition"`
-	Description string                     `json:"description"`
-	Enabled     bool                       `json:"enabled"`
-	Mode        *string                    `json:"mode,omitempty"`
-	CreatedBy   string                     `json:"created_by"`
-	CreatedAt   Optional[string]           `json:"created_at,omitempty"`
-	UpdatedAt   Optional[string]           `json:"updated_at,omitempty"`
+	PolicyID        string                     `json:"policy_id"`
+	Effect          string                     `json:"effect"`
+	Actions         []string                   `json:"actions"`
+	UnjudgedActions *[]string                  `json:"unjudged_actions,omitempty"`
+	Condition       map[string]json.RawMessage `json:"condition"`
+	Description     string                     `json:"description"`
+	Enabled         bool                       `json:"enabled"`
+	Mode            *string                    `json:"mode,omitempty"`
+	CreatedBy       string                     `json:"created_by"`
+	CreatedAt       Optional[string]           `json:"created_at,omitempty"`
+	UpdatedAt       Optional[string]           `json:"updated_at,omitempty"`
 }
 
 // PolicySetInput is the request to policy.set.
@@ -20948,6 +20950,15 @@ type ScopedEnded struct {
 
 // SearchHit is a model used by Loom operations.
 type SearchHit struct {
+	Ref                *string                              `json:"ref,omitempty"`
+	CreatedAt          Optional[string]                     `json:"created_at,omitempty"`
+	Authority          *string                              `json:"authority,omitempty"`
+	Evidence           *string                              `json:"evidence,omitempty"`
+	MatchedBy          *[]string                            `json:"matched_by,omitempty"`
+	TextRange          Optional[TextRange]                  `json:"text_range,omitempty"`
+	RerankScore        Optional[float64]                    `json:"rerank_score,omitempty"`
+	RankedBy           Optional[string]                     `json:"ranked_by,omitempty"`
+	Next               Optional[NextCall]                   `json:"next,omitempty"`
 	UseGuidance        Optional[UseGuidance]                `json:"use_guidance,omitempty"`
 	SourceURI          string                               `json:"source_uri"`
 	ChunkIdx           int64                                `json:"chunk_idx"`
@@ -22442,6 +22453,7 @@ type SuppressionIdentifierCounts struct {
 // SyncedFrom is a model used by Loom operations.
 type SyncedFrom struct {
 	Name       *string `json:"name,omitempty"`
+	Kind       *string `json:"kind,omitempty"`
 	DocumentID *string `json:"document_id,omitempty"`
 	SyncedAt   *string `json:"synced_at,omitempty"`
 	UploadedBy *string `json:"uploaded_by,omitempty"`
@@ -22939,6 +22951,14 @@ type TextOwner struct {
 	SourceName *string `json:"source_name,omitempty"`
 	SourceLink *string `json:"source_link,omitempty"`
 	Redraft    *string `json:"redraft,omitempty"`
+}
+
+// TextRange is a model used by Loom operations.
+type TextRange struct {
+	CharStart int64           `json:"char_start"`
+	CharEnd   int64           `json:"char_end"`
+	LineStart Optional[int64] `json:"line_start,omitempty"`
+	LineEnd   Optional[int64] `json:"line_end,omitempty"`
 }
 
 // TierFilter is a model used by Loom operations.

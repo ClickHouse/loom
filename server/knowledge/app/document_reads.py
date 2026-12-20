@@ -1506,9 +1506,7 @@ def corpus_chunk(
 
     meta = read_structure(chunk_metadata)
     text = str(content or "")
-    # A chunk records its place only with a section path; without one the 0 read back
-    # is no place (`search._structure`).
-    start = meta.char_start if meta.section_path else -1
+    start = meta.start
     return CorpusChunk(
         source_uri=source_uri,
         idx=int(idx),

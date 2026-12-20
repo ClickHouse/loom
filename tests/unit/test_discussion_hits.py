@@ -345,13 +345,19 @@ def test_low_confidence_spans_are_served_in_the_hit_content(stored: dict[str, An
     ]
 
 
-def test_a_cited_chunk_with_no_section_path_records_no_place(stored: dict[str, Any]) -> None:
+def test_a_cited_chunk_that_records_no_first_character_records_no_place(
+    stored: dict[str, Any],
+) -> None:
     # `document_chunks` and `source_corpus` both build through `corpus_chunk`.
     plain = document_reads.corpus_chunk("zoom://m/1", 0, "Ben: hi", "{}", "")
     assert (plain.char_start, plain.char_end) == (-1, -1)
     meta = json.dumps({"section_path": ["00:00"], "char_start": 40, "revision": 2})
     placed = document_reads.corpus_chunk("zoom://m/1", 1, "Ben: hi", meta, "")
     assert (placed.char_start, placed.char_end) == (40, 47)
+    # a chunk with no section that records its first character is placed as well
+    headingless = json.dumps({"char_start": 0, "line_start": 1, "revision": 2})
+    first = document_reads.corpus_chunk("zoom://m/1", 0, "Ben: hi", headingless, "")
+    assert (first.char_start, first.char_end) == (0, 7)
     stored["rows"][("team", "zoom://m/1")] = _row("team", "zoom://m/1", ZOOM)
     stored["maps"][("team", "zoom://m/1", 2)] = _map(_speakers("Ben"))
     cited = _CitedChunk(source_uri="zoom://m/1", chunk_idx=0, revision=2)

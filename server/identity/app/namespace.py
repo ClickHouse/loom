@@ -33,7 +33,7 @@ from server.core import (
     pg_registry,
     request_work,
 )
-from server.core.ch import CHClient, get_client
+from server.core.ch import CHClient, get_client, own_write_reads
 from server.core.ch_params import none_of
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now_seconds
@@ -1315,7 +1315,11 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
 
 
 async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
-    row = await _registry_row(input.org, input.namespace)
+    # The dashboard reads the settings back right after a save, and a save of the opt-out
+    # list is judged by the list read back: a replica the write has not reached would
+    # show the settings from before it.
+    with own_write_reads():
+        row = await _registry_row(input.org, input.namespace)
     if row is None:
         return NamespaceGetOutput(found=False, namespace=input.namespace)
     # Per-tag registry rows live on a sibling table (loom.namespace_types).

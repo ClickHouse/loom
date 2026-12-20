@@ -170,10 +170,12 @@ covered too; `attribution_opt_out_remove` takes emails off the list. A call that
 either without `preview_sha256`, or with `dry_run: true`, is a dry run: it writes
 nothing and answers `attribution_preview` with the stored meeting maps the change
 rewrites (`meeting_maps`), those a legal hold keeps until it is released (`held`),
-whether mirrored copies are rewritten too, uncounted (`mirrored`), and the
-`preview_sha256` that confirms it. The same call with that value writes the list, and the
-rewrite starts at once. A namespace that changed since the dry run is refused with 409
-`PRECONDITION_FAILED`, reason `preview_changed`.
+whether mirrored copies are rewritten too, uncounted (`mirrored`), the people the list
+gains (`added`) and loses (`removed`), where an added person already on the list, or a
+removed one not on it, counts in neither, and the `preview_sha256` that confirms it. The
+same call with that value writes the list, and the rewrite starts at once. A namespace
+that changed since the dry run is refused with 409 `PRECONDITION_FAILED`, reason
+`preview_changed`.
 
 For a namespace, `loom namespace set` sends the dry run and prints the line that applies
 it, keeping the namespace's owner and tags:
@@ -207,6 +209,29 @@ memories stop reaching an agent's recall; a call that addresses it still reads i
 [legal hold](memory/retention-and-erasure.md#legal-holds) is not deleted:
 `namespace.delete` and `collection.delete` answer 423 `LEGAL_HOLD` naming the holds until
 they are released.
+
+### Settings of a namespace or a collection
+
+The dashboard's settings dialogs ([dashboard](dashboard.md)) set these fields on both a
+namespace and a shared collection, and each takes an admin of the namespace or of the
+collection. A namespace takes them through `namespace.register`, a collection through
+`collection.settings_set`; `namespace.register` naming a collection is refused.
+`namespace.get` reads them back for both, and `collection.list` for each collection. From
+a terminal, a field is set with its `<field>=<value>` from the table:
+
+- a namespace: `loom namespace set <namespace> --org <org> <field>=<value> --apply`;
+- a collection: `loom call collection.settings_set org=<org> namespace=<collection> <field>=<value>`.
+
+A field that takes a dry run is sent first without `--apply` (a namespace) or with
+`dry_run=true` (a collection), then again with the `preview_sha256=<hash>` the dry run
+answers, as [the attribution opt-out](#attribution-opt-out) shows.
+
+| Field                                                   | Tab        | Role  | Dry run | `<field>=<value>`                         |
+| ------------------------------------------------------- | ---------- | ----- | ------- | ----------------------------------------- |
+| `archived_on`                                           | General    | admin | no      | `archived_on=2026-01-31`                  |
+| `preferred_namespaces`                                  | General    | admin | no      | `preferred_namespaces=eng`                |
+| `archived_down_rank_factor`                             | (none)     | admin | no      | `archived_down_rank_factor=0.5`           |
+| `attribution_opt_out_add`, `attribution_opt_out_remove` | Governance | admin | yes     | `attribution_opt_out_add=ana@example.com` |
 
 ## Membership and grants
 

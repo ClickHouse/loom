@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
@@ -130,13 +131,26 @@ Example (anchors the demote-not-drop rule):
   Output: {"ranked": [0, 2, 1]}   (all three; [1] demoted, not dropped)"""
 
 
-@dataclass(frozen=True)
+# Compared and hashed by identity: a caller maps each candidate the reranker hands back to
+# its own row by it, since one key can name several rows.
+@dataclass(eq=False)
 class RerankCandidate:
     memory_key: str
     namespace: str
     content_excerpt: str
     memory_type: str
     similarity: float
+    # The score the reranker's reply gave the candidate, set by `rerank`; None when it
+    # gave none.
+    rank_score: float | None = None
+
+
+def _scored(candidate: RerankCandidate, score: object) -> RerankCandidate:
+    """`candidate`, holding the score a reranker's reply gave it; unchanged for a score
+    that is no finite number."""
+    if isinstance(score, int | float) and not isinstance(score, bool) and math.isfinite(score):
+        candidate.rank_score = float(score)
+    return candidate
 
 
 # Names already logged as not configured, so a namespace holding one logs once per
@@ -178,12 +192,13 @@ async def rerank(
 ) -> list[RerankCandidate]:
     """Call the operator's reranker. Fail-open on every error path.
 
-    Returns the candidates re-ordered by the reranker's response; entries
-    missing from the response are appended in input order. `timeout_s` bounds the
-    provider call; past it the call fails like any other, unless `own_deadline` says
-    it is the caller's own deadline (knowledge.search's): builtin:local, which that
-    caller lets bound itself, then keeps the order with no provider failure, as the
-    caller's own cut of any other reranker does.
+    Returns the candidates re-ordered by the reranker's response, each holding the score
+    the response gave it (`rank_score`); entries missing from the response are appended
+    in input order. `timeout_s` bounds the provider call; past it the call fails like any
+    other, unless `own_deadline` says it is the caller's own deadline
+    (knowledge.search's): builtin:local, which that caller lets bound itself, then keeps
+    the order with no provider failure, as the caller's own cut of any other reranker
+    does.
     """
     if not endpoint or endpoint == "none" or not candidates:
         return candidates
@@ -277,7 +292,7 @@ async def rerank(
             continue
         queue = by_key.get((ns, key))
         if queue:
-            ordered.append(queue.pop(0))
+            ordered.append(_scored(queue.pop(0), entry.get("rank_score")))
     taken = {id(c) for c in ordered}
     ordered.extend(c for c in candidates if id(c) not in taken)
     return ordered
@@ -289,7 +304,8 @@ async def _rerank_with_builtin_cohere(
     candidates: list[RerankCandidate],
     timeout_s: float | None = None,
 ) -> list[RerankCandidate]:
-    """Cohere rerank via their hosted API, with COHERE_API_KEY.
+    """Cohere rerank via their hosted API, with COHERE_API_KEY: each candidate the reply
+    names carries its `relevance_score` as `rank_score`.
 
     Fail-open: any error returns candidates in input order.
     """
@@ -338,8 +354,13 @@ async def _rerank_with_builtin_cohere(
         _degradations.note("rerank:cohere", "input_order_kept", "malformed payload")
         return candidates
     provider_health.record_success("rerank:cohere")
-    picked = [r.get("index") for r in results if isinstance(r, dict)]
-    return _in_index_order(candidates, [ix for ix in picked if isinstance(ix, int)])
+    picked: list[int] = []
+    for r in results:
+        ix = r.get("index") if isinstance(r, dict) else None
+        if isinstance(ix, int) and 0 <= ix < len(candidates):
+            _scored(candidates[ix], r.get("relevance_score"))
+            picked.append(ix)
+    return _in_index_order(candidates, picked)
 
 
 # (alias, failure) pairs of a local reranker load already logged
@@ -363,13 +384,13 @@ async def _rerank_with_builtin_local(
 ) -> list[RerankCandidate]:
     """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
     `LOCAL_RERANK_TOP` candidates: those by score, highest first, ties in input order,
-    then the rest in input order. Each reads the first `excerpt_chars` of its excerpt, as
-    builtin:openai does. `timeout_s` None takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an
-    HTTP reranker's read does; with `own_deadline` it is the caller's, and an inference it
-    cuts counts no provider failure. Fail-open: an alias this install does not serve
-    (`local_rerankers` does not list it, or fastembed is missing), a model still loading
-    or that failed to load, a busy slot, a timeout or an inference error keeps the input
-    order."""
+    each carrying its score as `rank_score`, then the rest in input order. Each reads the
+    first `excerpt_chars` of its excerpt, as builtin:openai does. `timeout_s` None takes
+    LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an HTTP reranker's read does; with
+    `own_deadline` it is the caller's, and an inference it cuts counts no provider
+    failure. Fail-open: an alias this install does not serve (`local_rerankers` does not
+    list it, or fastembed is missing), a model still loading or that failed to load, a
+    busy slot, a timeout or an inference error keeps the input order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
@@ -412,7 +433,7 @@ async def _rerank_with_builtin_local(
         return candidates
     provider_health.record_success("rerank:local")
     order = sorted(range(len(head)), key=lambda i: -scores[i])  # stable: ties keep order
-    return [head[i] for i in order] + tail
+    return [_scored(head[i], float(scores[i])) for i in order] + tail
 
 
 def _note_unready(alias: str, cause: BaseException | None) -> None:
