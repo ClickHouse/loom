@@ -310,7 +310,10 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     assert (redaction["head_quotes"], redaction["head_terms"]) == ("d" * 64, "f" * 64)
     assert redaction["ended_at"] == "2000-01-01T00:00:03+00:00"
     assert "head_sha" not in redaction and "head_served" not in redaction
-    assert redaction["head_records"] == [] and "memory_key" not in redaction
+    # Its memory key, by which the apply clears the key's caches in a copy without the
+    # version; the rest of the key is taken off.
+    assert redaction["head_records"] == [] and redaction["memory_key"] == "k"
+    assert not {"agent", "user_id", "session_id"} & set(redaction)
     # An expiry's anonymized row is no redaction: its marker value under the reason's prefix.
     (redactions,) = ch.statements("redacted_at IS NOT NULL")
     assert redactions.params["anonymized"] == "expired:anonymize"
@@ -545,6 +548,7 @@ def _redaction(at: datetime) -> dict[str, Any]:
         "namespace": "n",
         "memory_id": "00000000-0000-0000-0000-0000000000a1",
         "version": 4,
+        "memory_key": "k",
         "redaction_reason": "leak|human:erin",
         "sha": "c" * 64,
         "head_keeps": 0,
@@ -2518,9 +2522,11 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
     dry = capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert f"v4 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
-    # The dry run says what the apply does, but for what only the apply reads again.
+    # The dry run says what the apply does, but for what only the apply reads again: the
+    # caches of the key of a version the copy lacks, which this copy holds none of.
     if not held:
-        would = "skipped: the copy does not hold the version"
+        would = "would issue, only its key's cached answers and precedents: the copy does "
+        would += "not hold the version"
     elif held[0]["redacted_at"]:
         would = "skipped: redacted in the copy"
     elif head and keeps:
@@ -2550,6 +2556,47 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
         assert calls == [] and audit["subject"]["version"] == 4
     else:
         assert calls == [] and copy.audits == []
+
+
+def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_caches(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A backup that copied the cache tables after the memory tables holds an answer cached
+    from a version written in between, which the copy does not hold: the store's
+    redaction of the version deleted the cached answers and precedents of its key. The
+    apply deletes those of the entry's memory key and writes no audit row; the next apply
+    finds none and skips the entry."""
+    import server.memory.store as memory_repo
+
+    held = {
+        "delete_llm_response_cache_by_key": 1,
+        "delete_code_answers_by_key": 0,
+        "delete_ask_precedents_by_key": 2,
+    }
+    asked: list[tuple[str, str, str]] = []
+
+    def deleting(name: str) -> Any:
+        async def delete(org: str, memory_key: str, **_: Any) -> int:
+            asked.append((name, org, memory_key))
+            n, held[name] = held[name], 0
+            return n
+
+        return delete
+
+    copy = _Copy(monkeypatch, _copy(RecordingCH().on("AND (memory_id, version) IN", [])))
+    for name in held:
+        monkeypatch.setattr(memory_repo, name, deleting(name))
+    path = _record(tmp_path, _redaction(AFTER))
+    line = f"v4 at {_iso(AFTER)}: "
+    only = "only its key's cached answers and precedents: the copy does not hold the version"
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert f"{line}would issue, {only}\n" in capsys.readouterr().out and asked == []
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert f"{line}issued, {only}\n" in capsys.readouterr().out
+    assert asked == [(name, "o", "k") for name in held]
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    assert f"{line}skipped: the copy does not hold the version\n" in capsys.readouterr().out
+    assert copy.audits == [] and copy.issued == []
 
 
 def test_a_dry_run_lists_the_copies_a_redaction_scrubs_with_its_version(
@@ -2919,6 +2966,7 @@ def test_the_export_carries_a_head_an_earlier_apply_kept_with_what_it_cleared(
         "namespace": "n",
         "memory_id": str(uuid.UUID(int=7)),
         "version": 4,
+        "memory_key": "k",
         "redaction_reason": "restore-carry|human:erin",
         "sha": "c" * 64,
         "head_keeps": 1,

@@ -1304,7 +1304,10 @@ and a later export carries that head by the apply's audit row, with what its ver
 as its history row keeps it, so a restore of the same backup again clears them again after
 a later write replaced the head. A head the copy holds without its history row gets one,
 as the head holds it once cleared. A record a pin copied forward with the store's head is
-the head's, which the store keeps. A redaction may have stopped when its call ended after
+the head's, which the store keeps. Of a redacted version the copy does not hold, only the
+cached answers and precedents of its key go, on every apply: a backup that copied the
+cache tables after the memory tables can hold one quoting the version, and the dry run
+lists such an entry as it would issue it. A redaction may have stopped when its call ended after
 the backup started, by the store's audit row of the version or of the version on its key
 whose call gave it the same mark, else by its time; or when a failed apply's call marked
 it. The apply also writes each refusal fingerprint the copy does not hold for the identity

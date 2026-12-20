@@ -63,6 +63,9 @@ _UNRUN = "no step: its last census found the session empty before the point"
 SCRUBBED_WITH = "skipped: scrubbed with an earlier entry's redaction"
 # A redaction of the copy's head whose value the store's head serves (`_scrub_beside`).
 _VALUE_KEPT = "its value kept, which the store's head still serves"
+_NOT_HELD = "skipped: the copy does not hold the version"
+# A redaction of a version the copy does not hold (`_absent_version`).
+_CACHES_ONLY = "only its key's cached answers and precedents: the copy does not hold the version"
 # The apply's exit code when nothing failed and it names an erasure it does not carry or a
 # key it leaves that the record does not prove a delete of, or the point is older than the
 # session erasures the record holds.
@@ -1138,13 +1141,15 @@ def _called(r: dict[str, Any], at: datetime, calls: list[_Call]) -> bool:
 
 
 def _record_key(r: dict[str, Any]) -> tuple[str, str, str, str]:
-    """A redacted version's key, less its org and namespace, taken off its row: the key its
-    typed records are read under (`_head_records`)."""
+    """A redacted version's key, less its org and namespace, taken off its row but for its
+    memory key: the key its typed records are read under (`_head_records`). The entry
+    keeps the memory key, by which the apply deletes the key's cached answers and
+    precedents in a copy that lacks the version (`_absent_version`)."""
     return (
         str(r.pop("agent")),
         str(r.pop("user_id")),
         str(r.pop("session_id")),
-        str(r.pop("memory_key")),
+        str(r["memory_key"]),
     )
 
 
@@ -2736,13 +2741,14 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     redaction leaves: then only what the redaction cleared beside the value that the
     store's head does not hold the same of, the version's typed records it deleted, and
     the key's cached answers and precedents, which it deleted whatever it cleared, on
-    every apply (`_scrub_beside`)."""
+    every apply (`_scrub_beside`). Those alone when the copy does not hold the version
+    (`_absent_version`)."""
     import server.memory.store as memory_repo
     from server.memory.app.curation import redact_version_with_copies
 
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     if held is None:
-        return "skipped: the copy does not hold the version"
+        return await _absent_version(run, e)
     redacted = held["redacted_at"] is not None
     # Scrubbed by an earlier entry's call in this run, read in a later batch, and not
     # ended by an apply's row yet.
@@ -2762,7 +2768,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         terms = held["holds_terms"] and held["terms"] != e["head_terms"]
         head = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
         if head is None:
-            return "skipped: the copy does not hold the version"
+            return _NOT_HELD
         records = await _records_dropped(run, e, head)
         return await _scrub_beside(run, e, head, held, quotes=quotes, terms=terms, records=records)
     if not run.apply:
@@ -2773,7 +2779,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     # unmarked row its history serves, so only this run's own call ends the version here.
     target = await memory_repo.find_history_target(org, memory_id, version, ch=run.ch)
     if target is None:
-        return "skipped: the copy does not hold the version"
+        return _NOT_HELD
     if target.redacted_at is not None and not again and (org, memory_id, version) in run.scrubbed:
         return await _scrubbed_with_earlier(e)
     reason, _, by = str(e["redaction_reason"]).rpartition("|")
@@ -2849,13 +2855,8 @@ async def _scrub_beside(
         return f"{WOULD}, {_VALUE_KEPT}"
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
-    deletes = (
-        memory_repo.delete_llm_response_cache_by_key,
-        memory_repo.delete_code_answers_by_key,
-        memory_repo.delete_ask_precedents_by_key,
-    )
-    removed = [await delete(org, target.memory_key, ch=run.ch) for delete in deletes]
-    if held["applied"] and not (quotes or terms or records) and not any(removed):
+    removed = await _key_caches_deleted(run, org, target.memory_key)
+    if held["applied"] and not (quotes or terms or records) and not removed:
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
     await _redacted(e)
@@ -2871,6 +2872,33 @@ async def _scrub_beside(
         )
     await _keep_history(run, e, held, target)
     return f"{ISSUED}, {_VALUE_KEPT}"
+
+
+async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
+    """A redaction of a version the copy does not hold. A backup that copied the cache
+    tables after the memory tables can hold an answer cached or a precedent recorded from
+    the version, which the store's redaction deleted with the key's others: those of the
+    entry's memory key are deleted, on every apply, as `_scrub_beside` deletes them. The
+    dry run counts no cache, so it lists the entry as it would issue it."""
+    if not run.apply:
+        return f"{WOULD}, {_CACHES_ONLY}"
+    if not await _key_caches_deleted(run, str(e["org"]), str(e["memory_key"])):
+        return _NOT_HELD
+    return f"{ISSUED}, {_CACHES_ONLY}"
+
+
+async def _key_caches_deleted(run: _Apply, org: str, memory_key: str) -> bool:
+    """The cached answers and precedents of `memory_key` deleted, as `memory.redact`
+    deletes them: whether any were."""
+    import server.memory.store as memory_repo
+
+    deletes = (
+        memory_repo.delete_llm_response_cache_by_key,
+        memory_repo.delete_code_answers_by_key,
+        memory_repo.delete_ask_precedents_by_key,
+    )
+    removed = [await delete(org, memory_key, ch=run.ch) for delete in deletes]
+    return any(removed)
 
 
 def _target_key(org: str, target: HistoryTarget) -> IdentityKey:

@@ -1081,3 +1081,90 @@ async def test_a_tombstone_carried_over_a_split_backup_s_head_leaves_none_of_its
         for table in ("memory", "memory_versions"):
             assert _count(ch_client, secret.format(table=table), o.org, s=_HEAD_SECRET) == 0
     assert not await o.served("u", "k")
+
+
+async def test_a_redaction_of_a_version_a_split_backup_lacks_clears_its_cached_quote(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backup copied the memory tables before the first version was written, and the
+    cache tables once an answer and a precedent quoting it were stored, the key in their
+    windows. After the backup the store replaced the version and redacted it, which
+    deleted both. The copy does not hold the version: the apply deletes the cached answer
+    and the precedent of its key, and a second apply finds nothing left."""
+    from server.cli import restore_carry
+    from server.core import instances
+    from server.knowledge.store import connected_accounts
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    async def no_worker_ran(ch: Any = None) -> int:
+        return 0
+
+    async def none_live(ch: Any, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
+    monkeypatch.setattr(instances, "read_live", none_live)
+    o = _Org(control_plane_url, mint_test_token)
+    key = f"quoted-{uuid.uuid4().hex[:8]}"
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}  # the key not written yet
+    k = {"agent": "a", "user_id": "u", "memory_key": key}
+    first = await o.call("memory.set", {**k, "value": f"the first head: {_HEAD_SECRET}"})
+    quote = f"the answer quotes {_HEAD_SECRET}"
+    ch_client.insert(
+        "loom.llm_response_cache",
+        [["m", uuid.uuid4().hex, o.org, o.ns, "answer", quote, [key]]],
+        column_names=["model", "key", "org", "namespace", "stage", "text", "window_keys"],
+    )
+    ch_client.insert(
+        "loom.memory_ask_precedents",
+        [[o.org, o.ns, uuid.uuid4().hex * 2, "which code?", quote, [key], [key]]],
+        column_names=[
+            "org",
+            "namespace",
+            "precedent_key",
+            "question",
+            "answer",
+            "cited_keys",
+            "window_keys",
+        ],
+    )
+    caches = ("llm_response_cache", "memory_ask_precedents")
+    backup |= {t: _rows(ch_client, o.org, t) for t in caches}  # copied after the memory tables
+    ended = datetime.now(UTC)
+    await o.set("u", key, "the second head")
+    scrub = {"memory_id": first["memory_id"], "version": str(first["version"]), "reason": "leak"}
+    assert (await o.call("memory.redact", scrub))["redacted"]
+    quoting = (
+        "SELECT count() FROM loom.{table} WHERE org = {{o:String}} "
+        "AND has(window_keys, {{k:String}})"
+    )
+    for table in caches:  # the redaction deleted both from the store
+        assert _count(ch_client, quoting.format(table=table), o.org, k=key) == 0, table
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    for table in caches:
+        assert _count(ch_client, quoting.format(table=table), o.org, k=key) == 1, table
+    for n in range(2):  # the second finds nothing left
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=True, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f" {first['memory_id']} v" in x]
+        cleared = "only its key's cached answers and precedents: the copy does not hold"
+        assert (cleared in line) is (n == 0), line
+        for table in caches:
+            assert _count(ch_client, quoting.format(table=table), o.org, k=key) == 0, (table, out)
