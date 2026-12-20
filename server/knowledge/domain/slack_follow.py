@@ -167,7 +167,7 @@ def waits(
     notice_sha256: str,
 ) -> bool:
     """The one rule every reader of the waiting channels applies; a channel the patterns
-    no longer match waits for nothing, as the next resolution drops it."""
+    no longer match waits for nothing, and a resolution that lists it drops it."""
     return (
         entry.get("follow") == "pending_notice"
         and still_matches(entry, follow)

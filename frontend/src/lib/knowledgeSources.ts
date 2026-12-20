@@ -2289,6 +2289,12 @@ const CLIENT_RE = /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-
 const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
 /** A slack source's channels: the server's MAX_SLACK_CHANNELS. */
 export const MAX_SLACK_CHANNELS = 50;
+
+/** How many channels a slack form may name: the follow item, when Follow channels is on,
+ *  takes one of the MAX_SLACK_CHANNELS items, as the server counts it. */
+export function slackChannelCap(follow: boolean): number {
+  return MAX_SLACK_CHANNELS - (follow ? 1 : 0);
+}
 /** A follow item's patterns in each of its lists, and one pattern: the server's
  *  MAX_FOLLOW_GLOBS and _GLOB_RE (MAX_GLOB_CHARS characters at most). */
 export const MAX_FOLLOW_GLOBS = 20;
@@ -2417,7 +2423,7 @@ function slackProblems(f: SourceForm): string[] {
   const ids = slackChannelIds(f.channels);
   const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
-  const cap = MAX_SLACK_CHANNELS - (f.follow ? 1 : 0);
+  const cap = slackChannelCap(f.follow);
   if (ids.length > cap) {
     problems.push(f.follow ? `At most ${cap} channels beside the follow item.` : `At most ${cap} channels.`);
   }

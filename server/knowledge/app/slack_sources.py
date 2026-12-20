@@ -519,7 +519,7 @@ def channels_answer(
             continue
         if entry["follow"] == "pending_notice":
             if not slack_follow.still_matches(entry, follow):
-                continue  # the next resolution drops it, nothing of it read
+                continue  # a resolution that lists it drops it, nothing of it read
             if conf := slack_follow.starting(entry, confirmed.get(cid), digest):
                 entry |= {"follow": "reading", "read_from": conf.at, "confirmed_at": conf.at}
         if not every_follow and entry["follow"] != "reading":
