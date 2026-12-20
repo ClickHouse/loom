@@ -15,10 +15,10 @@ transaction of the erasure step `pg_reports.delete` holds alone.
 
 The row codec keeps what ClickHouse answers: a read returns the ClickHouse columns
 (`reports.COLUMNS`), times naive UTC and arrays as lists. The people's words (`WORDS`) are
-stored as json.dumps of their text, so a NUL in them round-trips, in UTF-8 unless the text
-holds a lone surrogate, which only the ASCII escape can store; `search` and
-`resolution_action` are stored as the ASCII JSON text the writer gives. Every other text a
-write binds is checked first: text Postgres cannot store is refused with 422 naming its
+stored as json.dumps of their text, so a NUL in them round-trips. That text is UTF-8,
+ASCII-escaped only when the words hold a lone surrogate, which UTF-8 cannot encode. `search`
+and `resolution_action` are stored as the ASCII JSON text the writer gives. Every other text
+a write binds is checked first: text Postgres cannot store is refused with 422 naming its
 column (`refuse_unstorable`), and a read that binds such text answers as for no row, since
 no row holds it. `person_keys` is computed from the columns a user erasure reads on every
 write (`reports.row_person_keys`).
@@ -129,7 +129,10 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
         val = row[c]
         if c in WORDS:
             text = str(val)
-            val = json.dumps(text, ensure_ascii=pg.unstorable(text))
+            # json.dumps escapes a NUL; only a lone surrogate needs the ASCII form.
+            val = json.dumps(text, ensure_ascii=False)
+            if pg.unstorable(val):
+                val = json.dumps(text)
         elif c in _TIMES:
             val = _millisecond(val)
         elif c in _ARRAYS:

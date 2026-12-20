@@ -175,14 +175,16 @@ def test_text_postgres_cannot_store_is_refused_naming_its_column(column: str, va
 
 
 def test_words_postgres_cannot_store_as_text_are_written() -> None:
-    row = _row(problem="\x00", reason="\ud800 é")
+    row = _row(problem="\x00 é字", reason="\ud800 é")
     pg_reports.refuse_unstorable(row)
     assert pg_reports.copyable(row)
     stored = dict(zip(pg_reports._STORED, pg_reports._values(row), strict=True))
-    # A lone surrogate is stored escaped, as UTF-8 cannot encode it.
+    # A NUL is escaped and the rest kept in UTF-8. Words with a lone surrogate are stored
+    # ASCII-escaped, as UTF-8 cannot encode it.
+    assert stored["problem"] == '"\\u0000 é字"' and not pg.unstorable(stored["problem"])
     assert stored["reason"] == '"\\ud800 \\u00e9"' and not pg.unstorable(stored["reason"])
     back = pg_reports._out(stored)
-    assert (back["problem"], back["reason"]) == ("\x00", "\ud800 é")
+    assert (back["problem"], back["reason"]) == ("\x00 é字", "\ud800 é")
 
 
 def test_words_keep_their_utf8() -> None:
