@@ -193,6 +193,12 @@ export function optOutRewrite(row: Row): boolean {
   return row.event_type === REWRITTEN && subjectRecord(row.subject)["cause"] === "attribution_opt_out";
 }
 
+/** Whether a purge took the versions below a meeting's head for the attribution opt-out,
+ *  which never purges a whole meeting. */
+export function optOutPurge(row: Row): boolean {
+  return row.event_type === PURGED && causeOf(row) === "attribution_opt_out";
+}
+
 /** (turns, participants) of a rewrite; a missing or non-integer value reads 0. */
 export function rewriteCounts(row: Row): [number, number] {
   const s = subjectRecord(row.subject);
@@ -253,6 +259,9 @@ function sentence(
   switch (row.event_type) {
     case PURGED:
     case REMOVED:
+      // The opt-out purges only the versions below a meeting's head; the meeting stays.
+      if (optOutPurge(row))
+        return `Older versions of it were deleted for good ${causeBy(causeOf(row), kind)} on ${at}${passed}.`;
       return `Deleted for good ${causeBy(causeOf(row), kind)} on ${at}${passed}.`;
     case DEFERRED: {
       const cause = causeOf(row);
@@ -263,7 +272,9 @@ function sentence(
       if (retentionRewrite(row))
         return `Older messages were removed from it by its source's retention on ${at}${passed}.`;
       if (optOutRewrite(row))
-        return `People on the attribution opt-out list were renamed Participant in it on ${at}; their words stay.`;
+        return turns === 0 && participants > 0
+          ? `People on the attribution opt-out list were removed from its participant list on ${at}.`
+          : `People on the attribution opt-out list were renamed Participant in it on ${at}; their words stay.`;
       return turns === 0 && participants > 0
         ? `A person was removed from its participant list by a speaker erasure on ${at}.`
         : `A person's words were removed from it by a speaker erasure on ${at}.`;
@@ -466,6 +477,12 @@ export function groupLabel(
       source: "",
       tail: "",
     };
+  if (optOutPurge(first))
+    return {
+      lead: `Older versions purged from ${count} ${plural(n, "meeting")} ${causeBy(causeOf(first), "")}`,
+      source: "",
+      tail: "",
+    };
   switch (first.event_type) {
     case REMOVED: {
       const types = new Set(item.rows.map((r) => text(subjectRecord(r.subject)["item_type"])));
@@ -500,7 +517,9 @@ export function groupLine(row: Row, rows: readonly Row[], kinds: SourceKinds): s
     return `${turns.toLocaleString()} older ${plural(turns, "message")} removed`;
   }
   if (optOutRewrite(row)) {
-    const [turns] = rewriteCounts(row);
+    const [turns, participants] = rewriteCounts(row);
+    if (turns === 0 && participants > 0)
+      return `${participants.toLocaleString()} ${plural(participants, "participant")} removed`;
     return `${turns.toLocaleString()} ${plural(turns, "turn")} renamed Participant`;
   }
   const facts = removalOf(row, rows);
