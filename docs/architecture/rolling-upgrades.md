@@ -11448,7 +11448,35 @@ in ClickHouse as before.
      head with a column the build does not know; the mixed-version gate checks the refusal
      and `ignored_args` on a search and a source write under the ClickHouse authority.
 
-548. **An erasure's audit rows around its ledger rows** (migration
+548. **A source's declared rate and the rate surfaces** (`rate_budget` on
+     `knowledge.source.add`, `.update` and `.inspect`; `rate` on `knowledge.source.list`,
+     `.inspect` and `knowledge.catalog`; the live status `rate_limited`; the setting
+     `knowledge_source_age_objective_factor`; no migration): N stores `"rate_budget"` in
+     the `options_json` of a source Loom reads with its own client only when one is set,
+     as rule 110 stores `mine_decisions`, and in the sync detail of a source assigned to
+     a worker, never in its assignment, whose strict decoder N-1 would refuse. N-1 does
+     not know the field: on add and update it names it in `ignored_args` and applies the
+     rest of the call, so an update that names only `rate_budget` is refused as one that
+     changes nothing (`BAD_CONFIG`), and on a source assigned to a worker as any update
+     but `paused` (`SOURCE_WORKER_OWNED`). It lists and inspects without it. A row N-1
+     writes again (an items update, a rotation) loses the key, which reads as no
+     declared rate, so an admin who set one during a rollout reads `rate_budget` from
+     `knowledge.source.inspect` after it and sets it again where it is missing; an N-1
+     worker commit keeps the sync detail's key (`after = dict(detail)`). N-1's draws
+     carry the documented rates alone, so a declared rate binds only N's draws until the
+     rollout ends, and the budget's stored `declared_rps` follows the build that drew
+     last. `rate`, the inspected `rate_budget` and a named live source's `rate_limited`
+     come from N alone; N-1 answers such a source `unavailable`. A source's `behind`
+     bound moves from twice the sync interval to the interval times the factor (3 by
+     default): coverage answered by N-1 and N may differ on `behind` while both serve,
+     and the catalogue's content clock, which N-1 writes at three intervals, follows an
+     admin's change of the factor once N alone refreshes it. A rollback leaves keys N-1
+     carries forward unread and drops them on the rows it writes again. No store is
+     added: the value holds numbers, and the metrics carry no tenant value.
+     `tests/unit/test_source_rate_budget.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+549. **An erasure's audit rows around its ledger rows** (migration
      `305_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, another before the
@@ -11522,7 +11550,7 @@ in ClickHouse as before.
      `tests/unit/test_audit_retention.py` and `tests/unit/test_retention_overrides.py`
      check N's side, and the mixed-version gate does not check this rule.
 
-549. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
+550. **A delete's audit row names the tombstone it wrote** (no migration, no stored form,
      no statement): N's `memory.delete` answer adds `removed_agent` and
      `removed_session_id`, the identity of the row it tombstoned, and its audit row adds
      them with `tombstoned` and `version`, the tombstone's version as decimal text. N's

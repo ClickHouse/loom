@@ -6882,6 +6882,7 @@ export interface CatalogCard {
   examples?: CardExample[];
   probe?: ProbeView | null;
   missing_fields?: string[];
+  rate?: KnowledgeSourceRate | null;
 }
 
 export interface ModeView {
@@ -6948,6 +6949,15 @@ export interface ExampleResult {
   example: number;
   outcome: "ok" | "no_hit" | "unknown";
   reason?: string;
+}
+
+export interface KnowledgeSourceRate {
+  state?: "ok" | "throttled" | "paused" | "unknown";
+  declared_rps?: number | null;
+  learned_rps?: number | null;
+  rate_rps?: number | null;
+  paused_until?: string;
+  rate_limited_24h?: number;
 }
 
 export interface KnowledgeCatalogOutput {
@@ -9669,7 +9679,7 @@ export interface KnowledgeLiveHit {
 export interface LiveSourceOutcome {
   namespace: string;
   name: string;
-  status: "searched" | "skipped" | "unavailable" | "cut_off" | "not_found";
+  status: "searched" | "skipped" | "unavailable" | "rate_limited" | "cut_off" | "not_found";
   hits?: number;
   reason?: "" | "kind" | "owner" | "inactive" | "limit" | "hits" | "time";
 }
@@ -9748,6 +9758,15 @@ export interface RuleInput {
   requester?: string;
 }
 
+export interface KnowledgeSourceRateBudget {
+  /** Requests a second, 0.01 to 10000, of each kind of request the source's client sends that `classes` does not name; null: the upstream's documented rate, else lea */
+  declared_rps?: number | null;
+  /** Requests sent back to back at most, beside declared_rps or classes, and at most 100 times the lowest of those rates; null: the larger of 1 and the rate. A large */
+  burst?: number | null;
+  /** Requests a second, 0.01 to 10000, per method class of the kind's client, such as a chat method; a class not named runs at declared_rps, else its documented rate */
+  classes?: Record<string, number>;
+}
+
 export interface KnowledgeSourceAddInput {
   /** The org. */
   org: string;
@@ -9801,6 +9820,8 @@ export interface KnowledgeSourceAddInput {
   archived_on?: string | "" | null;
   /** The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another n */
   preferred_sources?: string[] | null;
+  /** Namespace admins only: the source's declared upstream rate; refused for a crawl source. Default none: each request runs at its documented rate. */
+  rate_budget?: KnowledgeSourceRateBudget | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -10355,6 +10376,10 @@ export interface KnowledgeSourceInspectOutput {
   decisions?: SourceDecisions;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it  */
   card?: SourceCardSummary | null;
+  /** The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin  */
+  rate_budget?: KnowledgeSourceRateBudget | null;
+  /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
+  rate?: KnowledgeSourceRate | null;
   /** A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. */
   archive_imports?: KnowledgeSourceArchiveImport[];
 }
@@ -10443,6 +10468,8 @@ export interface KnowledgeSourceEntry {
   cascade?: CascadeCounts | null;
   /** The source's card: the admin's description, tags and grade, and to a namespace admin the lint findings on its description; null when it could not be read. */
   card?: SourceCardSummary | null;
+  /** The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else */
+  rate?: KnowledgeSourceRate | null;
 }
 
 export interface KnowledgeSourceCopyCounts {
@@ -10876,6 +10903,8 @@ export interface KnowledgeSourceUpdateInput {
   archived_on?: string | "" | null;
   /** The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another n */
   preferred_sources?: string[] | null;
+  /** Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declare */
+  rate_budget?: KnowledgeSourceRateBudget | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {

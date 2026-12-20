@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shlex
 import sys
 import unicodedata
@@ -86,6 +87,7 @@ from server.cli._client import (
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
 from server.core.hashing import sha256_text
+from server.knowledge.domain.rate_budget import HOLD_MAX_S, RPS_MIN, burst_max
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -267,7 +269,8 @@ def _register_add(ssub: Any) -> None:
         "add",
         help="Register a source from links or items (a recording source: Zoom meeting ids), "
         "probed with the credential before anything is stored; a source added with a "
-        "credential file is read by every reader of the namespace (knowledge.source.add).",
+        "credential file is read by every reader of the namespace; a namespace admin may "
+        "declare its upstream rate (knowledge.source.add).",
     )
     _common(p_add)
     p_add.add_argument("--name", required=True, help="The source's name in the namespace")
@@ -341,6 +344,7 @@ def _register_add(ssub: Any) -> None:
     )
     _attesting(p_add)
     _kind_option(p_add)
+    _rating(p_add)
     p_add.set_defaults(func=_cmd_add)
 
 
@@ -367,8 +371,8 @@ def _register_update(ssub: Any) -> None:
         help="Add and remove a source's items, read a Slack channel again, confirm the notice "
         "of its followed channels or change its backfill window, change its file kinds or "
         "turn its decision mining on or off, the added items probed with the stored "
-        "credential; pause or resume a worker source; or set a source's card "
-        "(knowledge.source.update).",
+        "credential; pause or resume a worker source; set a source's card; or declare its "
+        "upstream rate (knowledge.source.update).",
         # A flag is spelled out: `--confirm` is no `--confirm-channel`, which starts reading.
         allow_abbrev=False,
     )
@@ -412,6 +416,7 @@ def _register_update(ssub: Any) -> None:
     _attesting(p_update)
     _carding(p_update)
     _kind_option(p_update)
+    _rating(p_update, clears=True)
     p_update.set_defaults(func=_cmd_update)
 
 
@@ -715,6 +720,115 @@ def _attesting(p: argparse.ArgumentParser) -> None:
         "confirms, or whose window it widens; without it such a call prints the notice and "
         "writes nothing, and a dry run of such a call prints it either way",
     )
+
+
+_CLASS_RPS_FORM = "expected CLASS=RPS, for example conversations.history=0.8"
+
+
+def _finite(text: str, least: float) -> float | None:
+    """`text` as a finite number of at least `least`; None for anything else, `nan` and
+    `inf` among them."""
+    try:
+        n = float(text)
+    except ValueError:
+        return None
+    return n if n >= least and math.isfinite(n) else None
+
+
+def _declared_rps(value: str) -> float:
+    """`--declared-rps`: requests a second, at least RPS_MIN."""
+    if (rps := _finite(value, RPS_MIN)) is None:
+        raise argparse.ArgumentTypeError(
+            f"expected requests a second of at least {RPS_MIN:g}, for example 2"
+        )
+    return rps
+
+
+def _burst(value: str) -> float:
+    """`--burst`: requests sent back to back, at least 1."""
+    if (n := _finite(value, 1)) is None:
+        raise argparse.ArgumentTypeError("expected a number of requests, at least 1")
+    return n
+
+
+def _class_rps(value: str) -> tuple[str, float]:
+    """`--class-rps`: a method class and its rate, `CLASS=RPS`."""
+    name, eq, rate = value.partition("=")
+    rps = _finite(rate, RPS_MIN) if eq and name else None
+    if rps is None:
+        raise argparse.ArgumentTypeError(_CLASS_RPS_FORM)
+    return name, rps
+
+
+def _rating(p: argparse.ArgumentParser, *, clears: bool = False) -> None:
+    """The declared upstream rate's flags, each None or [] when not given; `clears` adds
+    `--no-rate-budget`. Setting a rate needs namespace administration."""
+    p.add_argument(
+        "--declared-rps",
+        type=_declared_rps,
+        default=None,
+        metavar="RPS",
+        help="Namespace admins: requests a second of every kind of request the source sends "
+        "that --class-rps does not name; default the upstream's documented rate. A source "
+        "assigned to a worker stores it, but its worker's own requests do not run at it",
+    )
+    p.add_argument(
+        "--burst",
+        type=_burst,
+        default=None,
+        metavar="N",
+        help="With a declared rate: requests sent back to back at most, up to 100 seconds of "
+        "requests at the lowest rate given; default the larger of 1 and the rate",
+    )
+    p.add_argument(
+        "--class-rps",
+        type=_class_rps,
+        action="append",
+        default=[],
+        metavar="CLASS=RPS",
+        help="Requests a second of one method class of the kind's client, such as "
+        "conversations.history=0.8; repeatable",
+    )
+    if clears:
+        p.add_argument(
+            "--no-rate-budget",
+            action="store_true",
+            default=None,
+            help="Clear the source's declared rate: each request runs at its documented rate",
+        )
+
+
+def _rate_refused(args: argparse.Namespace) -> bool:
+    """Print why the run's rate flags send no rate the server takes; False when they do."""
+    rated = (args.declared_rps, args.burst, args.class_rps) != (None, None, [])
+    cap = burst_max(_rate_budget(args) or {})
+    if getattr(args, "no_rate_budget", None) and rated:
+        refusal = "--no-rate-budget goes without --declared-rps, --burst and --class-rps"
+    elif args.burst is not None and not cap:
+        refusal = "--burst goes with --declared-rps or --class-rps: alone it limits no request"
+    elif args.burst is not None and args.burst > cap:
+        refusal = (
+            f"--burst is at most {cap:g} at the lowest rate given: a burst holds the budget "
+            f"back burst/rate seconds, {HOLD_MAX_S:g} at most"
+        )
+    else:
+        return False
+    print(refusal, file=sys.stderr)
+    return True
+
+
+def _rate_budget(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The `rate_budget` the run's flags send: None for none, {} for `--no-rate-budget`."""
+    if getattr(args, "no_rate_budget", None):
+        return {}
+    budget: dict[str, Any] = {}
+    if args.declared_rps is not None:
+        budget["declared_rps"] = args.declared_rps
+    if args.burst is not None:
+        budget["burst"] = args.burst
+    if args.class_rps:
+        budget["classes"] = dict(args.class_rps)
+    return budget or None
 
 
 def _pausing(p: argparse.ArgumentParser) -> None:
@@ -1605,6 +1719,10 @@ def _cmd_add(args: argparse.Namespace) -> int:
         if options is None:
             return 2
         body["kind_options"] = options
+    if _rate_refused(args):
+        return 2
+    if (budget := _rate_budget(args)) is not None:
+        body["rate_budget"] = budget
     slack = args.kind.strip().lower() == "slack"
     notice_free = slack and _notice_free(args, fields)
     if notice_free:
@@ -2004,9 +2122,12 @@ def _show_removed(out: dict[str, Any]) -> None:
         print(sentence, file=sys.stderr)
 
 
+# The dests of the declared rate's options of `update`, each None or [] when not given.
+_RATE_OPTIONS = ("declared_rps", "burst", "class_rps", "no_rate_budget")
 # The dests of every `update` flag that changes the source, each None or [] when not
 # given (`--no-mining` gives False): `--pause`, `--resume` and the card options
-# (`_CARD_OPTIONS`) are given without them.
+# (`_CARD_OPTIONS`) are given without them, and the rate options beside `--pause` and
+# `--resume` alone.
 _UPDATE_CHANGES = (
     "link",
     "item",
@@ -2022,6 +2143,7 @@ _UPDATE_CHANGES = (
     "mining",
     "members_notified",
     "kind_option",
+    *_RATE_OPTIONS,
 )
 # The dests of the card options of `update`, each None, [] or False when not given.
 _CARD_OPTIONS = (
@@ -2206,9 +2328,27 @@ def _card_update(args: argparse.Namespace) -> int:
     return check.exit_code(code)
 
 
+def _rate_update(args: argparse.Namespace) -> int:
+    """The declared rate's options of `update`, sent alone or, for a source assigned to a
+    worker, beside `--pause` or `--resume`."""
+    others = [d for d in _UPDATE_CHANGES if d not in _RATE_OPTIONS]
+    if any(getattr(args, d) not in (None, []) for d in others):
+        print("rate options go alone, or beside --pause or --resume", file=sys.stderr)
+        return 2
+    if _rate_refused(args):
+        return 2
+    body: dict[str, Any] = {"name": args.name, "rate_budget": _rate_budget(args)}
+    if args.paused is not None:
+        body["paused"] = args.paused
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _cmd_update(args: argparse.Namespace) -> int:
     if _card_asked(args):
         return _card_update(args)
+    if any(getattr(args, d) not in (None, []) for d in _RATE_OPTIONS):
+        return _rate_update(args)
     if args.paused is not None:
         return _pause(args)
     # Each refusal stops the command, so only the first one is printed.
@@ -2680,7 +2820,7 @@ def _cmd_live(args: argparse.Namespace) -> int:
 # not a setting: the most entries `live_sources` of `knowledge.search` takes.
 _MAX_LIVE_SOURCES = 3
 # An outcome's status and reason in words; a word not listed is printed as sent.
-_LIVE_STATUS = {"cut_off": "cut off", "not_found": "not found"}
+_LIVE_STATUS = {"cut_off": "cut off", "rate_limited": "rate limited", "not_found": "not found"}
 _LIVE_REASON = {
     ("skipped", "kind"): "not a connected source with its own search",
     ("skipped", "owner"): "another person's connected source",

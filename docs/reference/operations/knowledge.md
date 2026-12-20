@@ -1400,6 +1400,7 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated'] \| None` | `None` | How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. |
 | `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
 | `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
+| `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only: the source's declared upstream rate; refused for a crawl source. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1571,6 +1572,8 @@ One document source: its items, sync state, documents and who reads its copies.
 | `cascade` | `CascadeCounts` | Decisions mined from this source's documents that the cascade retired, deleted for good or kept after their document was removed. |
 | `decisions` | `SourceDecisions` | Decisions mined from this source's live documents: those a removal would retire or delete, and those a person stands behind that would stay. |
 | `card` | `SourceCardSummary \| None` | The source's card: the admin's description, tags and grade, and to a namespace admin its item descriptions, item tags and the lint findings on it; null when it could not be read. |
+| `rate_budget` | `KnowledgeSourceRateBudget \| None` | The source's declared upstream rate as stored, with nulls for none, to a namespace admin for a source that takes one, and a connected source's only to an admin who owns it; absent otherwise. |
+| `rate` | `KnowledgeSourceRate \| None` | The source's upstream budget as the budget store holds it, to a namespace admin, and a connected source's only to an admin who owns it; absent for everyone else, and when the store did not answer (noted rate_unread). |
 | `archive_imports` | `list[KnowledgeSourceArchiveImport]` | A chat source's newest five archive import jobs, newest first; namespace admins only, [] for anyone else. |
 
 ## `knowledge.source.list`
@@ -1880,6 +1883,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `examples` | `list[CardExample] \| None` | `None` | Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. |
 | `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
 | `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
+| `rate_budget` | `KnowledgeSourceRateBudget \| None` | `None` | Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declared upstream rate; {} clears it, null leaves it as stored. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

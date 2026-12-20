@@ -14,13 +14,15 @@ import pydantic
 import pytest
 
 from server.auth.jwt import AuthInfo
+from server.core import gcra
+from server.core.upstream_budget import BudgetKey
 from server.knowledge.api.models_catalog import (
     CATALOG_FIELDS,
     CatalogCard,
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
 )
-from server.knowledge.app import catalog, catalog_probe
+from server.knowledge.app import catalog, catalog_probe, sync_health
 from server.knowledge.domain import kinds
 from server.knowledge.domain.catalog_card import access_digest, parse_examples
 from server.knowledge.domain.coverage_state import source_state
@@ -28,6 +30,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store.catalog import stat_row
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.upstream_budget_fake import FakeBudgets
 
 ORG, NS, OTHER = "acme", "support", "finance"
 MIRROR = "acl-" + "f" * 24
@@ -798,13 +801,59 @@ def test_the_card_state_is_the_source_state(
     if detail is not None:
         world.states[(NS, "chat")] = detail
     card = _card(_ask(), "chat")
-    judged, _, _ = source_state(
+    judged = source_state(
         SHARED,
         detail,
         now=NOW,
         sync_interval_s=int(settings.knowledge_source_sync_interval_seconds),
-    )
+        age_factor=settings.knowledge_source_age_objective_factor,
+    ).state
     assert card.state == judged == expected
+
+
+def test_an_admin_reads_the_budget_pause_on_the_card_a_viewer_reads_none(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """The pause's end is the store's instant, named as every surface names it; a viewer
+    reads no rate, and a card asked without `rate` carries none."""
+    until = upstream_budgets.now + 120
+    for method_class in ("conversations.history", "users.info"):
+        key = BudgetKey(ORG, f"source:{SHARED.source_id}", "slack", method_class)
+        upstream_budgets.rows[key] = dataclasses.replace(gcra.EMPTY, paused_until=until)
+    assert _card(_ask(fields=["rate"]), "chat").rate is None
+    world.admin = {NS}
+    rate = _card(_ask(fields=["rate"]), "chat").rate
+    assert rate is not None and rate.state == "paused"
+    assert rate.paused_until == sync_health.paused_text(datetime.fromtimestamp(until, UTC))
+    assert _card(_ask(fields=["clocks"]), "chat").rate is None
+    assert _card(_ask(fields=["rate"]), "private").rate is not None
+
+
+def test_a_connected_sources_card_carries_no_budget(
+    world: _World, upstream_budgets: FakeBudgets
+) -> None:
+    """A connected source's budget is its owner's account connection's, drawn by their
+    work in every namespace: its card holds no rate for an admin, and the read leaves it
+    out."""
+    connected = dataclasses.replace(PRIVATE, credential_mode="connected", connection_id="conn-1")
+    world.sources[NS] = [SHARED, connected]
+    world.admin = {NS}
+    key = BudgetKey(ORG, "connection:conn-1", "slack", "conversations.history")
+    upstream_budgets.rows[key] = dataclasses.replace(
+        gcra.EMPTY, paused_until=upstream_budgets.now + 120
+    )
+    scanned: list[BudgetKey] = []
+    scan = upstream_budgets.scan
+
+    async def recorded(org: str, keys: Any) -> Any:
+        scanned.extend(keys)
+        return await scan(org, keys)
+
+    upstream_budgets.scan = recorded  # type: ignore[method-assign]
+    out = _ask(fields=["rate"])
+    assert _card(out, "private").rate is None
+    assert _card(out, "chat").rate is not None
+    assert scanned and all(k.credential_id != "connection:conn-1" for k in scanned)
 
 
 def test_an_extra_namespace_the_caller_cannot_read_is_left_out_unnamed(world: _World) -> None:

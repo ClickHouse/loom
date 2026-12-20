@@ -169,6 +169,7 @@
  "knowledge_search_rerank_timeout_s",
  "knowledge_search_rerank_top",
  "knowledge_source_absent_share_max",
+ "knowledge_source_age_objective_factor",
  "knowledge_source_archive_jobs_max_per_org",
  "knowledge_source_archive_max_bytes",
  "knowledge_source_deletion_lag_max_seconds",

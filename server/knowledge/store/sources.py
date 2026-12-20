@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -57,9 +58,11 @@ from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
 from server.core.grant_sql import LIVE_GRANT
 from server.core.hashing import hash_text
+from server.core.logging_config import log_value
 from server.core.naming import not_reserved_sql
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain import rate_budget
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
     assigned_prefix,
@@ -109,6 +112,8 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import pg_source_retirements, pg_sources, source_retirements
 from server.knowledge.store.source_retirements import Retirement
 from server.settings import settings
+
+log = logging.getLogger(__name__)
 
 TABLE = "loom.knowledge_sources"
 STATE_TABLE = "loom.code_index_state"
@@ -329,6 +334,28 @@ def _kind_options(native: dict[str, Any]) -> dict[str, Any]:
     return dict(stored) if isinstance(stored, dict) else {}
 
 
+# The sources whose stored rate_budget did not read, each logged once by this process:
+# every list, turn and card reads the row again.
+_UNREAD_RATE_BUDGETS: set[str] = set()
+
+
+def _rate_budget(row: dict[str, Any], native: dict[str, Any]) -> dict[str, Any]:
+    """A native row's declared rate as stored; one that does not read back is none, so no
+    draw runs at a rate nobody declared, and inspect answers none."""
+    found = rate_budget.parsed(native.get("rate_budget"))
+    if found is not None:
+        return found
+    source_id = str(row.get("source_id") or "")
+    if source_id not in _UNREAD_RATE_BUDGETS:
+        _UNREAD_RATE_BUDGETS.add(source_id)
+        log.warning(
+            "knowledge source %s/%s: its stored rate_budget does not read; none applies",
+            log_value(str(row.get("namespace") or "")),
+            log_value(str(row.get("name") or "")),
+        )
+    return {}
+
+
 def _source(row: dict[str, Any]) -> KnowledgeSource:
     created = row.get("created_at")
     updated = row.get("updated_at")
@@ -378,6 +405,7 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         mine_decisions=native.get("mine_decisions") is not False,
         repo=str(native.get("repo") or ""),
         kind_options=_kind_options(native),
+        rate_budget=_rate_budget(row, native),
         created_by=str(row.get("created_by") or ""),
         active=bool(row.get("active")),
         pending_delete=bool(row.get("pending_delete")),
@@ -842,6 +870,7 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({"mine_decisions": False} if not src.mine_decisions else {}),
             **({"repo": src.repo} if src.repo else {}),
             **({"kind_options": src.kind_options} if src.kind_options else {}),
+            **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
         }
     return {
         "kind": src.kind if id_list_config(src) is not None else "",

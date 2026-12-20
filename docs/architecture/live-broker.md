@@ -98,9 +98,10 @@ Every upstream call a leg's runner sends draws on its credential's
 the leg's attempts (`budget_scope`): the `live` class, the caller's principal set as the
 principal (`service` for Loom's own legs), the leg's deadline as the scope's, and 5
 seconds at most of waiting out one refusal. A source's native search draws on the budget
-its sync turns draw on, its account connection's or its own (`source_draw.key_parts`);
-any other leg draws on its registration's id as the credential and its engine as the
-upstream (`budget_prefix`). The renewal of a search's hits opens the same scope.
+its sync turns draw on, its account connection's or its own (`source_draw.key_parts`), at
+the rate its admin declared (`Leg.declared`, from `source_draw.declared_of`); any other
+leg draws on its registration's id as the credential and its engine as the upstream
+(`budget_prefix`). The renewal of a search's hits opens the same scope.
 
 - A budget that refuses past the wait reads `rate_limited`, and nothing is sent. So does
   an upstream's own rate limit, which its client reports to the budget, pausing it for

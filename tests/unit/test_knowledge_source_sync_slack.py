@@ -1163,8 +1163,9 @@ def test_a_rate_limit_in_a_listing_ends_the_turn_and_records_when_to_ask_again(
     world.slack.queue("conversations.history", httpx.Response(429, headers={"Retry-After": "60"}))
     result = _turn(world, src, monkeypatch)
     assert result.status == "rate_limited"
+    # On the budget store's clock, which names the pause on every surface.
     paused = datetime.fromisoformat(result.paused_until).timestamp()
-    assert paused == pytest.approx(time.time() + 60, abs=2)
+    assert paused == pytest.approx(world.budgets.now + 60, abs=1)
 
 
 def test_a_thread_past_the_message_bound_is_given_up(
@@ -1878,7 +1879,7 @@ def test_a_rate_limit_in_the_reply_round_keeps_its_place_and_holds_replies_back_
     limited = _turn(world, src, monkeypatch)
     assert limited.status == "rate_limited"
     paused = datetime.fromisoformat(limited.paused_until).timestamp()
-    assert paused == pytest.approx(time.time() + 60, abs=2)
+    assert paused == pytest.approx(world.budgets.now + 60, abs=1)
     assert limited.kind_state[source_sync_slack.OLDER]["after"] == ""
     world.advance(30)
     waiting = _turn(world, src, monkeypatch)

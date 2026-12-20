@@ -2378,6 +2378,64 @@ describe("SourcesList", () => {
     ).toEqual(["Check", "Sync now", "Privacy and retention…", "Retire"]);
   });
 
+  // Fails when the declared rate of a connected source, which paces its owner's account
+  // connection in every namespace, is offered to an admin who does not own it.
+  it("offers Rate… on a connected source only to its owner", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("own-files", "alice"), connectedSource("another-owner", "bob")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const labels = async (name: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${name}` });
+      const found = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      await userEvent.keyboard("{Escape}");
+      return found;
+    };
+    expect(await labels("own-files")).toContain("Rate…");
+    expect(await labels("another-owner")).not.toContain("Rate…");
+  });
+
+  // Fails when a reader who administers nothing sees a Rate column, or when an admin's
+  // paused row names another instant than the one the server sent.
+  it("shows an admin the Rate column, a pause's end at the instant the server named", async () => {
+    const until = "2030-01-01T00:01:30+00:00";
+    const rate = {
+      state: "paused",
+      declared_rps: 2,
+      learned_rps: null,
+      rate_rps: 2,
+      paused_until: until,
+      rate_limited_24h: 1,
+    };
+    const paused = {
+      ...LISTED.sources[0]!,
+      rate,
+      sync: { ...LISTED.sources[0]!.sync, status: "rate_limited", paused_until: until },
+    };
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [paused] });
+    const { unmount } = render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const label = await screen.findByText("Rate", { selector: "dt" });
+    const value = must(label.nextElementSibling as HTMLElement | null, "the Rate value");
+    expect(value).toHaveTextContent(`Paused until`);
+    expect(value).toHaveTextContent(listTimeTitle(until));
+    expect(must(value.querySelector("time"), "the pause's time")).toHaveAttribute(
+      "datetime",
+      new Date(until).toISOString(),
+    );
+    expect(screen.getByText(new RegExp(`continues at ${listTimeTitle(until)}`))).toBeInTheDocument();
+    unmount();
+    writer();
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.queryByText("Rate", { selector: "dt" })).toBeNull();
+  });
+
   it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({

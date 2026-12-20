@@ -17824,6 +17824,7 @@ class CatalogCard(TypedDict, total=False):
     examples: NotRequired[list["CardExample"]]
     probe: NotRequired[Optional["ProbeView"]]
     missing_fields: NotRequired[list[str]]
+    rate: NotRequired[Optional["KnowledgeSourceRate"]]
 
 
 class ModeView(TypedDict, total=False):
@@ -17890,6 +17891,17 @@ class ExampleResult(TypedDict, total=False):
     example: Required[int]
     outcome: Required[Literal["ok", "no_hit", "unknown"]]
     reason: NotRequired[str]
+
+
+class KnowledgeSourceRate(TypedDict, total=False):
+    "A source's upstream budget as the budget store holds it, shown to namespace admins:"
+
+    state: NotRequired[Literal["ok", "throttled", "paused", "unknown"]]
+    declared_rps: NotRequired[Optional[float]]
+    learned_rps: NotRequired[Optional[float]]
+    rate_rps: NotRequired[Optional[float]]
+    paused_until: NotRequired[str]
+    rate_limited_24h: NotRequired[int]
 
 
 class KnowledgeCitationsCheckInput(TypedDict, total=False):
@@ -21448,7 +21460,9 @@ class LiveSourceOutcome(TypedDict, total=False):
 
     namespace: Required[str]
     name: Required[str]
-    status: Required[Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]]
+    status: Required[
+        Literal["searched", "skipped", "unavailable", "rate_limited", "cut_off", "not_found"]
+    ]
     hits: NotRequired[int]
     reason: NotRequired[Literal["", "kind", "owner", "inactive", "limit", "hits", "time"]]
 
@@ -21497,6 +21511,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     ]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     dry_run: NotRequired[bool]
 
 
@@ -21553,6 +21568,14 @@ class RuleInput(TypedDict, total=False):
     requester: NotRequired[str]
 
 
+class KnowledgeSourceRateBudget(TypedDict, total=False):
+    "A namespace admin's declared upstream limit for the source's calls. Agents have no"
+
+    declared_rps: NotRequired[Optional[float]]
+    burst: NotRequired[Optional[float]]
+    classes: NotRequired[dict[str, float]]
+
+
 class KnowledgeSourceAddBody(TypedDict, total=False):
     "Register a document source on a namespace, read with a shared credential, the"
 
@@ -21584,6 +21607,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     ]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
     dry_run: NotRequired[bool]
 
 
@@ -21876,6 +21900,8 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     cascade: NotRequired["CascadeCounts"]
     decisions: NotRequired["SourceDecisions"]
     card: NotRequired[Optional["SourceCardSummary"]]
+    rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
+    rate: NotRequired[Optional["KnowledgeSourceRate"]]
     archive_imports: NotRequired[list["KnowledgeSourceArchiveImport"]]
 
 
@@ -22157,6 +22183,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     rules: NotRequired[Optional[list["RuleOut"]]]
     cascade: NotRequired[Optional["CascadeCounts"]]
     card: NotRequired[Optional["SourceCardSummary"]]
+    rate: NotRequired[Optional["KnowledgeSourceRate"]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):
@@ -22570,6 +22597,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     examples: NotRequired[Optional[list["CardExample"]]]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -22606,6 +22634,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     examples: NotRequired[Optional[list["CardExample"]]]
     archived_on: NotRequired[Union[str, Literal[""], None]]
     preferred_sources: NotRequired[Optional[list[str]]]
+    rate_budget: NotRequired[Optional["KnowledgeSourceRateBudget"]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):

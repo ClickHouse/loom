@@ -859,6 +859,21 @@ Every attribute is a closed set; no metric names a registration, which the `live
 | `loom.live.owner_notices`        | counter   | notices to a live source's owners, by `kind` (`refused`): one per worker run that turns a source refused; the inbox is told on each run that reads it refused and keeps one notice a day                                                                                                                                                                                                                            |
 | `loom.live.verifies`             | counter   | [fresh reads](../../architecture/live-broker.md#fresh-reads) of one cited item, by its source `kind` (`other` for a kind with no reader) and `outcome`: the item's state (`present`, `gone`, `moved`, `no_access`) or why none was read (`no_binding`, `rate_limited`, `deadline`, `unavailable`, `not_permitted`, `excluded`); a rising share of the reasons means more fresh reads end with no current state read |
 
+### Upstream budgets
+
+Each process counts the draws its document-source clients make on their
+[upstream budgets](../../architecture/upstream-budgets.md), and the answers they report,
+outside private work. Every attribute is a closed set: `kind` is the upstream, a source
+kind, and no metric names an org, a namespace, a credential or a source. The Library's
+Rate column and `knowledge.source.list` show which source a budget belongs to.
+
+| Metric                                  | Type    | Meaning                                                                                                                                                                                                                      |
+| --------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.upstream_budget.draws`            | counter | draws, by `kind`, `method_class`, `principal_class` (`sync` or `live`) and `outcome`: `granted`, `waited` (granted after a wait), `refused` (the budget stopped the call) or `unavailable` (the budget store did not answer) |
+| `loom.upstream_budget.throttles`        | counter | upstream answers that were a rate limit, by `kind` and `method_class`; with refusals they raise `LoomUpstreamThrottled`                                                                                                      |
+| `loom.upstream_budget.headers_unparsed` | counter | rate-limit headers of an answer that could not be read, by `kind`                                                                                                                                                            |
+| `loom.upstream_budget.store_events`     | counter | budget store events in one process, by `event`: `conflict` (a write lost to another writer), `contended` (a draw left undecided), `unavailable` (no answer in time) or `unwritten_report` (an observation not stored)        |
+
 ### Backlogs and process state
 
 A level is expected to be non-zero and to drain.

@@ -6760,10 +6760,14 @@ pub enum LiveSourceOutcomeStatus {
     Skipped,
     #[serde(rename = "unavailable")]
     Unavailable,
+    #[serde(rename = "rate_limited")]
+    RateLimited,
     #[serde(rename = "cut_off")]
     CutOff,
     #[serde(rename = "not_found")]
     NotFound,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39665,6 +39669,37 @@ pub struct ProbeView {
     pub examples: Vec<ExampleResult>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceRateState {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "throttled")]
+    Throttled,
+    #[serde(rename = "paused")]
+    Paused,
+    #[serde(other)]
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceRate {
+    #[serde(default = "default_knowledge_source_rate_state")]
+    pub state: KnowledgeSourceRateState,
+    #[serde(default = "default_knowledge_source_rate_declared_rps")]
+    pub declared_rps: Option<f64>,
+    #[serde(default = "default_knowledge_source_rate_learned_rps")]
+    pub learned_rps: Option<f64>,
+    #[serde(default = "default_knowledge_source_rate_rate_rps")]
+    pub rate_rps: Option<f64>,
+    #[serde(default = "default_knowledge_source_rate_paused_until")]
+    pub paused_until: String,
+    #[serde(default = "default_knowledge_source_rate_rate_limited_24h")]
+    pub rate_limited_24h: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CatalogCard {
@@ -39712,6 +39747,8 @@ pub struct CatalogCard {
     pub probe: Option<ProbeView>,
     #[serde(default = "default_catalog_card_missing_fields")]
     pub missing_fields: Vec<String>,
+    #[serde(default = "default_catalog_card_rate")]
+    pub rate: Option<KnowledgeSourceRate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49428,6 +49465,63 @@ impl<'de> Deserialize<'de> for KnowledgeSourceAddInputArchivedOn {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceRateBudget {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub declared_rps: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub burst: Option<Option<f64>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub classes: Option<std::collections::HashMap<String, f64>>,
+}
+impl Default for KnowledgeSourceRateBudget {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl KnowledgeSourceRateBudget {
+    pub fn new() -> Self {
+        Self {
+            declared_rps: None,
+            burst: None,
+            classes: None,
+        }
+    }
+    pub fn declared_rps(mut self, declared_rps: f64) -> Self {
+        self.declared_rps = Some(Some(declared_rps));
+        self
+    }
+    pub fn declared_rps_null(mut self) -> Self {
+        self.declared_rps = Some(None);
+        self
+    }
+    pub fn burst(mut self, burst: f64) -> Self {
+        self.burst = Some(Some(burst));
+        self
+    }
+    pub fn burst_null(mut self) -> Self {
+        self.burst = Some(None);
+        self
+    }
+    pub fn classes(mut self, classes: std::collections::HashMap<String, f64>) -> Self {
+        self.classes = Some(classes);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
@@ -49578,6 +49672,12 @@ pub struct KnowledgeSourceAddInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rate_budget: Option<Option<KnowledgeSourceRateBudget>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub dry_run: Option<bool>,
@@ -49611,6 +49711,7 @@ impl KnowledgeSourceAddInput {
             authority: None,
             archived_on: None,
             preferred_sources: None,
+            rate_budget: None,
             dry_run: None,
         }
     }
@@ -49786,6 +49887,14 @@ impl KnowledgeSourceAddInput {
     }
     pub fn preferred_sources_null(mut self) -> Self {
         self.preferred_sources = Some(None);
+        self
+    }
+    pub fn rate_budget(mut self, rate_budget: KnowledgeSourceRateBudget) -> Self {
+        self.rate_budget = Some(Some(rate_budget));
+        self
+    }
+    pub fn rate_budget_null(mut self) -> Self {
+        self.rate_budget = Some(None);
         self
     }
     pub fn dry_run(mut self, dry_run: bool) -> Self {
@@ -50593,6 +50702,23 @@ pub struct SourceDecisions {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceInspectOutputKnowledgeSourceRateBudget {
+    #[serde(
+        default = "default_knowledge_source_inspect_output_knowledge_source_rate_budget_declared_rps"
+    )]
+    pub declared_rps: Option<f64>,
+    #[serde(
+        default = "default_knowledge_source_inspect_output_knowledge_source_rate_budget_burst"
+    )]
+    pub burst: Option<f64>,
+    #[serde(
+        default = "default_knowledge_source_inspect_output_knowledge_source_rate_budget_classes"
+    )]
+    pub classes: std::collections::HashMap<String, f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceInspectOutput {
     pub name: String,
     pub kind: String,
@@ -50712,6 +50838,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub decisions: SourceDecisions,
     #[serde(default = "default_knowledge_source_inspect_output_card")]
     pub card: Option<SourceCardSummary>,
+    #[serde(default = "default_knowledge_source_inspect_output_rate_budget")]
+    pub rate_budget: Option<KnowledgeSourceInspectOutputKnowledgeSourceRateBudget>,
+    #[serde(default = "default_knowledge_source_inspect_output_rate")]
+    pub rate: Option<KnowledgeSourceRate>,
     #[serde(default = "default_knowledge_source_inspect_output_archive_imports")]
     pub archive_imports: Vec<KnowledgeSourceArchiveImport>,
 }
@@ -50880,6 +51010,8 @@ pub struct KnowledgeSourceEntry {
     pub cascade: Option<CascadeCounts>,
     #[serde(default = "default_knowledge_source_entry_card")]
     pub card: Option<SourceCardSummary>,
+    #[serde(default = "default_knowledge_source_entry_rate")]
+    pub rate: Option<KnowledgeSourceRate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52398,6 +52530,12 @@ pub struct KnowledgeSourceUpdateInput {
         deserialize_with = "present_nullable"
     )]
     pub preferred_sources: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub rate_budget: Option<Option<KnowledgeSourceRateBudget>>,
 }
 impl KnowledgeSourceUpdateInput {
     pub fn new(name: impl Into<String>) -> Self {
@@ -52431,6 +52569,7 @@ impl KnowledgeSourceUpdateInput {
             examples: None,
             archived_on: None,
             preferred_sources: None,
+            rate_budget: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -52635,6 +52774,14 @@ impl KnowledgeSourceUpdateInput {
     }
     pub fn preferred_sources_null(mut self) -> Self {
         self.preferred_sources = Some(None);
+        self
+    }
+    pub fn rate_budget(mut self, rate_budget: KnowledgeSourceRateBudget) -> Self {
+        self.rate_budget = Some(Some(rate_budget));
+        self
+    }
+    pub fn rate_budget_null(mut self) -> Self {
+        self.rate_budget = Some(None);
         self
     }
     pub async fn send(
@@ -113327,6 +113474,27 @@ fn default_catalog_card_probe() -> Option<ProbeView> {
 fn default_catalog_card_missing_fields() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_source_rate_state() -> KnowledgeSourceRateState {
+    serde_json::from_str("\"unknown\"").expect("schema default")
+}
+fn default_knowledge_source_rate_declared_rps() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_rate_learned_rps() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_rate_rate_rps() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_rate_paused_until() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_rate_rate_limited_24h() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_catalog_card_rate() -> Option<KnowledgeSourceRate> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_catalog_output_sources() -> Vec<CatalogCard> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -115591,6 +115759,24 @@ fn default_knowledge_source_inspect_output_decisions() -> SourceDecisions {
 fn default_knowledge_source_inspect_output_card() -> Option<SourceCardSummary> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_declared_rps() -> Option<f64>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_burst() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_classes(
+) -> std::collections::HashMap<String, f64> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_rate_budget(
+) -> Option<KnowledgeSourceInspectOutputKnowledgeSourceRateBudget> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_rate() -> Option<KnowledgeSourceRate> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_archive_imports() -> Vec<KnowledgeSourceArchiveImport> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -115750,6 +115936,9 @@ fn default_knowledge_source_entry_cascade() -> Option<CascadeCounts> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_entry_card() -> Option<SourceCardSummary> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_entry_rate() -> Option<KnowledgeSourceRate> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_list_output_sources() -> Vec<KnowledgeSourceEntry> {
