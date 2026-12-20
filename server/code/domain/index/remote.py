@@ -474,10 +474,11 @@ def _entry_remote(git_remote: str, repo: str) -> str:
     `git_remote`: its remote, and its name where it has none. Where the remote is a path
     on the machine (`_LOCAL_PATH`, after any remote-helper prefix) it is the name as
     `repo_key` reads one: the folders of a path name no repository, so the name decides
-    the id as it decides the key."""
-    if _LOCAL_PATH.match(_address(git_remote)):
-        return repo_key(repo, "")
-    return git_remote or repo
+    the id as it decides the key. A name that is itself written as such a path is no
+    name of a repository either: '' for it, so the entry has no id."""
+    if not _LOCAL_PATH.match(_address(git_remote)):
+        return git_remote or repo
+    return "" if _LOCAL_PATH.match(_address(repo)) else repo_key(repo, "")
 
 
 def entry_host_owner_name(git_remote: str, repo: str) -> str:
@@ -485,7 +486,8 @@ def entry_host_owner_name(git_remote: str, repo: str) -> str:
     its remote, which is the one a checkout of the repository names. An entry whose
     remote is a path on the machine has that of its name: `host/owner/name` as written,
     and `owner/name` on PUBLIC_HOST, as an entry added by that name has. '' when the
-    entry names no owner/name, as one over a path whose name has one part."""
+    entry names no host, owner and name, as one over a path whose name is neither of the
+    two: one part, a host and one part, or a path on the machine."""
     return host_owner_name(_entry_remote(git_remote, repo))
 
 

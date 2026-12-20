@@ -553,6 +553,9 @@ def test_digest_ignores_commit_links_and_rank() -> None:
         ("git.example/acme/shop", "git.example/acme/shop"),
         ("acme/shop", "github.com/acme/shop"),
         ("shop", "repo:0123456789"),
+        ("git.example/shop", "repo:0123456789"),
+        ("/srv/git/acme/shop.git", "repo:0123456789"),
+        ("file:///srv/git/acme/shop.git", "repo:0123456789"),
     ],
 )
 @pytest.mark.parametrize(
@@ -564,10 +567,12 @@ def test_a_document_names_an_entry_over_a_path_by_its_name(
 ) -> None:
     """Fails when the name a drafted document gives a repository whose remote is a path
     on the machine (`loom-repo`, and its address outside the trunk) is not the
-    `host/owner/name` of the entry's name, or `repo:<id>` for a name of one part: the
-    name then holds a folder of that path."""
-    assert dd.repo_ref(remote, repo, "0123456789") == named
-    assert dd.address(scope=dd.Scope("a/b.py", False), in_trunk=False, repo_ref=named) == (
+    `host/owner/name` of the entry's name, or `repo:<id>` for a name of one part, of a
+    host and one part, or written as a path itself: the name then holds a folder of a
+    path."""
+    ref = dd.repo_ref(remote, repo, "0123456789")
+    assert ref == named and "srv" not in ref
+    assert dd.address(scope=dd.Scope("a/b.py", False), in_trunk=False, repo_ref=ref) == (
         f"code-doc:{named}/a/b.py"
     )
 

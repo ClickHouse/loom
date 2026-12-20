@@ -11346,37 +11346,54 @@ in ClickHouse as before.
      or a `file` URL, after any remote-helper prefix, as the rule "A path on the machine
      names no repository" reads one) from the entry's `repo`, read as the registry key
      reads a name: `host/owner/name` has the id a checkout of that repository names,
-     `owner/name` the id of that owner and name on github.com, as an entry added by
-     that name has, and a `repo` of one part has none. N-1, the build before this rule,
-     derives them from the first three folders of the path. An entry whose remote is a
-     URL or `login@host:path`, an entry with no remote and every reference are read
-     alike on both builds. The code registry stores an entry's remote and name, never
-     its id, tag or key, which are derived at each read. So the two builds derive two
-     ids for an entry over a path, and for one whose `repo` has one part N-1 derives an
-     id and N none: before the upgrade an operator names such an entry `owner/name` or
-     `host/owner/name`, which keeps its documents, under the id of that name. Two kinds
-     of documents follow the entry. Its Markdown documents follow the id (rule 379):
-     each build's pass writes them under its own id and retires the copies under the
-     other; where N derives none, a pass of N-1 writes them and a pass of N retires
+     and `owner/name`, of letters, digits, `.`, `_` and `-`, the id of that owner and
+     name on github.com, as an entry added by that name has. A `repo` that is neither
+     has none: one part, a host and one part such as `git.example/api`, or a `repo`
+     that is itself written as a path on the machine. N-1, the build before this rule,
+     derives them from the first three parts the path reduces to, and none where it
+     reduces to fewer than three. An entry whose remote is a URL or `login@host:path`,
+     an entry with no remote and every reference are read alike on both builds. The
+     code registry stores an entry's remote and name, never its id, tag or key, which
+     are derived at each read. So the two builds derive two ids for an entry over a
+     path, N alone derives one where the path reduces to fewer than three parts, and
+     N-1 alone where the `repo` names none: before the upgrade an operator names such
+     an entry `owner/name` or `host/owner/name`, which keeps its documents, under the
+     id of that name. An entry with no id keeps no Markdown documents, joins no memory
+     and no run, and is answered by `code.why`, `code.catch_up` and `code.draft_doc`
+     as a repository Loom does not index. Two kinds of documents follow the
+     entry. Its Markdown documents follow the id (rule 379): each build's pass writes
+     them under its own id and retires the copies under the other; where one build
+     alone derives an id, its pass writes them and a pass of the other build retires
      them; until every replica runs N. The documents of a synced source on the entry's
-     trunk code namespace take the `repo:<id>` tag of the build that runs the source's
-     turn, a new version of each, over the source's next sync turns, so they are tagged
-     back and forth until every replica runs N; where N derives no id they carry the
-     tag of the source's own `repo`, or none. The entry's other rows keyed by the id
-     N-1 derives stay as stored and behave as rule 388 says for an entry whose id
-     changes: a memory's `repo:<id>` tag, a run's `repo_id` with its links, a
+     trunk code namespace take the `repo:<id>` tag of the build that writes or rewrites
+     them (the rule "Card tags reach every copy"): a sync turn stamps what it writes,
+     and the governance worker's catalogue leg, or a mirrored source's sync turn,
+     rewrites the copies already stored, a new version of each. So they are tagged
+     back and forth until every replica runs N; where a build derives no id they
+     carry the tag of the source's own `repo`, or none. The entry's other rows keyed
+     by the id N-1 derives stay as stored and behave as rule 388 says for an entry
+     whose id changes: a memory's `repo:<id>` tag, a run's `repo_id` with its links, a
      namespace's `document_repo`, a source's `repo`, an instruction ref, and a legal
-     hold placed on the repository, which keeps holding the rows under the id it stored
-     and which an operator places again on N by the entry's `repo:<id>`. A document
-     `code.draft_doc` wrote outside the trunk keeps its address and its `loom-repo`,
-     which hold folders of the path; a draft N writes for the entry stands at the
+     hold placed on the repository, which keeps holding the rows under the id it
+     stored. An operator places the hold again by the entry's `repo:<id>` after the
+     first ingest pass of N has written the documents under that id: until then the op
+     refuses a repository with no document in the namespace. A document
+     `code.draft_doc` wrote keeps its `loom-repo`, which holds folders of the path,
+     until it is drafted again at other facts, and one outside the trunk also keeps
+     its address; a draft N writes for the entry outside the trunk stands at the
      address its name gives (`code-doc:<host/owner/name>/<path>`). A `repo:<id>` and an
      `X-Loom-Repo` are taken as sent on both builds: the id N-1 derives names no entry
      on N, and the id of the name none on N-1, so while both serve a replica of the
-     other build answers each as a repository it does not index. No fleet gate, and no
-     stored row is rewritten. After a rollback N-1 derives the id of the folders again:
-     its next pass brings the Markdown documents back under it and retires those under
-     the id of the name, and a source's documents take its tag again.
+     other build answers each as a repository it does not index. No fleet gate and no
+     migration: no registry row is rewritten, and the passes above write and retire
+     the documents. After a rollback N-1 derives its own id again: its next pass
+     brings the Markdown documents back under the id of the folders and retires those
+     under the id of the name, and where N-1 derives no id it retires them and brings
+     none back; a source's documents take its tag again. The rows N wrote under the id
+     of the name keep it, and N-1 does not join them to the entry: a memory's
+     `repo:<id>` tag and a run's `repo_id` with its links. A hold placed by that id
+     keeps holding the documents under it, and a document N drafted outside the trunk
+     keeps the address its name gives, where N-1 drafts at the address of the folders.
      `tests/unit/test_code_remote_spec.py`, `tests/unit/test_draft_doc.py`,
      `tests/unit/test_code_draft_doc.py` and `tests/unit/test_repo_ref.py` check N's
      side; the mixed-version gate does not check this rule.

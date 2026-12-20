@@ -94,7 +94,7 @@ CLI_TEXT: Mapping[str, str] = {
         "code namespace"
     ),
     "cli.repo_no_address": (
-        "loom docs {cmd}: {repo}: its remote names no host, owner and name, so its files have "
+        "loom docs {cmd}: {repo}: its entry names no host, owner and name, so its files have "
         "no document address"
     ),
     "cli.repo_needed": (
@@ -562,7 +562,7 @@ Only an admin of the repository can turn it on. The paths are --paths, else the 
 ones, else the server's default; the link template is kept.
 
 Exit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could
-not run: no terminal, not an admin, an unknown repository, one whose remote names no host,
+not run: no terminal, not an admin, an unknown repository, one whose entry names no host,
 owner and name, or a server that does not support it."""
 
 Runner = Callable[[argparse.Namespace, "Agent"], Awaitable[int]]
@@ -1052,7 +1052,7 @@ def knowledge_address(target: str) -> tuple[str, str] | None:
 async def checkout_repository(agent: Agent, origin: str) -> dict[str, Any] | None:
     """The trunk row of the repository a checkout's `origin` names, when it names one
     repository this server indexes. None when it names none or several, or one the server
-    serves an empty id for: its remote names no host, owner and name, so no document is
+    serves an empty id for: its entry names no host, owner and name, so no document is
     its own, and a command acts as in a checkout of a repository this server does not
     index. The row of a server that serves no id is returned as it is."""
     row = await one_repository(agent, origin)
@@ -1083,7 +1083,7 @@ def repository_document(row: Mapping[str, Any], path: str, *, cmd: str) -> tuple
 
 def _address_id(row: Mapping[str, Any], *, cmd: str) -> str:
     """The id the addresses of the documents of the trunk row `row`'s repository carry. A
-    server that serves no id, or a repository whose remote names no host, owner and name,
+    server that serves no id, or a repository whose entry names no host, owner and name,
     ends the command."""
     docs = row.get("documents") or {}
     if "repo_id" not in docs:

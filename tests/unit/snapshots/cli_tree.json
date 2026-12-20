@@ -27846,7 +27846,7 @@
         "enable": {
          "prog": "loom docs enable",
          "usage": null,
-         "description": "Turn a repository's own Markdown files into documents: what turning\nit on does is printed first, and a person at a terminal answers before anything changes.\nOnly an admin of the repository can turn it on. The paths are --paths, else the stored\nones, else the server's default; the link template is kept.\n\nExit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could\nnot run: no terminal, not an admin, an unknown repository, one whose remote names no host,\nowner and name, or a server that does not support it.",
+         "description": "Turn a repository's own Markdown files into documents: what turning\nit on does is printed first, and a person at a terminal answers before anything changes.\nOnly an admin of the repository can turn it on. The paths are --paths, else the stored\nones, else the server's default; the link template is kept.\n\nExit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could\nnot run: no terminal, not an admin, an unknown repository, one whose entry names no host,\nowner and name, or a server that does not support it.",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,

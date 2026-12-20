@@ -22,7 +22,7 @@ or retired. The head row is written once the tree is brought over, so a pass its
 cut repeats the comparison and writes nothing twice; the mirror is a cache, and a
 replica that cloned it again compares with the same stored documents.
 
-The documents follow the entry's id, which its remote names. A comparison under
+The documents follow the entry's id, which the entry names. A comparison under
 another id than the head row names, or under a row that names none, reads the
 addresses of this actor's documents under every other id before its writes. A file it
 writes that has such a document, under no legal hold and with no erasure waiting on
@@ -70,9 +70,9 @@ they change compares again, which retires a document no hold keeps any more. A
 retirement kept because the holds could not be read leaves the head row as it was, so
 the next pass compares again.
 
-Off, on an entry that is no longer the repository's trunk, or on one whose remote names
-no id, the same comparison runs with nothing selected: it retires the documents the leg
-wrote, under every id.
+Off, on an entry that is no longer the repository's trunk, or on one that names no id,
+the same comparison runs with nothing selected: it retires the documents the leg wrote,
+under every id.
 """
 
 from __future__ import annotations

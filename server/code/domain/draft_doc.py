@@ -733,8 +733,8 @@ def publisher(*, in_trunk: bool, repo_label: str, namespace: str) -> str:
 def repo_ref(git_remote: str, repo: str, repo_id: str) -> str:
     """How a document names its repository (`loom-repo`, and its address outside the
     trunk): `host/owner/name` of the entry `repo` fetched from `git_remote`, else
-    `repo:<id>`. An entry whose remote is a path on the machine is named by its name,
-    never by the folders of that path."""
+    `repo:<id>` where the entry names no host, owner and name. An entry whose remote is
+    a path on the machine is named by its name, never by the folders of a path."""
     return entry_host_owner_name(git_remote, repo) or f"repo:{repo_id}"
 
 

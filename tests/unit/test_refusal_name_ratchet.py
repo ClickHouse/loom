@@ -93,7 +93,7 @@ BASELINE = {
     "server/code/app/ingest.py": 8,
     "server/code/app/memory_links.py": 2,
     "server/code/app/read_bundle.py": 1,
-    "server/code/app/repo_admin.py": 40,
+    "server/code/app/repo_admin.py": 39,
     "server/code/app/repo_groups.py": 3,
     "server/code/domain/index/repos.py": 2,
     "server/core/cell_sync.py": 1,

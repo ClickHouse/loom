@@ -2088,6 +2088,45 @@ async def test_the_op_is_audited_and_needs_the_admin_role(
     assert world.state == stored
 
 
+@pytest.mark.parametrize(
+    ("repo", "remote"),
+    [
+        ("api", "/srv/git/acme/api.git"),
+        ("git.example/api", "/srv/git/acme/api.git"),
+        ("/srv/git/acme/api.git", "/srv/git/acme/api.git"),
+        ("api", "git@git.example:api.git"),
+    ],
+)
+async def test_the_op_refuses_an_entry_that_names_no_host_owner_and_name(
+    world: World, monkeypatch: pytest.MonkeyPatch, repo: str, remote: str
+) -> None:
+    """Fails when `code.repo.set_documents` stores the option of an entry with no id,
+    which its remote names or, over a path on the machine, its name, or when its refusal
+    is another line than the one that says so, or holds a part of the entry's name or
+    remote."""
+    from server.code.api.models_repos import CodeRepoSetDocumentsInput
+    from server.code.app import repo_admin
+    from server.code.app.index import repo_registry
+
+    async def no_refresh(**kw: Any) -> list[Any]:
+        return []
+
+    cfg = dataclasses.replace(world.cfg, repo=repo, git_remote=remote)
+    assert docs.repo_id(cfg.git_remote, cfg.repo) == ""
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", no_refresh)
+    monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda: world)
+    with pytest.raises(ValidationError) as e:
+        await repo_admin.handle_code_repo_set_documents(
+            CodeRepoSetDocumentsInput(org=ORG, namespace=NS, enabled=True)
+        )
+    assert str(e.value) == (
+        "the entry names no host, owner and name, by its remote or, over a path on the "
+        "machine, by its name, so its files have no document address"
+    )
+    assert not world.state
+
+
 async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: World) -> None:
     """Fails when `code.repos` shows another option than the stored one, another count
     than the last pass left, or the trunk's rows to a caller who cannot read the trunk."""

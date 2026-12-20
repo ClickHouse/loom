@@ -1058,7 +1058,7 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Assigned to me** with `mine: true` (the documents the person stewards), alone or together. They show where they can
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
-  documents** where the repository's documents are off, its remote names a host, owner and
+  documents** where the repository's documents are off, its entry names a host, owner and
   name, and `code.repos` says the caller can turn them on (`can_enable`); it asks with the
   repository's `enable_effects` as served, and a server that serves none offers no Turn on.
   **Confirm all back to anchored text (n)** follows per commit for the sections whose code
@@ -1222,7 +1222,7 @@ another, naming no revision.
 With the documents off, it shows what turning them on does, the repository's
 `enable_effects` as served. A maintainer turns them on with **Turn on repository
 documents**, which asks with that sentence and keeps the stored paths and link template,
-and anyone else is told to ask an admin. A repository whose remote names no host, owner
+and anyone else is told to ask an admin. A repository whose entry names no host, owner
 and name cannot have them on and shows neither. A namespace's settings, and a collection's
 **Document rules…**, hold **Automatic anchors** and **Documents here describe repository**
 for its own documents, with the chosen repository's exclusions shown read-only.

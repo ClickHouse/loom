@@ -1254,7 +1254,7 @@ of a host, an owner and a name with none of them after the host.
 `--repo` the same way, and takes a code namespace there alone: its `--namespace` names
 the namespaces whose runs are listed. Every `loom docs` command reads a `--repo` and
 the checkout's origin by the same rule, and `loom pr decisions`, whose `--repo` takes a
-`host/owner/name` or a URL that names one, cannot name a repository whose remote names
+`host/owner/name` or a URL that names one, cannot name a repository whose entry names
 no `host/owner/name`; the same section says what each command does.
 When the runs could not be read (`links_unread`), the command still prints the pull
 requests and names the missing part on standard error. In Python,

@@ -562,16 +562,26 @@ until `loom code backfill` runs. Every setting is in the
 A repository's id is derived from the host, owner and name of the entry's remote: its
 `git_remote`, or, when the entry names none, the scalar `LOOM_CODE_GIT_REMOTE` for an
 entry of the scalar repository and the remote derived from its `repo` for any other.
-An entry whose remote is a path on the machine (a path or a `file://` URL, after any
-remote-helper prefix) takes its id from its `repo`, read as the registry key reads a
-name: `host/owner/name` has the id a checkout of that repository names, `owner/name`
-the id of that owner and name on github.com, and a `repo` of one part has no id, so
-name such an entry `owner/name` or `host/owner/name`.
-Editing that remote to another host, owner or name, or the `repo` of an entry over a
-path, gives the entry a new id. Two things
+An entry whose remote is a path on the machine takes its id from its `repo`, read as
+the registry key reads a name: `host/owner/name` has the id a checkout of that
+repository names, and `owner/name` (letters, digits, `.`, `_` and `-`) the id of that
+owner and name on github.com. A `repo` that is neither has no id: one part, a host and
+one part such as `git.example/api`, or a `repo` that is itself written as a path on the
+machine. Name such an entry `owner/name` or `host/owner/name`. A remote is a path on
+the machine when it starts, after any remote-helper prefix, with `/`, `~/`, `./`,
+`../`, `file://`, or one letter followed by `:` and a `/` or a `\`
+([how Loom reads a repository reference](#how-loom-reads-a-repository-reference)). A
+relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none of
+these: its text is read as `host/owner/name`, so the entry has the id of `srv/git/acme`
+whatever its `repo` is. Write the remote of a mirror with `./` or as an absolute path.
+Editing an entry's remote to another host, owner or name, or the `repo` of an entry
+over a path, gives the entry a new id. Two things
 follow the entry: its [Markdown documents](#markdown-files-as-documents), and the
 documents of a synced source on its trunk code namespace, which take the new `repo:<id>`
-tag over the source's next sync turns. The rest stays under the former id: a run's
+tag as a sync turn writes them and as the governance worker's catalogue leg, or a
+mirrored source's sync turn, rewrites the stored ones
+([card tags](../../architecture/source-governance.md#card-tags)). The rest stays under
+the former id: a run's
 `repo_id` with its commit and pull request links, a namespace's `document_repo` and a
 source's `repo` until each is set again, and the address of a document `code.draft_doc`
 drafted outside the trunk (`code-doc:<host/owner/name>/<path>`).
@@ -829,7 +839,7 @@ no id, and `--repo host/name` names it. `loom why` and
 `loom pr decisions` sends the `host/owner/name` of the value, of gh's default repository
 or of the checkout's remote.
 Its `--repo` takes a `host/owner/name`, or a URL that names one, and no other name, so
-the command cannot name a repository whose remote names no `host/owner/name`: it exits
+the command cannot name a repository whose entry names no `host/owner/name`: it exits
 2, with a line that holds none of the value, for a `--repo` that names none and holds
 `://`, an `@`, a `?`, a `#` or a `\` or is a path on the machine, and in a checkout whose
 origin is such a value.

@@ -31,7 +31,8 @@ FOLDERS = ("server", "bench")
 # What names a registry entry: `entry_tag` and `entry_host_owner_name` take the remote
 # and the name of one, and `repo_tag` and `host_owner_name`, which those two call, reduce
 # and hash one text.
-OF_AN_ENTRY = {"entry_tag", "entry_host_owner_name", "repo_tag", "host_owner_name"}
+TAKES_AN_ENTRY = {"entry_tag", "entry_host_owner_name"}
+OF_AN_ENTRY = TAKES_AN_ENTRY | {"repo_tag", "host_owner_name"}
 # The functions that take an entry's remote and name as their `git_remote` and `repo`
 # parameters and pass them.
 PASSES_ITS_PARAMETERS = {
@@ -277,7 +278,9 @@ def test_an_entry_over_a_path_on_the_machine_has_the_id_of_its_name(
     """Fails when an entry whose remote is a path on the machine does not take its id
     from its name, read as the registry key reads a name: for `host/owner/name` the id a
     checkout of that repository names, for `owner/name` the id of the entry `parse_remote`
-    gives that name, on the public host, and none for a name of one part. A reference
+    gives that name, on the public host, and none for a name of one part, for a host and
+    one part, or for a name that is itself written as a path on the machine, plain or as
+    a `file` URL: the folders of a path name no repository in a name either. A reference
     written as the path names no repository."""
     added = parse_remote("acme/api")
     tags = _tags(
@@ -286,10 +289,13 @@ def test_an_entry_over_a_path_on_the_machine_has_the_id_of_its_name(
         entry("code-public", "acme/api", remote),
         entry("code-added", added.repo, added.url),
         entry("code-bare", "api", remote),
+        entry("code-host", "git.example/api", remote),
+        entry("code-path", "/srv/git/acme/api.git", remote),
+        entry("code-file", "file:///srv/git/acme/api.git", remote),
     )
     assert tags[0] == reference_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
     assert tags[1] == tags[2] == repo_tag(f"{PUBLIC_HOST}/acme/api") != ""
-    assert tags[3] == ""
+    assert tags[3:] == ["", "", "", ""]
     assert identity_parts(remote) == [] and reference_tag(remote) == ""
 
 
@@ -350,13 +356,45 @@ def test_an_entry_over_a_url_or_login_at_host_has_the_id_of_its_remote(
 @pytest.mark.parametrize(
     ("repo", "tag"), [("git.example/acme/api", "repo:f838eeb29e"), ("acme/api", ""), ("api", "")]
 )
-def test_an_entry_with_no_remote_has_the_id_its_name_reduces_to(
+def test_an_empty_remote_is_answered_by_the_reduction_of_the_name(
     monkeypatch: pytest.MonkeyPatch, repo: str, tag: str
 ) -> None:
-    """Fails when an entry with no remote is read by another rule than the reduction of
-    its name as written: `host/owner/name` has that id, and a name of two parts or of
-    one has none."""
+    """Fails when the id of an entry is derived from an empty remote by another rule
+    than the reduction of the name as written: `host/owner/name` has that id, and a name
+    of two parts or of one has none. It pins the answer of the function: the registry's
+    loaders give an entry that names no remote the one its `repo` derives."""
     assert _tags(monkeypatch, entry("code-api", repo, "")) == [tag]
+
+
+def test_a_relative_path_with_no_leading_dot_is_read_by_its_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the remote of an entry that is a relative path written with no leading
+    `./` is read as a path on the machine: its text starts as no form of one, so it is
+    read as `host/owner/name` and the entry has the id of its first three parts,
+    whatever the entry is named. Written with `./`, or absolute, the remote is a path
+    and the entry has the id of its name."""
+    remote = "srv/git/acme/api.git"
+    assert host_owner_name(remote) == "srv/git/acme"
+    named = repo_tag(f"{PUBLIC_HOST}/acme/api")
+    assert _tags(monkeypatch, entry("code-api", "acme/api", remote)) == [repo_tag("srv/git/acme")]
+    assert _tags(monkeypatch, entry("code-api", "acme/api", f"./{remote}")) == [named]
+    assert _tags(monkeypatch, entry("code-api", "acme/api", f"/{remote}")) == [named]
+    assert named not in ("", repo_tag("srv/git/acme"))
+
+
+def test_an_entry_over_a_path_named_on_an_alias_of_a_host_has_the_id_of_that_host(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the host in the name of an entry over a path is not folded as the
+    registry key folds it: a name on an alias of a host has the id of that owner and
+    name on the host itself, the id an entry named `owner/name` there has."""
+    tags = _tags(
+        monkeypatch,
+        entry("code-alias", f"www.{PUBLIC_HOST}/acme/api", "/srv/git/acme/api.git"),
+        entry("code-public", "acme/api", "/srv/git/acme/team.git"),
+    )
+    assert tags[0] == tags[1] == repo_tag(f"{PUBLIC_HOST}/acme/api") != ""
 
 
 @pytest.mark.parametrize(
@@ -445,7 +483,7 @@ def test_a_written_ref_names_plain_text_that_is_no_path_as_typed(ref: str) -> No
 class _Sources:
     """The modules under the FOLDERS of `root` whose text holds a name a function of
     OF_AN_ENTRY goes by, each parsed once, with the names it binds to one of them by an
-    import."""
+    import, each beside the function it stands for."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -455,14 +493,14 @@ class _Sources:
             for p in sorted((root / folder).rglob("*.py"))
         }
         known = set(OF_AN_ENTRY)
-        while True:  # a module can import one of the two under another name
+        while True:  # a module can import one of them under another name
             self.paths = {
                 self._module(p): p
                 for p, text in texts.items()
                 if "import *" in text or any(name in text for name in known)
             }
             self.trees = {m: ast.parse(texts[p]) for m, p in self.paths.items()}
-            self.bound: dict[str, set[str]] = {REMOTE: set(OF_AN_ENTRY)}
+            self.bound: dict[str, dict[str, str]] = {REMOTE: {n: n for n in OF_AN_ENTRY}}
             names = set().union(*(self.names(m) for m in self.paths))
             if names <= known:
                 break
@@ -483,13 +521,13 @@ class _Sources:
         base = package[: len(package) - node.level + 1]
         return ".".join([*base, *([node.module] if node.module else [])])
 
-    def names(self, module: str) -> set[str]:
-        """The names `module` binds to a function of OF_AN_ENTRY: those in REMOTE, and
-        in another module each one an import statement takes, under the name it gives
-        it, from a module that binds it."""
+    def names(self, module: str) -> dict[str, str]:
+        """The names `module` binds to a function of OF_AN_ENTRY, each with that
+        function: those in REMOTE, and in another module each one an import statement
+        takes, under the name it gives it, from a module that binds it."""
         if module in self.bound or module not in self.trees:
-            return self.bound.get(module, set())
-        found = self.bound.setdefault(module, set())
+            return self.bound.get(module, {})
+        found = self.bound.setdefault(module, {})
         for node in ast.walk(self.trees[module]):
             if not isinstance(node, ast.ImportFrom):
                 continue
@@ -498,7 +536,7 @@ class _Sources:
                 if a.name == "*":
                     found |= there
                 elif a.name in there:
-                    found.add(a.asname or a.name)
+                    found[a.asname or a.name] = there[a.name]
         return found
 
     def modules(self, module: str) -> dict[str, str]:
@@ -561,11 +599,14 @@ def _named_as_text(node: ast.AST, names: frozenset[str]) -> bool:
     )
 
 
-def _of_an_entry(call: ast.Call, passes_parameters: bool) -> bool:
-    """Whether a call's arguments, positional or by keyword, are the remote and the name
-    of one registry entry: the `git_remote` and the `repo` field of one expression, or
-    the parameters of those names of one of PASSES_ITS_PARAMETERS. `repo_tag` and
-    `host_owner_name` take one text, so no call of either is one."""
+def _of_an_entry(loaded: str, call: ast.Call, passes_parameters: bool) -> bool:
+    """Whether a call loads a function of TAKES_AN_ENTRY, `loaded`, and gives it, by
+    position or by keyword, the remote and the name of one registry entry: the
+    `git_remote` and the `repo` field of one expression, or the parameters of those
+    names of one of PASSES_ITS_PARAMETERS. `repo_tag` and `host_owner_name` take one
+    text, so no call of either is one, whatever it is given."""
+    if loaded not in TAKES_AN_ENTRY:
+        return False
     given: dict[str | None, ast.expr] = dict(zip(("git_remote", "repo"), call.args, strict=False))
     given |= {k.arg: k.value for k in call.keywords}
     remote, name = given.get("git_remote"), given.get("repo")
@@ -580,16 +621,17 @@ def _of_an_entry(call: ast.Call, passes_parameters: bool) -> bool:
 
 def _entry_loads(root: Path) -> tuple[int, list[str]]:
     """Every load of a function of OF_AN_ENTRY in the modules under the FOLDERS of `root`
-    other than REMOTE that the walk judges: (how many are a call whose arguments are the
-    remote and the name of one registry entry (`_of_an_entry`), each other one as
-    `file:line`). It judges three forms. A name an import statement binds to one of
-    them, in REMOTE or in a module that imports it: a plain, a relative, a star or a
-    renaming import. An attribute of that name on an expression that stands for a module
-    binding it (`_Sources.modules`, `resolved`): an imported module, a dotted chain
-    under an imported package, or a name assigned one in the same module. And a
-    `getattr` call that names one of them as a string constant, which is never
-    counted as a call. A name reached any other way (a module handed over as a value
-    from another module, a name built at run time) is not judged."""
+    other than REMOTE that the walk judges: (how many are a call of a function of
+    TAKES_AN_ENTRY whose arguments are the remote and the name of one registry entry
+    (`_of_an_entry`), each other one as `file:line`). It judges three forms. A name an
+    import statement binds to one of them, in REMOTE or in a module that imports it: a
+    plain, a relative, a star or a renaming import, read as the function it stands for.
+    An attribute of that name on an expression that stands for a module binding it
+    (`_Sources.modules`, `resolved`): an imported module, a dotted chain under an
+    imported package, or a name assigned one in the same module. And a `getattr` call
+    that names one of them as a string constant, which is never counted as a call. A
+    name reached any other way (a module handed over as a value from another module, a
+    name built at run time) is not judged."""
     sources = _Sources(root)
     calls, other = 0, []
     for module, path in sources.paths.items():
@@ -609,15 +651,16 @@ def _entry_loads(root: Path) -> tuple[int, list[str]]:
             if _named_as_text(node, sources.known):
                 other.append(f"{where}:{node.lineno}")
                 continue
-            by_name = isinstance(node, ast.Name) and node.id in names
-            by_module = isinstance(node, ast.Attribute) and node.attr in sources.names(
-                resolved(held, node.value)
-            )
-            if not (by_name or by_module) or not isinstance(node.ctx, ast.Load):
+            loaded = None
+            if isinstance(node, ast.Name):
+                loaded = names.get(node.id)
+            elif isinstance(node, ast.Attribute):
+                loaded = sources.names(resolved(held, node.value)).get(node.attr)
+            if loaded is None or not isinstance(node.ctx, ast.Load):
                 continue
             call = called.get(id(node))
             passes = (where, inside.get(id(call), "")) in PASSES_ITS_PARAMETERS
-            if call is not None and _of_an_entry(call, passes):
+            if call is not None and _of_an_entry(loaded, call, passes):
                 calls += 1
             else:
                 other.append(f"{where}:{node.lineno}")
@@ -638,7 +681,7 @@ def test_an_entry_is_named_through_the_one_function_of_its_remote_and_its_name()
 
 
 # A module of a source tree and the lines of it the walk names; none for a module that
-# calls one of the two with the remote of an entry.
+# calls `entry_tag` or `entry_host_owner_name` with the remote and the name of one entry.
 PLANTED: dict[str, tuple[str, list[int]]] = {
     "server/code/app/memory_links.py": (
         "from server.code.domain.index.remote import entry_tag\n\n"
@@ -651,14 +694,16 @@ PLANTED: dict[str, tuple[str, list[int]]] = {
         "def tag(c):\n    return remote.entry_tag(repo=c.cfg.repo, git_remote=c.cfg.git_remote)\n",
         [],
     ),
-    # the remote and the name as one text, the name of another entry, and the remote alone
+    # the remote and the name as one text, the name of another entry, the function of one
+    # text given the two fields of one entry, and the remote alone
     "server/code/app/one_text.py": (
         "from server.code.domain.index.remote import entry_tag, repo_tag\n\n"
         "def tags(c, other):\n"
         "    joined = entry_tag(c.git_remote or c.repo, c.repo)\n"
         "    mixed = entry_tag(c.git_remote, other.repo)\n"
-        "    return joined, mixed, repo_tag(c.git_remote or c.repo)\n",
-        [4, 5, 6],
+        "    older = repo_tag(c.git_remote, c.repo)\n"
+        "    return joined, mixed, older, repo_tag(c.git_remote or c.repo)\n",
+        [4, 5, 6, 7],
     ),
     # through another module that imports it
     "server/memory/app/event_refs.py": (
@@ -716,7 +761,7 @@ PLANTED: dict[str, tuple[str, list[int]]] = {
         "    return r.repo_tag(url), again.host_owner_name(url), u.repo_tag(state.tags)\n",
         [9, 9],
     ),
-    # either name as text given to getattr; another name, and the text as a key, are not
+    # a name of them as text given to getattr; another name, and the text as a key, are not
     "server/cli/by_text.py": (
         "from server.code.domain.index import remote\n\n"
         "def tag(url, row):\n"
@@ -752,15 +797,16 @@ PLANTED: dict[str, tuple[str, list[int]]] = {
 def test_the_walk_names_each_other_way_to_reach_the_registry_reduction(tmp_path: Path) -> None:
     """Fails when the walk passes a load of a function of OF_AN_ENTRY that is no call
     with the remote and the name of one entry: the two given as one text, the name of
-    another entry, a call of `repo_tag` with the remote of an entry, one reached through
-    another module that imports it, a bare reference passed on, a keyword call with
-    another value, a dotted, a relative or a star import, another name given at the
-    import, local variables named `git_remote` and `repo`, a dotted chain under an
-    imported package, a name assigned the module or assigned such a name, a name given
-    to `getattr` as text, or a call in a module of bench/; or when it names a call that
-    gives the two fields of one entry by keyword, a function of the same name that
-    another module defines, reached by a chain or an assigned name too, a field of that
-    name, another name given to `getattr`, or the text of a name used as a key."""
+    another entry, a call of `repo_tag` with the remote of an entry or with the remote
+    and the name of one, one reached through another module that imports it, a bare
+    reference passed on, a keyword call with another value, a dotted, a relative or a
+    star import, another name given at the import, local variables named `git_remote`
+    and `repo`, a dotted chain under an imported package, a name assigned the module or
+    assigned such a name, a name given to `getattr` as text, or a call in a module of
+    bench/; or when it names a call that gives the two fields of one entry by keyword,
+    a function of the same name that another module defines, reached by a chain or an
+    assigned name too, a field of that name, another name given to `getattr`, or the
+    text of a name used as a key."""
     (tmp_path / "server/code/domain/index").mkdir(parents=True)
     (tmp_path / "server/code/domain/index/remote.py").write_text("def repo_tag(remote): ...\n")
     for name, (text, _) in PLANTED.items():

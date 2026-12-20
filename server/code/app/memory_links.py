@@ -73,8 +73,8 @@ def namespace_for_tags(org: str, tags: list[str]) -> str:
 
 def trunk_entries(org: str) -> dict[str, RepoConfig]:
     """`repo:` tag -> the trunk entry of the org's repository it names, for the tag of
-    every entry's own remote (a fork's too), in one pass over one registry snapshot.
-    Where two repositories share a remote, the first configured entry's decides."""
+    every entry (a fork's too), in one pass over one registry snapshot. Where two
+    repositories share an id, the first configured entry's decides."""
     entries = [cfg for cfg in configured_repos() if cfg.org == org]
     members: dict[str, list[RepoConfig]] = {}
     for cfg in entries:

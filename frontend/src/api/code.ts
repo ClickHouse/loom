@@ -135,7 +135,7 @@ export interface CodeRepoDocuments {
   auto_anchor_exclude?: string[];
   /** How a body-only change of the code marks a section. */
   body_marks?: "demote" | "label";
-  /** The id in the documents' addresses; "" when the remote names no host, owner and name,
+  /** The id in the documents' addresses; "" when the entry names no host, owner and name,
    *  and then the documents cannot be turned on. */
   repo_id?: string;
   /** Whether `code.repo.set_documents` admits the caller on the trunk: admin there by a grant

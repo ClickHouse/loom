@@ -196,18 +196,28 @@ card for such a file. The globs apply to chunks written after they change:
 An entry whose `git_remote` is a local path or `file://` mirror is known by its `repo`,
 which a page add of the same repository must match: name a mirror of a repository on a
 host other than GitHub as `host/owner/name` in `repo`. Its repository id is the id of
-that name: the id a checkout of `host/owner/name` names, and for `owner/name` the id of
-that repository on github.com. An entry over such a remote whose `repo` has one part
-has no id, so its Markdown files are not kept as documents, the documents of a synced
-source on its trunk code namespace carry no `repo:<id>` tag of the entry, and no memory
-is joined to it: name it `owner/name` or `host/owner/name`. Before an upgrade from a
-build that derives
-the id of such an entry from the folders of its path, give each entry over a path whose
-`repo` has one part such a name: its documents then move to the id of the name. While
-the two builds serve side by side, each writes the Markdown documents of an entry over
-a path under the id it derives and retires the copies under the other, and a synced
-source's documents take each build's tag in turn, until every replica runs the upgraded
-build ([rolling upgrades](../architecture/rolling-upgrades.md)).
+that name where the remote is a path on the machine: one that starts, after any
+remote-helper prefix, with `/`, `~/`, `./`, `../`, `file://`, or one letter followed by
+`:` and a `/` or a `\`
+([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)).
+A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is none
+of these: its text is read as `host/owner/name`, so the entry has the id of
+`srv/git/acme` whatever its `repo` is. Write the remote of a mirror with `./` or as an
+absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
+for `owner/name` (letters, digits, `.`, `_` and `-`) the id of that repository on
+github.com. A `repo` that is neither has no id: one part, a host and one part such as
+`git.example/api`, or a `repo` that is itself written as a path on the machine. An
+entry with no id keeps no Markdown files as documents, the documents of a synced source
+on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
+is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
+repository Loom does not index: name it `owner/name` or `host/owner/name`. Before an
+upgrade from a build that derives the id of an entry over a path from the folders of
+the path, give each such entry whose `repo` names no id one of the two names: its
+documents then move to the id of the name. While the two builds serve side by side,
+each writes the Markdown documents of an entry over a path under the id it derives and
+retires the copies under the other, and a synced source's documents take the tag of
+the build that writes or rewrites them, until every replica runs the upgraded build
+([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 `public` is read when `loom code init` first registers the namespace; editing it later
 does not change the join policy, which a maintainer changes with `code.repo.set_access`.

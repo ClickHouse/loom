@@ -1948,7 +1948,7 @@
  "loom docs enable": [
   "usage: loom docs enable [-h] [--namespace NAMESPACE] [--org ORG] [--server SERVER] [--profile PROFILE] [--json] --repo REPO [--paths GLOB [GLOB ...]]",
   "Turn a repository's own Markdown files into documents: what turning it on does is printed first, and a person at a terminal answers before anything changes. Only an admin of the repository can turn it on. The paths are --paths, else the stored ones, else the server's default; the link template is kept.",
-  "Exit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could not run: no terminal, not an admin, an unknown repository, one whose remote names no host, owner and name, or a server that does not support it.",
+  "Exit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could not run: no terminal, not an admin, an unknown repository, one whose entry names no host, owner and name, or a server that does not support it.",
   "options: -h, --help show this help message and exit --namespace NAMESPACE the namespace to act in (default: your token's default namespace) --org ORG its org (default: the token's) --server SERVER server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to, else `url` in ~/.loom/config.json) --profile PROFILE credentials profile (default: LOOM_PROFILE or 'default') --json print the operation's answer --repo REPO the repository: its code namespace, owner/name, host/owner/name, remote URL or id --paths GLOB [GLOB ...] the files to take, as globs from the repository root (default: the stored ones, else the server's)"
  ],
  "loom docs recheck-hidden": [
