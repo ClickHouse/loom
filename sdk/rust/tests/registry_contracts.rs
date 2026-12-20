@@ -5701,6 +5701,11 @@ fn knowledge_source_worker_put() {
         "knowledge.source.worker.put:source_uri"
     );
     assert_eq!(
+        encoded["reason"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.source.worker.put:reason"
+    );
+    assert_eq!(
         encoded["budget"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.worker.put:budget"
@@ -6491,6 +6496,21 @@ fn knowledge_source_worker_assign_preview() {
         encoded["source_id"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.source.worker_assign_preview:source_id"
+    );
+    assert_eq!(
+        encoded["permission_lag_bound_min_s"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:permission_lag_bound_min_s"
+    );
+    assert_eq!(
+        encoded["permission_lag_bound_max_s"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:permission_lag_bound_max_s"
+    );
+    assert_eq!(
+        encoded["permission_lag_bound_default_s"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.source.worker_assign_preview:permission_lag_bound_default_s"
     );
 }
 #[test]
@@ -11277,6 +11297,11 @@ fn ops_capabilities() {
         encoded["egress"],
         serde_json::from_str::<serde_json::Value>("\"off\"").unwrap(),
         "ops.capabilities:egress"
+    );
+    assert_eq!(
+        encoded["access_lists"],
+        serde_json::from_str::<serde_json::Value>("\"pending\"").unwrap(),
+        "ops.capabilities:access_lists"
     );
 }
 #[test]

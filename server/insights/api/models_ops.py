@@ -205,6 +205,9 @@ class OpsCapabilitiesOutput(BaseModel):
     # host is logged and sent), `pending` (enforce is set but a live process runs a release
     # without the check) or `enforced` (such a call is refused, EGRESS_REFUSED).
     egress: Literal["off", "report", "pending", "enforced"] = "off"
+    # Additive: `enforced` once every live process stores and checks a document's access
+    # list (a worker's put on a mirrored source); `pending` before, or when that is unread.
+    access_lists: Literal["pending", "enforced"] = "pending"
 
 
 # ============================================================

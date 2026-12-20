@@ -23,9 +23,10 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain.access_list import AccessList
 from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
@@ -119,6 +120,10 @@ SLACK_BACKFILL_MIGRATION = 294
 # The migration whose build first reads a Slack source's `follow` item and its
 # `confirm_channels`: an older build's sync reads every item as a channel.
 SLACK_FOLLOW_MIGRATION = 299
+# The migration whose build first reads a source assigned to a worker with
+# `MIRRORED_ACCESS`, the claim answer's `access_lists` and a `checked_at` in a stored
+# access list: each is written only once every live process runs it.
+ACCESS_LISTS_MIGRATION = 306
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -867,13 +872,38 @@ def retired(src: KnowledgeSource, pending_delete: bool) -> KnowledgeSource:
 
 def is_assigned(src: KnowledgeSource) -> bool:
     """Whether `src` is a source an administrator assigned to a worker subject, whose
-    copies live in the namespace itself. A row a build without the column rewrote has
-    no subject and is not one."""
+    copies live in the namespace itself, or with `MIRRORED_ACCESS` in its mirror, each
+    read by the readers its upload's access list admits. A row a build without the column
+    rewrote has no subject and is not one."""
     return (
         src.credential_mode == "worker"
-        and src.access == NAMESPACE_ACCESS
+        and src.access in (NAMESPACE_ACCESS, MIRRORED_ACCESS)
         and src.worker_subject != ""
     )
+
+
+class AccessRefused(ValueError):
+    """A write's access list does not fit its source, for `reason`: `absent` (a mirrored
+    source's write with no list), `too_many_entries` and `checked_at` (a list it cannot
+    store), `namespace_source` (a list sent for a source every reader of its namespace
+    reads)."""
+
+    def __init__(
+        self, reason: Literal["absent", "too_many_entries", "checked_at", "namespace_source"]
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def write_home(src: KnowledgeSource, access: AccessList | None) -> tuple[str, str]:
+    """Where a write of `src` carrying the list `access` lands, and the tag that makes it
+    the source's (`home`). A namespace source refuses a list and a mirrored source a write
+    without one, before its mirror is read, which the caller sets."""
+    if src.access == NAMESPACE_ACCESS and access is not None:
+        raise AccessRefused("namespace_source")
+    if src.access == MIRRORED_ACCESS and access is None:
+        raise AccessRefused("absent")
+    return home(src)
 
 
 def served(src: KnowledgeSource) -> bool:
@@ -975,13 +1005,23 @@ def access_rule(
     """The rule of `src`, the first that matches. `auth_on`: the deployment requires
     sign-in; `mirrors_on`: it serves connected and crawl sources and a worker source's
     live reads; `team_reads_on` and `copies_on`: it serves a worker source's team reads
-    and keeps its copies. An assigned source has one policy: the namespace reads the
-    copy it always keeps. A source worker's registration states `worker_access_rule`. A
+    and keeps its copies. An assigned source has one policy for each `access`: the
+    namespace reads the copy it always keeps, or a mirrored one's copy is read through its
+    upload's list. A source worker's registration states `worker_access_rule`. A
     worker row this build cannot read as one, and an `access` or mode this build does
     not write, state no rule, never `collection_wide`; a switch that stops every read
     answers `unavailable`."""
     if is_assigned(src):
-        return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        if src.access == NAMESPACE_ACCESS:
+            return AccessRule(POLICY_COLLECTION_WIDE, stores_copy=True)
+        if not auth_on:
+            return AccessRule(POLICY_UNAVAILABLE, REASON_AUTH_OFF, stores_copy=True)
+        # No group membership is read for an assigned source: a group admits nobody.
+        return AccessRule(
+            POLICY_SOURCE_PERMISSION_CHECKED,
+            stores_copy=True,
+            limits=(LIMIT_GROUPS_NOT_EXPANDED,),
+        )
     if is_worker_source(src):
         # That module imports this one.
         from server.knowledge.domain.mcp_worker_source import (
@@ -1270,6 +1310,7 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 
 __all__ = [
+    "ACCESS_LISTS_MIGRATION",
     "ASSIGNED_SOURCE_MIGRATION",
     "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
@@ -1331,6 +1372,7 @@ __all__ = [
     "SYNC_STATE_CONSUMER",
     "SYNC_STATE_COPY",
     "SYNC_WORKER_ACTOR",
+    "AccessRefused",
     "AccessRule",
     "KnowledgeSource",
     "WorkerSourceHistory",
@@ -1387,4 +1429,5 @@ __all__ = [
     "unread_file_note",
     "valid_name",
     "worker_source_marker",
+    "write_home",
 ]

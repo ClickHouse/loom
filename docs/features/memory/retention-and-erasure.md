@@ -1178,8 +1178,9 @@ precise), Slack member id or the name transcripts show, and Loom answers, per na
   turns, and whether it is deleted (still restorable) or on legal hold (`H-7`);
 - what could not be checked, per source, and why: transcripts without attendee emails or
   participant lists, Meet exports that carry names only, a Slack workspace whose app may
-  not read emails or did not answer, and a Google Drive source shared per file, whose
-  copies the preview does not search;
+  not read emails or did not answer, and a Google Drive source shared per file or a
+  source assigned to a worker with `access: mirrored`, whose copies the preview does not
+  search;
 - names the person may appear under, with a count and a sample turn;
 - titles that name the person, and the decisions that quote them, or name them without
   quoting them, and how many mentions by other speakers there are.
@@ -1304,6 +1305,13 @@ its files in the namespace's mirror, for the people each file is shared with. A 
 preview names the source and does not search it, and a speaker erasure does not change
 those copies; later syncs drop the person's turns. Erasing the namespace, which covers
 its mirrors, removes the copies.
+
+**Copies of a mirrored worker source.** A source assigned to a worker with `access:
+mirrored` keeps its copies in the namespace's mirror too, for the readers each copy's
+access list names. The preview names it and does not search it, and a speaker erasure
+changes neither its copies nor the worker's later uploads, which carry no turns to drop.
+Removing the source, or erasing the namespace, removes its copies
+([access lists on worker uploads](../../architecture/access-lists.md#a-persons-erasure)).
 
 | Surface    | Erase a person's words                                                                                 |
 | ---------- | ------------------------------------------------------------------------------------------------------ |

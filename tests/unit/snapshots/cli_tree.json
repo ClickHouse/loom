@@ -47029,6 +47029,8 @@
                 "changed_since",
                 "max_documents",
                 "paused",
+                "access",
+                "permission_lag_bound_s",
                 "dry_run"
                ]
               }
@@ -47294,6 +47296,39 @@
                "required": false,
                "help": "Keep the assignment and stop its sync",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--access"
+               ],
+               "dest": "access",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": [
+                "namespace",
+                "mirrored"
+               ],
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Who reads the copies: namespace, every reader of the namespace; mirrored, only the readers each upload's access list names. Left out: namespace for a new source, and an assigned source keeps its own access and bound",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--permission-lag-bound-s"
+               ],
+               "dest": "permission_lag_bound_s",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "With --access mirrored: seconds a copy's access list is trusted after the worker read it; left out, the deployment's default",
+               "metavar": "SECONDS"
               },
               {
                "option_strings": [
@@ -51357,7 +51392,7 @@
             },
             {
              "dest": "assign",
-             "help": "Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental).",
+             "help": "Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental).",
              "metavar": "assign"
             },
             {
@@ -53892,7 +53927,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing)",
+       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there that this one no longer writes",
        "metavar": null
       },
       {
@@ -53952,7 +53987,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Read the namespace and list the files it would write; write nothing",
+       "help": "Read the namespace and list the files it would write and remove; write nothing",
        "metavar": null
       },
       {
