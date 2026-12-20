@@ -22,7 +22,7 @@ from server.observability.egress import REFUSALS_READ, EgressRefusal
 from server.observability.problems import HealthState, collect_problems
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -94,7 +94,7 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
     world: tuple[_Counter, _Emitter],
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
-    kind: str,
+    kind: NotPublic,
 ) -> None:
     """Such a call writes no tick, line or row: the same call within the minute under an
     ordinary request still writes its own."""
@@ -119,7 +119,7 @@ def test_a_call_while_diagnostics_are_not_public_leaves_the_minutes_line_and_row
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_bucket_call_while_diagnostics_are_not_public_is_not_observed_on_its_thread(
-    world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch, kind: str
+    world: tuple[_Counter, _Emitter], monkeypatch: pytest.MonkeyPatch, kind: NotPublic
 ) -> None:
     """The document bucket's calls run on its own threads, where botocore's `before-send`
     runs the egress check: such a call made where diagnostics are not public (a mirror

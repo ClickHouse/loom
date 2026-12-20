@@ -36,7 +36,7 @@ from server.llm import endpoint_posture as ep
 from server.memory.app import rerank as R
 from server.observability import degradations, genai
 from server.settings import catalog, settings
-from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 from tests.unit.switch_state import switch_off
 from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
 from tests.unit.test_model_cache_per_org import _CH, _settle
@@ -827,7 +827,7 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     spans: InMemorySpanExporter,
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
-    kind: str,
+    kind: NotPublic,
 ) -> None:
     from server.knowledge.app.knowledge_search import _rerank
 

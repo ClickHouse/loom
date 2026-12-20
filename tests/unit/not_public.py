@@ -22,25 +22,25 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Literal
 
 import pytest
 
 from server.core import request_work
 from server.core.diagnostics import private_work
 
-NOT_PUBLIC = ("private_work", "mirror_marked_owner")
+type NotPublic = Literal["private_work", "mirror_marked_owner"]
+NOT_PUBLIC: tuple[NotPublic, ...] = ("private_work", "mirror_marked_owner")
 
 
 @contextmanager
-def not_public(kind: str) -> Iterator[None]:
+def not_public(kind: NotPublic) -> Iterator[None]:
     """Run the block under private work (`private_work`) or under a mirror-marked HTTP
     owner outside it (`mirror_marked_owner`)."""
     if kind == "private_work":
         with private_work():
             yield
         return
-    if kind != "mirror_marked_owner":
-        raise ValueError(f"not a scope of non-public diagnostics: {kind!r}")
     with request_work.http_owner({"type": "http"}):
         with request_work.bind(request_work.RequestWork()):
             marked = request_work.mark_mirrored()

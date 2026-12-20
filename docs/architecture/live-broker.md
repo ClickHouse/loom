@@ -273,8 +273,8 @@ source's sync turn and backfill, the retirement pass and `loom rechunk` over a m
   states beside it, its coverage and its metrics run outside it; and `knowledge.list`
   from its row reads on, its copy-freshness stamps and its `stale` and `mine` selection
   read first, outside it;
-- the response of a mirror-marked `search.query`, built from its sections: one whose plan
-  is marked, or a session-protected `live: true` search, which its live leg marks;
+- the response of a marked `search.query`, built from its sections: one whose plan is
+  marked, or a session-protected `live: true` search, which its live leg marks;
 - a read that reaches a mirror's copy or counts runs that part alone: `knowledge.get`,
   `outline` and `download` look up and admit a mirror's copy when the namespace holds no
   document at the address (a download then serves the copy's bytes there too), and the
@@ -314,11 +314,37 @@ row shows, and the source, which `knowledge.source.list` lists to every reader o
 namespace.
 
 A model call made under private work skips the embedding, query-entity and verb-synonym
-caches, and a marked `memory.ask` also bypasses the LLM response cache
+caches, and a `memory.ask` whose plan is marked also bypasses the LLM response cache
 (`llm.cache.bypass`) and writes no precedent. Otherwise a call is judged as one outside
 it: [the switch, the customer and the endpoint
 check](llm-architecture.md#the-customer-of-a-model-call) read the org the request was
 admitted for or, in a worker pass or `loom rechunk`, the org `customer.for_org` names.
+
+### Marked requests
+
+A request that touches a mirror or a person's own account is marked
+(`request_work.mark_mirrored`), as [the mirror](document-sources.md#the-mirror) requires,
+whether or not anything was admitted. These mark it:
+
+- a read whose plan source access marks (above), and `knowledge.catalog`'s read of a
+  mirror's item counts;
+- a `search.query` live leg, a native search of a connected source, and a fresh re-read
+  of a mirrored copy or of a connected account;
+- connecting an account, and the MCP source worker's resource setup and protected reads;
+- an operation on a connected, crawl or worker source that checks its owner or operator,
+  such as adding, checking, updating, rotating, pausing, removing or syncing it;
+- `knowledge.source.list` and `knowledge.source.inspect` when a source they show is
+  connected or a crawl source, when they show a worker registration to its owner or an
+  administrator, or when they show an administrator a shared or crawl source's
+  permission evidence;
+- the native assistant's admission of an answer on a namespace that holds an active
+  mirrored source, or whose sources cannot be checked.
+
+Some of these are not private work themselves. From the mark on, the rest of that HTTP
+request, a later entry of an MCP batch included, fails the check private work fails
+(`public_diagnostics`): its log lines are dropped, as are the metrics, egress rows and
+host labels that check gates, and a span that ends after the mark, the request's own
+included, is not exported. A log line or metric written before the mark is kept.
 
 ## Fresh reads
 

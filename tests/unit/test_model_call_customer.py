@@ -17,7 +17,7 @@ from server.observability import genai
 from server.settings import settings
 from tests.unit.code_fixtures import repo_config
 from tests.unit.model_client import through_the_model_client
-from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 from tests.unit.test_conflict_resolver import row_env  # noqa: F401
 
 
@@ -325,7 +325,7 @@ def test_a_refusal_is_logged_once_a_minute_by_its_code(metered, monkeypatch, cap
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
-    metered, monkeypatch, caplog, kind: str
+    metered, monkeypatch, caplog, kind: NotPublic
 ) -> None:
     from server.core.diagnostics import public_log
 

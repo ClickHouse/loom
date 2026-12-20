@@ -8,11 +8,11 @@ import logging
 import pytest
 
 from server.core.diagnostics import codes_only, public_diagnostics, public_log
-from tests.unit.not_public import NOT_PUBLIC, not_public, unfiltered_lines
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
-def test_each_scope_is_not_public_and_ends_with_its_block(kind: str) -> None:
+def test_each_scope_is_not_public_and_ends_with_its_block(kind: NotPublic) -> None:
     assert public_diagnostics()
     with not_public(kind):
         assert not public_diagnostics()
@@ -21,14 +21,9 @@ def test_each_scope_is_not_public_and_ends_with_its_block(kind: str) -> None:
     assert public_diagnostics() and not codes_only()
 
 
-def test_an_unknown_scope_is_refused() -> None:
-    with pytest.raises(ValueError), not_public("private"):
-        pass
-
-
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 def test_a_line_written_where_diagnostics_are_not_public_is_kept_where_caplog_drops_it(
-    kind: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    kind: NotPublic, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     log = logging.getLogger("tests.unit.not_public.sample")
     caplog.handler.addFilter(public_log)  # as private work and the server's config put it
