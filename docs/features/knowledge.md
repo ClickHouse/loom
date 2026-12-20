@@ -307,8 +307,10 @@ operation.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
-  `loom call collection.settings_set`; over MCP, through `loom_op`. Not in the dashboard
-  yet. It sets a collection's archive ([archived sources](#archived-sources)).
+  in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
+  Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
+  through `loom_op`. It sets a collection's archive ([archived sources](#archived-sources))
+  and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
 - `knowledge.source.worker.renew` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerrenew)):
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
