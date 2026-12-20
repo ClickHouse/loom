@@ -1,4 +1,6 @@
+import { useLayoutEffect, useRef } from "react";
 import { describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
 import { act, fireEvent, render, screen } from "../../test/rtl";
 import { Tip } from "./Tooltip";
 
@@ -134,5 +136,125 @@ describe("TipTarget", () => {
     expect(screen.getByText("label")).toBe(el);
     expect(el).toHaveAttribute("tabindex", "0");
     expect(el).toHaveAttribute("role", "note");
+  });
+});
+
+describe("Tip, before it is first reached", () => {
+  // Radix's tooltip is drawn when the control is first reached, beside it: a long list draws
+  // no closed tooltip per control, and the control is the same element before and after.
+  const delay = () => act(() => new Promise((r) => setTimeout(r, 400)));
+
+  it("draws no Radix tooltip until then", () => {
+    render(
+      <Tip content="2 December 2026, 10:00">
+        <button type="button">2h ago</button>
+      </Tip>,
+    );
+    expect(screen.getByRole("button", { name: "2h ago" })).not.toHaveAttribute("data-state");
+  });
+
+  it("opens on the first pointer move and keeps the same element", async () => {
+    render(
+      <Tip content="2 December 2026, 10:00">
+        <button type="button">2h ago</button>
+      </Tip>,
+    );
+    const button = screen.getByRole("button", { name: "2h ago" });
+    fireEvent.pointerMove(button, { pointerType: "mouse" });
+    expect(screen.getByRole("button", { name: "2h ago" })).toBe(button);
+    expect(button).toHaveAttribute("data-state", "closed");
+    await delay();
+    expect(screen.getByRole("tooltip")).toHaveTextContent("2 December 2026, 10:00");
+    expect(button).toHaveAttribute("aria-describedby");
+  });
+
+  it("opens on the first keyboard focus and keeps the focus", async () => {
+    render(
+      <Tip content="2 December 2026, 10:00">
+        <button type="button">2h ago</button>
+      </Tip>,
+    );
+    const button = screen.getByRole("button", { name: "2h ago" });
+    act(() => button.focus());
+    expect(screen.getByRole("button", { name: "2h ago" })).toBe(button);
+    expect(button).toHaveFocus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("2 December 2026, 10:00");
+  });
+
+  it("lands a first click on the control's own handler", async () => {
+    const onClick = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <Tip content="More actions">
+        <button type="button" onClick={onClick}>
+          More
+        </button>
+      </Tip>,
+    );
+    await user.click(screen.getByRole("button", { name: "More" }));
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("opens nothing on the focus a touch press gives", async () => {
+    render(
+      <Tip content="More actions">
+        <button type="button">More</button>
+      </Tip>,
+    );
+    const button = screen.getByRole("button", { name: "More" });
+    fireEvent.pointerDown(button, { pointerType: "touch" });
+    act(() => button.focus());
+    await delay();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  // A focus moved while React renders (in an effect, as a dialog hands focus back) draws
+  // the tooltip once that render is done.
+  function FocusedOnMount({ moveOn }: { moveOn: boolean }) {
+    const more = useRef<HTMLButtonElement>(null);
+    const next = useRef<HTMLButtonElement>(null);
+    useLayoutEffect(() => {
+      more.current?.focus();
+      if (moveOn) next.current?.focus();
+    }, [moveOn]);
+    return (
+      <>
+        <Tip content="More actions">
+          <button ref={more} type="button">
+            More
+          </button>
+        </Tip>
+        <button ref={next} type="button">
+          Next
+        </button>
+      </>
+    );
+  }
+
+  it("opens on a focus given while React renders", async () => {
+    render(<FocusedOnMount moveOn={false} />);
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("More actions");
+  });
+
+  it("opens nothing for such a focus that moved on before the tooltip was drawn", async () => {
+    render(<FocusedOnMount moveOn />);
+    expect(screen.getByRole("button", { name: "Next" })).toHaveFocus();
+    await delay();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("opens nothing on a focus the child marks as handled", async () => {
+    render(
+      <Tip content="More actions">
+        <button type="button" onFocus={(e) => e.preventDefault()}>
+          More
+        </button>
+      </Tip>,
+    );
+    act(() => screen.getByRole("button", { name: "More" }).focus());
+    await delay();
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 });
