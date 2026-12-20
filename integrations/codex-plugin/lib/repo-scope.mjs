@@ -154,8 +154,8 @@ function onAnotherHost(repo, at) {
 /** What a `code.repos` answer says about `slug` (lowercase owner/name):
  *  `{ unresolved: true }` when the call did not answer (null, no `repos`
  *  array) — the caller must not treat that as "not indexed";
- *  `{ hit }` for a readable entry whose repo is the slug, as the server
- *  matches it (`nameSlug`), and is not on another host than the candidate's
+ *  `{ hit }` for a readable entry whose repo is the slug by the plugins'
+ *  own rule (`nameSlug`), and is not on another host than the candidate's
  *  remote (`at`, when it has one); where an entry names that remote's own
  *  repository, only such entries are picked among. Of those, the checkout's
  *  `branch` picks its own index; a branch with none reads the repository's
