@@ -11590,6 +11590,45 @@ in ClickHouse as before.
      `tests/unit/test_records_boot.py` and `tests/integration/test_records_writers_pg.py`
      check the paths; the mixed-version gate does not check this rule.
 
+554. **`search.query` takes `tags_every` and `exclude_tags`, and `knowledge.search` takes
+     `exclude_tags`** (no migration; nothing stored). N sends both fields of a
+     `search.query` to its memory leg, the scoped repository's decisions, its knowledge
+     leg and its search at another time, `exclude_tags` alone to the scoped repository's
+     documents, and applies `exclude_tags` in every leg of `knowledge.search` and in its
+     search with `known_as_of`. N-1 answers as though the new fields were not sent and
+     names them in `ignored_args`, on which the Python, TypeScript, Go, Ruby and Rust SDKs
+     raise their not-applied error (`APPLIED_FIELDS`); the Java and .NET SDKs return the
+     rows as served. A `search.query` page call reaches the memory page `memory.search`
+     parked (rule 523). This rule assumes rule 523 and this one ship in the same release,
+     so N-1 neither reads nor writes a page's `tag_filter` key. An N call sends the page
+     its tag filter: a page N-1 parked carries no key, so under `exclude_tags`, or
+     `tags_every` over two tags or more, `memory.search` refuses it and the memory section
+     reads `unavailable` while the other sections answer. An N-1 call drops the fields and
+     reads any page as parked, so a page N parked under them serves the rows its first
+     page's filter kept, while the knowledge leg leaves no tag out. Between a build with
+     rule 523 and not this one and N, that N-1 call sends the page any one of its `tags`
+     and nothing left out. When it sends `tags`, that filter is not the one N parked under
+     `exclude_tags`, or under `tags_every` over two tags or more, so the call is refused
+     and its memory section reads `unavailable`. Under `tags_every` with one tag and no
+     excluded tag, N parks any one of that tag, the same filter, and the page is served.
+     One that sends no `tags` reads the page as parked. A `knowledge.search` cursor's
+     digest holds `exclude_tags` only when the request sets it, so N-1 refuses with
+     `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
+     the same request, while a request without it pages across both. N drops a blank tag
+     from `tags` and `exclude_tags` where it reads a `memory.search`,
+     `memory.search_trace`, `knowledge.search` or `search.query` request. So
+     `knowledge.search` with `tags: [""]` answers no document on N-1, which filters by the
+     blank tag, and answers unfiltered on N; N-1 refuses it beside `live_sources` and
+     records no gap for it, and a cursor one build issued for it the other refuses. A
+     `memory.search` with `tags: [""]` runs its hard filter without the blank tag on both
+     builds, but on N-1 it records no gap, skips the records and term legs, and in the
+     `related` mode admits only rows sharing a named entity; on N it runs as without
+     tags. A `search.query` with `tags: [""]` asks no live source and records no gap on
+     N-1, and on N runs as without tags. After a rollback N-1 ignores the fields again.
+     `tests/unit/test_loom_search_tag_filters.py`,
+     `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
+     check N's side; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

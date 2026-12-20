@@ -3212,8 +3212,8 @@ async def _curator_question_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The three legs of a knowledge.search narrowed by every tag, by the time Loom
-    wrote the chunk and by the document's date."""
+    """The three legs of a knowledge.search narrowed by every tag, by an excluded tag,
+    by the time Loom wrote the chunk and by the document's date."""
     from server.knowledge.app.search import (
         HybridSearchQuery,
         hybrid_search,
@@ -3230,6 +3230,7 @@ async def _dated_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
         top_k=4,
         tags=["team"],
         tags_every=True,
+        exclude_tags=["draft"],
         since_seconds=3600,
         dated=DateRange(at, at),
         tokens=["refund"],

@@ -607,6 +607,7 @@ def _query_at(
         top_k=live.page_rows(input, pool),
         tags=list(input.tags or []),
         tags_every=input.tags_every,
+        exclude_tags=list(input.exclude_tags),
         since_seconds=input.since_seconds,
         dated=date_range(input.since, input.until),
         uri_prefixes=list(input.uri_prefix or []),

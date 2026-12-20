@@ -120,6 +120,20 @@ _UNSTATED = (
     "answered_via",
     "addressed_to",
     "question_id",
+    "decision_maker_basis",
+    "decision_maker_ref",
+    "owner",
+    "owner_basis",
+    "owner_ref",
+    "due",
+    "due_basis",
+    "due_text",
+    "scope",
+    "origin_item",
+    "source_gone",
+    "rederived_from",
+    "scrubbed",
+    "revision",
 )
 
 # The record `_write_decision_rows` seeds under _KEY: the four required fields.
