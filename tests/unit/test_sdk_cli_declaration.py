@@ -569,7 +569,8 @@ _PRINTERS = {
 # `loom <command>` where a line starts to name a command, and the subject of an error
 # line (`loom skill delete: `), which names the command that failed. A formatted value
 # of an f-string stands as `\0`.
-_NAMED_COMMAND = re.compile(r"(?<![\w./\0-])loom ([a-z][a-z-]*)")
+# `from loom import X` is Python, not the `loom import` command.
+_NAMED_COMMAND = re.compile(r"(?<![\w./\0-])(?<!from )loom ([a-z][a-z-]*)")
 _ERROR_SUBJECT = re.compile(r"loom(?: [\w\0.|-]+)+: ")
 _HELP_KEYWORDS = ("help", "description", "epilog", "usage")
 
