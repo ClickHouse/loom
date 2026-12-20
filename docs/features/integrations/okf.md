@@ -37,10 +37,12 @@ through `memory.list`, fetches full values with `memory.bulk_get`, and writes th
 files under `--out`, overwriting a file whose text changed. An export that read every row
 (one the root index marks `loom.complete: true`) also removes the files an earlier export
 wrote there for rows that have left: concept files that carry `loom.memory_key`, and raw
-chunks and session digests when it carries evidence. So a directory exported into again,
-such as a git checkout, holds the namespace and nothing it no longer holds. Files without
-Loom's frontmatter stay, and `--dry-run` lists what it would remove. The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit
-tested); `server/cli/okf.py` is the transport and the file system.
+chunks and session digests when it carries evidence, with the index of a directory that
+leaves empty. So a directory exported into again, such as a git checkout, holds the
+namespace and nothing it no longer holds. Files without Loom's frontmatter, and another
+namespace's, stay, and `--dry-run` lists what it would remove. Session digests past the
+first 2,000 the server serves are neither written nor removed, and the export says so.
+The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested); `server/cli/okf.py` is the transport and the file system.
 
 | Memory                             | Concept                                                                                                                                                                                                                                                                                                                                                        |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -173,7 +175,7 @@ keeps deleted rows in the bundle), or from an older release. Each delete goes th
 `memory.delete_version` with the version the import's listing saw with an `okf:` trace,
 under that exact identity: a row rewritten since, or locked with `memory.lock`, is kept,
 and a target too old to know the op deletes nothing. A bundle written over an older one
-without removing its files no longer matches its digest; `loom export` removes them. [Copying a
+without removing its files no longer matches its digest; a complete export removes them. [Copying a
 namespace to another Loom](../../operations/okf-sync.md) runs export and import on a
 schedule.
 
@@ -219,9 +221,10 @@ to rehearse recovery of a deployment.
 ## Review memory in pull requests
 
 Export the namespace into a directory in the repository that should review it. The
-export is read-only. A later export overwrites concept files whose text changed, leaves
-an unchanged file alone and removes the file of a key that left the namespace, so the
-pull request diff is the memory that changed, deletions included. See [Import](#import).
+export is read-only. A later export overwrites concept files whose text changed and
+leaves an unchanged file alone. When it read every row, it also removes the file of a key
+that left the namespace, so the pull request diff is the memory that changed, deletions
+included. See [Import](#import).
 
 ```console
 $ loom export --namespace local --out memory-bundle
@@ -278,8 +281,10 @@ loom import ~/loom-memory --namespace <ns> --agent from-laptop --prune --no-evid
 The copy goes one way. Rows written on the other machines stay there: an export from
 one of them would carry the imported rows back. Git keeps every exported version, and
 an erasure in Loom does not reach the repository's history. A row with `sensitivity`
-`high` stays home, as in any export. Several machines that write to one memory connect
-to one Loom server.
+`high` stays home, as in any export. An export that did not read every row, because the
+namespace changed while it read, leaves the files of rows that left, and an import with
+`--prune` refuses that bundle until the next export. Several machines that write to one
+memory connect to one Loom server.
 
 ## CI gate
 

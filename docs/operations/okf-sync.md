@@ -59,8 +59,8 @@ prune guard, a path that is not a directory, or a missing `--agent`, token or or
 ## Guards
 
 - `--prune` refuses a bundle with no concepts, and one whose concept files do not hash to
-  the `loom.corpus_digest` the export wrote into `index.md`: an edited bundle, or one
-  exported into a directory that held an older bundle, never drives deletes. A bundle
+  the `loom.corpus_digest` the export wrote into `index.md`: an edited bundle, or one an
+  incomplete export wrote over an older bundle, never drives deletes. A bundle
   whose `index.md` does not carry `loom.complete: true` is written but not pruned, and the
   last line says so. Export leaves the marker off when it stopped at `--limit`, ran with
   `--include-tombstoned` (deleted rows stay in such a bundle), or the source changed while
