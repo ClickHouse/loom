@@ -508,6 +508,7 @@ async def _second_reading(
             in_window=set(window_rows),
             text=report_text,
             paths=[str(p) for p in input.paths if p],
+            issue_text=not input.text,
         )
         rows.update(extra_rows)
     named = list((fusion.get("suspects") or {}).get("named") or [])
@@ -520,6 +521,7 @@ async def _second_reading(
         extras=extras,
         cued=named,
         timeout_s=_budget(float(settings.code_bisect_rerank_timeout_s)),
+        carried=[(org, tracker_ns)],
     )
     if rerank.get("status") == "failed" and _expired("rerank"):
         rerank["status"] = "deadline"
@@ -650,6 +652,8 @@ async def _named_or_prefetch(
             before=early.before,
             report_at=facts.opened_at or before,
             text=report_text,
+            # With no text of the caller's, the report is the tracker's issue text.
+            issue_text=not input.text,
         )
     )
     named: list[bi.Candidate] = []

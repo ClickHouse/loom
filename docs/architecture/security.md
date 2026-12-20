@@ -3359,18 +3359,31 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   knowledge passage, the bound code index for a code grounding row, and, under a deep
   pass, each row of the ranked pool it selects from. A knowledge synthesis names the
   namespace storing each chunk it reads, and a code answer each unit's namespace and the
-  bound memory namespace its excerpts come from. The retrieval judge names the namespace
+  bound memory namespace its excerpts come from, and the bound tracker whose records its
+  history lines quote. A code search over several namespaces or of a bound index
+  (`memory.ask`'s code grounding) names the namespace searched for its rerank, pick and
+  cause calls; memory search's rerank and relevance judge name each hit's namespace in the
+  searched org, which a bound index makes another than the call's. `code.draft_doc`'s
+  purpose call names the trunk whose index facts it sends, and the code link `revise`
+  judge the code namespace whose code it sends. The retrieval judge names the namespace
   storing each excerpt it grades. An assistant answer's turns name the code namespace
   once a code read's result is among their messages, and an answer whose token reads
   mirrored sources (a namespace with them, asked under session protection) counts as
   carrying a mirror's text from its first turn: its tools serve those documents under the
-  namespace. A mirrored hit or chunk is named by the mirror that stores it. The scope is
-  restricted when one of those is a mirror, a namespace classified
-  [restricted](#restricted-namespaces), or no single namespace: a call for the whole org
-  may carry any of its namespaces' text, a mirror's included. A directory that cannot be
-  read counts as restricted. A search's query embedding is the caller's own text, judged
-  by the request's namespace. A call that names no org is the deployment's own (the
-  startup probe, the recalibration pairs) and carries no tenant text.
+  namespace. The stored text a search embeds beside its query is named too: the profile
+  section of `search.query` names the namespace of each section it embeds, the caller's
+  other namespaces under `all_mine` included; the tracker's vector leg names the tracker
+  for an item's own text and for the items its catch-up embeds, and a search of a
+  repository's linked trackers names the first one for the item text it searches the
+  others by. `code.bisect_candidates` names the bound tracker for its rerank and, when
+  the caller sends no text, for the issue text it embeds. A mirrored hit or chunk is
+  named by the mirror that stores it. The scope is restricted when one of those is a
+  mirror, a namespace classified [restricted](#restricted-namespaces), or no single
+  namespace: a call for the whole org may carry any of its namespaces' text, a mirror's
+  included. A directory that cannot be read counts as restricted. A search's query
+  embedding is the caller's own text, judged by the request's namespace. A call that
+  names no org is the deployment's own (the startup probe, the recalibration pairs) and
+  carries no tenant text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
   (`customer.groups`). While an endpoint may hold a call (a model endpoint setting or a
   provider switch's rebuild target that names a plain-HTTP URL, or a host this process
@@ -3389,10 +3402,12 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   `configuration`, never retried) naming the endpoint's setting and the allowance, and
   the host only to a platform admin; a background job leaves the scope's rows for five
   minutes with no attempt spent, as for any held model call; a reranker keeps its input
-  order and a classifier the caller's type. A namespace's own classifier off the gateway
-  sends no key, so a restricted namespace's text reaches it only at a loopback or allowed
-  host. A hold is logged once a minute per host and scope, with the host, org and
-  namespace, never the URL's path or the text.
+  order and a classifier the caller's type; a search's optional leg (a profile section's
+  vector, the tracker's catch-up) is left out as for any failure of its call, named in
+  the answer's `degraded`. A namespace's own classifier off the gateway sends no key, so
+  a restricted namespace's text reaches it only at a loopback or allowed host. A hold is
+  logged once a minute per host and scope, with the host, org and namespace, never the
+  URL's path or the text.
 - **Health.** The `model_endpoint_insecure` problem
   ([monitoring](../operations/monitoring.md#v1health)) names each configured endpoint
   that is plain HTTP and each host this process called plain or keyless in the last
