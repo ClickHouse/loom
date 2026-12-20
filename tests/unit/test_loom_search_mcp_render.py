@@ -1104,6 +1104,7 @@ def _rendered(
     from server.memory.api.models_loom_search import SearchInput
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
+    from server.transport.next_render import mcp_listing
 
     arguments = {"query": "q", **arguments}
     call = SimpleNamespace(
@@ -1114,6 +1115,8 @@ def _rendered(
         auth=None,
         mcp_session_id="",
         request_id=request_id,
+        listing=lambda: mcp_listing(None, None),
+        reads_by_address=lambda: True,
     )
     result = SimpleNamespace(model_dump=lambda: copy.deepcopy(payload))
     return _search_answer(call, result)  # type: ignore[arg-type]

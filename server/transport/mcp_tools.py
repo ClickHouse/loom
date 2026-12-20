@@ -282,7 +282,9 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "Namespaces and trackers are selected server-side; "
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
-                "knowledge, arithmetic, or code/syntax help. Documents by line "
+                "knowledge, arithmetic, or code/syntax help. A document hit without "
+                "`next` is read whole by knowledge.get of its `source_uri` and "
+                "`namespace`. Documents by line "
                 "(string or regex): knowledge.grep; by date, folder, format or block "
                 "type: knowledge.search. " + UNCONFIRMED_LEADS
             ),
@@ -1429,13 +1431,16 @@ def search_answer(
     session: CallerSession,
     *,
     reviewed_only: bool = False,
+    reads_by_address: bool = True,
 ) -> dict[str, Any]:
     """The MCP result of `search.query` (the `loom_search` tool): the text
     summary clients read first — the tracker verdict, the counts, a line for each
     name a person marked not an entity, then each section's hits — and the lean
     structured result. `payload` is the op's output as the handler assembled it;
     `namespace` the one it addressed; `reviewed_only` the validated input's flag, which
-    the raw `arguments` may spell as a string or a number.
+    the raw `arguments` may spell as a string or a number; `reads_by_address` whether
+    the connection's listing tells the reader to read a document hit without `next` by
+    its address (`lean_results.lean_evidence`).
     The counts name only the sections that served a search, and a `reviewed_only`
     answer names what it did not search (`_count_lines`)."""
     top_k = int(arguments.get("top_k") or 5)
@@ -1510,7 +1515,9 @@ def search_answer(
                 else ""
             )
             lines.append(f"  - [{hit['provider']}: {title}] {hit['url']} {excerpt}".rstrip())
-    structured = lean_search_result(payload, arguments, namespace, why_note)
+    structured = lean_search_result(
+        payload, arguments, namespace, why_note, reads_by_address=reads_by_address
+    )
     if live_hits and arguments.get("bodies") == "none":
         structured = {
             **structured,
