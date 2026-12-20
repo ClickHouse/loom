@@ -11346,10 +11346,12 @@ in ClickHouse as before.
      or a `file` URL, after any remote-helper prefix, as the rule "A path on the machine
      names no repository" reads one) from the entry's `repo`, read as the registry key
      reads a name: `host/owner/name` has the id a checkout of that repository names,
-     and `owner/name`, of letters, digits, `.`, `_` and `-`, the id of that owner and
-     name on github.com, as an entry added by that name has. A `repo` that is neither
-     has none: one part, a host and one part such as `git.example/api`, or a `repo`
-     that is itself written as a path on the machine. N-1, the build before this rule,
+     and `owner/name`, of letters, digits, `_` and `-`, and `.` in the name, the id of
+     that owner and name on github.com, as an entry added by that name has. A `repo`
+     that is neither has none: one part, a host and one part such as `git.example/api`,
+     or a `repo` that is itself written as a path on the machine. A first part that
+     holds a `.` is read as a host, so `acme.team/api` is a host and one part and has
+     no id. N-1, the build before this rule,
      derives them from the first three parts the path reduces to, and none where it
      reduces to fewer than three. An entry whose remote is a URL or `login@host:path`,
      an entry with no remote and every reference are read alike on both builds. The

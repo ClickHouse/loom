@@ -564,10 +564,12 @@ A repository's id is derived from the host, owner and name of the entry's remote
 entry of the scalar repository and the remote derived from its `repo` for any other.
 An entry whose remote is a path on the machine takes its id from its `repo`, read as
 the registry key reads a name: `host/owner/name` has the id a checkout of that
-repository names, and `owner/name` (letters, digits, `.`, `_` and `-`) the id of that
-owner and name on github.com. A `repo` that is neither has no id: one part, a host and
-one part such as `git.example/api`, or a `repo` that is itself written as a path on the
-machine. Name such an entry `owner/name` or `host/owner/name`. A remote is a path on
+repository names, and `owner/name` (letters, digits, `_` and `-`, and `.` in the name)
+the id of that owner and name on github.com. A `repo` that is neither has no id: one
+part, a host and one part such as `git.example/api`, or a `repo` that is itself written
+as a path on the machine. A first part that holds a `.` is read as a host, so
+`acme.team/api` is a host and one part and has no id. Name such an entry `owner/name`
+or `host/owner/name`. A remote is a path on
 the machine when it starts, after any remote-helper prefix, with `/`, `~/`, `./`,
 `../`, `file://`, or one letter followed by `:` and a `/` or a `\`
 ([how Loom reads a repository reference](#how-loom-reads-a-repository-reference)). A

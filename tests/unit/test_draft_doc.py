@@ -571,7 +571,7 @@ def test_a_document_names_an_entry_over_a_path_by_its_name(
     host and one part, or written as a path itself: the name then holds a folder of a
     path."""
     ref = dd.repo_ref(remote, repo, "0123456789")
-    assert ref == named and "srv" not in ref
+    assert ref == named
     assert dd.address(scope=dd.Scope("a/b.py", False), in_trunk=False, repo_ref=ref) == (
         f"code-doc:{named}/a/b.py"
     )

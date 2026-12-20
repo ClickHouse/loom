@@ -204,9 +204,11 @@ A relative path written with no leading `./`, such as `srv/git/acme/api.git`, is
 of these: its text is read as `host/owner/name`, so the entry has the id of
 `srv/git/acme` whatever its `repo` is. Write the remote of a mirror with `./` or as an
 absolute path. The id of the name is the id a checkout of `host/owner/name` names, and
-for `owner/name` (letters, digits, `.`, `_` and `-`) the id of that repository on
-github.com. A `repo` that is neither has no id: one part, a host and one part such as
-`git.example/api`, or a `repo` that is itself written as a path on the machine. An
+for `owner/name` (letters, digits, `_` and `-`, and `.` in the name) the id of that
+repository on github.com. A `repo` that is neither has no id: one part, a host and one
+part such as `git.example/api`, or a `repo` that is itself written as a path on the
+machine. A first part that holds a `.` is read as a host, so `acme.team/api` is a host
+and one part and has no id. An
 entry with no id keeps no Markdown files as documents, the documents of a synced source
 on its trunk code namespace carry no `repo:<id>` tag of the entry, no memory and no run
 is joined to it, and `code.why`, `code.catch_up` and `code.draft_doc` answer it as a
