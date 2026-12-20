@@ -22,7 +22,7 @@ Marks must be registered (`strict_markers`). An unknown mark fails collection.
 | `slow`              | takes more than a few seconds                                         | `integration`                                                                         |
 | `destructive`       | stops merges, or drops or rewrites shared objects                     | a disposable ClickHouse only                                                          |
 | `provider`          | calls a real LLM or embedding provider                                | skips without its key                                                                 |
-| `local_model`       | counts with a local embedding model's own tokenizer                   | `local-model`, which fetches the pinned tokenizer files; skips elsewhere without them |
+| `local_model`       | runs the local embedder's libraries: a tokenizer's count, a model load| `local-model`, which fetches the pinned tokenizer files; skips elsewhere without them |
 | `recovery`          | kills, restarts or resumes a worker, saga or migration mid-flight     | `integration`                                                                         |
 | `oldest_clickhouse` | an integration file whose behaviour depends on the ClickHouse release | `integration`, and `integration-oldest` on the oldest release Loom runs on            |
 

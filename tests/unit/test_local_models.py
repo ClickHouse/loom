@@ -6,9 +6,12 @@ from __future__ import annotations
 import dataclasses
 import email.message
 import hashlib
+import importlib.util
 import io
 import json
+import os
 import sys
+import tempfile
 import types
 import urllib.error
 from pathlib import Path
@@ -349,6 +352,37 @@ def test_the_embedder_check_names_the_models_directory_as_the_librarys_cache(
     monkeypatch.setitem(sys.modules, "fastembed", fastembed)
     local_models._embeds("bge-small", tmp_path)
     assert made == [{"specific_model_path": str(tmp_path), "cache_dir": str(tmp_path)}]
+
+
+@pytest.mark.local_model
+async def test_a_model_built_from_its_directory_leaves_no_cache_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With the library itself, which settles its cache directory before it looks for the
+    model's files: none is here, so each of the three loads fails after that."""
+    if importlib.util.find_spec("fastembed") is None:
+        why = "the local embedder's libraries are not installed (the local-embedder extra)"
+        if os.environ.get("LOOM_TEST_REQUIRE_LOCAL_MODEL") == "1":
+            pytest.fail(why)
+        pytest.skip(why)
+    from server.embedding import local_rerank
+    from server.embedding.local import LocalEmbedder
+
+    temporary, where = tmp_path / "tmp", tmp_path / "model"
+    temporary.mkdir()
+    where.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    monkeypatch.delenv("FASTEMBED_CACHE_PATH", raising=False)
+    monkeypatch.setattr(local_models, "model_dir", lambda alias, family=None: where)
+    embedder = LocalEmbedder("local")
+    monkeypatch.setattr(embedder, "_tokenizer", lambda: None)
+    with pytest.raises(Exception, match="NO_SUCHFILE"):
+        await embedder._ensure_loaded()
+    with pytest.raises(Exception, match="NO_SUCHFILE"):
+        local_rerank.load_model(sorted(PINNED_RERANKERS)[0], where, 1)
+    with pytest.raises(Exception, match="NO_SUCHFILE"):
+        local_models._embeds(sorted(PINNED)[0], where)
+    assert list(temporary.iterdir()) == [] and list(where.iterdir()) == []
 
 
 class _CrossEncoder:
