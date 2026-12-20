@@ -11730,6 +11730,19 @@ in ClickHouse as before.
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version
      gate does not check this rule.
 
+559. **A verified citation carries the display fields of the item it matched** (no
+     migration, nothing stored): N's `assistant.ask` output, whole chat response and
+     `loom.citations` event give each citation `title`, `link`, `date`, `date_kind`,
+     `modified_at`, `created_at`, `synced_at`, `status`, `authority`, `complete`,
+     `origin`, `namespace`, `source`, `source_kind`, `tags`, `snippet` and `sql_digest`;
+     an N-1 replica's citations lack them. A client reads an answer as the replica that
+     served it wrote it: the Python and TypeScript SDK readers of N read a missing field
+     as empty, and older readers ignore the fields. Which citations verify is the same on
+     both builds. A rollback needs no step.
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's readers against both shapes; the mixed-version gate does not check this
+     rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

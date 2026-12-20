@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 
 from server.assistant.api.models import AssistantCitation
-from server.assistant.app import agent, citations, evidence, outcomes, service
+from server.assistant.app import agent, citation_rows, citations, evidence, outcomes, service
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.steps import steps_of
 from server.assistant.domain.support import UNCHECKED
@@ -587,14 +587,17 @@ async def _ended(ticket: Ticket, answer: Answer, *, live: bool) -> AsyncGenerato
 
 async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support and accumulated tool steps. Release the slot after these checks. A citation
-    whose source this answer did not read is marked with the reason, and leaves the answer
-    unsupported unless another citation verified; a name the build neither serves nor
-    documents is listed and makes it unsupported. Neither withholds its text."""
+    support and accumulated tool steps. Release the slot after these checks. A verified
+    citation carries the display fields of the item it matched, completed from its
+    document's live row (`citation_rows.fill`). A citation whose source this answer did
+    not read is marked with the reason, and leaves the answer unsupported unless another
+    citation verified; a name the build neither serves nor documents is listed and makes
+    it unsupported. Neither withholds its text."""
     try:
         text = "".join(answer.text)
         receipts = answer.state.receipts if answer.state else []
         answer.citations = evidence.verify(text, receipts)
+        await citation_rows.fill(ticket.org, ticket.namespace, answer.citations)
         answer.unknown_names = await citations.unknown_names(text)
         answer.support = evidence.support(
             text, receipts, answer.citations, unknown_names=answer.unknown_names

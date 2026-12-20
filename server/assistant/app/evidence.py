@@ -8,6 +8,7 @@ from typing import Any
 from server.assistant.api.models import AssistantCitation
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import support as rule
+from server.assistant.domain.citation_fields import display_fields
 from server.assistant.domain.citations import Citation, parse, section_path
 from server.observability.event_args import project_result
 from server.operations.toolsets import ASSISTANT_CITABLE_OPS, ASSISTANT_NO_NAMESPACE_DATA_OPS
@@ -66,27 +67,34 @@ def _nodes(value: Any) -> Iterator[dict[str, Any]]:
             yield from _nodes(item)
 
 
-def _matches(citation: Citation, receipt: Receipt) -> bool:
+def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | None:
+    """The item of `receipt`'s result that `citation` names, or None when it names none:
+    the `memory.history` row of its version, the statement's result, the document a
+    `knowledge.get` read, else the walked node (a memory, a search hit, a grep line, a
+    code unit)."""
     result, op = receipt.result, receipt.op
     if citation.kind == "memory" and op == "memory.history":
         rows = result.get("rows")
-        return (
-            receipt.arguments.get("memory_key") == citation.key
-            and isinstance(rows, list)
-            and any(
-                isinstance(row, dict)
+        if receipt.arguments.get("memory_key") != citation.key or not isinstance(rows, list):
+            return None
+        return next(
+            (
+                row
+                for row in rows
+                if isinstance(row, dict)
                 and "value" in row
                 and row.get("redacted_at") is None
                 and str(row.get("version_text") or row.get("version"))
                 == citation.text.rsplit("@v", 1)[-1][:-1]
-                for row in rows
-            )
+            ),
+            None,
         )
     if citation.kind == "sql":
-        return (
+        ran = (
             op == "insights.query"
             and citation.sql.strip() == str(receipt.arguments.get("sql", "")).strip()
         )
+        return result if ran else None
     for node in _nodes(result):
         if citation.kind == "memory" and op in (
             "memory.search",
@@ -99,7 +107,7 @@ def _matches(citation: Citation, receipt: Receipt) -> bool:
                 key = key or result.get("canonical_key") or receipt.arguments.get("memory_key")
             version = node.get("version_text") or node.get("version")
             if key == citation.key and str(version) == citation.text.rsplit("@v", 1)[-1][:-1]:
-                return True
+                return node
         if citation.kind == "doc" and op in ("knowledge.search", "knowledge.get"):
             if op == "knowledge.get" and result.get("found") is not True:
                 continue
@@ -110,7 +118,8 @@ def _matches(citation: Citation, receipt: Receipt) -> bool:
                 if isinstance(section, list):
                     section = " > ".join(map(str, section))
                 if not citation.section or section_path(str(section)) == citation.section:
-                    return True
+                    # A read's sections carry no fields of their document: its result does.
+                    return result if op == "knowledge.get" else node
         # A grep line carries no section and no revision: it verifies a citation of the
         # document alone.
         if citation.kind == "doc" and op == "knowledge.grep":
@@ -119,7 +128,7 @@ def _matches(citation: Citation, receipt: Receipt) -> bool:
                 and not citation.section
                 and not citation.revision
             ):
-                return True
+                return node
         if citation.kind == "code" and op in ("code.symbol", "code.search"):
             if node.get("path") == citation.path:
                 line = int(citation.text.rsplit(":", 1)[-1][:-1])
@@ -139,8 +148,18 @@ def _matches(citation: Citation, receipt: Receipt) -> bool:
                     and 0 < start <= line <= end
                     and len(body.splitlines()) == end - start + 1
                 ):
-                    return True
-    return False
+                    return node
+    return None
+
+
+def _matched(citation: Citation, receipts: list[Receipt]) -> dict[str, Any] | None:
+    """The display fields of the item `citation` names in the first receipt that holds
+    one (`display_fields`); None when no receipt does."""
+    for receipt in receipts:
+        node = _matching_node(citation, receipt)
+        if node is not None:
+            return display_fields(receipt.op, node, receipt.result, receipt.arguments)
+    return None
 
 
 def _help(citation: Citation, receipts: list[Receipt]) -> tuple[str, str] | None:
@@ -183,14 +202,14 @@ def _help(citation: Citation, receipts: list[Receipt]) -> tuple[str, str] | None
 
 
 def verify(text: str, receipts: list[Receipt]) -> list[AssistantCitation]:
+    """Each citation in `text`, verified when one of `receipts` holds what it names, with
+    the display fields of the item it matched; an unverified or help citation carries
+    none."""
     out = []
     for citation in parse(text):
         help_source = _help(citation, receipts) if citation.kind == "help" else None
-        verified = (
-            help_source is not None
-            if citation.kind == "help"
-            else any(_matches(citation, receipt) for receipt in receipts)
-        )
+        fields = None if citation.kind == "help" else _matched(citation, receipts)
+        verified = help_source is not None or fields is not None
         out.append(
             AssistantCitation(
                 kind=citation.kind,
@@ -199,6 +218,7 @@ def verify(text: str, receipts: list[Receipt]) -> list[AssistantCitation]:
                 anchor=help_source[1] if help_source else "",
                 verified=verified,
                 reason="" if verified else "this answer did not read this source",
+                **(fields or {}),
             )
         )
     return out

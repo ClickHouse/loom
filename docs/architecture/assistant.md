@@ -104,6 +104,37 @@ reads. Population questions use `namespace.inventory`, keeping its read scope,
 observed-agent and member distinction, totals, bounded top lists and incomplete
 reasons. A complete count does not make a shorter top list exhaustive.
 
+### Citation fields
+
+A verified citation carries the display and evidence fields of the item its read
+returned, copied from that receipt alone and never from the citation's text. A field the
+item lacks is `""`, empty or false, and an unverified or help citation carries none. The
+stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
+same fields.
+
+| Field                       | What it holds                                                 |
+| --------------------------- | ------------------------------------------------------------- |
+| `title`, `link`             | The item's title, and its https link (`""` for none).         |
+| `modified_at`, `created_at` | When it last changed and was created at its source, ISO UTC.  |
+| `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
+| `synced_at`                 | When its source last confirmed the copy current.              |
+| `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
+| `status`                    | Its lifecycle status, as its read served it.                  |
+| `authority`                 | How far readers may rely on its source, as graded.            |
+| `complete`                  | Whether the read covered the item whole.                      |
+| `origin`                    | Where the passage sits in the item: the hit's locator.        |
+| `namespace`                 | The namespace the read found it in.                           |
+| `tags`                      | Its tags, at most 20.                                         |
+| `snippet`                   | The start of its text, at most 200 characters.                |
+| `sql_digest`                | For `sql`: the digest of the statement the read ran.          |
+
+A document citation whose read carried no title, link or date, such as a
+`knowledge.grep` line, takes them from the document's live row, in one read per answer.
+That read runs only at addresses a verified receipt named and only in the answer's
+namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
+fields the receipt gave and notes the degradation; the citation stays verified. Nothing
+is stored: the snippet and tags leave only in the response, never on the ledger.
+
 ### Steps
 
 Host context and model-selected tools have separate `origin` values in progress events.
