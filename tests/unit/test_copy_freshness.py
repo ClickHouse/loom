@@ -40,18 +40,10 @@ REGISTRY, STATES = "FROM loom.knowledge_sources", "FROM loom.code_index_state"
 APP = Path(__file__).resolve().parents[2] / "server" / "knowledge" / "app"
 
 
-def _source(
-    namespace: str, name: str, source_id: str, created: timedelta, access: str = "namespace"
-) -> dict[str, Any]:
+def _source(namespace: str, name: str, source_id: str, created: timedelta) -> dict[str, Any]:
     """A registry row as the stamp read returns it, created `created` ago."""
     created_at = (NOW - created).replace(tzinfo=None)
-    return {
-        "namespace": namespace,
-        "name": name,
-        "source_id": source_id,
-        "created_at": created_at,
-        "access": access,
-    }
+    return {"namespace": namespace, "name": name, "source_id": source_id, "created_at": created_at}
 
 
 def _state(namespace: str, name: str, verified: timedelta | None, **more: Any) -> dict[str, Any]:
@@ -264,29 +256,17 @@ async def test_a_paused_source_is_judged_the_same_way() -> None:
     assert (await copy_freshness.withheld(ORG, ["docs"], ch=ch)).pairs == {("docs", ONE)}
     sql = ch.statements(REGISTRY)[0].sql
     assert "paused" not in sql and "config_json" not in sql
-    assert (
-        "AND active AND credential_mode = 'worker' AND access IN ('namespace', 'mirrored')" in sql
-    )
+    assert "AND active AND credential_mode = 'worker' AND access = 'namespace'" in sql
     assert "worker_subject != ''" in sql
 
 
-async def test_a_mirrored_sources_namespace_addresses_are_always_withheld() -> None:
-    """Fails when a mirrored assigned source's copy address in the namespace itself is
-    served because its stamp is fresh, or counted among the sources that wait for a
-    person: its copies live in the mirror, each judged by its own list."""
-    ch = _store(
-        [
-            _source("docs", "notes", ONE, timedelta(days=30), access="mirrored"),
-            _source("docs", "pages", TWO, timedelta(days=30)),
-        ],
-        [
-            _state("docs", "notes", timedelta(minutes=5)),
-            _state("docs", "pages", timedelta(minutes=5)),
-        ],
-    )
-    found = await copy_freshness.withheld(ORG, ["docs"], ch=ch)
-    assert found.pairs == {("docs", ONE)}
-    assert await copy_freshness.waiting_counts(ORG, "docs", now=NOW, ch=ch) == {}
+async def test_a_mirrored_source_is_read_for_no_stamp() -> None:
+    """Fails when the stamp read takes a source assigned with mirrored access: it keeps
+    no copy in the namespace itself, so its stamp would withhold nothing there and only
+    turn the namespace's counted reads into the form that reads twice the rows."""
+    ch = _store([], [])
+    assert not await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert "'mirrored'" not in ch.statements(REGISTRY)[0].sql
 
 
 async def test_a_restarted_process_reads_the_store_before_it_answers() -> None:

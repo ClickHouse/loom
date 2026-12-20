@@ -287,11 +287,11 @@ def test_the_fleet_is_read_once_for_the_claims_and_capabilities_of_a_period(
 
     reads: list[int] = []
 
-    async def fleet_at(_ch: Any, migration: int) -> bool:
+    async def fleet_state(_ch: Any, migration: int) -> bool:
         reads.append(migration)
         return True
 
-    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(machines, "fleet_state", fleet_state)
     _mirrored(world)
     assert ops._claim().status == "claimed"
     assert ops._claim().status == "none"

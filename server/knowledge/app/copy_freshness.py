@@ -18,10 +18,6 @@ process's alone and can be lost: a miss reads the store.
 Fail closed: stamps that cannot be read withhold every copy address of the namespaces
 asked, for that request, and nothing is kept.
 
-A source assigned with mirrored access keeps its copies in the namespace's mirror, each
-judged by its own access list's age (`source_access.ReadPlan`): every copy address of
-such a source in the namespace itself is withheld, whatever its stamp.
-
 An answer that reports coverage counts the copies its ranked statements withheld
 (`counted_rows`): the statement selects the withheld term's positive form as a column in
 place of filtering on it, reads twice its rows, serves the first rows that are not held
@@ -55,7 +51,7 @@ from server.knowledge.domain.assigned_source import (
     is_copy_address,
     withheld_sql,
 )
-from server.knowledge.domain.sources import MIRRORED_ACCESS, json_object
+from server.knowledge.domain.sources import json_object
 from server.knowledge.store import sources as store
 from server.observability import degradations
 from server.settings import settings
@@ -70,12 +66,10 @@ STAMP_READ_ROWS = 10_000  # not a setting: a bound on one statement
 
 
 class SourceStamp(NamedTuple):
-    """An active assigned source, when its connection was last verified, and whether its
-    copies live in the namespace's mirror."""
+    """An active assigned source and when its connection was last verified."""
 
     source_id: str
     stamp: datetime
-    mirrored: bool = False
 
 
 class StampsUnread(RuntimeError):
@@ -153,9 +147,7 @@ async def _read(org: str, namespaces: list[str], ch: Any) -> _Stamps:
     for row in rows:
         detail = json_object(states.get((row.namespace, row.name), {}).get("detail", ""))
         stamp = schedule.verified_stamp(schedule.turn_state(detail), created_at=row.created_at)
-        found[row.namespace].append(
-            SourceStamp(row.source_id, stamp, mirrored=row.access == MIRRORED_ACCESS)
-        )
+        found[row.namespace].append(SourceStamp(row.source_id, stamp))
     return {namespace: tuple(stamps) for namespace, stamps in found.items()}
 
 
@@ -278,10 +270,10 @@ async def counted_rows(
 
 
 async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Withheld:
-    """The sources of `namespaces` whose stamp is more than `bound_seconds()` old, and
-    every mirrored one, and of those the ones past the copy age bound (`Withheld.stale`); a
-    stamp exactly at the bound is served. The comparison is made on every call against
-    the kept stamps. Never raises: stamps that cannot be read leave out every copy address of the
+    """The sources of `namespaces` whose stamp is more than `bound_seconds()` old, and of
+    those the ones past the copy age bound (`Withheld.stale`); a stamp exactly at the
+    bound is served. The comparison is made on every call against the kept stamps.
+    Never raises: stamps that cannot be read leave out every copy address of the
     namespaces asked, and the request is noted `copy_stamps_unread`."""
     try:
         found = await stamps(org, namespaces, ch=ch)
@@ -300,7 +292,7 @@ async def withheld(org: str, namespaces: Sequence[str], *, ch: Any = None) -> Wi
         (namespace, source.source_id): age
         for namespace, sources in found.items()
         for source in sources
-        if (age := (now - source.stamp).total_seconds()) > bound or source.mirrored
+        if (age := (now - source.stamp).total_seconds()) > bound
     }
     return Withheld(
         pairs=frozenset(past),
@@ -321,9 +313,7 @@ async def waiting_counts(
     sources = (await stamps(org, [namespace], ch=ch))[namespace]
     at = as_aware_utc(now)
     due = [
-        when.delete_at
-        for when in (times(source.stamp) for source in sources if not source.mirrored)
-        if when.withheld(at)
+        when.delete_at for when in (times(source.stamp) for source in sources) if when.withheld(at)
     ]
     if not due:
         return {}

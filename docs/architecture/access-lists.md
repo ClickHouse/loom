@@ -6,7 +6,8 @@ while that list admits the reader and is younger than the source's bound. This p
 covers what a list holds, where such a copy lands, how its age is judged, and what waits
 for a rolling upgrade. The assignment itself is described in
 [document sources](document-sources.md#a-source-a-worker-syncs-for-an-agent), and the
-worker's protocol in [the MCP source worker](mcp-source-worker.md).
+turn a worker runs for it, with the `put` statuses, in
+[a worker subject's turn](document-sources.md#a-worker-subjects-turn).
 
 ## What a list holds
 
@@ -53,12 +54,11 @@ a native mirrored source's turn files it.
 
 A copy's actor stays `SYNC_WORKER_ACTOR`. The copy is the sync's, whichever subject the
 source is assigned to, so the actor-scoped reads and the retirement paths that name the
-sync's copies treat it as every other assigned copy. The source's exclusion list keeps
-naming a document by its namespace address (`source-doc:<source id>:<hash>`), the one
-address a document id gives whatever the source's access, so an entry stays one entry if
-the source's access changes. `knowledge.source.exclude` refuses a mirrored source: its
-entries would name, to every reader of the namespace, copies only some of them may know
-of.
+sync's copies treat it as every other assigned copy. The source's exclusion list names a
+document by its namespace address (`source-doc:<source id>:<hash>`), which a document id
+gives under either access; an assigned source keeps the access it was assigned with.
+`knowledge.source.exclude` refuses a mirrored source: its entries would name, to every
+reader of the namespace, copies only some of them may know of.
 
 ## Per-document freshness
 
@@ -83,10 +83,6 @@ still the latest, still mirrored, still decodes, and the caller reads its namesp
 check later in the request drops a source whose row was rewritten since. A copy refused
 only for its list's age, which the list otherwise admits the reader to, is counted
 `acl_stale` in the answer's coverage, as a native source's copy under a stale listing is.
-
-Every address of a mirrored source's copies in the namespace itself is withheld from a
-namespace read whatever the source's verified time, so no copy written there by a
-previous assignment of the name is served to readers its list did not admit.
 
 ## Default deny
 

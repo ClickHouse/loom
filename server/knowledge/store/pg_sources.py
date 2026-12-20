@@ -372,9 +372,9 @@ async def assigned_in(org: str, namespaces: Sequence[str], *, limit: int) -> lis
     if not names or not _held(org):
         return []
     found = await pg.fetch(
-        f"SELECT namespace, name, source_id::text AS source_id, created_at, access FROM {TABLE} "
+        f"SELECT namespace, name, source_id::text AS source_id, created_at FROM {TABLE} "
         f"WHERE org = $1 AND namespace = ANY($2::text[]) AND {ASSIGNED} "
-        "ORDER BY namespace, name LIMIT $3",
+        f"AND access = '{NAMESPACE_ACCESS}' ORDER BY namespace, name LIMIT $3",
         org,
         names,
         limit,

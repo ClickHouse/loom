@@ -47,7 +47,6 @@ from server.core.errors import (
     SourceWorkerNamespaceSharedError,
     ValidationError,
 )
-from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateOutput,
     KnowledgeSourceWorkerAssignInput,
@@ -76,21 +75,14 @@ from server.settings import settings
 # What a change keeps: another worker subject, reader or connection is another source,
 # whose copies need a new id.
 _FIXED = ("reader", "ref")
-# One fleet read per 30 s per process, as decision_gate.links_open does: every claim and
-# every ops.capabilities call asks.
-_lists_fleet: TtlCache[str, bool] = TtlCache(30, name="knowledge.access_lists_fleet", maxsize=1)
 
 
 async def access_lists_stored() -> bool:
     """Whether every live process stores the access list a mirrored source's upload
-    carries (`ACCESS_LISTS_MIGRATION`), read at most once per 30 s per process; False on
-    a failed read (`fleet_at` fails closed). An assignment's own gate reads the fleet
-    afresh (`_planned`)."""
-    ready = _lists_fleet.get("fleet", MISS)
-    if ready is MISS:
-        ready = await machines.fleet_at(ch.get_client(), domain.ACCESS_LISTS_MIGRATION)
-        _lists_fleet.put("fleet", ready)
-    return bool(ready)
+    carries (`ACCESS_LISTS_MIGRATION`), which every claim and every ops.capabilities call
+    asks: read at most once per `machines.FLEET_CACHE_S` per process, False on a failed
+    read. An assignment's own gate reads the fleet afresh (`_planned`)."""
+    return await machines.fleet_at_cached(domain.ACCESS_LISTS_MIGRATION)
 
 
 def _registration(
@@ -359,8 +351,12 @@ async def _planned(request: _Request) -> _Plan:
         await _require_place(row.org, row.namespace, row.worker_subject, request.trust)
         await _require_fleet()
         held = await store.get_source(row.org, row.namespace, request.name)
-    if held is not None and domain.is_assigned(held) and not request.access_sent:
-        row = _kept(request, held)
+    assigned = held if held is not None and domain.is_assigned(held) else None
+    if assigned is not None and not request.access_sent:
+        row = _kept(request, assigned)
+    # Before the fleet gate: a change the held source refuses, another access included, is
+    # refused for good, never answered with a retry once the rollout is done.
+    changed = _change(assigned, row, row.registrant_subject) if assigned is not None else None
     if row.access == MIRRORED_ACCESS:
         if request.config.changed_since:
             raise BadConfigError(
@@ -368,9 +364,8 @@ async def _planned(request: _Request) -> _Plan:
                 "read each access list again"
             )
         await machines.require_fleet(ch.get_client(), domain.ACCESS_LISTS_MIGRATION)
-    if held is not None and domain.is_assigned(held):
-        changed = _change(held, row, row.registrant_subject)
-        return _Plan(request.name, changed or held, created=False, changed=changed is not None)
+    if assigned is not None:
+        return _Plan(request.name, changed or assigned, created=False, changed=changed is not None)
     with sequential_reads():
         await source_ops._require_no_erasure(row.org, row.namespace)
     # A native or sealed source of the name refuses here, as for an add.

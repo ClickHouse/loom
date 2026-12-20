@@ -1247,7 +1247,8 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
     registry: _Registry,
 ) -> None:
     """Fails when a mirrored assignment, or its preview, is written while a process that
-    reads a copy's list as unread may run, or a namespace one is held back by it."""
+    reads a copy's list as unread may run, a namespace one is held back by it, or a held
+    namespace source sent `access: mirrored` is told to retry a change it refuses for good."""
     registry.fleet_behind = {domain.ACCESS_LISTS_MIGRATION}
     for call in (_assign, _preview):
         with pytest.raises(LoomServerError) as refused:
@@ -1258,6 +1259,11 @@ def test_a_mirrored_assignment_waits_for_every_process_to_store_lists(
     assert registry.written == []
     assert _assign().created is True
     assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
+    for call in (_assign, _preview):
+        with pytest.raises(LoomServerError) as refused:
+            call(access="mirrored")
+        assert refused.value.to_detail()["code"] == "BAD_CONFIG"
+        assert refused.value.to_detail()["message"].startswith("access: this source is namespace")
 
 
 def test_a_mirrored_assignment_stores_its_access_and_bound(

@@ -1014,33 +1014,29 @@ async def holds_assigned(org: str, namespace: str, *, ch: _CHClient | None = Non
 
 class AssignedStamp(NamedTuple):
     """An active assigned source as the check of its copies' freshness reads it: its
-    key, its id, when it was created and its `access`."""
+    key, its id and when it was created."""
 
     namespace: str
     name: str
     source_id: str
     created_at: datetime
-    access: str = NAMESPACE_ACCESS
 
 
 async def assigned_in(
     org: str, namespaces: list[str], *, limit: int, ch: _CHClient | None = None
 ) -> list[AssignedStamp]:
-    """The active sources assigned to a worker subject in `namespaces` of `org`, by
-    namespace and name, `limit` at most: a read on the sorting key prefix
-    `(org, namespace)`, under the predicate of `holds_assigned`. One statement for the
-    names one parameter carries (`ch_params`), and one more for each further such list."""
+    """The active sources assigned to a worker subject in `namespaces` of `org` that keep
+    their copies in the namespace itself (`access` `namespace`; a mirrored one keeps them
+    in the mirror, each judged by its own list), by namespace and name, `limit` at most:
+    a read on the sorting key prefix `(org, namespace)`. One statement for the names one
+    parameter carries (`ch_params`), and one more for each further such list."""
     if pg.enabled():
         rows = await pg_sources.assigned_in(org, namespaces, limit=limit)
     else:
         rows = await _assigned_in(org, namespaces, limit, ch)
     return [
         AssignedStamp(
-            str(r["namespace"]),
-            str(r["name"]),
-            str(r["source_id"]),
-            as_aware_utc(r["created_at"]),
-            str(r["access"]),
+            str(r["namespace"]), str(r["name"]), str(r["source_id"]), as_aware_utc(r["created_at"])
         )
         for r in rows
     ]
@@ -1053,10 +1049,10 @@ async def _assigned_in(
     rows: list[dict[str, Any]] = []
     for names in ch_params.chunks(namespaces):
         rows += await client.query_all(
-            "SELECT namespace, name, toString(source_id) AS source_id, created_at, access "
+            "SELECT namespace, name, toString(source_id) AS source_id, created_at "
             f"FROM {TABLE} FINAL "
             "WHERE org = {org:String} AND namespace IN {names:Array(String)} AND active "
-            f"AND credential_mode = 'worker' AND {_ASSIGNED_ACCESS} "
+            f"AND credential_mode = 'worker' AND access = '{NAMESPACE_ACCESS}' "
             "AND worker_subject != '' ORDER BY namespace, name LIMIT {limit:UInt32}",
             params={"org": org, "names": names, "limit": limit - len(rows)},
         )

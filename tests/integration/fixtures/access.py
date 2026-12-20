@@ -3,10 +3,11 @@ that requires sign-in.
 
 `fake_worker` drives a source worker's turn op by op. `leak_probe` assigns a mirrored
 source and uploads one document whose list names only the person `READER`, with a fresh
-word in its text and title, beside a control org whose mirror holds nothing. `assert_invisible` then reads the namespace as each other
-principal through every read that could show the copy, and checks that no answer names
-the word, the copy's address or its title, and that every count equals the same call
-against an identical org that holds no copy."""
+word in its text and title, beside a control org whose mirror holds nothing.
+`assert_invisible` then reads the namespace as each other principal through every read
+that could show the copy, and checks that no answer names the word, the title, either
+address of the copy or its mirror mark outside an echo of what the call sent, and that
+every count equals the same call against an identical org that holds no copy."""
 
 from __future__ import annotations
 
@@ -313,20 +314,41 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
 
 
+def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
+    """The answer's text with each value that repeats one the call sent, whole, blanked: an
+    echo of the request discloses nothing, while a longer value that holds a sent one, such
+    as an address with more after it, is kept whole."""
+    echoes = {value for value in sent if isinstance(value, str)}
+
+    def blank(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: blank(inner) for key, inner in value.items()}
+        if isinstance(value, list):
+            return [blank(inner) for inner in value]
+        return "" if isinstance(value, str) and value in echoes else value
+
+    try:
+        return json.dumps(blank(answer.json()))
+    except ValueError:
+        return answer.text
+
+
 def assert_invisible(probe: Probe, principals: Iterable[Principal]) -> None:
-    """Fails when a read of any of `principals` names the probe's word, address or title
-    beyond what the call itself sent, or answers or counts other than the same read of the
-    control org."""
-    hidden = (probe.word, probe.address, probe.copy_uri, probe.title)
+    """Fails when a read of any of `principals` names the probe's word, title, either of its
+    addresses or the mark only a mirror copy's address ends with (`#<source id>`) in any
+    value but an echo of one the call sent, or answers or counts other than the same read
+    of the control org. The source id alone is no leak: the source list shows every reader
+    its address prefix."""
+    from server.knowledge.domain.sources import mirror_uri_suffix
+
+    mark = mirror_uri_suffix(probe.copy_uri.rsplit("#", 1)[1])
+    hidden = (probe.word, probe.title, probe.address, probe.copy_uri, mark)
     for principal in principals:
         for op, body in probe_reads(probe):
             if not registered(op):
                 continue
             seen = probe.read(principal, op, body)
-            text = seen.text
-            for sent in body.values():
-                text = text.replace(json.dumps(sent)[1:-1], "")
-            leaked = [s for s in hidden if s in text]
+            leaked = [s for s in hidden if s in _unsent(seen, body.values())]
             assert not leaked, (principal.name, op, leaked, seen.text[:400])
             held = probe.read(principal, op, body, org=probe.control)
             assert seen.status_code == held.status_code, (principal.name, op, seen.text[:300])

@@ -11867,7 +11867,7 @@ in ClickHouse as before.
      migration `131_knowledge_sources_assigned_walk.sql` builds, concurrently, the index
      N's walk of the assigned sources reads, whose predicate names both accesses; the
      index `102_knowledge_sources.sql` built, which names `namespace` alone, stays for
-     N-1's walk. A
+     N-1's walk, and the release after N, which no N-1 process runs beside, drops it. A
      namespace assignment's stored registration and a list without `checked_at` keep the
      bytes N-1 writes, so no existing row reads otherwise on either build. A retirement
      entry N queued at a mirror is read by N-1 as a mirrored source's and retired by the

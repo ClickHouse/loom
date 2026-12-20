@@ -293,11 +293,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def no_creator(org: str, subject: str, **_: Any) -> None:
         """No service account here reads through its creator's grants."""
 
-    async def fleet_at(_ch: Any, migration: int) -> bool:
+    async def fleet_state(_ch: Any, migration: int) -> bool:
         return migration in fake.fleet
 
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
-    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+    # Under `fleet_at` and its cached form alike.
+    monkeypatch.setattr(machines, "fleet_state", fleet_state)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
