@@ -273,7 +273,9 @@ class _TraversalNode(BaseModel):
     # this node — "extracted", "inferred" or "facet"; "" on the co-occurrence walk.
     via_provenance: str = ""
     # The validity window of the edge that reached this node, as ISO text: the span of its
-    # observations' intervals, a bound empty when any observation leaves it open.
+    # observations' intervals, a bound empty when any observation leaves it open. The
+    # observations are those `via_co_occur` sums: those of a deleted row and of a replaced
+    # value count while a live row keeps the edge (docs/features/entity-graph.md).
     valid_from: str = ""
     valid_to: str = ""
     # Community of the node in the latest entity_communities pass; None when the worker
