@@ -147,6 +147,11 @@ Then it writes from each build and reads from the other, and checks:
   does not know the field serves the summary without it, names it in `ignored_args` and
   so makes the Python SDK raise `NotAppliedError`; grouped by `bot`, N answers and such a
   base build refuses the value with a 422 (a base build that knows both answers as N);
+- `search.query` with `contains`, `match: "all"` and `uri_prefix` is served by N with the
+  sections that cannot apply them skipped, and N names `phrase` in `ignored_args`,
+  offering `contains`; a base build that does not know the filters serves every section,
+  names them in `ignored_args`, so makes the Python SDK raise `NotAppliedError`, and
+  still reads `phrase` (a base build that knows them answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -663,6 +668,7 @@ class Scenario:
         self.cost_by_model_across()
         self.cost_turns_across()
         self.cost_measures_across()
+        self.literal_filters_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -3079,6 +3085,67 @@ class Scenario:
                 await agent.cost.summary(from_date=today, to_date=today, measures=["storage"])
             except NotAppliedError:
                 return True
+        return False
+
+    def literal_filters_across(self) -> None:
+        """`search.query` with the literal filters, and with `phrase`, which `contains`
+        replaced. N applies the filters and skips the sections that cannot as
+        `filtered_out`, and names `phrase` in `ignored_args`, offering `contains`. A base
+        build that does not know the filters serves every section without them and names
+        them in `ignored_args`, which the Python SDK raises as `NotAppliedError`, and still
+        reads `phrase`. A base build that knows them answers as N does."""
+        models = self.builds["N-1"].tree / "server" / "memory" / "api" / "models_loom_search.py"
+        base_knows = "contains:" in models.read_text()
+        filters = {"contains": "x-ab-12", "match": "all", "uri_prefix": ["gate://"]}
+        search = {**self.ident, "query": "x-ab-12 rollout notes", "namespace_scope": "this"}
+        for label in self.builds:
+            out = self.call(label, "search.query", {**search, **filters})
+            ignored = set(out.get("ignored_args") or []) & set(filters)
+            skipped = {
+                leg["leg"]
+                for leg in (out.get("coverage") or {}).get("legs") or []
+                if (leg.get("state"), leg.get("reason")) == ("skipped", "filtered_out")
+            }
+            if label == "N" or base_knows:
+                self.check(
+                    not ignored and "memory" in skipped,
+                    f"{label} applies search.query's literal filters and skips memory",
+                )
+            else:
+                self.check(
+                    ignored == set(filters) and not skipped,
+                    "N-1 serves search.query without the literal filters and names them in "
+                    "ignored_args",
+                )
+        if not base_knows:
+            self.check(
+                asyncio.run(self.literal_filter_not_applied()),
+                "the Python SDK raises NotAppliedError for the literal filter N-1 did not apply",
+            )
+        for label in self.builds:
+            out = self.call(label, "search.query", {**search, "phrase": "x-ab-12"})
+            named = "phrase" in (out.get("ignored_args") or [])
+            if label == "N" or base_knows:
+                offered = (out.get("did_you_mean") or {}).get("phrase") == "contains"
+                self.check(
+                    named and offered, f"{label} names phrase in ignored_args, offering contains"
+                )
+            else:
+                self.check(not named, "N-1 reads phrase")
+
+    async def literal_filter_not_applied(self) -> bool:
+        """Whether the Python SDK raises `NotAppliedError` for `contains` sent to N-1."""
+        sys.path.insert(0, str(ROOT / "sdk" / "python"))
+        from loom import Agent, NotAppliedError
+
+        base = self.builds["N-1"].url
+        async with Agent(**self.ident, base_url=base, api_key=self.token) as agent:
+            try:
+                await agent.client.search.query(
+                    {"query": "x-ab-12 rollout notes", "contains": "x-ab-12"}
+                )
+            except NotAppliedError as e:
+                return "contains" in e.fields
         return False
 
     def agent_turn_prompts_across(self) -> None:

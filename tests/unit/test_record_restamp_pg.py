@@ -3,8 +3,8 @@ against recording stores: the head replace runs inside its removal path, so the 
 governance guard counts no bypass, and a record the authority holds at another version
 than ClickHouse's copy, or one made active while the head is a record the call leaves, is
 left in both stores, and so is every record of a call that sets a status when one is
-left. The statements run against Postgres in
-tests/integration/test_decision_records_pg.py."""
+left; a record made active on a key with no head becomes its head. The statements run
+against Postgres in tests/integration/test_decision_records_pg.py."""
 
 from __future__ import annotations
 
@@ -197,3 +197,28 @@ async def test_a_swap_whose_promoted_record_moved_is_left_in_both_stores(
     assert await record_app.restamp_records("acme", "team", "decision", KEY, swap) == 0
     assert not [s for s in stores.log if s.startswith(("DELETE", "INSERT", "UPDATE"))]
     assert stores.clickhouse == []
+
+
+async def test_a_record_made_active_on_a_key_with_no_head_becomes_its_head(
+    stores: _Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rewrite that makes R1 active on a key whose records are all closed
+    writes no head: ClickHouse would hold an active record the authority does not."""
+
+    async def closed(*_a: Any, **_k: Any) -> Any:
+        rows = {R1: _row(R1, 2, "superseded"), R2: _row(R2, 1, "superseded")}
+        out = {
+            rid: record_rewrites.StoredRecord(r["status"], r["version"], r)
+            for rid, r in rows.items()
+        }
+        return out, set(), {}
+
+    monkeypatch.setattr(record_rewrites, "stored", closed)
+    stores.head = None
+    change = {R1: _change(status="active")}
+    assert await record_app.restamp_records("acme", "team", "decision", KEY, change) == 1
+    assert [s for s in stores.log if s.startswith(("DELETE", "INSERT"))] == [
+        "INSERT INTO loom.records",
+        "INSERT INTO loom.record_fields",
+    ]
+    assert stores.clickhouse == [R1] and not governance_journal.bypasses()

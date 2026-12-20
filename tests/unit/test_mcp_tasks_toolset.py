@@ -57,8 +57,9 @@ def test_tasks_listing_is_the_roster_plus_the_synthetic_tools() -> None:
         "loom_activate",
         "loom_op",
     }
-    # 16 tools, 4,787 tokens (chars/4) measured, plus 300 of headroom
-    assert len(json.dumps({"tools": tools})) // 4 <= 5_087
+    # 16 tools, 4,787 tokens (chars/4) measured, plus 300 of headroom and the 9 of the
+    # clause that ends `loom_search`'s `contains` description
+    assert len(json.dumps({"tools": tools})) // 4 <= 5_096
     by = {t["name"]: t for t in tools}
     for name in ("loom_task_pull", "loom_task_create", "loom_task_complete", "loom_task_updates"):
         assert "WHEN NOT" in by[name]["description"], name

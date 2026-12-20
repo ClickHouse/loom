@@ -94,7 +94,11 @@ A leg or a source leaves out its null fields. The documents leg's `lexical` says
 keyword ranking scored: `exhaustive` (every posting or every chunk's text), `pruned` (the
 postings that can reach the page) or `capped` (a sample of a namespace's postings, which
 leaves the leg `partial` with `lexical_capped`); it is absent when no keyword ranking ran
-([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)).
+([rank, then read rows](../architecture/clickhouse.md#rank-then-read-rows)). Its `literal`
+says what the request's literal did: `filter` when every hit holds `contains`, `first` when
+the literal leg ran and one of its matches leads the answer, `none` when it ran and none
+leads, and `dropped` when it failed; it is absent when neither applied
+([identifiers in the query](../features/knowledge.md#identifiers-in-the-query)).
 
 | State          | Meaning                                         |
 | -------------- | ----------------------------------------------- |
@@ -366,13 +370,13 @@ written again. `synced_from.synced_at` is a string, `""` when unknown, never `nu
 
 `matched_by` lists each kind once, in this order:
 
-| Kind      | The hit matched                                                  |
-| --------- | ---------------------------------------------------------------- |
-| `literal` | the request's literal string (`contains`), which every hit holds |
-| `words`   | the query's words, in the BM25 leg                               |
-| `meaning` | the query's meaning, in the vector leg                           |
-| `key`     | an identifier the query names, in the exact-key leg              |
-| `title`   | the item's title; no leg of `knowledge.search` reports it        |
+| Kind      | The hit matched                                                                                                       |
+| --------- | --------------------------------------------------------------------------------------------------------------------- |
+| `literal` | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found |
+| `words`   | the query's words, in the BM25 leg                                                                                    |
+| `meaning` | the query's meaning, in the vector leg                                                                                |
+| `key`     | an identifier the query names, in the exact-key leg                                                                   |
+| `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
 
 A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
 kind, and a search ordered by date lists `words` when its query has words.

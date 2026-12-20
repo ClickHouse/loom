@@ -3064,13 +3064,17 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "search.query",
         &[
+            ("contains", ""),
+            ("contains_whole", ""),
             ("exclude_tags", ""),
             ("include_turns", ""),
             ("lifecycle", ""),
             ("live_deadline_ms", ""),
+            ("match", ""),
             ("since", ""),
             ("tags_every", ""),
             ("until", ""),
+            ("uri_prefix", ""),
         ],
     ),
     (
@@ -7047,6 +7051,15 @@ pub enum KnowledgeSearchInputMatch {
     All,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchInputLiteral {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "off")]
+    Off,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchInputLiveSourceRef {
@@ -7194,6 +7207,12 @@ pub struct KnowledgeSearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub literal: Option<KnowledgeSearchInputLiteral>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub lexical_weight: Option<f64>,
     #[serde(
         default,
@@ -7319,6 +7338,7 @@ impl KnowledgeSearchInput {
             r#match: None,
             contains: None,
             contains_whole: None,
+            literal: None,
             lexical_weight: None,
             narrow_spans: None,
             include_turns: None,
@@ -7428,6 +7448,10 @@ impl KnowledgeSearchInput {
     }
     pub fn contains_whole(mut self, contains_whole: bool) -> Self {
         self.contains_whole = Some(contains_whole);
+        self
+    }
+    pub fn literal(mut self, literal: KnowledgeSearchInputLiteral) -> Self {
+        self.literal = Some(literal);
         self
     }
     pub fn lexical_weight(mut self, lexical_weight: f64) -> Self {
@@ -97089,6 +97113,24 @@ pub struct SearchOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum SearchInputMatch {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "all")]
+    All,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum SearchInputLiteral {
+    #[serde(rename = "auto")]
+    Auto,
+    #[serde(rename = "off")]
+    Off,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum SearchInputNamespaceScope {
     #[serde(rename = "this")]
     This,
@@ -97192,7 +97234,38 @@ pub struct SearchInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
-    pub phrase: Option<Option<String>>,
+    pub contains: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub contains_whole: Option<bool>,
+    #[serde(
+        rename = "match",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#match: Option<SearchInputMatch>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub uri_prefix: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub literal: Option<SearchInputLiteral>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub min_similarity: Option<Option<f64>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -97333,7 +97406,12 @@ impl SearchInput {
             namespace: None,
             agent: None,
             query: query.into(),
-            phrase: None,
+            contains: None,
+            contains_whole: None,
+            r#match: None,
+            uri_prefix: None,
+            literal: None,
+            min_similarity: None,
             top_k: None,
             tags: None,
             tags_every: None,
@@ -97370,12 +97448,36 @@ impl SearchInput {
         self.agent = Some(agent.into());
         self
     }
-    pub fn phrase(mut self, phrase: impl Into<String>) -> Self {
-        self.phrase = Some(Some(phrase.into()));
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(Some(contains.into()));
         self
     }
-    pub fn phrase_null(mut self) -> Self {
-        self.phrase = Some(None);
+    pub fn contains_null(mut self) -> Self {
+        self.contains = Some(None);
+        self
+    }
+    pub fn contains_whole(mut self, contains_whole: bool) -> Self {
+        self.contains_whole = Some(contains_whole);
+        self
+    }
+    pub fn r#match(mut self, r#match: SearchInputMatch) -> Self {
+        self.r#match = Some(r#match);
+        self
+    }
+    pub fn uri_prefix(mut self, uri_prefix: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.uri_prefix = Some(uri_prefix.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn literal(mut self, literal: SearchInputLiteral) -> Self {
+        self.literal = Some(literal);
+        self
+    }
+    pub fn min_similarity(mut self, min_similarity: f64) -> Self {
+        self.min_similarity = Some(Some(min_similarity));
+        self
+    }
+    pub fn min_similarity_null(mut self) -> Self {
+        self.min_similarity = Some(None);
         self
     }
     pub fn top_k(mut self, top_k: impl Into<Integer>) -> Self {

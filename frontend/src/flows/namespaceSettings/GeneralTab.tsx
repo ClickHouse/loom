@@ -412,6 +412,7 @@ export function GeneralTab({
             tab="general"
             subject={{ kind: "namespace", org, namespace }}
             info={ns}
+            admin={canDelete}
             locked={locked}
             reread={reread}
             hold={hold}

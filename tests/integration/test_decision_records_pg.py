@@ -1,8 +1,9 @@
 """A decision record rewritten in place under the Postgres authority, on a Postgres
 database of its own beside the test ClickHouse: `records.restamp_records` rewrites the key's
 held head with its field rows and the record's entry in a pending `record.publish` job
-before it writes ClickHouse's row, and leaves a record a newer write replaced in the
-authority while ClickHouse still holds it active."""
+before it writes ClickHouse's row, leaves a record a newer write replaced in the authority
+while ClickHouse still holds it active, and makes a record it makes active on a key with no
+head that head."""
 
 from __future__ import annotations
 
@@ -241,3 +242,31 @@ async def test_a_rewrite_built_from_a_record_a_newer_write_replaced_is_left(stor
         {"org": org, "ns": NS},
     )
     assert [str(r["rid"]) for r in active] == [newer["record_id"]]
+
+
+async def test_a_record_made_active_on_a_key_with_no_head_becomes_its_head(stores: str) -> None:
+    """Fails when a rewrite that makes a closed record active on a key with no head writes
+    none: ClickHouse would hold an active record the authority does not."""
+    org = unique_org("drecpg")
+    row, _field = await _clickhouse_record(org)
+    rid = row["record_id"]
+    closed = row | {"status": "superseded", "valid_to": NOW, "version": 3}
+    await ch.get_client().insert("loom.memory_records", [closed])
+    change = {rid: record_app.RecordChange(RECORD, status="active", valid_to=None)}
+    assert await record_app.restamp_records(org, NS, SCHEMA_NAME, KEY, change) == 1
+
+    stored = await ch.get_client().query_one(
+        "SELECT status, version FROM loom.memory_records FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND record_id = {rid:UUID}",
+        {"org": org, "ns": NS, "rid": rid},
+    )
+    assert stored is not None and stored["status"] == "active"
+    head = await pg.fetchrow(
+        "SELECT record_id::text AS rid, version FROM loom.records WHERE org = $1", org
+    )
+    assert head is not None and (head["rid"], int(head["version"])) == (rid, stored["version"])
+    outcome = await pg.fetchval(
+        "SELECT value_string FROM loom.record_fields WHERE org = $1 AND field_name = 'outcome'",
+        org,
+    )
+    assert json.loads(outcome) == "Blue-green"
