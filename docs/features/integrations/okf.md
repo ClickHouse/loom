@@ -294,9 +294,10 @@ memory connect to one Loom server.
 holds the bundle:
 
 1. Copy it into that repository as `.github/workflows/okf-lint.yml`.
-2. Set `LOOM_REF` to a 40-character Loom commit SHA. The job refuses any other value
-   (the file ships with it empty): the rules are versioned with Loom, and a branch or tag
-   can move under a green check.
+2. Set `LOOM_REF` to a 40-character Loom commit SHA, of the release this page comes from
+   or a later one (older ones name the command `loom okf-lint`). The job refuses any other
+   value (the file ships with it empty): the rules are versioned with Loom, and a branch or
+   tag can move under a green check.
 3. Set `OKF_ROOT` to the bundle directory, the one holding the root `index.md` (default
    `.`): one namespace's bundle, or a matrix over the namespaces the repository holds.
 
@@ -305,7 +306,7 @@ The job checks out Loom at `LOOM_REF` beside the bundle and runs the lint with
 one set of rules and one set of dependencies. It runs the lint with `--json`, prints the
 summary and the first forty findings (sorted by severity, id and path) into the job log,
 uploads `okf-lint.json` as an artifact, and fails on exit 2 or on a lint that did not run
-(any other exit code). Warnings pass, with the report kept for the reviewer.
+(any other exit code, or no report). Warnings pass, with the report kept for the reviewer.
 
 Every action is pinned to a full commit SHA, with its version in a comment. The workflow
 asks for `contents: read` only, and neither checkout keeps the token in the git config
