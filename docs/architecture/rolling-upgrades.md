@@ -11918,6 +11918,23 @@ in ClickHouse as before.
      `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
      mixed-version gate does not check this rule.
 
+566. **A document's access list is stored only in a mirror**
+     (`308_access_lists_in_mirrors.sql`): N adds the CHECK constraint
+     `access_list_in_mirror_only` to `loom.documents`, which refuses an insert of a row
+     that holds an access list outside a mirror's name (code 469), and N's row builder
+     refuses such a row with 422 `access_list_not_in_mirror` before either authority's
+     store is written. N-1 runs on N's schema with the constraint and no insert of N-1
+     meets it: N-1 writes a list only on a mirrored source's turn, into its mirror, and
+     its row builder carries no list into another row. The migration runs only once no
+     live head in ClickHouse holds a list outside a mirror (`no_ordinary_access_lists`
+     in `server/core/schema/prechecks.py`), so neither build rewrites a head the
+     constraint refuses. ClickHouse checks no constraint on a mutation, so the erasure
+     and retention mutations of both builds run as before. A rollback keeps the
+     constraint, which N-1 never meets. `tests/unit/test_document_access_list_home.py`,
+     `tests/unit/test_ordinary_access_lists_refused.py` and
+     `tests/integration/test_document_store_constraints.py` check N's side; the
+     mixed-version gate's document writes from both builds run on N's schema.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

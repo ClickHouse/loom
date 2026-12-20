@@ -148,6 +148,18 @@ plan. It refuses:
   append, so the plain MergeTree tables (`audit_log`, `agent_events`) would hold every row
   twice.
 
+The staging copy keeps its table's CHECK constraints, so a row the target refuses fails
+its insert with code 469 and the run stops at that table. `loom.documents` refuses a
+document that holds an access list outside a mirror
+([the mirror](../architecture/document-sources.md#the-mirror)), which only a backup taken
+before that constraint can hold; `documents` loads first, so such a run attaches nothing.
+`loom migrate --dry-run` with the new build, pointed at the source database, names each
+namespace that holds them: delete them there (`knowledge.delete`, or
+`knowledge.source.remove` with `delete_documents`) and take the backup again. Without the
+source, restore into a new database, whose tables take the rows: `loom migrate` on it
+names them too, and refuses until they are deleted there with the build before the
+constraint.
+
 Both tools resolve their ClickHouse target like the server (`LOOM_CH_*` from the
 environment or `.env`, each overridable by `--host`, `--port`, `--user`, `--database`,
 `--secure`), refuse to run when no host is named, and read the password from
