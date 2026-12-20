@@ -1080,6 +1080,9 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
 {{- if or (not (hasPrefix "LOOM_CODE_" $k)) (hasPrefix "LOOM_CODE_SHARD_" $k) (eq $k "LOOM_CODE_REPOS_JSON") }}{{ fail (printf "workers.groups[].env.%s: a group sets LOOM_CODE_* settings only, and neither the shard ones nor the repository list" $k) }}{{ end }}
 {{- $_ := set $over $k (toString $v) }}
 {{- end }}
+{{- else if and (not $serves) $.Values.workers.groups }}
+{{- /* The default workers name the default group: an envFrom may carry another one. */}}
+{{- $_ := set $over "LOOM_CODE_SHARD_GROUP" "" }}
 {{- end -}}
 - name: loom
   image: {{ include "loom.image" $ }}

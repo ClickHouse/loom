@@ -289,6 +289,17 @@ def check_groups() -> None:
         found["StatefulSet/loom-workers"]["spec"]["selector"]
         == (objects(render(*CLOUD))["StatefulSet/loom-workers"]["spec"]["selector"])
     )
+    # An envFrom ConfigMap reaches every pod: the default workers name their group, empty.
+    from_map = ("--set-json", 'envFrom=[{"configMapRef":{"name":"operator-settings"}}]')
+    spread = objects(render(*CLOUD, *groups(heavy), *from_map))
+    for kind, want in (
+        ("StatefulSet/loom-workers", ""),
+        ("StatefulSet/loom-workers-heavy", "heavy"),
+        ("Deployment/loom", None),
+    ):
+        carried = loom_container(spread[kind]["spec"]["template"])["env"]
+        got = {e["name"]: e.get("value") for e in carried}.get("LOOM_CODE_SHARD_GROUP")
+        assert got == want, (kind, got)
     check_claim(sts, size="1Ti", storage_class="gp3", group="heavy")
     small = objects(render(*CLOUD, *groups({"name": "a", "claim": {"size": "5Gi"}})))
     check_claim(small["StatefulSet/loom-workers-a"], size="5Gi", storage_class="gp3", group="a")
