@@ -278,8 +278,8 @@ same; one that was private waits for its notice again. A waiting channel an `exc
 pattern now matches leaves the waiting list, its count and the work list at once, nothing
 of it read, and can no longer be confirmed. A waiting channel that is archived or shared
 with another organisation leaves the waiting list at the next sync, nothing of it read.
-Past `knowledge_source_follow_max_channels` (500 by default) channels a follow item reads or
-waits on, the rest are named on `inspect` and not read; the channels already read keep
+Past `knowledge_source_follow_max_channels` (500 by default) channels a follow item reads
+or waits on, the rest are named on `inspect` and not read; the channels already read keep
 their places first, then the waiting ones, so lowering the limit leaves out a waiting
 channel before a read one. A read channel left out this way that turns private or is
 shared with another organisation has its copies removed as a read channel's are. A

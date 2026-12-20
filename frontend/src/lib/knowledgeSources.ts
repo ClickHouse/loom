@@ -2417,12 +2417,10 @@ function slackProblems(f: SourceForm): string[] {
   const ids = slackChannelIds(f.channels);
   const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
   if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
-  if (ids.length + (f.follow ? 1 : 0) > MAX_SLACK_CHANNELS)
-    problems.push(
-      f.follow
-        ? `At most ${MAX_SLACK_CHANNELS - 1} channels beside the follow item.`
-        : `At most ${MAX_SLACK_CHANNELS} channels.`,
-    );
+  const cap = MAX_SLACK_CHANNELS - (f.follow ? 1 : 0);
+  if (ids.length > cap) {
+    problems.push(f.follow ? `At most ${cap} channels beside the follow item.` : `At most ${cap} channels.`);
+  }
   for (const line of ids.filter((id) => !CHANNEL_ID_RE.test(id))) {
     problems.push(
       MESSAGE_LINK_RE.test(line)

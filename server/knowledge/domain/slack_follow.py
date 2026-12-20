@@ -166,13 +166,8 @@ def waits(
     follow: FollowItem,
     notice_sha256: str,
 ) -> bool:
-    """Whether a followed channel waits for its notice, the one rule every reader of the
-    waiting channels applies: its entry is `pending_notice`, the `follow` patterns still
-    match it (`still_matches`), and no confirmation of the current notice
-    (`notice_sha256`, '' when it was not built) started it. One confirmed for a notice
-    that changed since still waits, and the next resolution sets it waiting from then; one
-    the patterns no longer match waits for nothing at once, as the next resolution drops
-    it."""
+    """The one rule every reader of the waiting channels applies; a channel the patterns
+    no longer match waits for nothing, as the next resolution drops it."""
     return (
         entry.get("follow") == "pending_notice"
         and still_matches(entry, follow)

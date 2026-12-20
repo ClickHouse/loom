@@ -674,8 +674,9 @@ class KnowledgeSourceFollow(BaseModel):
     # How the last resolution's listing ended: ok or failed (nothing new followed, nothing
     # retired); '' before one.
     read: str = ""
-    # Channels waiting for their notice that no confirmation of the notice as it reads now
-    # started yet, and since when the longest has waited, ISO UTC ('' when none waits).
+    # Channels waiting for their notice (`slack_follow.waits`: the patterns still match and
+    # no confirmation of the notice as it reads now started them), and since when the
+    # longest has waited, ISO UTC ('' when none waits).
     pending: int = 0
     oldest_pending_since: str = ""
     # The channels left out past knowledge_source_follow_max_channels, and their names in
