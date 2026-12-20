@@ -45,7 +45,7 @@ async def _rerank_stage(
     # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
     # builtin:local search, whose timeout is no longer than that (`_rerank_units`), still
     # waiting for its inference slot is cut here too, as the request's deadline
-    # (`partial_reason`), not as a busy reranker.
+    # (`partial_reason`), not only as a busy reranker.
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
     left_s = None if left_ms is None else left_ms / 1000.0
@@ -53,9 +53,10 @@ async def _rerank_stage(
     if budget is not None and left_ms is not None and left_ms < floor_ms:
         budget.drop("rerank skipped")
         return ranked, frozenset()
+    loop = asyncio.get_running_loop()
     with code_span("search.rerank", results=min(len(ranked), top)):
         try:
-            async with asyncio.timeout(left_s):
+            async with asyncio.timeout(left_s) as cut:
                 if picker is not None:
                     ranked, ordered, said = await _pick_units(picker, query, ranked)
                 else:
@@ -74,6 +75,12 @@ async def _rerank_stage(
                 budget.drop("rerank cut at the deadline")
             return ranked, frozenset()
     if not ordered and not said:
+        # The slot's deadline falls with this cut, and a wait that a stalled loop resumes
+        # past both answers busy before the cut's timer runs, which then never fires: a
+        # kept order returned past the cut is the deadline's, as the timer would have said.
+        when = cut.when()
+        if budget is not None and when is not None and loop.time() >= when:
+            budget.drop("rerank cut at the deadline")
         if picker is not None:
             work["pick_failed"] = 1  # the call or its reply: the answer is not replayed
         return ranked, frozenset()

@@ -421,12 +421,32 @@ def _on_loop(kind: str, case: Callable[[], Coroutine[Any, Any, None]]) -> None:
         runner.run(case())
 
 
-async def _until(condition: Any) -> None:
+# The wall clock as imported: some cases replace the loop's clock or `time.monotonic`.
+_WALL = time.monotonic
+
+
+async def _until(condition: Any, within_s: float = 5.0) -> None:
     """Yield to the loop until `condition()` holds (an inference thread appends its call),
-    bounded so a broken wait fails rather than hangs."""
-    async with asyncio.timeout(5):
-        while not condition():  # noqa: ASYNC110 — an inference thread changes it
-            await asyncio.sleep(0)
+    bounded by the wall clock, not the loop's, so a broken wait fails rather than hangs
+    under a manual loop clock too."""
+    give_up = _WALL() + within_s
+    while not condition():  # an inference thread changes it
+        if _WALL() > give_up:
+            raise TimeoutError(f"the condition did not hold within {within_s} s")
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_wait_for_a_condition_fails_under_a_manual_loop_clock_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_until` gives up by the wall clock: with the loop's clock held still and
+    `time.monotonic` replaced, as some cases do, a condition that never holds fails."""
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    monkeypatch.setattr(local_rerank.time, "monotonic", clock.monotonic)
+    with pytest.raises(TimeoutError):
+        await _until(lambda: False, within_s=0.05)
 
 
 async def _local(cands: list[R.RerankCandidate], **kw: Any) -> list[R.RerankCandidate]:
@@ -1983,6 +2003,50 @@ async def test_code_search_deadline_cuts_a_wait_for_the_slot_as_a_stage(
     finally:
         stub_model.hold.set()
     await running
+
+
+@pytest.mark.asyncio
+async def test_code_search_names_its_cut_when_a_stalled_slot_wait_answers_busy_first(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A code.search's slot deadline falls with the stage's cut, here at 0.5 s, so its wait
+    runs two 0.25 s slices. When the loop stalls past the cut after the first slice ends,
+    the waiter resumes before the cut's timer runs, finds no time left and keeps its order
+    as busy, and the timer is cancelled unfired: the stage names its cut all the same."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 30.0)
+    monkeypatch.setattr(local_rerank, "_RECHECK_S", 0.25)
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    turns = local_rerank._turns()
+    await turns.slot.acquire()  # the running inference, of org a
+    turns.holder = "a"
+    cut: list[str] = []
+    budget = SimpleNamespace(
+        left_ms=lambda: code_rerank._PAGE_RESERVE_MS + 500.0 - 1000 * clock.monotonic(),
+        drop=cut.append,
+    )
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    units = [CodeUnit(unit_id="u0", path="p0.py", body="body 0")]
+    plan = ("builtin:local", 50, 300, None)
+    degradations.begin()
+    searching = asyncio.create_task(
+        code_rerank._rerank_stage(plan, "q", units, {}, result, org="b")
+    )
+    await _until(lambda: turns.seat is not None)
+    clock.advance(0.25)  # the first slice is due
+    # This step runs before the slice's end in the next loop turn; the stall it adds
+    # puts the waiter's resumption, which that end queues, ahead of the cut's timer.
+    await asyncio.sleep(0)
+    clock.advance(0.3)
+    assert await asyncio.wait_for(searching, 1) == (units, frozenset())
+    assert cut == ["rerank cut at the deadline"]
+    assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
+    assert turns.seat is None and stub_model.calls == []
+    turns.release()
 
 
 @pytest.mark.asyncio
