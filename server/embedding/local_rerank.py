@@ -245,8 +245,7 @@ class _Turns:
         - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S
           (`cut_deadline`, read again every _RECHECK_S) passes, or another search takes
           the seat;
-        - after the wait: another search took the seat as the slot came free, and the slot
-          is released to it; or no pair fits what is left (`fits`).
+        - after the wait: no pair fits what is left (`fits`).
 
         The checks before the wait are bets: another org's inference does not move the
         caller's cut, but the caller's own provider waits meanwhile can (`BudgetDeadline`),
@@ -289,7 +288,11 @@ class _Turns:
                 raise Busy(alias)
             seated.displaced = True
             if seated.slice is not None and not seated.slice.expired():
-                seated.slice.reschedule(loop.time())  # its slice ends now
+                # Its slice's end is queued now, ahead of any wake-up a release queues for
+                # the waiter (a release clears the holder first, which refuses this search),
+                # so the waiter is cancelled before it resumes, and a turn it was woken for
+                # passes on (`Semaphore.acquire`).
+                seated.slice.reschedule(loop.time())
         seat = self.seat = _Seat(org)
         try:
             while True:
@@ -303,11 +306,6 @@ class _Turns:
         finally:
             if self.seat is seat:
                 self.seat = None
-        if seat.displaced:
-            # displaced as the slot came free, before its slice ended: the turn is the
-            # displacing search's, which the release wakes
-            self.release()
-            raise Busy(alias)
         if not (n := self.fits(alias, deadline, heads)):
             # Started, it would end past its deadline and hold the slot from the next search,
             # leaving that one the same short time.

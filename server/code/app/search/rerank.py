@@ -172,9 +172,7 @@ async def _rerank_units(
     # builtin:local fits the head it scores to its timeout and judges its turn at the
     # inference slot by it (`_Turns.admit`), so that is no later than the stage's cut:
     # judged by a later one, a search that the stage then cuts could take the wait from
-    # another. The rerank counts the timeout from its call, before the checks it runs
-    # first, which can wait on a store read, and just after the stage's timer starts, so
-    # the stage cuts first, as it cuts the others.
+    # another. The setting bounds it as it bounds every builtin:local rerank.
     timeout_s = None
     if left_s is not None and local_rerank_alias(endpoint) is not None:
         timeout_s = min(left_s, settings.memory_search_rerank_timeout_s)
