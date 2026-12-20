@@ -344,7 +344,10 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
     async def scenario():
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
-        async for _ in agent._model(state, [{"role": "user", "content": "Hello!"}], [], turn):
+        definition = service.current_definition()
+        async for _ in agent._model(
+            state, [{"role": "user", "content": "Hello!"}], [], turn, definition
+        ):
             pass
         assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
         assert acc.cost_usd == 0 and state.spent == 0
@@ -378,10 +381,11 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     async def scenario():
         acc = cost_accumulator.begin_op()
         state, turn = agent.State(), models.Turn()
+        definition = service.current_definition()
         frames = [
             frame
             async for frame in agent._model(
-                state, [{"role": "user", "content": "Hello!"}], [], turn
+                state, [{"role": "user", "content": "Hello!"}], [], turn, definition
             )
         ]
         expected = cost_accumulator.turn_cost_usd(

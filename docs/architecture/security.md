@@ -910,14 +910,14 @@ The handler then decides. A token with a role map (`ns_roles`) is its own ceilin
 handler acts for it only on a namespace its map reaches, and a grant its subject holds
 widens none of it.
 
-| Op                                                                                     | What a namespace-scoped token needs                                                                                                                              |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                    |
-| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                            |
-| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered; writer on a new name, which the map must therefore name |
-| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                |
-| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                   |
-| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                   |
+| Op                                                                                     | What a namespace-scoped token needs                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                                                                                                             |
+| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                                                                                                                     |
+| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered, by a call that sends neither `attribution_opt_out_add` nor `attribution_opt_out_remove`; writer on a new name, which the map must therefore name |
+| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                                                                                                         |
+| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                                                                                                            |
+| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                                                                                                            |
 
 The copy and registration roles are the gate's own check (`authz.row_in_scope`): the map
 entry, the token's write claim (`ns_write`) for writer and above, the cap its subject's
@@ -3432,6 +3432,18 @@ SDKs' own credential providers connect to what the deployment configures and are
 network rules outside the process. So is the repository code a build runs without the
 sandbox: the sandbox is what confines it. `tests/unit/test_outbound_clients.py` fails on
 a client built any other way.
+
+ONNX Runtime, which runs a local embedding model, a local reranker and the extractor's
+speech models, reports usage to its vendor over connections of its own on Linux and
+macOS unless `ORT_DISABLE_TELEMETRY=1` is set before it loads. The `server` package and
+the extractor's `loom_extractor.stt` package set it as they are imported, and every
+file that loads the library imports one of the two, or sets the variable, above the
+load. So in a Loom process the library starts no uploader, keeps no device identifier
+and writes nothing under the home or the temporary directory;
+`tests/unit/test_runtime_telemetry_off.py` checks the files and where the library is
+loaded. The library's Windows build does not read the variable and carries no uploader:
+it emits operating-system trace events, which Windows records while a trace session
+collects them and, based on user consent, may send to the vendor.
 
 `outbound_hosts_mode` decides what a call to an unlisted host does:
 

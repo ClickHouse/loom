@@ -139,7 +139,8 @@ async def plan_change(
     heads = await speaker_documents.version_heads(org, namespace, uris)
     maps = tuple(sorted((u, heads[u]) for u in uris if u in heads and u not in held))
     mirrored = bool(await mirrors_of(org, [namespace], live_only=True))
-    listed, kept = {e.sha256 for e in current}, {e.sha256 for e in entries}
+    before = {e.sha256 for e in current}
+    after = {e.sha256 for e in entries}
     return Planned(
         entries,
         added,
@@ -148,8 +149,8 @@ async def plan_change(
         len(held),
         mirrored,
         attribution_hash(org, namespace, added, removed, maps),
-        joining=len(kept - listed),
-        leaving=len(listed - kept),
+        joining=len(after - before),
+        leaving=len(before - after),
     )
 
 

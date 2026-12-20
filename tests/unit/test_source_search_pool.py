@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from server.knowledge.app import coverage_tally
+from server.knowledge.app import coverage_tally, lexical_leg
 from server.knowledge.app import source_search as app
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import Admitted
@@ -173,6 +174,25 @@ async def test_late_discovery_failure_discards_earlier_batches_and_marks_unread(
     assert await app.collect_leg(plan, q, "semantic", limit=100) == []
     assert plan.failed and plan.unread and closed == ["semantic"]
     assert degradations.current() == ["knowledge: mirror_unread"]
+
+
+async def test_a_failed_literal_leg_drops_its_own_pool_alone(world):
+    """Fails when the literal leg's failed statement over mirrored copies leaves every
+    mirror unread, so that no leg serves a mirrored hit, or leaves no trace of the drop."""
+    plan, q, _sizes, _opened, closed, install = world
+
+    async def rows(_leg):
+        yield row(0)
+        raise RuntimeError("synthetic private backend error")
+
+    install(rows)
+    degradations.begin()
+    with lexical_leg.reporting() as report:
+        literal = replace(q, literals=("x-ab-12",))
+        assert await app.collect_leg(plan, literal, "literal", limit=100) == []
+    assert not plan.failed and not plan.unread and closed == ["semantic"]
+    assert report.literal_dropped
+    assert degradations.current() == ["knowledge: literal_dropped"]
 
 
 async def test_selected_discovery_streams_open_even_after_another_candidate_failure(world):

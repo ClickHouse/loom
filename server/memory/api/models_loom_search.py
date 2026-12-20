@@ -32,6 +32,13 @@ from typing_extensions import TypedDict
 from server.core.read_envelope import Applied, Coverage, CoverageView
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.api.models_docset import (
+    URI_PREFIXES_MAX,
+    LiteralPass,
+    LiteralText,
+    WholeIdentifier,
+    clean_uri_prefixes,
+)
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
 from server.memory.domain.use_guidance import UseGuidance
@@ -44,6 +51,9 @@ SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracke
 class SearchInput(BaseModel):
     """Search every plane of the caller's Loom content in one call.
 
+    Knowledge hits under the similarity floor are counted in
+    `coverage.trimmed.below_floor`; send `min_similarity: 0` to serve them.
+
     `namespace` is the namespace the search addresses (and is authorized
     against); `namespace_scope="all_mine"` also reads the caller's own
     memory-kind namespaces, see
@@ -55,10 +65,30 @@ class SearchInput(BaseModel):
     agent: str = "-"
     # The question, searched in every plane at once.
     query: str = Field(min_length=1)
-    # An exact phrase every conversation hit must hold, such as an error string; the
-    # conversation section then lists the turns holding it, newest first, and a leading
-    # home fact withholds none of them. The other sections ignore it.
-    phrase: str | None = Field(default=None, min_length=1, max_length=200)
+    # Keep only hits whose text holds this exact string, in any case (1-200 characters):
+    # an error code, an id, a quoted line. The knowledge section filters by it, and the
+    # conversation section lists the past-session turns holding it, newest first; memory,
+    # profile, tracker and live sources are skipped (`coverage.legs[].reason`
+    # `filtered_out`). Unset or blank = no such filter.
+    contains: LiteralText = None
+    contains_whole: WholeIdentifier = False
+    # all: keep only knowledge chunks whose text or context holds every word of the query;
+    # the other sections are skipped. Default any.
+    match: Literal["any", "all"] = "any"
+    # Keep only documents whose address starts with one of these prefixes (at most 8);
+    # the other sections are skipped. Empty = no such filter.
+    uri_prefix: list[str] = Field(
+        default_factory=list, max_length=URI_PREFIXES_MAX, json_schema_extra=MCP_HIDDEN
+    )
+    # auto: identifier-shaped words of the query (ids, symbols, file names, quoted text)
+    # also run as whole-identifier passes over the documents, and their hits rank first;
+    # off: no such passes. Default off.
+    literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
+    # Knowledge hits under this similarity are left out and counted in
+    # `coverage.trimmed.below_floor`; 0 turns the floor off. A literal match is never left
+    # out, nor under `literal: "auto"` a match by words or by key. Unset = the
+    # deployment's floor.
+    min_similarity: float | None = Field(default=None, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
     # At most this many hits per section (1-100); tracker search caps it at 50,
     # duplicate checks at 10.
     top_k: int = Field(default=5, ge=1, le=100)
@@ -140,12 +170,15 @@ class SearchInput(BaseModel):
     # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
     lifecycle: LifecycleOption = Field(default="include", json_schema_extra=MCP_HIDDEN)
 
-    @field_validator("phrase")
+    @field_validator("contains")
     @classmethod
-    def _blank_phrase_is_none(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        return v.strip() or None
+    def _blank_contains_is_none(cls, v: str | None) -> str | None:
+        return v if v is None or v.strip() else None
+
+    @field_validator("uri_prefix")
+    @classmethod
+    def _clean_prefixes(cls, v: list[str]) -> list[str]:
+        return clean_uri_prefixes(v)
 
     @field_validator("sections")
     @classmethod
@@ -247,8 +280,9 @@ class SearchOutput(BaseModel):
     # (unless every hit is flagged).
     memory: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # The `knowledge.search` result plus the scoped repository's documents, hits below
-    # the knowledge similarity floor dropped and counted in `below_floor_dropped` (absent
-    # when none was). Its coverage is the answer's `knowledge` leg.
+    # the knowledge similarity floor (`min_similarity`) dropped and counted in
+    # `below_floor_dropped` (absent when none was), a literal match never among them.
+    # Its coverage is the answer's `knowledge` leg.
     knowledge: Annotated[SearchSection, WrapValidator(_preserve_section_order)] = {}
     # Profile sections whose label or text matches the query words, then by meaning.
     profile: dict[str, Any] = Field(default_factory=dict)
