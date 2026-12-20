@@ -300,6 +300,20 @@ def check_groups() -> None:
         carried = loom_container(spread[kind]["spec"]["template"])["env"]
         got = {e["name"]: e.get("value") for e in carried}.get("LOOM_CODE_SHARD_GROUP")
         assert got == want, (kind, got)
+    # A group's setting replaces the release's own, wherever that comes from: one entry per name.
+    delta = "LOOM_CODE_SCIP_DELTA_INTERVAL_SECONDS"
+    own = groups({"name": "heavy", "repos": ["code-heavy"], "env": {delta: "4"}})
+    for overlays in (EKS, CLOUD):
+        for where in (
+            ("--set-json", "extraEnv=" + json.dumps([{"name": delta, "value": "2"}])),
+            sets(f"env.{delta}=2"),
+        ):
+            both = objects(render(*overlays, *own, *where))
+            for name, want in (("loom-workers", "2"), ("loom-workers-heavy", "4")):
+                listed = loom_container(both[f"StatefulSet/{name}"]["spec"]["template"])["env"]
+                assert [e["value"] for e in listed if e["name"] == delta] == [want], (name, where)
+                names = [e["name"] for e in listed]
+                assert len(names) == len(set(names)), (name, sorted(names))
     check_claim(sts, size="1Ti", storage_class="gp3", group="heavy")
     small = objects(render(*CLOUD, *groups({"name": "a", "claim": {"size": "5Gi"}})))
     check_claim(small["StatefulSet/loom-workers-a"], size="5Gi", storage_class="gp3", group="a")

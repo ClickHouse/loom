@@ -1182,8 +1182,10 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
     - name: LOOM_CODE_SCIP_CLANG_JOBS
       value: {{ ternary $.Values.workers.scipClangJobs 1 (not $serves) | quote }}
     {{- end }}
-    {{- with $.Values.extraEnv }}
-    {{- toYaml . | nindent 4 }}
+    {{- range $.Values.extraEnv }}
+    {{- if not (hasKey $over .name) }}
+    {{- toYaml (list .) | nindent 4 }}
+    {{- end }}
     {{- end }}
     {{- range $k := keys $over | sortAlpha }}
     - name: {{ $k }}
