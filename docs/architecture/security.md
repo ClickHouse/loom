@@ -139,7 +139,8 @@ allow-list, so a cloud's own endpoint, an IP address or a look-alike name is ref
 provider's API is. The settings refuse to load with no hosts, or with an API root, the
 token endpoint or a rerank endpoint elsewhere, or the Gemini embedder (`gateway_refusal`),
 and with a `builtin:cohere` code-search or knowledge-search default
-(`_check_rerank_defaults_behind_the_gateway`).
+(`_check_rerank_defaults`). `builtin:local` scores candidates in the server process and
+sends no content: it is allowed, and only its pinned model files are fetched.
 Model calls go through their own client, `server/clients/_http.py::get_model_client`,
 whose request hook (`_on_request`) checks every request the client sends and refuses
 every other host, and a redirect to another host is never followed; GitHub and an issuer's
@@ -1470,15 +1471,21 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A read files its exposure row under the agent, user and
-session of its validated input (`*` for a search that names no agent), so a leaf keyed by
-one of them is bound, before the handler, to the three of the judged call's validated
-input, and in a handler's ask to the ones the call's ledger row is filed under. A marked
-call files no exposure row, so the leaf's statement also reads whether the trace holds a
-marked call in the window under either label, the validated input's or the ledger row's,
-and in a handler's ask under the ledger row's alone; where it does the leaf is unknown, and
-an enforcing rule refuses the call, a read included
-([the mirror](document-sources.md#the-mirror)). See
+credential is shown per window. A call files its exposure rows under the agent of its
+validated input, whatever read its handler makes, and under the user and session of that
+read. Where the call names no agent, that agent is the op's own default or the one the
+transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
+lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
+to the three of the judged call's validated input and to the user a token is pinned to, and
+in a handler's ask to the ones the call's ledger row is filed under. For user and session
+it is bound to the label without the white space around it, `-` when nothing is left, which
+is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
+files no exposure row, so the leaf's statement also reads whether the trace holds a marked
+call in the window under either label, the one the call's exposure rows carry or the ledger
+row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
+that label, without the white space around it for a leaf keyed by user or session, and `-`
+where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing
+rule refuses the call, a read included ([the mirror](document-sources.md#the-mirror)). See
 [tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
@@ -1685,17 +1692,18 @@ creation remains unavailable until the read and session protections are complete
 
 With `LOOM_SCIM_TOKEN` set, the provider deactivates people over SCIM 2.0 (`/scim/v2`,
 `server/auth/scim.py`); that bearer token, compared in constant time, is the only credential
-those routes take. Loom refuses to start with one shorter than 32 characters, and with
-SCIM set while sign-in is not SSO or auth is off, where a deactivation would refuse nobody. A
-deactivation revokes outright every subject an SSO sign-in with the email could reach, in
-any org, which ends their sessions and every token delegated from them, and
+those routes take, beside an org's own token on its host ([An org's own SCIM
+token](#an-orgs-own-scim-token)). Loom refuses to start with one shorter than 32 characters,
+and with SCIM set while sign-in is not SSO or auth is off, where a deactivation would refuse
+nobody. A deactivation revokes outright every subject an SSO sign-in with the email could
+reach, in any org, which ends their sessions and every token delegated from them, and
 `loom.scim_users` refuses SSO sign-in with the email until a reactivation, which narrows the
 revocations to tokens issued before it. SCIM's revocation of a subject is stored under its
 own key (`revocation.SCIM_PREFIX`), beside the subject's own row, and every reader takes it
 as it takes that row: the subject is revoked while either says so. SCIM writes only its own
 key and an operator's `revoke-token` only the subject's, so neither undoes the other: an
-operator's time-box or lift does not let a deactivated person in, and a reactivation does not
-lift an operator's revocation. One shared key would make SCIM read, merge and repair the
+operator's time-box or lift does not let a deactivated person in, and a reactivation does
+not lift an operator's revocation. One shared key would make SCIM read, merge and repair the
 operator's row around each write, and an operator's write landing in between could still
 replace SCIM's or be replaced by it; the operator cutoffs (`CUTOFF_PREFIX`) are kept apart
 for the same reason. A SCIM user's id is a UUIDv5 of its email, so it is a pseudonym, not a
@@ -1709,7 +1717,10 @@ synchronous cryptographic verification. Bearer authentication, `whoami`, health'
 details, caller identity, dev service-account routes, the SCIM Groups JWT fallback, MCP
 POST/session DELETE and tenancy middleware use that boundary, directly or through the
 common bearer helper. Health remains public but omits denied or unavailable admin details.
-That boundary decides in the token's own org. A platform-admin read that names no org
+That boundary decides in the token's own org. Another org decides a name of the token
+as the account the token's org holds under it, and admits it only through an account of
+its own that holds, verified, an address that account holds verified
+([cells](cells.md#scim-and-sign-in-across-cells)). A platform-admin read that names no org
 (`/v1/admin/audit.summary`, `budget.violations`, `consumers`, `events.tail`, and
 `fleet.cost`, which takes none) reads the rows of every org, so it decides again in each
 org it would read, through `authz.check_acted_for`, and leaves out the rows of every org
@@ -1744,13 +1755,21 @@ installs or clears it: any other answers 403 `AUTH_INSUFFICIENT`, the same for e
 name, and 503 while the orgs or a decision cannot be read. A subject's own revocation
 and its operator cutoff (`/v1/admin/revoke_subject`) are keyed by the subject, which
 names no org, and refuse the subject's tokens in every org, so only such a caller writes
-them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject, with
+them: any other answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
+`issued_before` that are valid (422 otherwise), in a body whose org is active here and
+admits the caller, with
 nothing written, and 503 while the orgs or a decision cannot be read. An end user's
 key, `<org>/user:<id>`, names its org, so it is decided in that org alone and revoked
 alone, with no spelling of the directory. An `sso.adopt` that applies
 without `keep_tokens` writes the same cutoff for each owner it links, so only such a
-caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body,
+caller applies it: any other answers 403 `AUTH_INSUFFICIENT`, the same for every body
+whose org is active here and admits the caller,
 before the plan is read, and the plan and an `apply` with `keep_tokens` answer as below.
+A `revoke_subject` or an `sso.adopt` whose body names a suspended org that admits the
+person answers 403 `ORG_SUSPENDED`, before the orgs are asked and with nothing written;
+on a cell, the cell's other refusals of an org that admits the person (409 `WRONG_CELL`,
+404 `ORG_NOT_FOUND`, 503) answer at that point too
+([the tenancy check](cells.md#the-tenancy-check-and-placement)).
 Every token of a bot registered with `platform_admin` holds the role in every org, so
 `bots.create` with the flag registers it only for such a caller: any other answers 403
 `AUTH_INSUFFICIENT`, the same for every body whose org admits the caller, before a key
@@ -2121,9 +2140,10 @@ read included; the reply is taken only uncompressed and read up to 1 MiB. With C
 alone there is no table, `org.sso.*` answers 409, and sign-in is the deployment's as before.
 
 A connection serves only with org hosts on (`LOOM_ORG_HOST_SUFFIX`), since its provider
-calls back on `https://<org>.<suffix>/oauth/callback`, and not on a cell that requires
-SCIM provisioning for every person, whose SCIM deprovisions only the cell provider's
-people. While one serves:
+calls back on `https://<org>.<suffix>/oauth/callback`, and on a cell that requires SCIM
+provisioning for every person only while the org holds a live SCIM token of its own
+([below](#an-orgs-own-scim-token)), whose SCIM provisions the people the connection signs
+in. While one serves:
 
 - the org host is the org's OAuth issuer, and its sign-in, device and connect pages start
   at the org's provider;
@@ -2154,10 +2174,52 @@ at. A device approval after the callback checks only that the same connection st
 at the same issuer, so a role the connection lowers in between holds from the session's
 first refresh.
 
-Each process keeps an org's rows and the set of orgs with an enabled connection for at
-most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every process within it. A set
-that could not be read again within that bound answers 503 rather than reopening a
-closed way in.
+Each process keeps an org's rows, the set of orgs with an enabled connection and the set of
+orgs holding a SCIM token for at most `LOOM_ORG_IDENTITY_CACHE_S`, so a change reaches every
+process within it. A set that could not be read again within that bound answers 503 rather
+than reopening a closed way in.
+
+### An org's own SCIM token
+
+Under the Postgres memory authority, with org hosts on, an org's admin issues the org's own
+SCIM token with `org.scim.issue` (rows of `loom.org_scim_tokens`,
+`server/auth/org_scim_tokens.py`) and revokes one, or every one, with `org.scim.revoke`. The
+token, `lsco_` and 64 hex characters, is answered once, with the SCIM URL on the org's host.
+Loom stores only its SHA-256, which is its `token_id`, and the audit row records the id
+alone. The SCIM routes take the token on the org's host alone: on any other host, the
+deployment's own included, it is refused 401 as any unknown bearer is. An org with no host
+on the server, such as one whose name is reserved or is not a DNS label (`org_host.serves`),
+is refused 409 by `org.scim.issue`, and no reader looks for the revocations of an org whose
+name is not a DNS label. Each request reads its row, so a revoked token stops at once on
+every process. With ClickHouse alone there is no table, both ops answer 503
+`ORG_REGISTRY_UNAVAILABLE`, and SCIM takes the cell's token alone.
+
+A request with an org's token reads and writes only that org's SCIM users: rows of
+`loom.scim_users` under the org, each id a UUIDv5 of the email under a namespace of the
+org's, so one email has another id in each org and in the cell. A find, a page, a read, a
+change or a delete never reaches another org's user or the cell's, and the groups routes
+answer the token an empty list, as they answer the cell's. A deactivation or a delete
+revokes the subjects the email reaches in that org alone, outright, under the kind
+`org_scim` keyed `<org>/<subject>`, where the first `/` ends the org, as a DNS label holds
+none. It stops their connected accounts in that org and revokes the tokens they made there.
+Every reader of a subject's revocations for that org takes the row as it takes the subject's
+own (`revocation.scim_org`): the token check, which compares it with the token's org
+(`jwt._check_org_scim`) as it compares an org admin removal, and the sign-in, invite,
+acted-for, steward, copy rule and source checks. The same subject name in another org is
+another account and is untouched. A reactivation narrows the revocations to the tokens
+issued before it, as the cell's does. The cell's token keeps its users under org '', and its
+deactivation still reaches every org.
+
+A person decision for an org reads the cell's users and that org's own, never another org's,
+and an inactive or deleted user in either refuses: neither scope lets back in whom the other
+deprovisioned. On a cell that requires provisioning for every person, an email is
+provisioned by the cell's active user, or by the org's own active user while the org holds a
+live token. So an org's first token refuses no one the cell provisioned, and once its tokens
+are all revoked its active users admit no one while its inactive ones still refuse. Without
+required provisioning, an email the org deactivated is refused in that org alone, a first
+sign-in that would create its account there included. Each process keeps the set of orgs
+holding a live token for at most `LOOM_ORG_IDENTITY_CACHE_S`. An org's deletion deletes its
+tokens and its SCIM users.
 
 ### An org's own end-user issuers
 
@@ -3397,14 +3459,15 @@ to a private or loopback address, never to a link-local, multicast, unspecified 
 instance-metadata one.
 
 A host that comes from a table and not a setting is not listed implicitly: a webhook
-receiver, a tracker, query-history or live source, a namespace's classifier, an org's issuer, a
+receiver, a tracker or query-history source, a live source until its spec is approved
+([approved live hosts](#approved-live-hosts)), a namespace's classifier, an org's issuer, a
 cell's address, a remote `code.repo.add` registered. Neither is a host no endpoint setting
-names: the model hub a local embedding model downloads from and the file host it redirects
-to; the object store's AWS host (`<bucket>.s3.<region>.amazonaws.com`) while
-`document_s3_endpoint_url` is empty (with the setting, a request goes to the endpoint's
-own host); the STS host the analytics export's role assumption reaches; or the metadata or
-token service a cloud provider's credential refresh reaches. Run `report` first and list
-what Health names.
+names: the model hub a local embedding model or a `builtin:local` reranker downloads from
+and the file host it redirects to; the object store's AWS host
+(`<bucket>.s3.<region>.amazonaws.com`) while `document_s3_endpoint_url` is empty (with
+the setting, a request goes to the endpoint's own host); the STS host the analytics
+export's role assumption reaches; or the metadata or token service a cloud provider's
+credential refresh reaches. Run `report` first and list what Health names.
 
 Each call to an unlisted host counts in `loom.egress.refused{host, mode, component}` (the
 first 50 hosts by name, then `other`), and once a minute per host, component and mode a
@@ -3435,6 +3498,43 @@ layer, off by default: the chart's
 [per-component egress rules](../operations/kubernetes.md#per-component-egress) list the
 addresses a component's pods may reach, and an FQDN-aware egress proxy can match names.
 They cover what the process does not check, such as ClickHouse and Postgres connections.
+
+### Approved live hosts
+
+A live source's host and replica hosts are listed for its org's live calls once its spec
+is approved and its golden check passed on the target it names now, with no change to
+`outbound_hosts_allowlist`, which stays the operator's. Only the vetting of a live
+source's host (`registrations.vet`, which the source's checks and every connection to it
+run) asks the check with the source's org, so another org's live calls, a webhook, a
+tracker, a model call and every other client still need the host on the allowlist. The
+allowlist alone does not bound that org's live calls: removing a host from
+`outbound_hosts_allowlist` leaves an approved live source on it reachable for them, and
+removing the source, or moving it to another target, cuts them off.
+
+Every server and workers process reads these hosts before it serves or runs a pass and
+every 30 seconds after (`server/live/app/egress_hosts.py`), and an approval lists its
+source's hosts on the process that made it at once. Another process lists a newly approved
+host within 30 seconds, and a removed or moved source's hosts leave at its next read.
+Until the first read succeeds none of them is listed, and a failed read keeps the hosts of
+the last one. A process whose first read failed tries again 30 seconds later; under
+`enforce` it refuses these hosts until a read succeeds, and runs no re-check of a live
+source meanwhile (`live.source.check` answers `BACKEND_UNAVAILABLE`, the worker's pass
+checks nothing), so no source's stored state turns refused for a host the process has not
+read yet.
+
+The golden check an approval runs vets every host the approval lists before it connects,
+the replica hosts it never connects to among them, and fails the host item when one is
+refused.
+Under `enforce` the check refuses a host it does not list, so an approval adds no host
+while enforce is on: a platform admin lists a new source's hosts first, with `loom settings
+set outbound_hosts_allowlist` or on Deployment settings (search outbound_hosts_allowlist),
+as that refusal says. A source approved before `enforce` was turned on keeps its hosts
+listed for its org.
+
+`live.source.set_spec` answers `hosts_added`: the source's hosts the check does not list
+for its org's live calls yet, which approving the digest adds. It is read for each answer
+and never stored, and it is empty under `enforce`, where the approval refuses such a host
+instead of adding it.
 
 ## Outbound webhooks
 
@@ -3578,7 +3678,12 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `events.tail` for their namespace filter, `namespace.adopt` and `sso.link` for their
   namespace, `ratelimit.set` for the namespace of an override it installs (a clear asks
   no bound, so an override stored under a longer name can be removed),
-  `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`.
+  `GET /v1/task/watch` for its org and `POST /v1/me/set-default-namespace`. Where a
+  [governance journal](governance-journal.md) store is configured, a clear that lowers
+  the limit first writes a record that names the whole key, and a record body holds at
+  most 16,384 bytes: the clear of an override held under an ASCII name of 16,000
+  characters is made, and one whose record would be longer answers 500 and the override
+  stays.
   `cell.ratelimit_namespace_set` refuses the same install as `invalid_arguments`, before
   its started audit. `revoke_subject` answers an org that is padded or holds a `*` with a
   422 of its own first, which writes an org it cannot list as `(name not shown)`. Of the

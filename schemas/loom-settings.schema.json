@@ -438,7 +438,7 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer",
-          "description": "Statements the analyst user runs at once across every org and replica."
+          "description": "Statements the analyst user runs at once across every org and replica; a replica running that many, or one fewer while its probe waits for a slot, answers another call RATE_LIMITED."
         },
         "ch_analysis_max_concurrent_per_org": {
           "default": 2,
@@ -492,6 +492,11 @@
           "minimum": 5,
           "type": "number",
           "description": "Seconds between two probes of the analyst user in each web process; a problem an admin fixes, or a repair a write makes, shows within one interval."
+        },
+        "ch_analyst_host": {
+          "default": "",
+          "type": "string",
+          "description": "Host of a second compute, on the same storage and access entities, for every statement run as the analyst, on LOOM_CH_PORT and LOOM_CH_SECURE. Empty = LOOM_CH_HOST. Under the Postgres authority `loom migrate` splits the SQL surface's connections over both computes' replicas: run it after setting this or changing either compute's number of replicas."
         },
         "ch_backup_interval_minutes": {
           "default": 1440,
@@ -591,6 +596,18 @@
           "default": 8123,
           "type": "integer",
           "description": "ClickHouse HTTP port; 8443 (the Cloud HTTPS port) turns TLS on when `ch_secure` is unset."
+        },
+        "ch_profile_analyst": {
+          "default": "",
+          "pattern": "^[A-Za-z0-9_]{0,64}$",
+          "type": "string",
+          "description": "The operator's settings profile that insights.query's and the SQL surface's profiles inherit first, under Loom's pins and caps, which win. Empty = none."
+        },
+        "ch_profile_live": {
+          "default": "",
+          "pattern": "^[A-Za-z0-9_]{0,64}$",
+          "type": "string",
+          "description": "The operator's settings profile a live ClickHouse registration's user must have enabled, else its checklist refuses it. Empty = none."
         },
         "ch_read_your_writes": {
           "default": true,
@@ -2619,7 +2636,7 @@
         "code_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank."
+          "description": "Reranker code.search and code.ask use when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; with no fastembed the server refuses to start."
         },
         "code_search_rerank_excerpt_chars": {
           "default": 300,
@@ -2634,7 +2651,7 @@
         "code_search_rerank_top": {
           "default": 20,
           "type": "integer",
-          "description": "How many fused units the default rerank reads."
+          "description": "How many fused units the default rerank reads; builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "code_search_rrf_lexical_weight_responsibility": {
           "default": 1.0,
@@ -3449,6 +3466,13 @@
           "type": "integer",
           "description": "Seconds one erasure step waits for its mutation (submitted with mutations_sync=0, polled in system.mutations); past it the saga fails naming the mutation."
         },
+        "erasure_preview_org_max_namespaces": {
+          "default": 100000,
+          "maximum": 1000000,
+          "minimum": 10000,
+          "type": "integer",
+          "description": "Namespaces with meetings or chats an org-wide person preview accepts, counted over the requester's view; more are refused 422 preview_org_too_large."
+        },
         "erasure_reclaim_enabled": {
           "default": true,
           "type": "boolean",
@@ -4122,6 +4146,20 @@
           "type": "number",
           "description": "Seconds for the whole optional live search, final membership checks included, when a request names no deadline (`search.query` `live_deadline_ms`). At most knowledge_live_search_timeout_max_s; provider credential deadlines may shorten it, and under `search.query` the search's section deadline does too. An admin limit: raise it only after every replica runs a build without the old bound of 5."
         },
+        "knowledge_mail_messages_per_thread_max": {
+          "default": 1000,
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Messages one mail thread document holds; a longer thread continues in a further document that names the one before it."
+        },
+        "knowledge_mail_thread_window_days": {
+          "default": 30,
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it."
+        },
         "knowledge_mirrored_sources_enabled": {
           "default": false,
           "type": "boolean",
@@ -4278,7 +4316,7 @@
         "knowledge_search_rerank_default": {
           "default": "",
           "type": "string",
-          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank."
+          "description": "Reranker knowledge.search uses when the request names none (same values as the per-request `rerank`: a builtin or a name in LOOM_RERANK_ENDPOINTS_JSON; rerank=\"none\" turns it off for a call). Empty = no default rerank. A builtin:local alias that is not pinned or that LOOM_LOCAL_RERANKERS does not list fails the load; a live change naming one is refused, and a stored override a replica cannot run is ignored there. With no fastembed the server refuses to start, and a live change to builtin:local is logged once as not used."
         },
         "knowledge_search_rerank_excerpt_chars": {
           "default": 800,
@@ -4298,7 +4336,7 @@
           "maximum": 100,
           "minimum": 2,
           "type": "integer",
-          "description": "How many fused hits a rerank reads (the legs fetch at least this many)."
+          "description": "How many fused hits a rerank reads (the legs fetch at least this many); builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "knowledge_source_absent_share_max": {
           "default": 0.1,
@@ -4319,6 +4357,13 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_age_objective_factor": {
+          "default": 3.0,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "number",
+          "description": "A source is behind once its last sync is older than its sync interval times this factor: a read's coverage, the catalogue card's state and its content clock all read that one bound."
+        },
         "knowledge_source_archive_jobs_max_per_org": {
           "default": 2,
           "maximum": 100,
@@ -4331,6 +4376,19 @@
           "minimum": 1,
           "type": "integer",
           "description": "Bytes the upload parts of one chat archive import may hold together; a dry run past it is refused (ARCHIVE_TOO_LARGE) and reads no part's bytes."
+        },
+        "knowledge_source_deletion_lag_max_seconds": {
+          "default": 259200,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "Seconds a source's deletion clock (its last complete listing) may age before its catalogue card reads it behind, and at twice this, for a source shown to every reader of its namespace, `ops.incidents` lists a `source_contract` incident. A longer bound a source declares is clamped to it. Serving does not change."
+        },
+        "knowledge_source_follow_max_channels": {
+          "default": 500,
+          "maximum": 5000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept."
         },
         "knowledge_source_governance_behind_interval_seconds": {
           "default": 30,
@@ -4349,6 +4407,13 @@
           "minimum": 1,
           "type": "integer",
           "description": "Documents one pass fetches, writes and retires for the mirrored sources, apart from the namespace sources' per-pass bound, so a mirror's size never takes their share."
+        },
+        "knowledge_source_pending_notice_incident_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0."
         },
         "knowledge_source_probe_timeout_s": {
           "default": 20.0,
@@ -4810,12 +4875,17 @@
         "local_embedding_model_dir": {
           "default": "var/models",
           "type": "string",
-          "description": "Where `local` models live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env."
+          "description": "Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live (relative: under the working directory), one directory per alias and revision; a missing file is fetched there. The image sets it by env."
         },
         "local_llm_base_url": {
           "default": "http://localhost:11434/v1",
           "type": "string",
           "description": "LOOM_LLM_PROVIDER=local's chat-completions root, called with no key (Ollama's <host>:11434/v1, llama.cpp's server <host>:8080/v1)."
+        },
+        "local_rerankers": {
+          "default": "jina-v1-tiny",
+          "type": "string",
+          "description": "The `builtin:local` aliases this deployment serves, comma-separated (jina-v1-tiny, jina-v1-turbo); a name outside it is refused, and \"\" turns builtin:local off."
         },
         "log_format": {
           "default": "text",
@@ -6437,7 +6507,7 @@
         "memory_search_pool_multiplier_rerank": {
           "default": 6,
           "type": "integer",
-          "description": "Rerank gets the widest pool: a reranker only reorders what the first stage surfaced (measured: items it should promote sat at rank 11-30). Affects rerank-enabled searches only."
+          "description": "Rerank gets the widest pool: a reranker only reorders what the first stage surfaced (measured: items it should promote sat at rank 11-30). Affects rerank-enabled searches only; builtin:local scores at most the first 30, the rest keeping their fused order."
         },
         "memory_search_pool_multiplier_standard": {
           "default": 3,
@@ -6489,7 +6559,7 @@
           "default": 8.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`."
+          "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere, builtin:openai or builtin:local) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`. It also bounds builtin:local for code.search."
         },
         "memory_search_scan_max_threads": {
           "default": 0,
@@ -7241,7 +7311,7 @@
           "maximum": 120,
           "minimum": 1,
           "type": "number",
-          "description": "Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the sets of orgs that have an enabled one, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it."
+          "description": "Seconds a process keeps an org's sign-in connection rows and token issuer rows, the sets of orgs that have an enabled one, and the set of orgs that hold a live SCIM token of their own, before it reads them again (Postgres authority only); a change made anywhere takes effect everywhere within it."
         },
         "org_owner_claim_ttl_hours": {
           "default": 72,
@@ -7385,7 +7455,7 @@
         "outbound_hosts_allowlist": {
           "default": "",
           "type": "string",
-          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too."
+          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here."
         },
         "outbound_hosts_mode": {
           "default": "off",
@@ -7467,7 +7537,7 @@
           "default": 1,
           "minimum": 1,
           "type": "integer",
-          "description": "Postgres sessions a process opens outside the pool for work with no statement timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock) at once; more wait."
+          "description": "Postgres sessions a process opens outside the pool for work the pool's statement timeout would cut short (docs/operations/postgres.md lists them) at once; more wait."
         },
         "pg_dedicated_max_sessions": {
           "default": 4,
@@ -8112,6 +8182,13 @@
           "type": "number",
           "description": "Seconds the schema status (applied against shipped migrations) is cached for the health probe."
         },
+        "search_archived_down_rank_factor": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
+        },
         "search_scope_ceiling_rows": {
           "default": 1000000,
           "minimum": 0,
@@ -8232,6 +8309,22 @@
           "maximum": 30,
           "type": "number",
           "description": "Seconds one email's whole send may take, from when it is queued, at most 30; past it the email is reported not sent (an invitation's link is shown to pass on, a join request waits in the dashboard), inside the dashboard's 60 s request."
+        },
+        "sql_surface_pg_ca_pem": {
+          "default": "",
+          "type": "string",
+          "description": "PEM of the CA that signed Postgres's certificate, for ClickHouse's connection; \"\" = the file LOOM_PG_DSN's sslrootcert names."
+        },
+        "sql_surface_pg_connections": {
+          "default": 32,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Under the Postgres authority, the connection limit of the SQL surface's Postgres role for the whole cell: each session lives for one read of a grant source by a SQL user's query. Changed by the next `loom migrate`."
+        },
+        "sql_surface_pg_host": {
+          "default": "",
+          "type": "string",
+          "description": "host:port at which ClickHouse reaches Postgres for the SQL surface; \"\" = LOOM_PG_DSN's host and port."
         },
         "storage": {
           "default": "clickhouse",

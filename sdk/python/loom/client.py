@@ -806,6 +806,15 @@ class CollectionOps:
             "_ops.CollectionMoveOutput", await self._agent.call("collection.move", body, **options)
         )
 
+    async def settings_set(
+        self, body: _ops.CollectionSettingsSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionSettingsSetOutput:
+        """`collection.settings_set`."""
+        return cast(
+            "_ops.CollectionSettingsSetOutput",
+            await self._agent.call("collection.settings_set", body, **options),
+        )
+
 
 class ConflictsOps:
     """The `conflicts.*` operations."""
@@ -1773,6 +1782,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.bulk_delete", body, **options),
         )
 
+    async def catalog(
+        self, body: _ops.KnowledgeCatalogBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeCatalogOutput:
+        """`knowledge.catalog`."""
+        return cast(
+            "_ops.KnowledgeCatalogOutput",
+            await self._agent.call("knowledge.catalog", body, **options),
+        )
+
     async def citations_check(
         self, body: _ops.KnowledgeCitationsCheckBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeCitationsCheckOutput:
@@ -2676,6 +2694,14 @@ class LiveOps:
             "_ops.LiveSourceRow", await self._agent.call("live.source.add", body, **options)
         )
 
+    async def source_approve(
+        self, body: _ops.LiveSourceApproveBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceRow:
+        """`live.source.approve`."""
+        return cast(
+            "_ops.LiveSourceRow", await self._agent.call("live.source.approve", body, **options)
+        )
+
     async def source_check(
         self, body: _ops.LiveSourceCheckBody | None = None, /, **options: Any
     ) -> _ops.LiveSourceRow:
@@ -2707,6 +2733,15 @@ class LiveOps:
         """`live.source.rotate`."""
         return cast(
             "_ops.LiveSourceRow", await self._agent.call("live.source.rotate", body, **options)
+        )
+
+    async def source_set_spec(
+        self, body: _ops.LiveSourceSetSpecBody | None = None, /, **options: Any
+    ) -> _ops.LiveSourceSetSpecOutput:
+        """`live.source.set_spec`."""
+        return cast(
+            "_ops.LiveSourceSetSpecOutput",
+            await self._agent.call("live.source.set_spec", body, **options),
         )
 
 
@@ -4114,6 +4149,22 @@ class OrgOps:
         """`org.retention`."""
         return cast(
             "_ops.OrgRetentionOutput", await self._agent.call("org.retention", body, **options)
+        )
+
+    async def scim_issue(
+        self, body: _ops.OrgScimIssueBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimIssueOutput:
+        """`org.scim.issue`."""
+        return cast(
+            "_ops.OrgScimIssueOutput", await self._agent.call("org.scim.issue", body, **options)
+        )
+
+    async def scim_revoke(
+        self, body: _ops.OrgScimRevokeBody | None = None, /, **options: Any
+    ) -> _ops.OrgScimRevokeOutput:
+        """`org.scim.revoke`."""
+        return cast(
+            "_ops.OrgScimRevokeOutput", await self._agent.call("org.scim.revoke", body, **options)
         )
 
     async def set_model_calls(

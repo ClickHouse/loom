@@ -166,6 +166,18 @@ async def _worker_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_store.failing_sources(
         ORG, sample=5, scope=SOURCES_SCOPE, scope_params=SOURCES_SCOPE_PARAMS, ch=ch
     )
+    # The sources whose oldest followed channel waits for its notice past the cutoff.
+    await source_store.notice_waiting_sources(
+        ORG,
+        sample=5,
+        cutoff="2026-01-01T00:00:00+00:00",
+        scope=SOURCES_SCOPE,
+        scope_params=SOURCES_SCOPE_PARAMS,
+        ch=ch,
+    )
+    # namespace.worklist: the members of each Slack source's state its count of the
+    # channels waiting for their notice reads.
+    await source_store.read_follow_states(ORG, NS, {"chat": "s1", "eng": "s2"}, ch=ch)
     # The cost-cap verdict for a pass's namespaces in one statement.
     from server.observability import budget
 
@@ -197,14 +209,27 @@ async def _usage_reconcile(ch: RecordingCH, c: dict[str, Any]) -> None:
     await usage.usage_slice_totals(ORG, after, upto, since=at, before=at, ch=ch)
 
 
+def _many() -> list[str]:
+    """1,100 names of 64 characters: more than one bound parameter carries
+    (`ch_params.FIELD_BYTES`), so a statement binds them in two."""
+    return [f"m{i:063d}" for i in range(1100)]
+
+
 async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every reader of the admin store, by its signature: as an operator and as any other
+    caller, over one org and over an org list that needs two parameters, with no hidden
+    pair and with a pair list that needs two parameters, and `fleet_cost` in each
+    grouping. The combination holds a flag for each list, not its names: a drive's error
+    line prints the combination whole."""
     import inspect
 
     from server.insights.store import admin as admin_repo
 
     org = ORG if c["scoped"] else None
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
+    hidden = [(ORG, name) for name in _many()] if c["hidden"] == "two_parameters" else []
     for name, fn in inspect.getmembers(admin_repo, inspect.iscoroutinefunction):
-        if name.startswith("_") or name in ("list_loom_tables", "budget_violations"):
+        if name.startswith("_") or name == "list_loom_tables":
             continue
         sig = inspect.signature(fn)
         kwargs: dict[str, Any] = {}
@@ -217,11 +242,15 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
                 if pname in ("org", "namespace") and org is not None:
                     kwargs[pname] = org if pname == "org" else NS
                 elif pname == "orgs" and org is not None:
-                    kwargs[pname] = [org]
+                    kwargs[pname] = orgs
+                elif pname == "operator":
+                    kwargs[pname] = c["operator"]
+                elif pname == "hidden":
+                    kwargs[pname] = hidden
                 continue
             value: Any
             if pname == "group_by":
-                value = "agent"
+                value = c["group_by"]
             elif pname == "org":
                 value = ORG
             elif pname in ("namespace", "ns"):
@@ -251,6 +280,15 @@ async def _admin_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
 _ADMIN_ROWS = rows_by_substring(
     {"system.columns": [{"name": "consumer", "n": 1}], "count()": [{"n": 1}]}
 )
+
+
+async def _restricted_sets(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The restricted or closed directory rows of the orgs a platform-admin diagnostic
+    reads: of one org, and of an org list that needs two parameters."""
+    from server.identity.app import namespace_classification
+
+    orgs = _many() if c["orgs"] == "two_parameters" else [ORG]
+    await namespace_classification.restricted_sets(orgs)
 
 
 async def _usage_credit(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -495,6 +533,9 @@ async def _parse_currency(ch: RecordingCH, c: dict[str, Any]) -> None:
 # version and one dataset, and the original stays needed, so every delete renders.
 _PURGE_ROWS = rows_by_substring(
     {
+        # No pre-copy exists: the marker read answers its one aggregate row, empty, so the
+        # drive carries on to the residue counts after the purge.
+        "FROM loom.authority_copy": [{"m": []}],
         "AS vfloor": [
             {
                 "source_uri": "doc://a",
@@ -513,10 +554,10 @@ _PURGE_ROWS = rows_by_substring(
 
 
 async def _document_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The privacy purge of documents: step 0's reads, every delete of a whole purge or
-    one below a revision, the residue counts and the read of unfinished mutations. The
-    vector request writes nothing here (no namespace has an index); the memory index's
-    case renders the purge window's write."""
+    """The privacy purge of documents: step 0's reads, every delete of a whole purge or one
+    below a revision, the read of the pre-copy's marker, the residue counts and the read of
+    unfinished mutations. The vector request writes nothing here (no namespace has an
+    index); the memory index's case renders the purge window's write."""
     from server.knowledge.store import document_purge as P
 
     uri = "doc://a"
@@ -1081,7 +1122,19 @@ def cases() -> list[Case]:
             "admin_repo.readers",
             "server.insights.store.admin",
             _admin_readers,
-            {"scoped": (False, True)},
+            {
+                "scoped": (False, True),
+                "operator": (False, True),
+                "orgs": ("one", "two_parameters"),
+                "hidden": ("none", "two_parameters"),
+                "group_by": ("namespace", "agent", "org"),
+            },
             rows=_ADMIN_ROWS,
+        ),
+        Case(
+            "namespace_classification.restricted_sets",
+            "server.identity.app.namespace_classification",
+            _restricted_sets,
+            {"orgs": ("one", "two_parameters")},
         ),
     ]

@@ -124,6 +124,11 @@ class RequestWork:
     # or names the connection's (`note_connection_agent`): the agent its ledger row is
     # filed under, whatever the op. None over HTTP and for a call that names another.
     connection_agent: str | None = None
+    # The agent the transports' gate counts this call under for a `breadth_within` leaf
+    # keyed by agent (`note_exposed_agent`): the agent the call's exposure rows are filed
+    # under, whatever agent its handler hands the read it makes. None where no gate
+    # judged a call (a worker, a pipeline).
+    exposed_agent: str | None = None
     # The call was answered from a stored idempotent result: no handler ran, so the usage
     # meter does not bill it again (`server.observability.usage_meter`).
     replayed: bool = False
@@ -439,6 +444,21 @@ def connection_agent() -> str | None:
     return bag.connection_agent if bag is not None else None
 
 
+def note_exposed_agent(agent: str) -> None:
+    """Note the agent the transports' gate counts this call under for a `breadth_within`
+    leaf keyed by agent: the call's exposure rows are filed under it."""
+    bag = _current.get()
+    if bag is not None:
+        bag.exposed_agent = agent
+
+
+def exposed_agent() -> str | None:
+    """What `note_exposed_agent` kept for this request, also when diagnostics hide the
+    bag; None where no gate judged a call, or outside a request."""
+    bag = _current.get()
+    return bag.exposed_agent if bag is not None else None
+
+
 def mark_replayed() -> None:
     """Note that the call is answered from a stored idempotent result."""
     bag = _current.get()
@@ -709,6 +729,7 @@ __all__ = [
     "current",
     "drop_policy_call",
     "drop_row_namespace",
+    "exposed_agent",
     "keep_policy_call",
     "mark_stage",
     "next_query_seq",
@@ -716,6 +737,7 @@ __all__ = [
     "note_ch_summary",
     "note_connection_agent",
     "note_document_section",
+    "note_exposed_agent",
     "note_injected",
     "note_lowered_hit",
     "note_pg_statement",

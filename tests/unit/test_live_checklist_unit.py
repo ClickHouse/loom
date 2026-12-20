@@ -71,6 +71,41 @@ async def test_a_well_configured_user_passes_every_item(target: FakeTarget) -> N
 
 
 @pytest.mark.parametrize(
+    ("profiles", "ok"), [({"live_work"}, True), ({"loom_live_reader", "default"}, False)]
+)
+async def test_a_named_live_profile_is_item_11(
+    target: FakeTarget, monkeypatch: pytest.MonkeyPatch, profiles: set[str], ok: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_profile_live", "live_work")
+    target.profiles = profiles
+    results = await _run(target)
+    assert _failing(results) == ([] if ok else ["profile"])
+    profile = results["profile"]
+    assert profile.item == 11
+    (sql, _) = target.statements[-1]
+    assert sql == remote_clickhouse.PROFILE_SQL
+    if ok:
+        return
+    assert checks.refusal_text([profile]) == (
+        "The user does not have the settings profile live_work enabled (LOOM_CH_PROFILE_LIVE)."
+    )
+    [item] = checks.items_of([profile], login="reader")
+    assert item["statement"] == "INHERIT 'live_work' in the user's settings profile"
+
+
+async def test_a_profile_read_that_fails_fails_item_11(
+    target: FakeTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_profile_live", "live_work")
+    target.codes[remote_clickhouse.PROFILE_SQL] = 46  # UNKNOWN_FUNCTION
+    assert _failing(await _run(target)) == ["profile"]
+
+
+@pytest.mark.parametrize(
     ("knob", "value", "item"),
     [
         ("readonly", "0", "readonly"),

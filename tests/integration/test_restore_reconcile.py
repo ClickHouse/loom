@@ -129,9 +129,10 @@ class _Org:
 
 
 async def _settled(org: str) -> None:
-    """Every memory row and search document of the org published. A delivery a lane
-    claimed again stays, settled, until the retention worker sweeps it, and its audit row
-    may wait in the outbox; this job runs no background workers."""
+    """Every memory row and search document of the org published, and no sender left that
+    can land an insert. A delivery a lane claimed again stays, settled, until the retention
+    worker sweeps it once the sender it replaced is waited out, which this waits out too;
+    its audit row may wait in the outbox. This job runs no background workers."""
     from server.core import pg
 
     async def none_owed() -> bool:
@@ -141,6 +142,13 @@ async def _settled(org: str) -> None:
         return int(n) == 0
 
     await eventually(none_owed, description="the org's deliveries published")
+    left = await pg.fetchval(
+        f"SELECT max({pg.LEASE_LEFT_S}) FROM loom.memory_deliveries d"
+        " WHERE d.org = $1 AND d.settled",
+        org,
+    )
+    if left is not None:
+        await pg.wait_out([float(left)])
 
 
 async def _reconcile_clickhouse(point: datetime, ch: Any, org: str) -> int:
@@ -186,14 +194,14 @@ async def _writes_after_the_backup(o: _Org) -> None:
     )
 
 
-async def _copy_authority_rows(org: str) -> str:
+async def _copy_authority_rows(org: str, *, tables: tuple[str, ...] = _PG_TABLES) -> str:
     """The backup of a Postgres drill: a copy of the org's rows of every authority
-    table. Returns the tag `_put_back` finds the copy by."""
+    table, or of `tables`. Returns the tag `_put_back` finds the copy by."""
     from server.core import pg
 
     tag = uuid.uuid4().hex[:8]
     async with pg.dedicated() as conn:
-        for t in _PG_TABLES:
+        for t in tables:
             await conn.execute(
                 f"CREATE TABLE public.drill_{tag}_{t} AS SELECT * FROM loom.{t} WHERE org = $1",
                 org,
@@ -201,15 +209,16 @@ async def _copy_authority_rows(org: str) -> str:
     return tag
 
 
-async def _put_back(org: str, tag: str) -> None:
+async def _put_back(org: str, tag: str, *, tables: tuple[str, ...] = _PG_TABLES) -> None:
     """The point-in-time restore of a Postgres drill: the org's rows of every authority
-    table as the copy `tag` holds them, in one transaction; the copy is then dropped."""
+    table, or of the `tables` the copy `tag` took, as it holds them, in one transaction;
+    the copy is then dropped."""
     from server.core import pg
 
     async with pg.dedicated() as conn, conn.transaction():
-        for t in reversed(_PG_TABLES):
+        for t in reversed(tables):
             await conn.execute(f"DELETE FROM loom.{t} WHERE org = $1", org)
-        for t in _PG_TABLES:
+        for t in tables:
             cols = ", ".join(
                 r["column_name"]
                 for r in await conn.fetch(
@@ -222,7 +231,7 @@ async def _put_back(org: str, tag: str) -> None:
                 f"INSERT INTO loom.{t} ({cols}) SELECT {cols} FROM public.drill_{tag}_{t}"
             )
     async with pg.dedicated() as conn:
-        for t in _PG_TABLES:
+        for t in tables:
             await conn.execute(f"DROP TABLE public.drill_{tag}_{t}")
 
 
@@ -630,16 +639,17 @@ async def test_every_head_copies_the_document_of_its_content_and_leaves_a_parked
             parameters={"o": o.org},
         )
     await pg.execute(
-        "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, lease_until, "
+        "INSERT INTO loom.memory_deliveries AS d (org, namespace, seq, targets, lease_until, "
         "fenced_until, attempts, last_error, committed_at) "
         "SELECT org, namespace, seq, $4, 'infinity', now(), 9, 'ClickHouse refused', "
         "committed_at FROM loom.memory_journal WHERE org = $1 AND namespace = $2 AND seq = $3 "
         "ORDER BY committed_at DESC LIMIT 1 "
-        # Over its own delivery, which stays settled when a lane claimed it again.
+        # Over its own delivery, which stays settled when a lane claimed it again: a token
+        # past every holder's, as a claim takes, so no earlier holder's completion clears it.
         "ON CONFLICT (org, namespace, seq) DO UPDATE SET targets = EXCLUDED.targets, "
-        "lease_token = EXCLUDED.lease_token, lease_until = EXCLUDED.lease_until, "
-        "fenced_until = EXCLUDED.fenced_until, attempts = EXCLUDED.attempts, "
-        "last_error = EXCLUDED.last_error, held = false",
+        "lease_token = d.lease_token + 1, lease_until = EXCLUDED.lease_until, "
+        "fenced_until = GREATEST(d.fenced_until, EXCLUDED.fenced_until), "
+        "attempts = EXCLUDED.attempts, last_error = EXCLUDED.last_error, held = false",
         o.org,
         o.ns,
         seq,
@@ -1278,3 +1288,67 @@ async def test_forget_deletes_only_an_open_ledger_row(stores: Any) -> None:
     }
     assert left == {ids[1]}
     await pg.execute("DELETE FROM loom.erasure_ledger WHERE org = $1", org)
+
+
+async def test_a_postgres_restore_takes_an_erased_user_off_their_invitations_again(
+    control_plane_url: str, mint_test_token: Any, stores: Any
+) -> None:
+    """Under the Postgres authority a user erasure takes the user off the invitations they
+    made in a Postgres step that marks itself in the ledger row. A Postgres restore to a
+    point before the erasure brings the invitations back as they were, with no mark, and
+    the reconcile runs the step again: the open one is closed and names no maker, the
+    accepted one keeps its state and names no maker, another maker's is as it was, and a
+    second run changes nothing."""
+    import time
+    from datetime import timedelta
+
+    from server.core import pg
+    from server.identity.domain.invites import Invite
+    from server.identity.store import invites
+
+    o = _Org(control_plane_url, mint_test_token)
+    await o.set("u1", "k1", "the harbour office opens at nine")
+    await _settled(o.org)
+
+    def invitation(invite_id: str, maker: str) -> Invite:
+        return Invite(
+            org=o.org,
+            namespace=o.ns,
+            invite_id=invite_id,
+            email="m@example.com",
+            role="writer",
+            created_by=maker,
+            created_at=datetime.now(UTC).replace(microsecond=123000) - timedelta(days=1),
+            expires_at=int(time.time()) + 86400,
+        )
+
+    opened = invitation("a" * 64, "user:u1")
+    accepted = invitation("b" * 64, "user:u1").accepted("user:lee")
+    other = invitation("c" * 64, "user:bea")
+    for invite in (opened, accepted, other):
+        await invites.put(invite)
+
+    async def stored() -> list[Invite | None]:
+        return [await invites.get(o.org, o.ns, i.invite_id) for i in (opened, accepted, other)]
+
+    tables = (*_PG_TABLES, "namespace_invites")
+    tag = await _copy_authority_rows(o.org, tables=tables)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)
+    done = await o.call(
+        "erasure.request",
+        {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"},
+    )
+    assert done["status"] == "completed", done
+    marked = await pg.fetchval("SELECT pg_steps FROM loom.erasure_ledger WHERE org = $1", o.org)
+    assert "pg_invites.forget_maker" in set(marked)
+    erased = [opened.forgotten(), accepted.forgotten(), other]
+    assert await stored() == erased
+
+    await _put_back(o.org, tag, tables=tables)
+    assert await stored() == [opened, accepted, other]  # the user's name is back on two
+
+    for _ in range(2):
+        rc = await reconciled_live("postgres", point, apply=True, ch=stores)
+        assert rc == 0
+        assert await stored() == erased

@@ -75,7 +75,7 @@ async def reach(org: str, *, platform_org: str = "") -> pg_sso_links.Reach:
 
 def _own_idp_view(*, org: str = "", closed: tuple[str, ...] = ()) -> pg_sso_links.Reach:
     """What the deployment's own IdP reads, in `org` alone when named: no account an org's
-    connection made, no link one made, and no account of the `closed` orgs."""
+    connection made, no link one made, and no account or link of the `closed` orgs."""
     from server.settings import settings
 
     own = settings.oidc_issuer.rstrip("/")
@@ -361,6 +361,8 @@ async def _write(
     orgs = sorted({org for org, _ in accounts})
     if pg.enabled():
         address = email.strip().lower()
+        # Before governed_write records a narrowing that never commits.
+        pg_sso_links.refuse(address, accounts, by, hosted_domain=hosted_domain, issuer=issuer)
         written = [
             {
                 "email": address,

@@ -926,7 +926,7 @@ async def held_unpublished_heads(
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
     mine = ""
     if spellings:
-        mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {_pg_document_person('$6')})"
+        mine = f" AND (lower(h.user_id) = ANY($6::text[]) OR {pg_document_person('$6')})"
         args.append([s for s in spellings if not pg.unstorable(s)])
     rows = await pg.fetch(
         "SELECT h.namespace, h.source_uri, "
@@ -1697,9 +1697,15 @@ def _pg_names_user(key: str, param: str) -> str:
 _PG_DOCUMENT_TABLES = frozenset({"loom.knowledge_heads", "loom.knowledge_deliveries"})
 
 
-def _pg_document_person(param: str) -> str:
+def pg_document_person(param: str) -> str:
     """A document row naming the user in one of `PERSON_COLUMNS` (`DOCUMENT_PERSON`)."""
     return "(" + " OR ".join(_pg_names_user(k, param) for k in PERSON_COLUMNS) + ")"
+
+
+def pg_document_encoded_person() -> str:
+    """A document row holding in one of `PERSON_COLUMNS` a name Postgres cannot store, kept
+    in base64 (`pg.keep_text`), which `pg_document_person` matches under no spelling."""
+    return "(" + " OR ".join(f"row->'{k}' ? '{pg.ENCODED}'" for k in PERSON_COLUMNS) + ")"
 
 
 async def scrub_pg_document_people(
@@ -1725,7 +1731,7 @@ async def scrub_pg_document_people(
         # Locked in a commit's order: heads by key, then the deliveries.
         await conn.execute(
             "SELECT 1 FROM loom.knowledge_heads "
-            f"WHERE org = $1 AND {_pg_document_person('$2')}{locked} "
+            f"WHERE org = $1 AND {pg_document_person('$2')}{locked} "
             f"{_KNOWLEDGE_KEY_ORDER} FOR UPDATE",
             org,
             names,
@@ -2452,8 +2458,9 @@ _SESSION_RESIDUE = (
     "AND j.session_id = $3 AND j.kind = 'extraction'"
 )
 _SESSION_ENQUEUED_AFTER = _SESSION_RESIDUE + " AND j.created_at > $4"
-# A thread head's `updated_at` is its write's time floored to the second: the write may be
-# up to a second later.
+# A thread head's `updated_at` is its write's second or later (`pg_threads._NEXT_S`), so a
+# count of the heads written after a point may take in one from before it but never misses
+# one after it.
 _THREAD_WRITTEN = "updated_at + interval '1 second'"
 # What each session step deletes that was written after $4 (`pg_session_written_after`).
 _SESSION_WRITES = {
@@ -2998,7 +3005,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.scim_users": (
         "the people the identity provider provisions (email, the emails list it sent, "
-        "userName, active) and the subjects a deactivation revoked; no memory content."
+        "userName, active) and the subjects a deactivation revoked, the cell's under org '' "
+        "and an org's own token's under the org; no memory content."
     ),
     "loom.sso_links": (
         "which accounts a person's single sign-on email is linked to, who linked each and "
@@ -3033,6 +3041,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "auth plane: an org's own OIDC sign-in connections (issuer, client id, the sealed "
         "client secret, email domains, roles, admin group), which the org's admin writes "
         "with org.sso.set; no memory content; deleted with the org. Move class: fenced."
+    ),
+    "loom.org_scim_tokens": (
+        "auth plane: the hashes of an org's own SCIM tokens and when each was issued or "
+        "revoked, which the org's admin writes with org.scim.issue and org.scim.revoke; no "
+        "memory content; deleted with the org. Move class: fenced."
     ),
     "loom.org_token_issuers": (
         "auth plane: an org's own end-user token issuers (issuer, the URL of its keys, "
@@ -3163,6 +3176,21 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a namespace's memory types: each type's retention, dedup threshold, hot quota and "
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
         "first boot."
+    ),
+    "loom.sql_access": (
+        "which org and namespace a SQL user of the SQL surface reads, and when that was "
+        "written, no memory content; copied once from the ClickHouse table at the first boot."
+    ),
+    "loom.org_retention": (
+        "an org's default retention in days, when it last changed, was lowered or "
+        "lengthened, and who set it, no memory content; copied once from the ClickHouse "
+        "table at the first boot."
+    ),
+    "loom.instances": (
+        "one heartbeat row per Loom process: build, schema version, fingerprints and host, "
+        "no tenant data; copied once from the ClickHouse KeeperMap at the first boot, and "
+        "the leader deletes a row an hour past its last beat but the newest of each schema "
+        "version."
     ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
@@ -3331,13 +3359,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
 # document sources, push setup, mirrors, pending source retirements, record heads, jobs,
 # learnings queue, thread heads, working-memory blocks, conflict allowlist pairs, shared
-# heads, context offload heads, grants, collection tree rows or single sign-on links live
-# in, which the in-use check reads, each with the condition that makes its row hold the name
-# ('' for every row). A redaction's row is not among them: it would hold the namespace in
-# use for the journal's horizon after its last memory went. The journal is: a namespace
-# whose memories all left their heads holds its revisions there alone, and a read of it
-# plans and locks every hourly partition (storage-authority.md, "The journal and the vector
-# stage").
+# heads, context offload heads, grants, collection tree rows, single sign-on links or SQL
+# surface grants live in, which the in-use check reads, each with the condition that makes
+# its row hold the name ('' for every row). A redaction's row is not among them: it would
+# hold the namespace in use for the journal's horizon after its last memory went. The
+# journal is: a namespace whose memories all left their heads holds its revisions there
+# alone, and a read of it plans and locks every hourly partition (storage-authority.md, "The
+# journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -3377,6 +3405,8 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.collections": " AND NOT deleted",
     # A link would sign a later owner of the name in as the linked person.
     "loom.sso_links": " AND linked",
+    # A SQL user granted the name would read a new owner's rows through the SQL surface.
+    "loom.sql_access": " AND granted",
 }
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -3401,12 +3431,21 @@ PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
 # The tables of PG_IN_USE_TABLES whose ClickHouse legs the in-use check leaves out, because
 # Postgres takes their writes and their ClickHouse rows go stale. A source retired in
 # Postgres stays `active` in ClickHouse, a forgotten mirror stays not `deleted`, and a grant
-# revoked, a collection deleted or a link unlinked in Postgres stays live in its frozen
-# ClickHouse row, so those legs would keep a freed name in use. Every push setup ClickHouse
-# holds is one the first boot copied, so its leg would only repeat what Postgres answers. A
-# table moved to Postgres joins this set when its ClickHouse leg would do no more than that.
+# revoked, a collection deleted, a link unlinked or a SQL surface grant revoked in Postgres
+# stays live in its frozen ClickHouse row, so those legs would keep a freed name in use.
+# Every push setup ClickHouse holds is one the first boot copied, so its leg would only
+# repeat what Postgres answers. A table moved to Postgres joins this set when its ClickHouse
+# leg would do no more than that.
 PG_IN_USE_FROZEN = frozenset(
-    {_SOURCES, _PUSH, _MIRRORS, "loom.namespace_grants", "loom.collections", "loom.sso_links"}
+    {
+        _SOURCES,
+        _PUSH,
+        _MIRRORS,
+        "loom.namespace_grants",
+        "loom.collections",
+        "loom.sso_links",
+        "loom.sql_access",
+    }
 )
 
 
@@ -3418,10 +3457,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     push setup, a live mirror, a pending source retirement, a record head, a job, a learning
     candidate or supporter, a task, a conversation thread head, a working-memory block, a
     conflict allowlist pair, a live repository entry, a live grant, a live tree row, a
-    single sign-on link, a shared head or a context offload head of (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there, a block, a
-    pair or an offload head, never sent there, is in none, and a grant's, a tree row's or a
-    link's ClickHouse row is frozen
+    single sign-on link, a SQL surface grant, a shared head or a context offload head of
+    (org, namespace): one committed but not yet delivered to ClickHouse is in no census
+    table there, a block, a pair or an offload head, never sent there, is in none, and a
+    grant's, a tree row's, a link's or a SQL surface grant's ClickHouse row is frozen
     (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
@@ -3439,10 +3478,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 async def pg_holds_org(org: str) -> bool:
     """Whether the Postgres authority holds a registry row or a group of `org` or a row, live
-    or not, of a table of `PG_IN_USE_TABLES`, a grant or a tree row among them: one
-    committed but not yet delivered to ClickHouse makes the org taken there too. A head of
-    `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror in ClickHouse, which waits
-    for the org's undelivered entries."""
+    or not, of a table of `PG_IN_USE_TABLES`, a grant, a tree row or a SQL surface grant
+    among them: one committed but not yet delivered to ClickHouse makes the org taken there
+    too. A head of `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror in
+    ClickHouse, which waits for the org's undelivered entries."""
     if not pg.enabled() or pg.unstorable(org):
         return False
     tables = ("loom.namespaces", "loom.principal_groups", *PG_IN_USE_TABLES)
@@ -3660,8 +3699,7 @@ async def pg_residue(
             elif scope_type != "namespace" and table in _PG_DOCUMENT_TABLES:
                 in_scope = await conn.fetchval(
                     f"SELECT count(*) FROM {table} WHERE org = $1"
-                    f" AND ({pred} OR {_pg_document_person('$3')})"
-                    + (_not_held(4) if kept else ""),
+                    f" AND ({pred} OR {pg_document_person('$3')})" + (_not_held(4) if kept else ""),
                     org,
                     arg,
                     names,
@@ -3796,12 +3834,19 @@ _STEP_ONLY = {
 }
 # The rows each user access step changes, dated by their last write, and what `$2` binds:
 # the user as a principal, or the name of their personal collection. A grant's, a group's
-# or a tree row's version is its writer's clock in nanoseconds. A registry row's
-# `updated_at` is cut to whole seconds, so one written in the second `$3` names counts.
+# or a tree row's version is its writer's clock in nanoseconds. An invitation has no
+# version: `created_at` is its only time, which a rewrite keeps, so the count is of the
+# invitations the user made since. A registry row's `updated_at` is cut to whole seconds,
+# so one written in the second `$3` names counts.
 _ACCESS_WRITES = {
     "pg_grants.revoke": (
         "SELECT count(*) FROM loom.namespace_grants WHERE org = $1"
         " AND (subject = $2 OR granted_by = $2) AND to_timestamp(version / 1e9) > $3",
+        "principal",
+    ),
+    "pg_invites.forget_maker": (
+        "SELECT count(*) FROM loom.namespace_invites WHERE org = $1 AND created_by = $2"
+        " AND created_at > $3",
         "principal",
     ),
     "pg_groups.remove_member": (
@@ -3845,11 +3890,11 @@ async def pg_written_after(
     that `steps` delete (`_WRITE_TIMES`, and the jobs enqueued since): what running them
     again would delete that was written then. A user's learnings step also takes the org's
     curator drafts whose report is gone, whatever the user id, so those proposed or decided
-    since count too, and a user's access steps change the grant, group, registry and tree
-    rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a table
-    the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps run
-    and the journal, the only dated record of a memory write, dropped a row committed after
-    `after`: in one of the namespaces, or in any namespace of the org for a user."""
+    since count too, and a user's access steps change the grant, invitation, group, registry
+    and tree rows naming the user (`_ACCESS_WRITES`). A user's `spellings` find the rows of a
+    table the user step reaches by who wrote them (`_BY_ACTOR`). None when the memory steps
+    run and the journal, the only dated record of a memory write, dropped a row committed
+    after `after`: in one of the namespaces, or in any namespace of the org for a user."""
     arg: Any
     if scope_type == "namespace":
         pred, arg = "namespace = ANY($2::text[])", _storable(scope_value)

@@ -8,7 +8,6 @@ does (`test_a_turn_whose_budget_store_is_down_sends_nothing`)."""
 
 from __future__ import annotations
 
-import time
 from datetime import datetime
 
 import httpx
@@ -78,12 +77,12 @@ def test_a_retry_after_records_when_the_turn_continues_and_the_next_turn_sends_n
     world: _Store, upstream_budgets: FakeBudgets
 ) -> None:
     world.answers[f"/pages/{PAGE}"] = httpx.Response(429, headers={"Retry-After": "30"})
-    before = time.time()
     _run()
     detail = _detail(world)
     assert detail["status"] == "rate_limited"
+    # On the budget store's clock, which names the pause on every surface.
     paused = datetime.fromisoformat(detail["paused_until"]).timestamp()
-    assert before + 29 <= paused <= time.time() + 31
+    assert paused == pytest.approx(upstream_budgets.now + 30, abs=1)
     assert upstream_budgets.paused(KEY) == pytest.approx(30, abs=1)
     # Within the pause, the next turn's first draw is refused past its longest wait.
     world.requests.clear()

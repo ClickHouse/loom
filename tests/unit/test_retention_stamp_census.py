@@ -29,11 +29,15 @@ STAMPED_SITES = {
     ("server/knowledge/store/chunks.py", "copy_revision"): (
         "knowledge.move's copy into another namespace: its REPLACE sets the target's stamps"
     ),
+    ("server/knowledge/store/chunks.py", "copy_revisions"): (
+        "a tag rewrite's copy within the namespace: its REPLACE sets the namespace's stamps"
+    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_staging"): "a Postgres staging table",
+    ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/code/store/index/prefix_twin.py", "fill_sql"): "a code index table",
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",

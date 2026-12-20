@@ -37,10 +37,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from itertools import product
-from typing import Any
+from typing import Any, get_args
 
 from server.core.diagnostics import public_only
-from server.core.read_envelope import Coverage, selected_legs
+from server.core.read_envelope import Coverage, NoteReason, selected_legs
 from server.observability.token_estimate import estimate_value
 from server.settings import settings as _settings
 
@@ -89,6 +89,8 @@ _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
 _catalog_lint_findings: Any = None
+_catalog_requests: Any = None
+_source_clock_lag: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
@@ -136,12 +138,30 @@ _live_cache: Any = None
 _live_check_failures: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
+_live_verifies: Any = None
+_upstream_draws: Any = None
+_upstream_throttles: Any = None
+_upstream_headers_unparsed: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
+# A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
+# a few days.
+_CLOCK_LAG_BOUNDS = (
+    900.0,
+    1800.0,
+    3600.0,
+    7200.0,
+    14400.0,
+    43200.0,
+    86400.0,
+    172800.0,
+    259200.0,
+    604800.0,
+)
 
 _initialized = False
 
@@ -218,6 +238,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
         _init_live_instruments(meter)
+        _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -485,13 +506,25 @@ def _init_governance_instruments(meter: Any) -> None:
 
 
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instrument of the source card lint."""
-    global _catalog_lint_findings
+    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    global _catalog_lint_findings, _catalog_requests, _source_clock_lag
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
         "(refuse or advise)",
         unit="1",
+    )
+    _catalog_requests = meter.create_counter(
+        name="loom.catalog.requests",
+        description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_clock_lag = meter.create_histogram(
+        name="loom.source.clock_lag",
+        description="Seconds each clock of a source lagged when the catalogue refreshed it, "
+        "by clock (content, deletion)",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
     )
 
 
@@ -888,6 +921,60 @@ def _init_egress_instruments(meter: Any) -> None:
     )
 
 
+# `upstream_budget.STATS` keys, by the `event` each counts as.
+_BUDGET_STORE_EVENTS: Mapping[str, str] = {
+    "conflicts": "conflict",
+    "contended": "contended",
+    "unavailable": "unavailable",
+    "unwritten_reports": "unwritten_report",
+}
+
+
+def _init_upstream_budget_instruments(meter: Any) -> None:
+    """The instruments of the upstream budgets document-source clients draw from
+    (docs/architecture/upstream-budgets.md). `kind` is the upstream, a source kind;
+    `method_class` and `principal_class` come from closed sets: never an org, a
+    namespace, a credential or a subject. A draw under private work, such as a connected
+    source's, is not counted (`public_only`)."""
+    from opentelemetry.metrics import CallbackOptions, Observation
+
+    from server.core import upstream_budget
+
+    global _upstream_draws, _upstream_throttles, _upstream_headers_unparsed
+    _upstream_draws = meter.create_counter(
+        name="loom.upstream_budget.draws",
+        description="Draws of upstream calls from their budget, by kind, method class, "
+        "principal class and outcome: granted, waited (granted after a wait), refused or "
+        "unavailable (the budget store did not answer)",
+        unit="{draw}",
+    )
+    _upstream_throttles = meter.create_counter(
+        name="loom.upstream_budget.throttles",
+        description="Upstream answers that were a rate limit, by kind and method class",
+        unit="{answer}",
+    )
+    _upstream_headers_unparsed = meter.create_counter(
+        name="loom.upstream_budget.headers_unparsed",
+        description="Rate-limit headers of upstream answers that could not be read, by kind",
+        unit="{header}",
+    )
+
+    def store_events(_options: CallbackOptions) -> list[Observation]:
+        return [
+            Observation(upstream_budget.STATS[key], {"event": event})
+            for key, event in _BUDGET_STORE_EVENTS.items()
+        ]
+
+    meter.create_observable_counter(
+        name="loom.upstream_budget.store_events",
+        callbacks=[store_events],
+        description="Budget store events in a process, by event: conflict (a write lost to "
+        "another), contended (a draw left undecided), unavailable (no answer) or "
+        "unwritten_report (an observation not stored)",
+        unit="{event}",
+    )
+
+
 def _init_live_instruments(meter: Any) -> None:
     """The live broker's instruments. `kind` is the engine (or a re-read leg's source
     kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
@@ -895,6 +982,7 @@ def _init_live_instruments(meter: Any) -> None:
     work, such as a connected source's search, is not counted (`public_only`)."""
     global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
     global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_verifies
     _live_legs = meter.create_counter(
         name="loom.live.legs",
         description="Live legs the broker ran, by kind, final state and reason",
@@ -942,6 +1030,17 @@ def _init_live_instruments(meter: Any) -> None:
     _live_owner_notices = meter.create_counter(
         name="loom.live.owner_notices",
         description="Notices to a live source's owners, by kind: a source its checklist refused",
+        unit="1",
+    )
+    # Every `fresh.verify` outside private work. A rising share of `unavailable` or
+    # `rate_limited` beside the item states says more fresh reads end with no current
+    # state read: the upstream fails, or its budget holds the calls.
+    _live_verifies = meter.create_counter(
+        name="loom.live.verifies",
+        description=(
+            "Fresh reads of one cited item, by its source kind and outcome: the item's state"
+            " upstream, or why none was read"
+        ),
         unit="1",
     )
 
@@ -1466,8 +1565,9 @@ def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
 def record_coverage(op: str, cov: Coverage) -> None:
     """One `loom.search.coverage_incomplete` count per distinct reason of an answer of
     `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched,
-    `source_<state>` for a source not current, `withheld_<reason>` for copies left out.
-    Labels are bounded: the op is one of the search ops, the reasons come from the
+    `source_<state>` for a source not current, `connect_to_read` and `source_withheld`
+    for a source that served the caller nothing, `withheld_<reason>` for copies left
+    out. Labels are bounded: the op is one of the search ops, the reasons come from the
     coverage vocabularies. Never raises."""
     if _search_coverage_incomplete is None or cov.complete:
         return
@@ -1483,6 +1583,7 @@ def coverage_reasons(cov: Coverage) -> list[str]:
     reasons = [
         *(f"leg_{leg.state}" for leg in selected_legs(cov.legs) if leg.state != "searched"),
         *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
+        *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
         *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
     ]
     return list(dict.fromkeys(reasons))
@@ -1665,6 +1766,41 @@ def record_live_check_failure(*, reason: str) -> None:
         pass
 
 
+@public_only
+def record_upstream_draw(
+    *, kind: str, method_class: str, principal_class: str, outcome: str
+) -> None:
+    """One tick of `loom.upstream_budget.draws`. Never raises."""
+    if _upstream_draws is None:
+        return
+    try:
+        _upstream_draws.add(
+            1,
+            attributes={
+                "kind": kind,
+                "method_class": method_class,
+                "principal_class": principal_class,
+                "outcome": outcome,
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_upstream_answer(*, kind: str, method_class: str, throttled: bool, unparsed: int) -> None:
+    """What one upstream answer counts: a tick of `loom.upstream_budget.throttles` when it
+    was a rate limit, and its unreadable rate-limit headers in
+    `loom.upstream_budget.headers_unparsed`. Never raises."""
+    try:
+        if throttled and _upstream_throttles is not None:
+            _upstream_throttles.add(1, attributes={"kind": kind, "method_class": method_class})
+        if unparsed and _upstream_headers_unparsed is not None:
+            _upstream_headers_unparsed.add(unparsed, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_live_registrations_unsafe(count: int) -> None:
     """`loom.live.registrations_unsafe`, as the check worker's pass counted it. Never
     raises."""
@@ -1700,6 +1836,19 @@ def record_live_cache(*, outcome: str) -> None:
         return
     try:
         _live_cache.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_verify(*, kind: str, outcome: str) -> None:
+    """One tick of `loom.live.verifies`: `kind` is a registered reader's source kind, or
+    `other` for a kind with none, `outcome` an item state or a `FreshUnavailableReason`.
+    Never raises."""
+    if _live_verifies is None:
+        return
+    try:
+        _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1829,6 +1978,30 @@ def record_catalog_lint(rule: str, action: str) -> None:
     try:
         if _catalog_lint_findings is not None:
             _catalog_lint_findings.add(1, attributes={"rule": rule, "action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_catalog_request(result: str) -> None:
+    """Add one `knowledge.catalog` read. `result`: ok or failed. No org or source. Never
+    raises."""
+    try:
+        if _catalog_requests is not None:
+            _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_clock_lag(clock: str, seconds: float) -> None:
+    """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content
+    or deletion, the clocks with a time outside a private scope. No org or source; a
+    mirrored source's clocks, refreshed in its private scope, are not recorded. Never
+    raises."""
+    try:
+        if _source_clock_lag is not None:
+            _source_clock_lag.record(max(0.0, seconds), attributes={"clock": clock})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

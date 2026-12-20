@@ -2479,6 +2479,24 @@ impl crate::Client {
         self.call("knowledge.source.set_rules", &request, options)
             .await
     }
+    /// Call `knowledge.catalog`.
+    pub async fn knowledge_catalog(
+        &self,
+        request: crate::KnowledgeCatalogInput,
+    ) -> Result<crate::KnowledgeCatalogOutput, crate::Error> {
+        self.knowledge_catalog_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.catalog` with per-request options and metadata.
+    pub async fn knowledge_catalog_with_options(
+        &self,
+        request: crate::KnowledgeCatalogInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCatalogOutput>, crate::CallFailure> {
+        self.call("knowledge.catalog", &request, options).await
+    }
     /// Call `knowledge.source.import_archive`.
     pub async fn knowledge_source_import_archive(
         &self,
@@ -3442,6 +3460,42 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
         self.call("live.source.check", &request, options).await
+    }
+    /// Call `live.source.set_spec`.
+    pub async fn live_source_set_spec(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+    ) -> Result<crate::LiveSourceSetSpecOutput, crate::Error> {
+        self.live_source_set_spec_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.set_spec` with per-request options and metadata.
+    pub async fn live_source_set_spec_with_options(
+        &self,
+        request: crate::LiveSourceSetSpecInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceSetSpecOutput>, crate::CallFailure> {
+        self.call("live.source.set_spec", &request, options).await
+    }
+    /// Call `live.source.approve`.
+    pub async fn live_source_approve(
+        &self,
+        request: crate::LiveSourceApproveInput,
+    ) -> Result<crate::LiveSourceRow, crate::Error> {
+        self.live_source_approve_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `live.source.approve` with per-request options and metadata.
+    pub async fn live_source_approve_with_options(
+        &self,
+        request: crate::LiveSourceApproveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::LiveSourceRow>, crate::CallFailure> {
+        self.call("live.source.approve", &request, options).await
     }
     /// Call `help.search`.
     pub async fn help_search(
@@ -5778,6 +5832,25 @@ impl crate::Client {
         self.call("collection.document_rules_set", &request, options)
             .await
     }
+    /// Call `collection.settings_set`.
+    pub async fn collection_settings_set(
+        &self,
+        request: crate::CollectionSettingsSetInput,
+    ) -> Result<crate::CollectionSettingsSetOutput, crate::Error> {
+        self.collection_settings_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `collection.settings_set` with per-request options and metadata.
+    pub async fn collection_settings_set_with_options(
+        &self,
+        request: crate::CollectionSettingsSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CollectionSettingsSetOutput>, crate::CallFailure> {
+        self.call("collection.settings_set", &request, options)
+            .await
+    }
     /// Call `collection.move`.
     pub async fn collection_move(
         &self,
@@ -6191,6 +6264,42 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::OrgRetentionOutput>, crate::CallFailure> {
         self.call("org.retention", &request, options).await
+    }
+    /// Call `org.scim.issue`.
+    pub async fn org_scim_issue(
+        &self,
+        request: crate::OrgScimIssueInput,
+    ) -> Result<crate::OrgScimIssueOutput, crate::Error> {
+        self.org_scim_issue_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.scim.issue` with per-request options and metadata.
+    pub async fn org_scim_issue_with_options(
+        &self,
+        request: crate::OrgScimIssueInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgScimIssueOutput>, crate::CallFailure> {
+        self.call("org.scim.issue", &request, options).await
+    }
+    /// Call `org.scim.revoke`.
+    pub async fn org_scim_revoke(
+        &self,
+        request: crate::OrgScimRevokeInput,
+    ) -> Result<crate::OrgScimRevokeOutput, crate::Error> {
+        self.org_scim_revoke_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.scim.revoke` with per-request options and metadata.
+    pub async fn org_scim_revoke_with_options(
+        &self,
+        request: crate::OrgScimRevokeInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgScimRevokeOutput>, crate::CallFailure> {
+        self.call("org.scim.revoke", &request, options).await
     }
     /// Call `org.sso.set`.
     pub async fn org_sso_set(

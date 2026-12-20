@@ -399,6 +399,15 @@ than `namespace`:
   refuses a narrowed token's write, and that 422 names no pattern id or reason.
 - `policy.decisions` lists only the caller's own decisions. `memory.unlock` and
   `memory.unpin` (admin) reach only the caller's own rows, like `memory.lock`.
+- `memory.delete_version` reads the version it ends inside the scope, so a pinned token ends
+  only a version of its own user's row, as `memory.delete` does. The cleanup either op then
+  runs works by key, not by user, so it can change or delete other users' rows derived from
+  the key (consolidated summaries, records, run ledgers, shared chunks), and the answer
+  counts the summaries. `memory.delete_version`, and the forget step of
+  `memory.set_from_messages` for an imported transcript, which deletes each row at the
+  version it read, put back a removed chunk only when a row inside the scope serves it; when
+  the `delete_version_check` worker finishes a `memory.delete_version`, only a row of the
+  user the delete named counts.
 - An op that cannot bound its answer to one user (the entity graph `facts.*`,
   `conversation.*`, namespace exports, admin and curation ops,
   `ops.projection_failures.*`, `erasure.*`, `audit.list`, `cost.agent_summary`,

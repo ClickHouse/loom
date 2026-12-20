@@ -1087,20 +1087,14 @@ async def _add_audiences(
     )
 
 
-def _parsed_mapping(raw: Any, *, stored: bool = False) -> Any:
-    """A submitted mapping, parsed; None for none. A submitted one may not name what
-    `mapping.deferred` lists, which a replica of the previous release refuses stored; a
-    `stored` one may."""
+def _parsed_mapping(raw: Any) -> Any:
+    """A submitted or stored mapping, parsed; None for none."""
     from server.tracker.domain import mapping
 
     try:
-        mp = mapping.parse(raw)
+        return mapping.parse(raw)
     except (mapping.MappingError, ValueError, TypeError) as e:
         raise ValidationError(f"mapping: {e}", code="BAD_MAPPING") from None
-    named = [] if stored or mp is None else mapping.deferred(mp)
-    if named:
-        raise ValidationError(f"mapping: {', '.join(named)} may not be mapped", code="BAD_MAPPING")
-    return mp
 
 
 async def handle_tracker_source_inspect(
@@ -1740,7 +1734,7 @@ async def handle_tracker_source_rotate(
         password=str(input.password),
         key=key,
         # a mapped source is checked through its own mapping, as add did
-        mapping=_parsed_mapping(src.mapping_json, stored=True) if src.mapping_json else None,
+        mapping=_parsed_mapping(src.mapping_json) if src.mapping_json else None,
     )
     # Only the credential changes: the new version row carries every other
     # column (the mapping above all) forward

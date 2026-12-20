@@ -46,6 +46,22 @@ describe("readReviewWork", () => {
     });
   });
 
+  // Fails if the read stops asking for the Slack channels waiting for their notice, or an
+  // admin's badge leaves them out.
+  it("counts the channels waiting for their notice into an admin's badge", async () => {
+    const fetchMock = answer({
+      kinds: [
+        { kind: "proposal", total: 1, settle_role: "writer" },
+        { kind: "channel_pending_notice", total: 2, settle_role: "admin" },
+      ],
+    });
+    const work = await readReviewWork({ org: "acme", namespace: "team" });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).kinds).toContain("channel_pending_notice");
+    expect(reviewBadge(work, "admin")).toBe(3);
+    expect(reviewBadge(work, "writer")).toBe(1);
+  });
+
   // Fails if a server a release behind, which sends no `open_conflicts`, counts no conflict.
   it("counts conflicted rows from a server that does not count conflicts", async () => {
     answer({ kinds: [{ kind: "conflict", total: 6, settle_role: "admin" }] });

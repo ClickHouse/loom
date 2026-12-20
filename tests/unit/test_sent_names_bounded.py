@@ -37,7 +37,7 @@ from server.auth import attempts, org_claims, scim_people, tenancy
 from server.auth.context import set_current_auth
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo
-from server.core import org_admins, ratelimit, tenant_slots
+from server.core import governance_journal, org_admins, ratelimit, tenant_slots
 from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import BACKEND_NOT_NOW, register_exception_handler
 from server.core.naming import (
@@ -69,12 +69,17 @@ from server.transport.arg_check import ORG_FIELDS
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.nesting_transports import Transports, probe, wire
 
-# `wire` serves with the role gate and the limiter stubbed; these cases put both back.
+# `wire` serves with the role gate stubbed and with both draws on the limiter stubbed, the
+# early charge and the rate limit gate; these cases put the role gate and both draws back.
 _AUTHORIZE_OP = member_writes.authorize_op
 _RATE_LIMIT = gates.rate_limit
+_CHARGE_CALL = gates.charge_call
 # And with what an admitted call leaves stubbed, the first-write registration included:
 # the cases on the rule for new names put it back.
 _ADMITTED = gates.admitted
+# The unit suite reads no stored row for a governed write (`_no_governance_reads` of the
+# conftest): the case on a recorded clear puts the read back.
+_HELD = governance_journal._held
 
 ORG = "o"
 _PAST = "n" * (NAMESPACE_MAX_LEN + 1)
@@ -232,6 +237,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> _Env:
     monkeypatch.setattr(ratelimit, "_limiter", limiter)
     monkeypatch.setattr(member_writes, "authorize_op", _AUTHORIZE_OP)
     monkeypatch.setattr(gates, "rate_limit", _RATE_LIMIT)
+    monkeypatch.setattr(gates, "charge_call", _CHARGE_CALL)
     monkeypatch.setattr(repos, "config_entry", lambda _org, _ns: None)
     monkeypatch.setattr(authz, "_lookup_grant", _no_grant)
     monkeypatch.setattr(authz, "may_be_restricted", _not_restricted)
@@ -260,7 +266,7 @@ def _row_org(caller: str, transport: str) -> str:
 def _class_entries(name: str) -> list[tuple[str, str]]:
     """The traffic class entries, keyed (org, namespace), that hold a run of `name` in
     either place."""
-    return traffic_class_registry._cache.keys_where(
+    return traffic_class_registry._cache._cache.keys_where(
         lambda key: not all(_holds_no_run_of(part, name) for part in key)
     )
 
@@ -744,6 +750,58 @@ def test_a_rate_limit_is_installed_only_for_a_namespace_within_the_bound(
     installed = admin.post("/v1/admin/ratelimit.set", json={"namespace": within, **limit})
     assert installed.status_code == 200 and installed.json()["key"] == within
     assert list(env.limiter._ns_overrides) == [(within, "write")]
+
+
+@pytest.mark.parametrize(("size", "cleared"), [(16_000, True), (20_000, False)])
+def test_a_recorded_clear_removes_an_override_whose_record_fits_a_record_body(
+    env: _Env, admin: TestClient, size: int, cleared: bool
+) -> None:
+    """Fails when, with a governance journal store, `/v1/admin/ratelimit.set` does not
+    clear an override above the default held under an ASCII name of 16,000 characters,
+    whose record fits a record body, or answers the clear of one held under 20,000
+    characters, whose record does not, another way than a 500 that leaves the override."""
+    from server.core import runtime_overrides
+    from server.core.ratelimit import DEFAULT_LIMITS, Limit
+    from server.core.store import governance_outbox
+
+    name = "n" * size
+    default = DEFAULT_LIMITS.get("write", DEFAULT_LIMITS["default"])
+    above = Limit(capacity=default.capacity * 2, rate=default.rate * 2)
+    held = {
+        "kind": runtime_overrides.RATELIMIT_NAMESPACE,
+        "key": json.dumps([name, "write"]),
+        "value": json.dumps({"capacity": above.capacity, "rate": above.rate}),
+        "deleted": 0,
+        "version": 1,
+    }
+    records: list[dict[str, Any]] = []
+
+    async def _insert(rows: list[dict[str, Any]], **_: Any) -> None:
+        records.extend(rows)
+
+    env.monkeypatch.setattr(settings, "governance_journal_store", "bucket")
+    env.monkeypatch.setattr(governance_journal, "_held", _HELD)
+    env.monkeypatch.setattr(governance_outbox, "insert_ch", _insert)
+    env.ch.on(f"FROM {runtime_overrides.TABLE} FINAL", [held])
+    env.limiter.set_namespace_limit(name, "write", above)
+    answered = TestClient(env.wired.app, raise_server_exceptions=False).post(
+        "/v1/admin/ratelimit.set", json={"namespace": name, "op_class": "write", "clear": True}
+    )
+    stored = env.ch.inserted(runtime_overrides.TABLE)
+    if cleared:
+        assert answered.status_code == 200 and answered.json()["cleared"] is True
+        (record,) = records
+        assert (
+            record["effect"] == "restrictive"
+            and name in json.loads(record["body"])["rows"][0]["key"]["key"]
+        )
+        assert len(record["body"].encode()) <= governance_journal.BODY_MAX_BYTES
+        assert [(row["key"], row["deleted"]) for row in stored] == [(held["key"], 1)]
+        assert env.limiter._ns_overrides == {}
+    else:
+        assert answered.status_code == 500
+        assert records == [] and stored == []
+        assert env.limiter._ns_overrides == {(name, "write"): above}
 
 
 def test_an_adoption_reads_no_namespace_past_the_bound(env: _Env, admin: TestClient) -> None:

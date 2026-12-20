@@ -17,7 +17,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator, Awaitable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -334,6 +334,21 @@ async def _published(pg_conn: Any, org: str, ns: str | None = None) -> None:
         return owed == 0
 
     await eventually(landed, description="the org's deliveries published")
+
+
+async def _projected(pg_conn: Any, org: str, ns: str) -> None:
+    """Wait until no entity graph projection a memory.set of `ns` started is in flight: it
+    runs on after the write answers (server/memory/app/graph_write_marks.py)."""
+
+    async def landed() -> bool:
+        left = await pg_conn.fetchval(
+            "SELECT count(*) FROM loom.graph_inflight WHERE org = $1 AND namespace = $2",
+            org,
+            ns,
+        )
+        return left == 0
+
+    await eventually(landed, description="the namespace's graph projections landed")
 
 
 async def _published_or_delivered(pg_conn: Any, org: str) -> int:
@@ -4639,6 +4654,293 @@ async def test_only_a_claim_taken_over_mid_publish_counts_an_attempt(own_pg: Any
         await pg.close_pool()
 
 
+# Facts of a batch another process commits, and one far from both, for a gap measure.
+_NEAR_FACT = "The quarterly invoices are approved by the finance lead on Fridays"
+_FAR_FACT = "Zebra crossings near the harbour glow orange after midnight"
+_OTHER_FACT = "Mountain bikes need their chains waxed every two hundred kilometres"
+
+
+@contextlib.contextmanager
+def _slowed_sends(ch_client: Any, table: str = "loom.memory_embeddings") -> Iterator[None]:
+    """Every insert into `table` held about 3 s by a materialized view of a database of the
+    test's own, as `bench/write_contention.py slow-send` holds the search documents' table:
+    a send to it stays unpublished, a search document's stage row kept, while it waits."""
+    db = f"gap_probe_{uuid.uuid4().hex[:8]}"
+    ch_client.command(f"CREATE DATABASE {db}")
+    try:
+        ch_client.command(f"CREATE TABLE {db}.sink (s UInt8) ENGINE = Null")
+        ch_client.command(
+            f"CREATE MATERIALIZED VIEW {db}.slow_send TO {db}.sink AS "
+            f"SELECT sleep(3) AS s FROM {table}"
+        )
+        yield
+    finally:
+        ch_client.command(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
+async def _embedded(value: str, key: str) -> list[float]:
+    """The vector `memory.set` embeds a semantic `value` at `key` under."""
+    from server.embedding import get_embedder
+    from server.llm import customer
+    from server.memory.domain.embed_text import embedding_texts
+    from server.memory.store.rows import parse_memory_value
+
+    _, text, _ = embedding_texts("semantic", parse_memory_value(value), value, key)
+    with customer.system():
+        (vector,) = await get_embedder().embed_many([text])
+    return vector
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_gap_row_another_process_left_unpublished_is_measured_on_its_staged_vectors(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A write measures gap rows another process committed (the server; this process never
+    held their vectors) on the vectors their commit staged, while the server's send of their
+    search documents waits in ClickHouse: a '-' write's absorb joins the near row and leaves
+    out the far one, and a batch starts over for the near row or clears a gap far from it,
+    each within the write's deadline and with nothing published. ClickHouse's copy, once
+    published, gives the same distances. Fails when the measure waits for publication: the
+    absorb answers PROJECTION_BEHIND at the deadline."""
+    from server.core import pg
+    from server.embedding import get_embedder
+    from server.memory.app import pg_admission
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+    from server.memory.store import embeddings
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    seeded = await call("memory.set", _set(ns, "seed", _OTHER_FACT, classify=False))
+    assert seeded.status_code == 200, seeded.text
+    await _published(pg_conn, org)
+    near_vector = await _embedded(_NEAR_FACT, "near")
+    batch = {
+        "namespace": ns,
+        "agent": "a",
+        "user_id": "alice",
+        "entries": [
+            {"memory_key": "near", "memory_type": "semantic", "value": _NEAR_FACT},
+            {"memory_key": "far", "memory_type": "semantic", "value": _FAR_FACT},
+        ],
+    }
+    generation = "SELECT generation FROM loom.scope_generations WHERE org = $1 AND scope = $2"
+    owed = (
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled AND targets & 2 <> 0"
+    )
+    try:
+        with _slowed_sends(ch_client):
+            captured = await pg_admission.capture(org, ns)
+            writing = asyncio.create_task(call("memory.bulk_set", batch))
+            try:
+
+                async def committed() -> bool:
+                    return await pg_conn.fetchval(generation, org, ns) >= captured[(org, ns)] + 2
+
+                await eventually(committed, interval=0.02, description="the batch committed")
+                moved = {(org, ns): await pg_conn.fetchval(generation, org, ns)}
+                deadline = time.monotonic() + 2.0
+                out = await pg_admission.absorb(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    memory_type="semantic",
+                    memory_key="mine",
+                    embedding=near_vector,
+                    max_distance=0.2,
+                    peers=[],
+                    user_id="-",
+                    write_scope=EVERYWHERE_KEY,
+                    deadline=deadline,
+                )
+                assert out is not None
+                assert [r["memory_key"] for r in out[1]] == ["near"]
+                staged_distance = out[1][0]["dist"]
+
+                async def batch_clears(fact: str) -> bool:
+                    entry = pg_admission.BatchEntry(
+                        "semantic", "mine", await _embedded(fact, "mine"), 0.2, EVERYWHERE_KEY
+                    )
+                    cleared = await pg_admission.gap_is_clear(
+                        captured=captured,
+                        moved=moved,
+                        org=org,
+                        namespace=ns,
+                        entries=[entry],
+                        peer_ids=set(),
+                        user_id="-",
+                        deadline=deadline,
+                    )
+                    return cleared is not None
+
+                assert not await batch_clears(_NEAR_FACT)
+                assert await batch_clears(_OTHER_FACT)
+                assert time.monotonic() < deadline
+                # Both search documents are still owed: nothing was published.
+                assert await pg_conn.fetchval(owed, org, ns) == 2
+            finally:
+                answered_batch = await writing
+            assert answered_batch.status_code == 200, answered_batch.text
+        await _published(pg_conn, org)
+        idents = [("a", "alice", "-", key) for key in ("near", "far")]
+        stored = await embeddings.live_vectors(org, ns, idents, model=get_embedder().model_name)
+        near_d, far_d = pg_admission.distances([stored.get(i) for i in idents], near_vector)
+        assert near_d == pytest.approx(staged_distance, abs=1e-6)
+        assert far_d is not None and far_d > 0.2
+    finally:
+        await pg.close_pool()
+
+
+@pytest.mark.usefixtures("process_ch")
+async def test_a_restored_key_is_no_peer_on_the_vector_of_the_text_it_replaced(
+    call: Any, pg_conn: Any, org: str, ch_client: Any
+) -> None:
+    """A restore commits its rows with no search document. While the server's send of a
+    restored row waits in ClickHouse, before it writes the stub that queues the row for the
+    embedding worker, the key's live vector is the one of the text the restore replaced,
+    here near a write, while the restored text is far. A write whose gap holds the restore
+    does not measure the key on that vector: a '-' write's absorb adds no peer and a batch
+    clears. Fails when the measure takes the live vector whatever its text: the absorb adds
+    the restored row as a near peer and the batch starts over."""
+    from server.core import pg
+    from server.memory.app import pg_admission
+    from server.memory.domain.fact_scope import EVERYWHERE_KEY
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await call("memory.set", _set(ns, "k", _FAR_FACT, user_id="alice", classify=False))
+    assert first.status_code == 200, first.text
+    await _published(pg_conn, org)
+    snapshot = await call("namespace.snapshot", {"namespace": ns})
+    assert snapshot.status_code == 200, snapshot.text
+    replaced = await call("memory.set", _set(ns, "k", _NEAR_FACT, user_id="alice", classify=False))
+    assert replaced.status_code == 200, replaced.text
+    await _published(pg_conn, org)
+    # Every document is published, so no stage row serves the restored text.
+    staged = "SELECT count(*) FROM loom.memory_vector_stage WHERE org = $1 AND namespace = $2"
+    assert await pg_conn.fetchval(staged, org, ns) == 0
+    near_vector = await _embedded(_NEAR_FACT, "mine")
+    generation = "SELECT generation FROM loom.scope_generations WHERE org = $1 AND scope = $2"
+    owed = (
+        "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND namespace = $2 "
+        "AND NOT settled AND targets & 1 <> 0 AND targets & 2 = 0"
+    )
+    restore = {"target_namespace": ns, "payload": snapshot.json()}
+    try:
+        with _slowed_sends(ch_client, "loom.memory"):
+            captured = await pg_admission.capture(org, ns)
+            restoring = asyncio.create_task(call("namespace.restore", restore))
+            try:
+
+                async def committed() -> bool:
+                    return await pg_conn.fetchval(generation, org, ns) > captured[(org, ns)]
+
+                await eventually(committed, interval=0.02, description="the restore committed")
+                moved = {(org, ns): await pg_conn.fetchval(generation, org, ns)}
+                deadline = time.monotonic() + 2.0
+                absorbed = await pg_admission.absorb(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    memory_type="semantic",
+                    memory_key="mine",
+                    embedding=near_vector,
+                    max_distance=0.2,
+                    peers=[],
+                    user_id="-",
+                    write_scope=EVERYWHERE_KEY,
+                    deadline=deadline,
+                )
+                assert absorbed == ({**captured, **moved}, [])
+                entry = pg_admission.BatchEntry(
+                    "semantic", "mine", near_vector, 0.2, EVERYWHERE_KEY
+                )
+                cleared = await pg_admission.gap_is_clear(
+                    captured=captured,
+                    moved=moved,
+                    org=org,
+                    namespace=ns,
+                    entries=[entry],
+                    peer_ids=set(),
+                    user_id="-",
+                    deadline=deadline,
+                )
+                assert cleared == {**captured, **moved}
+                # The restored row was still unsent, with no search document owed.
+                assert await pg_conn.fetchval(owed, org, ns) == 1
+            finally:
+                restored = await restoring
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["restored"] is True
+    finally:
+        await pg.close_pool()
+
+
+async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_contents(
+    own_pg: Any, org: str
+) -> None:
+    """A revision is served the stage row of its own version or, for a newer copy (a pin, a
+    touch, a status), the newest earlier one with its content hash. Another content, a stage
+    row of another model or a stub's, a placeholder hash's earlier version and a stage row a
+    delivery deleted serve nothing."""
+    from server.memory.store import pg_memory
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    memory_id = uuid.uuid4()
+    a, b = "a" * 64, "b" * 64
+
+    async def stage(version: int, sha: str, vector: list[float], model: str = "m") -> None:
+        await own_pg.execute(
+            "INSERT INTO loom.memory_vector_stage (org, namespace, agent, user_id, session_id, "
+            "memory_id, version, content_sha256, embedding_model, embedding, key_embedding) "
+            "VALUES ($1, $2, 'a', '-', '-', $3, $4, $5, $6, $7, ''::bytea)",
+            org,
+            ns,
+            memory_id,
+            version,
+            sha,
+            model,
+            pg_memory.bfloat16_bytes(vector),
+        )
+
+    await stage(1, a, [1.0, 0.0])
+    await stage(2, b, [0.0, 1.0])
+    await stage(4, a, [0.5, 0.5], model="old")
+    await stage(6, "", [1.0, 1.0])
+    await stage(7, a, [])  # a stub
+
+    def revision(version: int, sha: str) -> dict[str, Any]:
+        ident = {"agent": "a", "user_id": "-", "session_id": "-"}
+        return {"memory_id": str(memory_id), "version": version, "content_sha256": sha, **ident}
+
+    wanted = [
+        revision(1, a),
+        revision(2, b),
+        revision(3, a),  # version 1's content, with no stage row of its own
+        revision(3, b),  # version 2's
+        revision(5, a),  # version 4 is of another model: a lane sends it as a stub
+        revision(6, ""),
+        revision(8, ""),  # a placeholder hash is no proof of one content
+        revision(7, a),
+        revision(9, "c" * 64),
+    ]
+    served = await pg_memory.staged_vectors(org, ns, wanted, "m")
+    assert served == [
+        [1.0, 0.0],
+        [0.0, 1.0],
+        [1.0, 0.0],
+        [0.0, 1.0],
+        None,
+        [1.0, 1.0],
+        None,
+        None,
+        None,
+    ]
+    # As the delivery that publishes version 1's document deletes its stage row.
+    await own_pg.execute("DELETE FROM loom.memory_vector_stage WHERE org = $1 AND version = 1", org)
+    assert await pg_memory.staged_vectors(org, ns, [revision(3, a)], "m") == [None]
+
+
 async def test_a_gap_below_the_journals_floor_answers_admission_moved(
     own_pg: Any, org: str
 ) -> None:
@@ -8744,6 +9046,10 @@ async def test_a_restore_leaves_out_the_memories_an_erasure_removed_while_eviden
             settings.pg_erasure_evidence_hours,
         )
 
+    # An erasure that meets a graph projection of the user's write still landing fails its
+    # name prune, for a resumed saga to finish; this test's subject is the restore.
+    await _published(pg_conn, org, ns)
+    await _projected(pg_conn, org, ns)
     await _erase()
     rejected = await call(
         "memory.reject", {"namespace": ns, "agent": "a", "memory_key": "k2", "user_id": "other"}

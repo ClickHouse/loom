@@ -1139,56 +1139,94 @@ def test_an_unreadable_check_ends_the_other_checks_of_the_read(
     asyncio.run(_read())
 
 
-def test_the_restricted_sets_of_an_org_less_read_are_read_side_by_side_under_a_bound(
+def test_the_verdicts_of_a_diagnostic_run_side_by_side_under_a_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each org's restricted set is a statement on a cold snapshot: one diagnostic reads
-    those of `_ORG_CHECKS_AT_ONCE` orgs at a time, not one after another."""
+    """Each org's verdicts read a grant on a cold memo: one diagnostic asks the gate of the
+    names of `_ORG_CHECKS_AT_ONCE` orgs at a time, not one org after another."""
+    from server.auth import authz
     from server.identity.app import namespace_classification
     from server.insights.app import admin_routes
 
     running = peak = 0
 
-    async def _restricted(org: str) -> frozenset[str]:
+    async def _restricted(orgs: list[str]) -> dict[str, frozenset[str]]:
+        return {org: frozenset({"vault"}) for org in orgs}
+
+    async def _verdict(auth: Any, role: Role, org: str, namespace: str) -> bool:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
         await asyncio.sleep(0)
         running -= 1
-        return frozenset()
+        return False
 
-    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    monkeypatch.setattr(namespace_classification, "restricted_sets", _restricted)
+    monkeypatch.setattr(authz, "restricted_verdict", _verdict)
     orgs = [f"org-{i:02}" for i in range(3 * admin_routes._ORG_CHECKS_AT_ONCE)]
     admin = _auth("ops", Role.PLATFORM_ADMIN)
-    assert asyncio.run(admin_routes.hidden_namespaces(admin, orgs)) == []
+    hidden = asyncio.run(admin_routes.hidden_namespaces(admin, orgs))
+    assert hidden == [(org, "vault") for org in orgs]
     assert peak == admin_routes._ORG_CHECKS_AT_ONCE
 
 
-def test_an_unreadable_restricted_set_ends_the_other_reads_of_the_diagnostic(
+def test_an_unreadable_restricted_set_answers_503_before_any_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The first restricted set that cannot be read fails the diagnostic with its 503 and
-    cancels the reads still running, which would otherwise go on for an answer nobody
-    gets."""
+    """The restricted rows of a diagnostic's orgs are read before the gate is asked of any
+    name: a set that cannot be read fails the diagnostic with its 503 and starts no
+    check."""
+    from server.auth import authz
     from server.auth.directory import ClassificationUnavailable
+    from server.identity.app import namespace_classification
+    from server.insights.app import admin_routes
+
+    asked: list[str] = []
+
+    async def _restricted(orgs: list[str]) -> dict[str, frozenset[str]]:
+        raise ClassificationUnavailable("the directory cannot be read")
+
+    async def _verdict(auth: Any, role: Role, org: str, namespace: str) -> bool:
+        asked.append(org)
+        return False
+
+    monkeypatch.setattr(namespace_classification, "restricted_sets", _restricted)
+    monkeypatch.setattr(authz, "restricted_verdict", _verdict)
+    orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
+    with pytest.raises(errors.BackendUnavailableError):
+        asyncio.run(admin_routes.hidden_namespaces(_auth("ops", Role.PLATFORM_ADMIN), orgs))
+    assert asked == []
+
+
+def test_an_unreadable_verdict_ends_the_other_verdicts_of_the_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first verdict that cannot be read fails the diagnostic with its 503 and cancels
+    the verdicts still running, which would otherwise go on reading for an answer nobody
+    gets."""
+    from server.auth import authz
     from server.identity.app import namespace_classification
     from server.insights.app import admin_routes
 
     waiting: list[str] = []
     cancelled: list[str] = []
 
-    async def _restricted(org: str) -> frozenset[str]:
+    async def _restricted(orgs: list[str]) -> dict[str, frozenset[str]]:
+        return {org: frozenset({"vault"}) for org in orgs}
+
+    async def _verdict(auth: Any, role: Role, org: str, namespace: str) -> bool:
         if org == "a-unreadable":
-            raise ClassificationUnavailable("the directory cannot be read")
+            raise errors.BackendUnavailableError("the grant cannot be read yet")
         waiting.append(org)
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             cancelled.append(org)
             raise
-        return frozenset()
+        return False
 
-    monkeypatch.setattr(namespace_classification, "restricted_set", _restricted)
+    monkeypatch.setattr(namespace_classification, "restricted_sets", _restricted)
+    monkeypatch.setattr(authz, "restricted_verdict", _verdict)
     orgs = ["a-unreadable", *(f"b-{i}" for i in range(4))]
 
     async def _read() -> None:
@@ -1471,6 +1509,8 @@ _CELL_CHECKS = {"ensure_held", "is_held"}
 # the name is read: `admit_org` measures the org alone, and a "token" route that takes a
 # namespace (the saved default, the assistant chat route) is not asked here. The cases
 # that send each route a name past the bound are in `tests/unit/test_sent_names_bounded.py`.
+# `/v1/admin/tenant_quota.list`, an "every org" route that reads by the orgs its body
+# lists, is bounded by its model, which the census holds within the org bound.
 _BOUND_CHECKS = {"check_authorized", "admit_org", "sent_name_refusal"}
 # The "named" routes that call none of `_BOUND_CHECKS`, and why none of their reads is
 # keyed by a name the request sends.
@@ -1654,6 +1694,14 @@ def _assert_every_route_is_tenancy_checked_or_org_free() -> None:
     )
     stale = sorted(bounded & set(_NAME_NOT_SENT))
     assert not stale, f"these routes ask the bound: take them out of _NAME_NOT_SENT: {stale}"
+    from server.insights.app.admin_models import TenantQuotaListInput
+
+    # A character is at most four UTF-8 bytes.
+    listed = TenantQuotaListInput.model_json_schema()["properties"]["orgs"]["items"]
+    assert listed["maxLength"] * 4 <= cell.ORG_MAX_BYTES, (
+        "`/v1/admin/tenant_quota.list` reads by the orgs its body lists and calls none of "
+        f"{sorted(_BOUND_CHECKS)}: its model keeps each within the bound a call may send"
+    )
     optional = {key for key in named if _org_optional(endpoints[key])}
     assert optional == set(_ORG_OPTIONAL), (
         f"list in _ORG_OPTIONAL exactly the named routes whose body may leave the org out: "

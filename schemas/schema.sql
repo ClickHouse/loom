@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 277 tables + 6 views + 26 materialized views.
+-- Counts: 279 tables + 8 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (277)
+-- Tables (279)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2016,6 +2016,34 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri, dataset_id, doc_version)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 1024;
 
+-- loom.decision_proposals
+CREATE TABLE IF NOT EXISTS loom.decision_proposals
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `memory_key` String,
+    `proposal_id` String,
+    `base_record_id` String DEFAULT '',
+    `record_json` String DEFAULT '{}',
+    `said_at` DateTime64(3, 'UTC'),
+    `doc_namespace` String,
+    `source_uri` String,
+    `doc_user_id` String DEFAULT '',
+    `quotes` String DEFAULT '[]',
+    `state` LowCardinality(String),
+    `decided_by` String DEFAULT '',
+    `decided_at` Nullable(DateTime64(3, 'UTC')),
+    `created_at` DateTime64(3, 'UTC') DEFAULT now64(3),
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    INDEX source_uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, agent, user_id, session_id, memory_key, proposal_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.decision_reviews
 CREATE TABLE IF NOT EXISTS loom.decision_reviews
 (
@@ -2073,6 +2101,12 @@ CREATE TABLE IF NOT EXISTS loom.decision_sources
     `judged_version` UInt64 DEFAULT 0,
     `changed_at` DateTime64(3, 'UTC') DEFAULT now64(3),
     `version` UInt64,
+    `said_at` Nullable(DateTime64(3, 'UTC')),
+    `speaker` String DEFAULT '',
+    `speaker_keys` Array(String) DEFAULT [],
+    `record_ids` Array(String) DEFAULT [],
+    `scope` String DEFAULT '',
+    `stance` LowCardinality(String) DEFAULT '',
     INDEX source_uri_bloom source_uri TYPE bloom_filter(0.01) GRANULARITY 4,
     INDEX memory_id_bloom memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -2497,7 +2531,7 @@ CREATE TABLE IF NOT EXISTS loom.document_parses
     `rules_digest` String DEFAULT '',
     `inputs_sha256` String DEFAULT '',
     `repo_ids` Array(String) DEFAULT [],
-    `scope_via` Enum8('none' = 0, 'trunk' = 1, 'tag' = 2, 'frontmatter' = 3, 'default' = 4) DEFAULT 'none',
+    `scope_via` Enum8('none' = 0, 'trunk' = 1, 'tag' = 2, 'frontmatter' = 3, 'default' = 4, 'placed' = 5) DEFAULT 'none',
     `scope_ref` String DEFAULT '',
     `auto_anchors` UInt8 DEFAULT 0,
     `sections` Array(Tuple(
@@ -3563,7 +3597,10 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `authority` LowCardinality(String) DEFAULT 'unrated',
     `updated_by` String DEFAULT '',
     `updated_at` DateTime64(3, 'UTC') DEFAULT now64(3),
-    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
+    `examples` String DEFAULT '[]',
+    `archived_on` Nullable(Date),
+    `preferred_sources` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
@@ -3709,6 +3746,41 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_rules
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_name, rule_id)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.knowledge_source_stats
+CREATE TABLE IF NOT EXISTS loom.knowledge_source_stats
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_id` String,
+    `home_namespace` LowCardinality(String),
+    `source_name` LowCardinality(String),
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `kind` LowCardinality(String),
+    `computed_at` DateTime64(3, 'UTC'),
+    `item_key` String DEFAULT '',
+    `access_digest` String DEFAULT '',
+    `access_json` String DEFAULT '',
+    `item_name` String DEFAULT '',
+    `item_private` Bool DEFAULT false,
+    `follow_state` LowCardinality(String) DEFAULT '',
+    `confirmation` LowCardinality(String) DEFAULT '',
+    `pending_since` Nullable(DateTime64(3, 'UTC')),
+    `listing_state` LowCardinality(String) DEFAULT '',
+    `content_state` LowCardinality(String) DEFAULT '',
+    `content_at` Nullable(DateTime64(3, 'UTC')),
+    `documents` UInt64 DEFAULT 0,
+    `oldest_at` Nullable(DateTime64(3, 'UTC')),
+    `newest_at` Nullable(DateTime64(3, 'UTC')),
+    `body` String DEFAULT '{}',
+    `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9)))
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_id, kind, computed_at, item_key, access_digest)
+TTL toDateTime(computed_at) + toIntervalDay(7)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.knowledge_sources
@@ -5547,7 +5619,11 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `review_policy` LowCardinality(String) DEFAULT '',
     `conversation_logging_set_at` UInt64 DEFAULT 0,
     `user_corrections` Nullable(Bool) DEFAULT NULL,
-    `link_suggestions` Nullable(Bool) DEFAULT NULL
+    `link_suggestions` Nullable(Bool) DEFAULT NULL,
+    `archived_on` Nullable(Date),
+    `preferred_namespaces` Array(String) DEFAULT [],
+    `archived_down_rank_factor` Nullable(Float32),
+    `attribution_opt_out` String DEFAULT '[]'
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -7070,8 +7146,47 @@ TTL minute + toIntervalDay(400)
 SETTINGS allow_dimensions_outside_sorting_key = 1, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- ======================================================================
--- Views (6)
+-- Views (8)
 -- ======================================================================
+
+-- loom.sql_surface_restricted
+CREATE VIEW IF NOT EXISTS loom.sql_surface_restricted
+(
+    `org` LowCardinality(String),
+    `namespace` String
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS SELECT
+    org,
+    namespace
+FROM loom.namespaces
+FINAL
+WHERE classification = 'restricted'
+UNION ALL
+SELECT
+    org,
+    namespace
+FROM loom.code_repos
+FINAL
+WHERE classification = 'restricted';
+
+-- loom.sql_surface_scope
+CREATE VIEW IF NOT EXISTS loom.sql_surface_scope
+(
+    `user_name` String,
+    `org` String,
+    `namespace` String
+)
+DEFINER = loom SQL SECURITY DEFINER
+AS SELECT
+    user_name,
+    org,
+    namespace
+FROM loom.sql_access
+FINAL
+WHERE granted AND (user_name = (
+    SELECT currentUser()
+));
 
 -- loom.sql_v1_agent_events
 CREATE VIEW IF NOT EXISTS loom.sql_v1_agent_events
@@ -7105,30 +7220,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_agent_events
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     ts,
@@ -7356,30 +7474,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_conversations
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7453,30 +7574,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memories
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7555,30 +7679,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memory_history
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7651,30 +7778,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_runs
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     org,
@@ -7734,30 +7864,33 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_usage_daily
 )
 DEFINER = loom SQL SECURITY DEFINER
 AS WITH
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_scope
+    ) AS scope_rows,
+    (
+        SELECT groupUniqArray((org, namespace))
+        FROM loom.sql_surface_restricted
+    ) AS restricted_rows,
     scope AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.sql_access
-        FINAL
-        WHERE (user_name = currentUser()) AND granted
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(scope_rows) AS r
+        )
     ),
     restricted AS
     (
         SELECT
-            org,
-            namespace
-        FROM loom.namespaces
-        FINAL
-        WHERE classification = 'restricted'
-        UNION ALL
-        SELECT
-            org,
-            namespace
-        FROM loom.code_repos
-        FINAL
-        WHERE classification = 'restricted'
+            r.1 AS org,
+            r.2 AS namespace
+        FROM
+        (
+            SELECT arrayJoin(restricted_rows) AS r
+        )
     )
 SELECT
     toDate(ts, 'UTC') AS day,

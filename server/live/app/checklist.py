@@ -9,49 +9,63 @@ unless every address is loopback (2), and a login that reads the server's versio
 failed login is told apart by the driver's exception type and ClickHouse's code only, in
 fixed words: the driver's text can name the login and the address.
 
-Items 4 to 10 then judge the user's read-only posture on the login's connection, each
-from what the server answers: read-only mode it cannot leave (4), no DDL (5), limits
-pinned with overflow mode `throw` (6), read access only and no view of other users'
-statements (7), a quota (8), the settings Loom sends being ones it may change (9), and
-every allowed object readable (10), whose columns become the stored description. Every
-item runs, so a refusal names each failing one; a statement that fails for any reason but
-the refusal its item expects fails the item with its fixed sentence, and only the
-statement and its code are logged. The connection sends no `readonly`, and no check
-depends on the client library's own setting checks, which another module of the process
-may change.
+Items 4 to 10 then judge the user's read-only posture and its objects on the login's
+connection, each from what the server answers: read-only mode it cannot leave (4), no DDL
+(5), limits pinned with overflow mode `throw` (6), read access only and no view of other
+users' statements (7), a quota (8), the settings Loom sends being ones it may change (9),
+and every allowed object readable (10), whose columns become the stored description. When
+LOOM_CH_PROFILE_LIVE names the operator's live settings profile, item 11 checks the user
+has it enabled on the same connection. Every item runs, so a refusal names each failing
+one; a statement that fails for any reason but the refusal its item expects fails the item
+with its fixed sentence, and only the statement and its code are logged. The connection
+sends no `readonly`, and no check depends on the client library's own setting checks,
+which another module of the process may change.
+
+The golden check (item 12, `check_spec`) runs when an admin approves a spec, on the stored
+registration, after item 1 again on every host: each operation's statement, bound to its
+golden parameters, must answer the operation's declared columns, names and types exactly,
+in a read of no rows.
 """
 
 from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import logging
+import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import remote_ch
 from server.core.background import bounded_gather
 from server.core.ch_errors import UNKNOWN_DATABASE_CODE, UNKNOWN_TABLE_CODE, error_code
+from server.core.datetimes import utc_now
 from server.core.errors import ValidationError
+from server.core.secrets_at_rest import unseal
 from server.live.app import registrations
 from server.live.domain import checks, digests
 from server.live.domain.checks import CheckResult
-from server.live.domain.model import Limits, SourceRow
+from server.live.domain.model import Limits, Operation, SourceRow, Spec
+from server.live.domain.outcomes import upstream_class
+from server.live.domain.spec import ParamRefusal, bind, statement_of
 from server.live.store import remote_clickhouse
 from server.live.store.remote_clickhouse import (
     COLUMNS_READ_MAX,
     COLUMNS_SQL,
+    CREDENTIAL_PURPOSE,
     ENABLED_ROLES_SQL,
     GRANTS_SQL,
     MODE_SQL,
     OBJECT_SQL,
     PROCESSES_PLAN_SQL,
+    PROFILE_SQL,
     QUOTA_SQL,
     SETTINGS_SQL,
     TABLES_SQL,
@@ -128,15 +142,19 @@ def _login_refusal(e: BaseException) -> str:
     return checks.LOGIN_FAILED
 
 
+async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[str]]:
+    """Item 1 on `hosts`: (the first refusal in host order, "" when none; each host's
+    vetted address). The hosts are vetted at once, so a slow resolver costs the slowest
+    lookup."""
+    vetted = await asyncio.gather(*(registrations.vet(org, h) for h in hosts))
+    return next((r for r, _ in vetted if r), ""), [address for _, address in vetted]
+
+
 async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
-    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed).
-    The hosts are vetted at once, so a slow resolver costs the slowest lookup, and the
-    first refusal in host order fails item 1."""
-    hosts = (c.host, *c.replica_hosts)
-    vetted = await asyncio.gather(*(registrations.vet(c.org, h) for h in hosts))
-    if refusal := next((r for r, _ in vetted if r), ""):
+    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed)."""
+    refusal, addresses = await _vetted(c.org, (c.host, *c.replica_hosts))
+    if refusal:
         return [checks.result("host", False, detail=refusal)], ""
-    addresses = [address for _, address in vetted]
     results = [checks.result("host", True)]
     if not (c.secure or all(ipaddress.ip_address(a).is_loopback for a in addresses)):
         return [*results, checks.result("tls", False)], ""
@@ -146,8 +164,8 @@ async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
 async def run_full(
     c: Candidate, password: str, *, principal: str
 ) -> tuple[list[CheckResult], str, str]:
-    """The ClickHouse checklist before the golden check, items 1 to 10: (results, the
-    server's version, the objects' description as JSON). Items 3 to 10 share one
+    """The ClickHouse checklist before the golden check, items 1 to 11: (results, the
+    server's version, the objects' description as JSON). Items 3 to 11 share one
     connection: a target lost after the login fails the items it no longer answers, each
     in its fixed words. `principal`: the principal set the run is for, whose tag the
     target counts its statements under."""
@@ -366,10 +384,17 @@ async def _objects(client: Any, c: Candidate) -> tuple[CheckResult, str]:
     return result, objects_json
 
 
+async def _profile(client: Any, name: str) -> CheckResult:
+    """Item 11: the user has the operator's live settings profile `name` enabled, so its
+    statements run under the operator's workload, priority or thread settings."""
+    rows, _ = await _ask(client, PROFILE_SQL, {"name": name})
+    return checks.profile_result(name, any(checks.flag(r.get("held")) for r in rows or ()))
+
+
 async def run_read_only_checks(
     client: Any, c: Candidate, version: str, *, principal: str
 ) -> tuple[list[CheckResult], str]:
-    """Items 4 to 10 on the login's `client`: (results, the objects' description as
+    """Items 4 to 11 on the login's `client`: (results, the objects' description as
     JSON)."""
     modes, _ = await _ask(client, MODE_SQL)
     mode = modes[0] if modes else None
@@ -384,4 +409,101 @@ async def run_read_only_checks(
         await _sent(client, values, c, version, principal),
     ]
     objects, objects_json = await _objects(client, c)
-    return [*results, objects], objects_json
+    results.append(objects)
+    if profile := settings.ch_profile_live:
+        results.append(await _profile(client, profile))
+    return results, objects_json
+
+
+# ---- the golden check (item 12)
+
+# The longest one golden statement runs on the target, in seconds.
+# not a setting: a protocol bound, alike on every deployment
+GOLDEN_STATEMENT_S: Final = 10
+
+
+def _golden_settings(op: Operation, principal: str) -> dict[str, Any]:
+    """What a golden statement sends: its bound and its tag on the target (the item and
+    the operation, never a value), and the transport settings, sent as URL parameters,
+    that name the statement and the principal set it runs for."""
+    return {
+        "max_execution_time": GOLDEN_STATEMENT_S,
+        "log_comment": json.dumps({"loom_check": checks.CHECK_ITEMS["golden"].number, "op": op.id}),
+        "query_id": f"loom_check_{uuid.uuid4().hex}_golden",
+        "quota_key": digests.principal_tag(principal, secret=settings.jwt_secret),
+    }
+
+
+async def _golden(
+    client: Any, op: Operation, row: SourceRow, principal: str
+) -> tuple[str, str] | None:
+    """(code, subject) of one operation that fails the golden check; None when it passes.
+    Its statement reads no rows, and only the header is compared."""
+    bound = bind(op, op.golden_params, utc_now(), limits=row.limits)
+    if isinstance(bound, ParamRefusal):
+        return "golden_params_invalid", ""
+    try:
+        header = await remote_clickhouse.columns(
+            client,
+            # On lines of its own: a statement that ends in a comment still closes.
+            f"SELECT * FROM (\n{statement_of(op)}\n) LIMIT 0",
+            bound.values,
+            settings=_golden_settings(op, principal),
+        )
+    except TimeoutError:
+        return "timeout", ""
+    except Exception as e:  # noqa: BLE001 — one operation fails the check by its code; the driver's text can name the target
+        code = error_code(e)
+        log.info("live source golden check: operation %s failed with code %s", op.id, code)
+        return upstream_class(code), ""
+    if checks.golden_result(op.columns, header) is not None:
+        return "columns_mismatch", checks.column_difference(op.columns, header)
+    return None
+
+
+async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: str) -> CheckResult:
+    """The golden check of `spec` on the stored registration `row`: each operation, at
+    most `limits.max_in_flight` at once on one connection to the pinned host, until
+    `deadline` (monotonic). A failure names the first operation by id that failed and its
+    fixed code (`golden_params_invalid`, `columns_mismatch` with the column at fault in
+    `subject`, or the target's error class), an operation not reached by the deadline
+    reading `timeout`. A connection that cannot be made fails the item of its cause
+    instead, in that item's words: the host (1) for a refused pin, the login (3) for a
+    stored credential that cannot be opened or a login that fails. The replica hosts,
+    which the check never connects to, pass item 1 too before it connects: an approval
+    lists every host of the source for the org's live calls. `principal`: the principal
+    set the check runs for, whose tag the target counts its statements under."""
+    pinned, (replica_refusal, _) = await asyncio.gather(
+        registrations.pin(row), _vetted(row.org, row.replica_hosts)
+    )
+    if refusal := pinned.refusal or replica_refusal:
+        return checks.result("host", False, detail=refusal)
+    password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
+    if not password:
+        return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)
+    ops = [spec.operations[i] for i in sorted(spec.operations)]
+    outcomes: dict[str, tuple[str, str] | None] = {}
+
+    async def run(client: Any, op: Operation) -> None:
+        outcomes[op.id] = await _golden(client, op, row, principal)
+
+    connected = False
+    try:
+        async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
+            async with remote_clickhouse.connection(
+                candidate_of(row).connection(), password=password, address=pinned.address
+            ) as client:
+                connected = True
+                await bounded_gather(row.limits.max_in_flight, (run(client, op) for op in ops))
+    except TimeoutError:
+        if not connected:
+            return checks.result("login", False, detail=checks.LOGIN_UNREACHABLE)
+        # The operations not reached by the deadline read `timeout`.
+    except Exception as e:  # noqa: BLE001 — a failed login fails item 3 by its code; the driver's text can name the target
+        log.info("live source golden check: the login failed with code %s", error_code(e))
+        return checks.result("login", False, detail=_login_refusal(e))
+    for op in ops:
+        if (outcome := outcomes.get(op.id, ("timeout", ""))) is not None:
+            failure, subject = outcome
+            return checks.result("golden", False, detail=failure, operation=op.id, subject=subject)
+    return checks.result("golden", True)

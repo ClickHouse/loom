@@ -315,9 +315,9 @@ async def _maker_stands(org: str, namespace: str, maker: str, made_at: int) -> b
 
 def _revoked(org: str, maker: str, made_at: int) -> bool:
     """Whether `maker`'s tokens as old as `made_at` are revoked, under the subject the
-    token check reads: an end user's is `<org>/user:<id>`."""
+    token check reads (an end user's is `<org>/user:<id>`), by `org`'s own SCIM too."""
     key = end_user_revocation_subject(org, maker) if principal_id(maker, USER) else maker
-    return is_revoked(key, issued_at=made_at)
+    return is_revoked(key, issued_at=made_at, org=org)
 
 
 async def _maker_admin(org: str, namespace: str, maker: str) -> bool:

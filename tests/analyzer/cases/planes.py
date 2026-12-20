@@ -1183,7 +1183,17 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)
-    await B.tombstone_pattern(_UUID, _DT, ch=ch)
+    # A found row as find_active_pattern returns it; the recording client answers that read
+    # with none.
+    found = {
+        "pattern_id": _UUID,
+        "org": ORG,
+        "namespace": NS,
+        "scope": "namespace",
+        "pattern": "secret",
+        "pattern_type": "substring",
+    }
+    await B.tombstone_pattern(found, _DT, ch=ch)
     await W.blacklist_updated_at(ch=ch)
     await W.last_writes(ORG, [NS, "n2"], ch=ch)
     await W.last_writes(ORG, [NS, "n2"], planes=("memory", "record"), ch=ch)
@@ -2423,6 +2433,7 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.set_edge_state([edge], state="deleted", cause="retention", ch=ch)
     await store.set_edge_state([edge], state="deleted", cause="erasure", ch=ch)
     await store.rewrite_edges([(edge, 5)], ch=ch)
+    await store.stamp_versions(ORG, key, [_UUID], active_id=None, cause="redact", ch=ch)
     await store.drop_edges(ORG, [edge], ch=ch)
     await store.kept_ids(ORG, [_UUID], ch=ch)
     await store.kept_edges(ORG, NS, 20, ch=ch)
@@ -2441,6 +2452,131 @@ async def _decision_sources(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.last_versions(ORG, NS, ["k1"], ch=ch)
     await documents.head_facts(ORG, NS, ["a.md"], ch=ch)
     await documents.head_labels(ORG, NS, ["a.md"], ch=ch)
+
+
+# The edge `edges_of_decisions` reads of the drive's key: its speaker is on the version
+# `stamp_versions` empties, so the stamp's rewrite and read-back render.
+_DECISION_EDGE_ROWS = rows_by_substring(
+    {
+        "PREWHERE (org, namespace, agent, user_id, session_id, memory_key)": [
+            {
+                "namespace": NS,
+                "agent": "loom-decisions",
+                "user_id": "-",
+                "session_id": "-",
+                "memory_key": "k1",
+                "doc_namespace": NS,
+                "source_uri": "a.md",
+                "quotes": "[]",
+                "check_flags": "[]",
+                "speaker": "Ana",
+                "speaker_keys": [],
+                "record_ids": [_UUID],
+            }
+        ]
+    }
+)
+
+
+async def _decision_proposals(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of the proposals a source stated (`server.memory.store.decision_proposals`):
+    a key's pending ones and a document's."""
+    from server.memory.store import decision_proposals as store
+
+    await store.pending_of(ORG, NS, ["k1"], ch=ch)
+    await store.of_document(ORG, NS, ["a.md"], ch=ch)
+
+
+async def _decision_versions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The version reader with proposals (`decision_versions_read.versions`): the active
+    records naming each key's writer, then that writer's record history, the key's edges,
+    its memory versions, each record's first version and its pending proposals."""
+    from server.memory.app import decision_versions_read
+
+    await decision_versions_read.versions(ORG, NS, ["k1"], with_proposals=True)
+
+
+# The active record `records.active_decision_records` answers for the drive's key: it names
+# the key's writer, so the version reader sends its other reads.
+_ACTIVE_DECISION_ROWS = rows_by_substring(
+    {
+        "AS proposed": [
+            {
+                "memory_key": "k1",
+                "rid": _UUID,
+                "record_json": "{}",
+                "valid_at": None,
+                "created_at": _DT,
+                "identity_agent": AGENT,
+                "user_id": "-",
+                "session_id": "-",
+                "proposed": 0,
+            }
+        ]
+    }
+)
+
+
+async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
+    the read of a key's records, its active records and their field rows; the insert of
+    each record again at a higher version and the read of the ones that landed; and the
+    erasure form's deletes of their lower rows and of the conflict rows naming them. `whole`
+    is a bound parameter, so one insert shape serves both forms."""
+    from server.memory.domain.decision_schema import SCHEMA_NAME
+    from server.memory.store import record_rewrites as store
+
+    key = (ORG, NS, SCHEMA_NAME, "k1")
+    ids, names = [_UUID], ["outcome", "owner"]
+    await store.stored(*key, ids, names, ch=ch)
+    change = store.Restamp(
+        record_json='{"outcome": "x"}', status="superseded", valid_to=_DT, tombstoned_at=None
+    )
+    await store.restamp(*key, {_UUID: change}, {_UUID: 5}, version=6, now=_DT, whole=True, ch=ch)
+    await store.delete_below(*key, ids, names, version=6, ch=ch)
+
+
+async def _record_query_at(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`memory.record.query` at a past record time and about a world time
+    (`past_time_records.query_at`): the records statement, with a filter and a predicate
+    of each value kind so every term renders over both the field rows and the record JSON,
+    then the erasure fence and the start of the record history. In the `at_fenced` case
+    the fence holds a user, and the history start leaves that user's records out."""
+    from server.core.past_time import Instants
+    from server.memory.api.models_records import MemoryRecordQueryInput, RecordPredicate
+    from server.memory.app import past_time_records
+
+    query = MemoryRecordQueryInput(
+        org=ORG,
+        namespace=NS,
+        schema_name="decision",
+        filters={"outcome": "x"},
+        predicates=[
+            RecordPredicate(field="cost", op="gt", number=1),
+            RecordPredicate(field="done", boolean=True),
+            RecordPredicate(field="owner", op="ne", string="p1"),
+            RecordPredicate(field="due", value_state="absent"),
+        ],
+    )
+    record_ns = 1_700_000_000_000_000_000
+    await past_time_records.query_at(query, Instants("record", record_ns))
+    await past_time_records.query_at(query, Instants("world", record_ns, world=_DT))
+
+
+# An unfinished user erasure the ledger read answers: the fence of `query_at` holds the user.
+_USER_ERASURE_ROWS = rows_by_substring(
+    {"FROM loom.erasure_requests FINAL": [{"scope_type": "user_id", "scope_value": "alice"}]}
+)
+
+
+async def _decision_people(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The people read's statement (`server.memory.store.decision_people`): the decision
+    keys of several namespaces whose rows carry any of a set of people tags, after a
+    keyset cursor."""
+    from server.memory.store import decision_people as store
+
+    tags = ["decision:maker:p1", "decision:owner:p1"]
+    await store.tagged(ORG, [NS, "n2"], tags, limit=50, after=(NS, "k0"), ch=ch)
 
 
 async def _decision_reviews(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2618,14 +2754,34 @@ async def _speaker_matches(ch: RecordingCH, c: dict[str, Any]) -> None:
     namespaces whose maps do (S1m), the unmapped heads (S2), what cannot be checked per
     source (S3m), the most common labels of the unchecked sources (S4t), the counts and
     samples of the labels kept (S4), the titles that name the person in one namespace and
-    in several (S5, S5m), the map keys of the heads ClickHouse is still owed (S7), and the
-    labels of the documents an earlier answer listed, deleted ones included."""
+    in several (S5, S5m), the heads a speaker erasure matches by hash past the preview,
+    page by page (S6), the map keys of the heads ClickHouse is still owed (S7), and the
+    labels of the documents an earlier answer listed, deleted ones included. S0 runs bare
+    and over an org admin's view, as an org-wide preview reads it."""
     from server.knowledge.store import documents
     from server.knowledge.store import speaker_matches as store
 
     keys = ["email:ana@acme.com", "name:ana ruiz", "slack_id:u0123abc"]
     needles = {("ana", "ruiz"), ("ana",)}
     await store.discussion_namespaces(ORG, limit=10_001, ch=ch)
+    await store.discussion_namespaces(
+        ORG, limit=100_001, where=ADMIN_SCOPE, params=ADMIN_SCOPE_PARAMS, ch=ch
+    )
+    hashed = ["0" * 64]
+    for after in ("", "doc://a"):
+        await store.matching_by_hash(
+            ORG,
+            NS,
+            prefix="k1:",
+            emails=hashed,
+            slack_ids=hashed,
+            names=hashed,
+            name_only=True,
+            deleted=False,
+            limit=1000,
+            after=after,
+            ch=ch,
+        )
     await store.candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.deleted_candidate_uris(ORG, NS, keys, limit=1001, ch=ch)
     await store.candidate_count(ORG, NS, keys, deleted=False, ch=ch)
@@ -3595,8 +3751,43 @@ def cases() -> list[Case]:
     out.append(Case("skill_fetches", "server.identity.store.skill_fetches", _skill_fetches, {}))
     out.append(Case("curator_status", "server.memory.store.curator", _curator_reads, {}))
     out.append(
-        Case("decision_sources", "server.memory.store.decision_sources", _decision_sources, {})
+        Case(
+            "decision_sources",
+            "server.memory.store.decision_sources",
+            _decision_sources,
+            {},
+            rows=_DECISION_EDGE_ROWS,
+        )
     )
+    out.append(
+        Case(
+            "decision_proposals",
+            "server.memory.store.decision_proposals",
+            _decision_proposals,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "decision_versions.read",
+            "server.memory.app.decision_versions_read",
+            _decision_versions,
+            {},
+            rows=_ACTIVE_DECISION_ROWS,
+        )
+    )
+    out.append(Case("record_rewrites", "server.memory.store.record_rewrites", _record_rewrites, {}))
+    out.append(Case("record_query.at", "server.memory.store.record_query", _record_query_at, {}))
+    out.append(
+        Case(
+            "record_query.at_fenced",
+            "server.memory.store.record_query",
+            _record_query_at,
+            {},
+            rows=_USER_ERASURE_ROWS,
+        )
+    )
+    out.append(Case("decision_people", "server.memory.store.decision_people", _decision_people, {}))
     out.append(
         Case("decision_reviews", "server.memory.store.decision_reviews", _decision_reviews, {})
     )

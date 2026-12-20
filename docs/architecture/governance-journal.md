@@ -147,6 +147,15 @@ The test fails until the function's `DELETE_SITES` entry maps it to a path whose
 hold every table it deletes from, and fails for a path that no `removal`,
 `not_journalled` or `journalled_by` call names.
 
+The scan does not follow a loop over a tuple of tables built at import, as the authority
+migration's deletes are, so `tests/unit/test_authority_mover.py` and
+`tests/unit/test_authority_copy.py` check the tables of the journal path each of them runs
+inside: a scope's copy (`authority_mover.copy_scope`) runs on `authority.move` and a
+namespace's removal from the pre-copy (`authority_copy._forget`) on `authority.copy_forget`,
+the two paths naming exactly the tables they delete, `authority_copy.SCOPE_TABLES`, and an
+org's removal from it (`authority_copy.forget_org`) on `org.delete`, whose tables are every
+content table.
+
 ## Governance field changes
 
 Every write of a governance table runs through `governance_journal.governed_write(table,
@@ -165,6 +174,13 @@ by effect:
   bounds, leaves the change in place and is counted (`FAILED["widening_after_write"]`): the
   record it lacks is the audit event of a widening, which a restore never replays;
 - a write that changes both writes both, and an ordinary change writes none.
+
+Under the Postgres authority a caller whose Postgres write refuses text Postgres cannot
+store (a NUL character or a lone surrogate, a 422) runs that refusal before
+`governed_write`, so no restrictive record names a change that never commits. A write whose
+record goes in the write's own transaction (`pg_conn`) needs no early refusal: the refusal
+rolls the record back with the change. ClickHouse stores such text, so ClickHouse-only has
+no such refusal.
 
 One record covers one effect of one write in one filing place. Its body is always
 `{"rows": [{"key": {...}, "fields": {...}}, ...]}`: one entry per changed row, naming the

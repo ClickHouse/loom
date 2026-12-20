@@ -228,6 +228,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "default gives is in namespace.get's effective retention",
     ),
     dict.fromkeys(
+        ("org.scim.issue", "org.scim.revoke"),
+        "an org admin issues the org's SCIM token once, from the API or an SDK, and pastes it "
+        "into their identity provider's provisioning settings",
+    ),
+    dict.fromkeys(
         ("org.sso.delete", "org.sso.get", "org.sso.set"),
         "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
         "with values from their identity provider's console",
@@ -321,6 +326,13 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
+        "collection.settings_set": (
+            f"{NOT_YET_IN_DASHBOARD}: Library → a collection's menu → Settings…"
+        ),
+        "knowledge.catalog": (
+            f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
+            "lists sources through knowledge.source.list"
+        ),
         "knowledge.source.import_archive": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the source's Jobs section"
         ),
@@ -363,10 +375,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "live.source.add",
+            "live.source.approve",
             "live.source.check",
             "live.source.list",
             "live.source.remove",
             "live.source.rotate",
+            "live.source.set_spec",
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),

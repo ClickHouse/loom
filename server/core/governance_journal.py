@@ -172,6 +172,32 @@ _DATASETS = frozenset({"loom.datasets", "loom.dataset_rows", "pg:loom.knowledge_
 _DOCUMENT_REMOVAL = _DOCUMENTS | _DATASETS
 _SOURCES = _DOCUMENT_REMOVAL | {"loom.knowledge_sources", "loom.knowledge_source_listings"}
 _EVERY = frozenset({ALL})
+# The Postgres tables an authority migration's pre-copy holds of a scope
+# (`authority_copy.SCOPE_TABLES`).
+_AUTHORITY_COPY = frozenset(
+    {
+        "pg:loom.knowledge_datasets",
+        "pg:loom.knowledge_heads",
+        "pg:loom.memory_current",
+        "pg:loom.memory_revisions",
+    }
+)
+
+# Every row and original of a document's versions: what a purge of them deletes.
+_DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.document_blobs",
+    "loom.blob_uploads",
+    "loom.discussion_turns",
+    "loom.document_anchors",
+    "loom.document_parses",
+    "loom.document_links",
+    "loom.document_link_targets",
+    "loom.document_open_marks",
+    "pg:loom.document_catalog",
+    "pg:loom.document_uploaders",
+    "pg:loom.knowledge_deliveries",
+    "pg:loom.knowledge_jobs",
+}
 
 
 def _removal(
@@ -215,6 +241,11 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.move.source": _removal(_DOCUMENT_REMOVAL),
     "knowledge.source.remove": _removal(_SOURCES),
     "knowledge.source_retire": _removal(_SOURCES, "worker"),
+    # The versions below a meeting map's head that still name a person its namespace's
+    # attribution opt-out lists; recorded by address hash for each page of maps. Run by
+    # the source governance worker's opt-out leg, and by the rewrite a confirmed list or a
+    # meeting moved in starts after its op answers.
+    "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -334,9 +365,21 @@ _PATHS: dict[str, PathRule] = {
             "served them, run by `loom reconcile` once the erasures ran again"
         ),
     ),
+    # A record rewritten in place by an erasure (`records.restamp_records` with `scrub`)
+    # drops its rows below the rewrite and the conflict rows holding its earlier values.
     "store.superseded": PathRule(
         "replace",
-        frozenset({"loom.instance_transfers", "loom.legal_holds"}),
+        frozenset(
+            {
+                "loom.instance_transfers",
+                "loom.legal_holds",
+                "loom.memory_records",
+                "loom.memory_record_fields",
+                "loom.memory_record_versions",
+                "loom.memory_record_conflicts",
+                "pg:loom.records",
+            }
+        ),
         "worker",
         reason="drops versions below a newer row of the same key, which serves in their place",
     ),
@@ -364,11 +407,12 @@ _PATHS: dict[str, PathRule] = {
     ),
     "authority.move": PathRule(
         "replace",
-        frozenset({"pg:loom.memory_current", "pg:loom.memory_revisions"}),
+        _AUTHORITY_COPY,
         "cli",
         reason=(
-            "replaces a scope's Postgres heads and revisions with the copy ClickHouse holds, "
-            "which serves in their place, run by the authority mover"
+            "replaces a scope's Postgres memory and document heads, revisions and datasets "
+            "with the copy ClickHouse holds, which serves in their place, run by the "
+            "authority mover"
         ),
     ),
     "instance.import": PathRule(
@@ -414,6 +458,16 @@ _PATHS: dict[str, PathRule] = {
             "and the next pass expires it again"
         ),
     ),
+    "authority.copy_forget": PathRule(
+        "housekeeping",
+        _AUTHORITY_COPY,
+        "worker",
+        reason=(
+            "takes namespaces out of an authority migration's pre-copy, which serves no "
+            "reader, for its next pass to copy again, run by whichever op, worker or "
+            "command makes the removal that reaches the copy"
+        ),
+    ),
     "knowledge.retired_purge": PathRule(
         "housekeeping",
         frozenset({"loom.chunks", "loom.chunk_vectors", "loom.chunk_terms"}),
@@ -422,21 +476,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        _DOCUMENT_REMOVAL
-        | {
-            "loom.document_blobs",
-            "loom.blob_uploads",
-            "loom.discussion_turns",
-            "loom.document_anchors",
-            "loom.document_parses",
-            "loom.document_links",
-            "loom.document_link_targets",
-            "loom.document_open_marks",
-            "pg:loom.document_catalog",
-            "pg:loom.document_uploaders",
-            "pg:loom.knowledge_deliveries",
-            "pg:loom.knowledge_jobs",
-        },
+        _DOCUMENT_PURGE,
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),
@@ -487,6 +527,7 @@ _PATHS: dict[str, PathRule] = {
             "loom.memory_ask_precedents",
             "loom.code_answers",
             "loom.derived_facts",
+            "loom.decision_proposals",
             "loom.decision_reviews",
             "loom.entity_type_rows",
             "loom.entity_vectors",

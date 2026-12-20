@@ -432,6 +432,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.source_retirements.copies_at": "retirement and sync",
     "knowledge.app.source_retirements._settled": "retirement and sync",
     "knowledge.app.source_sync._free": "retirement and sync",
+    "knowledge.app.source_sync._retire_kept_out": "retirement and sync",
     "knowledge.app.source_sync_connected.turn": "retirement and sync",
     "knowledge.app.source_sync_crawl._publish": "retirement and sync",
     "knowledge.app.source_sync_linear._refresh_permissions": "retirement and sync",
@@ -487,6 +488,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
 # statements take their WHERE from that APPLIES function, or their keys from a statement
 # that did) and reasons of REASONS.
 TABLE_MODULES: dict[str, str] = {
+    "server/cli/authority_mover.py": "offline",
     "server/cli/instance_export.py": "offline",
     "server/cli/instance_import.py": "offline",
     # The governance journal names the tables a removal path deletes from, and its

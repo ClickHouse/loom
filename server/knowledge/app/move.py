@@ -40,6 +40,7 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import (
     anchoring,
+    attribution_optout,
     chunk_writes,
     discussion_writes,
     document_effects,
@@ -125,7 +126,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     transport checked writer on `namespace`; `to_namespace` is checked here, and one the
     caller cannot write answers found=False, never a 403 that says it exists. It never
     answers PUBLICATION_PENDING: a row committed under the Postgres authority counts as
-    written."""
+    written. A meeting moved names nobody on the target's attribution opt-out list once
+    the rewrite the call starts has run."""
     # not served: a move copies rows; it serves no text
     from server.auth.authz import Role, row_in_scope
 
@@ -200,6 +202,10 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
                     failures.append((uri, e))
 
         await asyncio.gather(*(one(u) for u in uris))
+    if any(discussion_kind(json_object(docs[u].metadata)) == "meeting" for u in moved):
+        # A copy keeps its chunks, so the meeting maps moved in are read against the
+        # target's attribution opt-out list after the move, as a confirmed list is.
+        attribution_optout.schedule_rewrite(input.org, to)
     if failures:
         _raise_first(failures, docs, uris, moved)
     return KnowledgeMoveOutput(
@@ -734,12 +740,15 @@ async def _delete_source(doc: DocumentRow) -> bool:
             actor=writer_actor(),
             in_pg_commit=pg.enabled(),
         ):
+            # The stamp first: a writer's tombstone is never stamped after its version's
+            # second, which is how `loom authority migrate` tells it from an erasure's stamp.
+            deleted_at = naive_utc_now()
             try:
                 await documents_repo.insert_one(
                     documents_repo.build_document_row(
                         doc,
                         version=documents_repo.version_past(doc.version),
-                        superseded_at=naive_utc_now(),
+                        superseded_at=deleted_at,
                     ),
                     admission=NO_NEW_TEXT,
                     over=doc.version,

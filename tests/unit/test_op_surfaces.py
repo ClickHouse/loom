@@ -141,7 +141,11 @@ def test_an_op_a_refusal_sends_the_agent_to_is_on_mcp():
 
 
 # The value of each person field that is no yes-or-no one, by op.
-_PERSON_VALUES: dict[str, dict[str, object]] = {"knowledge.source.exclude": {"mode": "privacy"}}
+_PERSON_VALUES: dict[str, dict[str, object]] = {
+    "collection.settings_set": {"attribution_opt_out_add": ["ana@example.com"]},
+    "knowledge.source.exclude": {"mode": "privacy"},
+    "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
+}
 
 
 def _every_flag_on(model: type, op_name: str = "") -> object:

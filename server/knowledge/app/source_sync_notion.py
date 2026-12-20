@@ -48,7 +48,7 @@ log = logging.getLogger("loom.knowledge.source_sync")
 
 # Requests one page's blocks may take: about two minutes at the store's pace, so one
 # page cannot hold a pass. A page past it is given up as too large.
-_MAX_BLOCK_REQUESTS = 300  # not a setting: a bound on one page's share of a pass
+MAX_BLOCK_REQUESTS = 300  # not a setting: a bound on one page's share of a pass
 # Child pages one source keeps track of. Each is read once a turn for its revision,
 # so this many take about 70 s of a turn at the store's pace; more are left out of
 # their parent and counted in its `skipped_blocks`.
@@ -460,7 +460,7 @@ async def _fetch_and_write(t: _Turn, f: dict[str, Any], uri: str) -> str:
     result = t.result
     read_at = _now()
     try:
-        blocks = await notion.page_blocks(t.token, f["id"], max_requests=_MAX_BLOCK_REQUESTS)
+        blocks = await notion.page_blocks(t.token, f["id"], max_requests=MAX_BLOCK_REQUESTS)
         content, skipped = convert.page_markdown(blocks)
     except notion.TooLarge:
         return sync.give_up(f, result, "too_large")
@@ -583,4 +583,4 @@ async def _add_new_children(t: _Turn, children: list[str]) -> None:
             t.add(page)
 
 
-__all__ = ["turn"]
+__all__ = ["MAX_BLOCK_REQUESTS", "turn"]

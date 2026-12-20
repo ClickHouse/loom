@@ -32,6 +32,7 @@ from server.identity.api import ops_org_admins as org_admins
 from server.identity.api import ops_org_domains as org_domains
 from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
+from server.identity.api import ops_org_scim as org_scim
 from server.identity.api import ops_org_sso as org_sso
 from server.identity.api import ops_policy as policy
 from server.identity.api import ops_skills as skills
@@ -45,6 +46,7 @@ from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.insights.api import ops_usage as usage
 from server.knowledge.api import ops_archive_import as knowledge_archive_import
+from server.knowledge.api import ops_catalog as knowledge_catalog
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
@@ -107,6 +109,7 @@ _OPERATION_MODULES = (
     knowledge,
     knowledge_source_worker,
     knowledge_sources,
+    knowledge_catalog,
     knowledge_archive_import,
     knowledge_legal_holds,
     knowledge_source_live,
@@ -152,6 +155,7 @@ _OPERATION_MODULES = (
     org_admins,
     model_calls,
     org_retention,
+    org_scim,
     org_sso,
     org_issuers,
     org_domains,

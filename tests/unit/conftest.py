@@ -232,6 +232,44 @@ def _no_speaker_suppressions() -> Iterator[None]:
     ) = real  # type: ignore[assignment]
 
 
+@pytest.fixture(autouse=True)
+def _no_attribution_opt_outs() -> Iterator[None]:
+    """A meeting write and the sync gate read their namespace's attribution opt-out list,
+    and the governance worker the namespaces that hold one; here none holds one, with no
+    read. A test of the list replaces `attribution_optout.read`, or these two reads.
+    (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.knowledge.store import attribution_optout
+
+    async def no_row(org: str, namespace: str, **_: Any) -> str | None:
+        return None
+
+    async def none_listed(**_: Any) -> list[Any]:
+        return []
+
+    real = (attribution_optout.read_list, attribution_optout.namespaces_with_lists)
+    attribution_optout.read_list = no_row  # type: ignore[assignment]
+    attribution_optout.namespaces_with_lists = none_listed  # type: ignore[assignment]
+    yield
+    attribution_optout.read_list, attribution_optout.namespaces_with_lists = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _no_lifecycle_read() -> Iterator[None]:
+    """A search reads no archive of its hits' sources and namespaces, so they stay
+    unlabelled, with no read and no note; a test of archives replaces the read with
+    `monkeypatch.setattr(lifecycle, "read", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import lifecycle
+
+    async def unread(org: str, hits: Any, reach: Any) -> None:
+        return None
+
+    real = lifecycle.read
+    lifecycle.read = unread  # type: ignore[assignment]
+    yield
+    lifecycle.read = real  # type: ignore[assignment]
+
+
 @pytest.fixture
 def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every namespace's relation registry is the seed vocabulary, with no read: for a
@@ -879,9 +917,10 @@ class RequestMarkers:
 
 @pytest.fixture(autouse=True)
 def _no_authority_copy(request: pytest.FixtureRequest) -> Iterator[None]:
-    """An erasure and a redaction ask ClickHouse whether a `loom authority migrate`
-    pre-copy exists (`server.core.authority_copy.marker`): none does unless a test
-    is marked `authority_copy` and answers it. No `monkeypatch`, as above."""
+    """An erasure, a redaction, a privacy purge and an org's deletion ask ClickHouse whether
+    a `loom authority migrate` pre-copy exists (`server.core.authority_copy.marker`): none
+    does unless a test is marked `authority_copy` and answers it. No `monkeypatch`, as
+    above."""
     from server.core import authority_copy
 
     if request.node.get_closest_marker("authority_copy"):
@@ -1758,7 +1797,7 @@ def subjects_not_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
     none is revoked here."""
     import server.auth.revocation as revocation
 
-    async def _not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def _not_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return False
 
     monkeypatch.setattr(revocation, "subjects_revoked", _not_revoked)
@@ -1818,7 +1857,7 @@ def _nobody_deactivated_over_scim() -> Iterator[None]:
     no such table. test_scim.py drives the real read. No `monkeypatch`, as above."""
     from server.auth import scim
 
-    async def not_deactivated(email: str) -> bool:
+    async def not_deactivated(email: str, *, org: str = "") -> bool:
         return False
 
     from server.auth import authz

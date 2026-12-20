@@ -700,10 +700,12 @@ _MIRROR_ONLY = {
     "server/knowledge/app/mirrors.py",
     "server/knowledge/app/private_sync.py",
     "server/knowledge/app/source_access.py",  # the registry's own answers
+    "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
     "server/knowledge/domain/legal_holds.py",
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",
+    "server/live/app/fresh.py",  # a mirrored copy is re-read under its registration's id and access list
     "server/llm/endpoint_posture.py",  # a mirror's copies are restricted whatever the directory says
     "server/observability/events.py",  # `write_private_event`
 }

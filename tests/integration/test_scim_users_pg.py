@@ -7,7 +7,9 @@ by its userName in any case; a userName with a capital past ASCII is found in an
 and no second live user takes it; a userName, email or subject longer than an index entry
 holds is copied, written and found; SCIM's create, patch, deactivation, reactivation and
 delete write Postgres alone; the person check of a SCIM-enforced cell admits a person
-provisioned after the copy and refuses one deactivated after it; `_held_by_another_inactive`
+provisioned after the copy and refuses one deactivated after it, and admits a token's handle
+in an org other than the token's own through the account there that holds its person's
+verified address, read from the registry's and the links' heads; `_held_by_another_inactive`
 answers from the registry's, the links' and the users' heads, escaping the registry's emails
 in SQL as `pg.escape_text` does; the export carries a person deactivated after the upgrade;
 the cell token's deactivation still reaches every org; and the reads use their indexes
@@ -34,12 +36,13 @@ from server.auth import (
     pg_scim,
     revocation,
     scim,
+    scim_people,
     service_accounts,
     sso_links,
 )
 from server.cli import instance_export
 from server.core import cell, mode_steps, pg
-from server.core.ch import query_tag
+from server.core.ch import current_query_tag, query_tag
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import ch_client_from_env, register_rows, unique_org
@@ -152,27 +155,32 @@ async def _logged(tag: str) -> list[str]:
     return [str(q) for (q,) in rows]
 
 
-async def _account(ch: Any, org: str, owner: str, email: str) -> None:
-    """An SSO account of `owner` in `org` whose contact is `email`, as JIT makes one."""
+async def _account(
+    ch: Any, org: str, owner: str, email: str, *, password: str = "", active: bool = True
+) -> str:
+    """An SSO account of `owner` in `org` whose contact is `email`, as JIT makes one, or a
+    password account with `password`, active or not: its namespace."""
     now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    namespace = f"ns-{uuid.uuid4().hex[:8]}"
     await register_rows(
         ch,
         [
             {
                 "org": org,
-                "namespace": f"ns-{uuid.uuid4().hex[:8]}",
+                "namespace": namespace,
                 "owner_email": owner,
                 "contact_email": email,
-                "password_hash": "",
+                "password_hash": password,
                 "description": "",
                 "tags": [],
-                "active": True,
+                "active": active,
                 "visibility": "private",
                 "created_at": now,
                 "updated_at": now,
             }
         ],
     )
+    return namespace
 
 
 async def _boot(ch: Any, step: str) -> int:
@@ -230,11 +238,11 @@ async def test_the_copy_moves_every_user_and_a_deactivated_one_keeps_its_email_o
     )
     assert tuple(stored) == ("", f"Bób\x010-{u}", f"bob-{u}\x010@example.com")
     # The deactivated row keeps its email out, deleted ones too; a userName in any case finds it.
-    assert await scim.deactivated(bob) and await scim.deactivated(carol)
-    assert not await scim.deactivated(alice)
+    assert await scim.deactivated(bob, org="") and await scim.deactivated(carol, org="")
+    assert not await scim.deactivated(alice, org="")
     assert (await scim.find(f"BÓB\x00-{u.upper()}") or {}).get("email") == bob
     assert await scim.find(carol) is None
-    assert await scim.deleted_subjects([f"carol-{u}\x00", f"bob-{u}"]) == {f"carol-{u}\x00"}
+    assert await scim.deleted_subjects([f"carol-{u}\x00", f"bob-{u}"], org="") == {f"carol-{u}\x00"}
     assert await _boot(ch, scim.STEP) == 0
 
 
@@ -278,13 +286,13 @@ async def test_a_text_longer_than_an_index_entry_is_copied_written_and_found(
     assert (await scim.find(name.upper()) or {}).get("email") == email
     assert await scim.page(1, 10, email=email) == (1, [await scim.get(rows[0]["id"])])
     assert await scim.page(1, 10, email=twin, work=True) == (1, [await scim.get(rows[1]["id"])])
-    assert await scim.deactivated(email) and not await scim.deactivated(twin)
+    assert await scim.deactivated(email, org="") and not await scim.deactivated(twin, org="")
     org = unique_org("scim-long")
     await _account(ch, org, f"long-{long[:8]}", email)
     await _account(ch, org, f"twin-{long[:8]}", twin)
     assert await pg_scim.inactive_reaching("other", f"long-{long[:8]}")
     assert not await pg_scim.inactive_reaching("other", f"twin-{long[:8]}")
-    assert await scim.deleted_subjects([subject, f"{subject}-twin"]) == {subject}
+    assert await scim.deleted_subjects([subject, f"{subject}-twin"], org="") == {subject}
     # SCIM writes one as well.
     other = f"{secrets.token_hex(2000)}@example.com"
     made = await _create(other)
@@ -315,7 +323,7 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
         assert row["user_name"] == email and row["addresses"] == row["work_addresses"] == [email]
         assert (row["created_at"], row["updated_at"]) == (made["created_at"], made["updated_at"])
         assert row["folded"] == email
-        assert await scim.get(uid) == {k: v for k, v in row.items() if k not in ("org", "folded")}
+        assert await scim.get(uid) == {k: v for k, v in row.items() if k != "folded"}
 
         home = [{"value": f"Home-{u}@example.com", "type": "home"}]
         await scim.update(uid, user_name=f"Dana-{u}", emails=[*json.loads(row["emails"]), *home])
@@ -329,14 +337,14 @@ async def test_create_patch_deactivate_reactivate_and_delete_write_postgres_alon
         assert await scim.page(1, 10, email=f"home-{u}@example.com", work=True) == (0, [])
 
         await scim.update(uid, active=False)
-        assert not (await stored())["active"] and await scim.deactivated(email)
+        assert not (await stored())["active"] and await scim.deactivated(email, org="")
         await scim.update(uid, active=True)
-        assert (await stored())["active"] and not await scim.deactivated(email)
+        assert (await stored())["active"] and not await scim.deactivated(email, org="")
 
         assert await scim.delete(uid)
         row = await stored()
         assert row["deleted"] and not row["active"] and row["emails"] == "[]"
-        assert await scim.get(uid) is None and await scim.deactivated(email)
+        assert await scim.get(uid) is None and await scim.deactivated(email, org="")
         assert await scim.find(f"Dana-{u}") is None
     assert not [q for q in await _logged(tag) if "scim_users" in q]
 
@@ -397,6 +405,79 @@ async def test_a_scim_enforced_cell_admits_a_person_provisioned_after_the_copy(
     assert await refused(home, frank)
 
 
+async def test_another_org_admits_a_handle_through_the_account_that_holds_its_persons_address(
+    admin: Any, ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A handle of a token is the account the token's org holds under it. Another org admits
+    it through the one owner of its own active accounts that holds, verified, the address
+    that account holds verified, and only while the person is provisioned: statements on
+    the registry's and the links' heads, each for the org it reads, and none in ClickHouse.
+    An account of the same name with another address admits no one, an inactive account
+    that holds the address does not count, and two owners refuse."""
+    monkeypatch.setattr(settings, "cell", "first")
+    monkeypatch.setattr(settings, "scim_token", "lsc_first_" + "a" * 64)
+    monkeypatch.setattr(cell, "mode", lambda: "enforced")
+    monkeypatch.setattr(cell, "deployment_id", lambda: "it-deployment")
+    # A deactivation reads the service accounts, which refuse until their copy is done.
+    await _boot(ch, service_accounts.STEP)
+    await _boot_scim(ch)
+    strayed: list[str] = []  # the ClickHouse statements a decision sent
+
+    def watched(read: Any) -> Any:
+        async def recorded(sql: str, *a: Any, **k: Any) -> Any:
+            if current_query_tag() == "auth.scim_people":
+                strayed.append(sql)
+            return await read(sql, *a, **k)
+
+        return recorded
+
+    for method in ("query_all", "query_one"):
+        monkeypatch.setattr(ch, method, watched(getattr(ch, method)))
+    u = uuid.uuid4().hex[:8]
+    home, asked, third = (unique_org(f"scim-{org}") for org in ("home", "asked", "third"))
+    handle, address, other = f"pat-{u}", f"pat-{u}@example.com", f"quinn-{u}@example.com"
+    answers: list[bool] = []
+
+    async def refused(org: str) -> bool:
+        """What `scim.refuses_auth` asks of `org` for a token of `home` named `handle`."""
+        authz._ENDED.clear()  # a decision is remembered for a moment
+        answers.append(await scim.refuses_subject(handle, org=org, home=home))
+        return answers[-1]
+
+    await _account(ch, home, handle, address)
+    await _account(ch, third, handle, other)
+    linked = await _account(ch, asked, f"Patricia-{u}", address, password="argon2-hash")
+    # An inactive account of another owner there holds the address verified: it does not count.
+    await _account(ch, asked, f"left-{u}", address, active=False)
+    await _create(other)
+    made = await _create(address)
+    # The password account of the org asked holds the address unverified until it is linked.
+    assert not await refused(home) and await refused(asked)
+    await sso_links.link(address, [(asked, linked)], "test")
+    sent = await _statements(lambda: refused(asked))
+    assert answers[-1] is False
+    assert [(sql, args[:2]) for sql, args in sent[:4]] == [
+        (scim_people._PG_OWNER, (home, handle)),
+        (scim_people._PG_CONTACTS, (home, handle)),
+        (scim_people._PG_HOLDER, (asked, [address])),
+        (scim_people._PG_CONTACTS, (asked, f"patricia-{u}")),
+    ]
+    # The org that holds the name for another person's address admits no one.
+    assert await refused(third)
+    # A person who is not provisioned is refused by both orgs.
+    await scim.update(made["id"], active=False)
+    assert await refused(asked) and await refused(home)
+    await scim.update(made["id"], active=True)
+    assert not await refused(asked)
+    # An unlinked password account of another owner there holds the address unverified.
+    await _account(ch, asked, f"unlinked-{u}", address, password="argon2-hash")
+    assert not await refused(asked)
+    # A second owner there holds the address verified, in another case: two owners refuse.
+    await _account(ch, asked, f"second-{u}", address.upper())
+    assert await refused(asked)
+    assert strayed == []
+
+
 async def test_another_inactive_user_holds_the_subject_its_email_reaches(
     admin: Any, ch: Any
 ) -> None:
@@ -431,10 +512,10 @@ async def test_the_export_carries_a_person_deactivated_after_the_upgrade(
     u = uuid.uuid4().hex[:8]
     email = f"hana-{u}@example.com"
     made = await _create(email)
-    assert await instance_export.revocations(ch, [email]) == []
+    assert await instance_export.revocations(ch, [("acme", email)]) == []
     await scim.update(made["id"], active=False)
-    assert await instance_export.revocations(ch, [email]) == [
-        {"subject": email, "reason": "deactivated by SCIM"}
+    assert await instance_export.revocations(ch, [("acme", email)]) == [
+        {"org": "", "subject": email, "reason": "deactivated by SCIM"}
     ]
 
 
@@ -490,8 +571,8 @@ async def test_the_reads_use_their_indexes(admin: Any) -> None:
         "page by address": await _statements(lambda: scim.page(1, 100, email="u77@x.io")),
         "first page": await _statements(lambda: scim.page(1, 100)),
         "inactive": await _statements(lambda: pg_scim.inactive_reaching("id-1", "u300")),
-        "deleted subjects": await _statements(lambda: scim.deleted_subjects(["s3000"])),
-        "by id": await _statements(lambda: scim.any_deactivated(["u5@x.io"])),
+        "deleted subjects": await _statements(lambda: scim.deleted_subjects(["s3000"], org="")),
+        "by id": await _statements(lambda: scim.any_deactivated(["u5@x.io"], org="")),
     }
     wanted = {
         "find": ["scim_users_user_name_folded"],

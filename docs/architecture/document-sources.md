@@ -144,6 +144,39 @@ the markers with the table's other rows.
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### A repository's own documents in a collection
+
+A repository's Markdown files are no source: the code ingest pass writes them from the
+mirror it holds ([Markdown files as documents](../features/code-index/repositories.md#markdown-files-as-documents)).
+Its option can name a collection instead of the trunk code namespace, and the pass takes
+the place a source takes:
+
+- The collection is checked as a source's namespace is (`sources.place_refusal`): a
+  personal, inactive or unknown one takes no documents. `code.repo.set_documents` answers
+  such a collection, and one the caller does not administer, as a missing namespace; the
+  pass, finding it so later, writes and retires nothing and records
+  `collection_unavailable`.
+- In a collection the pass reads only its own addresses, `repo-doc:<repo id>:`, under its
+  own actor, so it never retires a source's copies or another repository's documents.
+  In the trunk, which belongs to one repository, it reads every address it wrote.
+- A move between namespaces retires first and writes after, across passes when the
+  budget runs out; the head row's `leaving` lists each (namespace, repository id) still
+  to retire, so a cut pass resumes and the repository's removal waits
+  (`DOCUMENTS_PLACED`). A move keeps no per-document setting: those settings belong to
+  the namespace the document was in.
+- Every branch of a remote writes the same addresses. A branch that stopped being the
+  trunk drops from its `leaving` list a collection the trunk's head row names under the
+  same id, and leaves one the trunk's option writes into alone until then, so it never
+  retires the documents the trunk's pass wrote there.
+- A document in a collection is placed: anchoring reads it as scoping no repository
+  (`scope_via` `placed`), so no anchor, mark or automatic anchor follows it, and the
+  repository's anchor switches keep governing only the documents that scope it.
+- The repository's document set card follows the documents
+  (`catalog_admin.repository_card`), so the collection's catalogue describes the set where
+  it is read. The card moves in the same checked write as any card field the call sends,
+  so a refused field moves nothing, and the repository's removal takes it back from the
+  collection before the erasure of its namespace.
+
 ### A file a required suite holds
 
 A file whose write a [required regression suite](regression-suites.md#every-write-of-a-document)
@@ -1627,7 +1660,9 @@ as today.
 So a file that two `namespace` sources reach is written once and read through one
 document. Between the owner's retirement and the other source's next listing of the
 file, the document is missing; that gap is the cost of keeping one owner per address
-there. A mirror pays duplicate chunks for a file two mirrored sources reach instead.
+there. A mirror stores duplicate chunks for a file two mirrored sources reach instead,
+and a later copy reuses the vectors an earlier copy of the same file already stored
+([vector cost](failure-and-recovery.md#vector-cost)).
 
 A mirrored predecessor never makes `add` of its name answer `SOURCE_DELETE_PENDING`,
 since mirror ownership goes by source id, and it counts toward no source quota while it
@@ -1946,6 +1981,23 @@ same code for any cause. The exceptions are these:
    probe's sampled items and their codes, and the oldest listing start), its sync and
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
    `knowledge.source.inspect` and the erasure ops.
+
+The catalogue (`knowledge.catalog`) applies the rule item by item through one function,
+`catalog_card.visible_item`. An item of a mirrored source shows in full to a reader one of
+its copies' access lists admits, counted from those copies alone (exception 1), and to a
+platform admin with every copy counted (exception 4). An administrator of a source no
+person owns whom the lists do not admit sees its name, confirmation, follow state and
+listing state, each a code (exception 3), and nothing counted; anyone else sees nothing of
+it, an administrator of a connected source or of a worker's source included. A reader is
+admitted to an item through the copies counted under it, which only an item a copy's
+address names has (a chat channel): an item whose copies no address names, such as a
+folder, admits no reader and shows only to the two kinds of administrator, while the
+copies a reader may read still count toward the source's total. With sign-in off, or on a
+call that carries no principal, the grant check passes any role, so there no caller is
+such an administrator. The source's counts and clocks are written in its mirror at the end
+of its sync turn and read in the request's private scope once the request is marked; an
+administrator gets the clocks a listing sets as codes, and their times go to a platform
+admin alone.
 
 The rule covers Loom's records, application logs, spans, metrics and caller-visible
 answers. Database-native query, error, mutation, text, profile and trace logs remain
@@ -2861,7 +2913,8 @@ rewritten to a sentinel, and no native Meet API fallback remains.
 
 A `slack` source reads named public channels through the bot token of an internal app
 the operator creates for its own workspace ([Slack channels](../guides/slack-channels.md)).
-Its items are channels by id (`{type: channel, id: C…}`, 1 to 50), each stamped with the
+Its items are channels by id (`{type: channel, id: C…}`) and at most one follow item
+([the follow item](#the-follow-item)), 1 to 50 in all, each channel stamped with the
 time reading started (`read_from`, set by the server, never taken from a caller), and its
 config holds `backfill_days` (0 to 3,650, 30 by default) and the workspace's `team_id`. A
 thread is read when its first message is at most `backfill_days` before its channel's
@@ -2874,14 +2927,15 @@ never reads further back than the members were told.
 An update changes `backfill_days` with no new `read_from`, so every channel's floor moves
 by the difference. A wider window changes the notice and needs `members_notified`, as an
 added channel does; without it the call answers the notice and every kept readable
-channel with the probed ones in `detail.channels`, and writes nothing. A changed window
-writes the row's config and the state's `slack_config` copy. One that moves a channel's
-floor down (`_deepens`: a wider window, unless a retention no longer than the held window
-keeps every floor at its cut-off) also writes a full sync request, so every channel's
-next walk lists down to the new floor; any other request the update writes keeps a full
-one that waits. A narrower window removes nothing. A window above 365 days is gated on
-`SLACK_BACKFILL_MIGRATION` (`source_gates.gate_of`), on add and on update, since a
-process a release behind bounds it at 365.
+channel, the followed ones read included, with the probed ones in `detail.channels`, and
+writes nothing. A changed window writes the row's config and the state's `slack_config`
+copy. One that moves a channel's floor down, a followed one's included (`_deepens`: a
+wider window, unless a retention no longer than the held window keeps every floor at its
+cut-off) also writes a full sync request, so every channel's next walk lists down to the
+new floor; any other request the update writes keeps a full one that waits. A narrower
+window removes nothing. A window above 365 days is gated on `SLACK_BACKFILL_MIGRATION`
+(`source_gates.gate_of`), on add and on update, since a process a release behind bounds
+it at 365.
 
 `server/clients/slack.py` sends every request to `https://slack.com/api` and refuses a
 redirect. `auth.test` is the first call of a probe and of every turn: a token is accepted
@@ -2937,6 +2991,91 @@ channel's `read_from`, `name`, `status` and `stopped_at`; an entry made for anot
 build's rewrite of the row leaves in place (`slack_sources.config_of`). With no `team_id`
 in either, a turn takes the workspace of the documents stored, and the token's only when
 none is stored, so another workspace's token is never recorded as the source's.
+
+### The follow item
+
+A follow item (`{type: follow, include: [...], exclude: [...]}`, one per source, counted
+as one of its 50 items) names channels by pattern instead of by id: each turn lists the
+public channels the app is in (`users.conversations`, at most `FOLLOW_CHANNEL_PAGES`
+pages) and follows those whose names match (`slack_follow.resolve`). A matched channel
+first waits for its notice (`pending_notice`), and nothing of it is read. Reading starts
+only once a person confirms the notice was posted in it (`confirm_channels` with
+`members_notified`, an update alone in its call), because a pattern can match a channel
+created long after the source was added, whose members were never told; an attestation
+on the add would speak for channels that do not exist yet. So adding or changing a
+follow item needs no attestation, and each channel's confirmation is the statement the
+notice rule needs, made by a person (MCP refuses it, as it refuses `members_notified`)
+and recorded in the update's audit row with the channel ids and the notice's SHA-256.
+
+The confirmation is stored in the sync state (`follow_confirmed`: per channel, when and
+the SHA-256 of the notice), which only `confirm_channels` writes and every turn reads
+again, so a turn that crosses a confirmation keeps it. The hash is checked when a channel
+starts reading: a waiting channel, or a stopped one the app rejoined, is read from the
+confirmation (`read_from`, the read floor `backfill_days` before it) only when the stored
+hash equals the hash of the notice as it reads now, so a confirmation given before a new
+window, retention or opt-out reaction changed the notice starts nothing, and a channel
+back from private waits for its notice again. A channel already read goes on being read
+after a notice change, as a channel item does. A channel the app left, or that turned
+private or was deleted, stops after `ABSENT_LIMIT` complete listings without it; one a
+pattern no longer matches stops at once. A channel whose copies the source keeps is
+looked up on its own when a listing misses it, at most `FOLLOW_LOOKUPS` a turn, taken in
+id order from where the last turn's lookups ended (`follow_lookup_cursor`), on every turn
+whose listing was read, whole or cut at its pages: one turned private or deleted has its
+copies removed even while its resolutions fail. A waiting channel, or one left out past
+the follow limit before it was read, is dropped instead, nothing of it read: after
+`ABSENT_LIMIT` listings without it, at once when a pattern no longer matches it, and a
+waiting one at once when it turned shared or archived. A stopped channel's copies are
+retired with `scope_change`, so a rejoin under the same notice restores them; a private,
+shared or deleted one's are removed as any channel item's are, and its entry is kept,
+never dropped or trimmed, until that removal is done. Past
+`knowledge_source_follow_max_channels` the channels left out are named (`follow_capped`)
+and not read. The places go to the channels read, then the waiting ones, then the ones
+back after they stopped, then the newly matched ones, so a lower limit leaves out a
+waiting channel before a read one. A read channel left out that the listing shows private
+or shared takes that status, as the channel check sets it on a channel it reads, so its
+copies are removed as a read one's. A channel an older Slack source of the namespace and
+workspace holds is left to it (`overlap`). A followed channel that
+holds no walk (waiting, stopped, an older source's, or left out before it was read) keeps
+only its name, status, removal and follow keys in `slack_channels`, so a follow item of
+thousands of channels keeps the sync state small. A listing that fails or runs past its
+pages, or a turn that cannot read the older sources or build the notice, moves no
+channel's follow state, follows no new channel and retires nothing (`follow_read:
+failed`). A cut listing, or an unread list of the older sources or notice, keeps reading
+the channels already `reading` that the listing shows and the patterns still match
+(`slack_follow.still_read`), the channel check reusing that listing; a failed listing
+reads none. One the listing misses waits for a complete listing, which alone can count it
+missing. A channel item the patterns match is read as the item.
+
+Every reader of the waiting channels applies one rule (`slack_follow.waits`): the entry
+is `pending_notice`, the current patterns still match its name (one whose name no
+listing gave yet counts as matched), and no confirmation of the notice as it reads now
+started it. A new `exclude` pattern therefore takes a waiting channel out of the count,
+the source's details and the worklist at once, and a confirmation naming it is refused
+(`not_pending`), before a resolution that lists it drops it with nothing read. A
+complete resolution and a confirmation store how many channels wait for their notice and
+the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
+since) in the sync state, for a reader of the state alone; a notice or follow patterns
+changed since move them only at the next complete resolution or confirmation, a removed
+follow item clears them at once, and a follow item change asks for a turn at once. Every
+turn recorded while the source holds no follow item clears the follow keys again
+(`slack_follow.clear_follow_state`, under the sources lease), so a turn that resolved
+the item before its removal and ended after it, or one an earlier build recorded, leaves
+no waiting channel behind for the readers below. A list or inspect answer, which builds
+the notice, counts the waiting channels itself, from the entries, the patterns and the
+confirmations against the notice as it reads now, so a confirmation, a notice change or
+a new pattern shows at once.
+
+Three readers take the waiting channels from the sync state. The namespace worklist's
+`channel_pending_notice` kind lists each one to an admin of the namespace by the same
+rule (`slack_follow.waiting`), so neither a confirmation nor a new `exclude` pattern
+waits for a turn.
+`ops.incidents` reads `follow_pending_oldest` of the org's served Slack sources and
+names each whose oldest wait began
+`knowledge_source_pending_notice_incident_days` ago or earlier (`notice_waiting`). Under
+the Postgres authority that read casts only the extracted `follow_pending_oldest` object
+to `jsonb`, as the rest of the detail may hold text `jsonb` refuses. The gauge
+`loom.knowledge.slack_follow_lag_seconds` reads the same time for its `notice_overdue`
+check, the seconds past that bound.
 
 ### Reading and following a channel
 
@@ -3329,7 +3468,7 @@ source's turns come once per sweep of the rotation rather than once per pass, it
 times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
 a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
 `knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
-The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
+The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`; `notice_overdue` is the notice wait described above)
 reads the oldest follow time of the active Slack sources from their sync state. Under the
 Postgres authority the source sync worker reads those times from Postgres after each pass,
 since the ClickHouse rows are the first boot's frozen copy. The process that runs the

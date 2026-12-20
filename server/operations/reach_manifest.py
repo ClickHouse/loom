@@ -287,6 +287,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "collection.settings_set": ("sdk_method",),
     "conflicts.allowlist_list": (
         "sdk_method",
         "dashboard",
@@ -616,6 +617,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.catalog": ("sdk_method",),
     "knowledge.citations.check": (
         "sdk_method",
         "dashboard",
@@ -876,6 +878,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.update": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.worker.claim": ("sdk_method",),
@@ -975,10 +978,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "live.source.add": ("sdk_method",),
+    "live.source.approve": ("sdk_method",),
     "live.source.check": ("sdk_method",),
     "live.source.list": ("sdk_method",),
     "live.source.remove": ("sdk_method",),
     "live.source.rotate": ("sdk_method",),
+    "live.source.set_spec": ("sdk_method",),
     "memory.agents_list": (
         "sdk_method",
         "dashboard",
@@ -1375,6 +1380,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "namespace.get": (
         "sdk_method",
+        "sdk_example",
         "plugin_hook",
         "dashboard",
     ),
@@ -1543,6 +1549,8 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "org.retention": ("sdk_method",),
+    "org.scim.issue": ("sdk_method",),
+    "org.scim.revoke": ("sdk_method",),
     "org.set_model_calls": (
         "sdk_method",
         "dashboard",

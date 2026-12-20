@@ -410,6 +410,11 @@ module ClickHouse
       CODE = "DIRECTORY_RECONCILING"
     end
 
+    # `DOCUMENTS_PLACED`: Server code
+    class DocumentsPlaced < Error
+      CODE = "DOCUMENTS_PLACED"
+    end
+
     # `DOMAIN_CLAIMED`: HTTP 409. 409 — another org verified this mail domain (docs/architecture/cells.md, "Platform sign-in"): one org holds a domain.
     class DomainClaimed < Error
       CODE = "DOMAIN_CLAIMED"
@@ -585,6 +590,11 @@ module ClickHouse
       CODE = "INVALID_AGG"
     end
 
+    # `INVALID_COLLECTION`: Server code
+    class InvalidCollection < Error
+      CODE = "INVALID_COLLECTION"
+    end
+
     # `INVALID_EMAIL`: Server code
     class InvalidEmail < Error
       CODE = "INVALID_EMAIL"
@@ -598,6 +608,11 @@ module ClickHouse
     # `INVALID_IDENTIFIER`: Server code
     class InvalidIdentifier < Error
       CODE = "INVALID_IDENTIFIER"
+    end
+
+    # `INVALID_LINK_RULES`: Server code
+    class InvalidLinkRules < Error
+      CODE = "INVALID_LINK_RULES"
     end
 
     # `INVALID_SCOPE`: Server code
@@ -880,7 +895,7 @@ module ClickHouse
       CODE = "ORG_REGISTRY_REQUIRED"
     end
 
-    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), and an org's own cell for its `remove_org_admin`.
+    # `ORG_REGISTRY_UNAVAILABLE`: HTTP 503. 503 — the org ops need the router's org directory, which the first cell of a router serves (`LOOM_CELL` set, under the Postgres authority), an org's own cell for its `remove_org_admin`, and…
     class OrgRegistryUnavailable < Error
       CODE = "ORG_REGISTRY_UNAVAILABLE"
     end
@@ -1493,6 +1508,7 @@ module ClickHouse
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
       "DEPENDS_ON_NOT_LINKED" => DependsOnNotLinked,
       "DIRECTORY_RECONCILING" => DirectoryReconciling,
+      "DOCUMENTS_PLACED" => DocumentsPlaced,
       "DOMAIN_CLAIMED" => DomainClaimed,
       "DRAFT_LIMIT" => DraftLimit,
       "DRAFT_OUTDATED" => DraftOutdated,
@@ -1528,9 +1544,11 @@ module ClickHouse
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
       "INVALID_AGG" => InvalidAgg,
+      "INVALID_COLLECTION" => InvalidCollection,
       "INVALID_EMAIL" => InvalidEmail,
       "INVALID_FORMAT" => InvalidFormat,
       "INVALID_IDENTIFIER" => InvalidIdentifier,
+      "INVALID_LINK_RULES" => InvalidLinkRules,
       "INVALID_SCOPE" => InvalidScope,
       "KEY_HOLDS_FACT" => KeyHoldsFact,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,

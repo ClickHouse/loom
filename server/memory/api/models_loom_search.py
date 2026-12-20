@@ -31,8 +31,10 @@ from typing_extensions import TypedDict
 
 from server.core.read_envelope import Applied, Coverage, CoverageView
 from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.base import MCP_HIDDEN
 
 # The corpora `search.query` searches; the live sources are asked for by `live`.
 SectionName = Literal["memory", "knowledge", "profile", "conversations", "tracker"]
@@ -124,6 +126,10 @@ class SearchInput(BaseModel):
     # How much the coverage block lists: `summary` keeps it within 1,000 characters,
     # `full` lists every leg, source and namespace; default `summary`.
     coverage: CoverageView = "summary"
+    # How knowledge hits of archived sources and namespaces rank, as on knowledge.search:
+    # `include` (the default) keeps their rank, `down_rank` multiplies their score by the
+    # namespace's factor, `exclude_archived` leaves them out and counts them in coverage.
+    lifecycle: LifecycleOption = Field(default="include", json_schema_extra=MCP_HIDDEN)
 
     @field_validator("phrase")
     @classmethod

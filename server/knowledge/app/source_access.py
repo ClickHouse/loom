@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -22,7 +23,7 @@ from server.knowledge.app import coverage_tally
 from server.knowledge.domain.access_list import UNREAD, AccessList, allows, from_json
 from server.knowledge.domain.document_access import fresh, source_id
 from server.knowledge.domain.serving import Serving
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import KnowledgeSource, is_worker_source
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import source_access as store
 from server.observability import degradations
@@ -32,6 +33,10 @@ from server.settings import settings
 
 def now() -> datetime:
     return datetime.now(UTC)
+
+
+# One access list of a mirrored source's copies: (mirror, source id, the stored list).
+AccessSet = tuple[str, str, str]
 
 
 @dataclass(frozen=True)
@@ -184,6 +189,47 @@ class ReadPlan:
                 self.failed = True
                 return []
 
+    async def admits(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
+        """The access sets whose list admits the plan's reader now: a set of a source the
+        plan binds with a current listing, its list's owner as their canonical subject and
+        its groups read fresh for the reader, judged as `current_evidence` judges a copy.
+        Every copy a set stands for carries its one list, so admission to the set is
+        admission to each. A failed read fails the whole plan and admits nothing, as one of
+        `check` does."""
+        async with self._checking:
+            if self.failed or self.unread or not self.sources or not sets:
+                return frozenset()
+            set_query_tag("knowledge.mirror.check")
+            try:
+                # Decision statements: a wrong read admits a count to a reader.
+                with sequential_reads(), private_work(), decision_reads():
+                    await self._refresh_scope()
+                    return await self._admitted_sets(sets)
+            except Exception:  # noqa: BLE001 — a failed evidence read must disclose no partial answer
+                self.failed = True
+                return frozenset()
+
+    async def _admitted_sets(self, sets: Sequence[AccessSet]) -> frozenset[AccessSet]:
+        reader = self.reader
+        bound = [s for s in dict.fromkeys(sets) if (s[0], s[1]) in self.sources]
+        lists = {s: from_json(s[2]) for s in bound}
+        wanted = sorted({(ns, sid, g) for (ns, sid, _), a in lists.items() for g in a.groups})
+        groups = await self._fresh_groups(wanted, reader) if reader and reader.emails else {}
+        owners: dict[str, str] = {}
+        out: set[AccessSet] = set()
+        for (ns, sid, raw), access in lists.items():
+            evidence = AccessEvidence(
+                ns,
+                sid,
+                access,
+                await self._owner_subject(access, owners),
+                tuple(groups.get((ns, sid), {}).items()),
+                reader.emails if reader else frozenset(),
+            )
+            if self.current_evidence(evidence):
+                out.add((ns, sid, raw))
+        return frozenset(out)
+
     async def count_stale(self, candidates: list[dict[str, Any]], *, chunks: bool = False) -> None:
         """Count as `acl_stale` the copies among a bounded batch, read from the mirrors of
         `stale_sources`, whose access list admits the reader (`readable`). None is
@@ -282,24 +328,28 @@ class ReadPlan:
             if chunks and not pg.enabled() and int(candidate["revision"]) != doc["revision"]:
                 continue
             access = permissions[pair]
-            owner = ""
-            if access.owner and reader:
-                if access.owner not in owners:
-                    owners[access.owner] = await canonical_subject(self.org, access.owner)
-                owner = owners[access.owner]
             out.append(
                 Admitted(
                     original,
                     candidate,
                     doc,
                     access,
-                    owner,
+                    await self._owner_subject(access, owners),
                     tuple(groups.get(key, {}).items()),
                     reader.emails if reader else frozenset(),
                     heads[pair].serving if pg.enabled() else None,
                 )
             )
         return out
+
+    async def _owner_subject(self, access: AccessList, owners: dict[str, str]) -> str:
+        """The canonical subject of the list's owner, read once per owner into `owners`;
+        '' for a list with no owner or a plan with no reader."""
+        if not access.owner or not self.reader:
+            return ""
+        if access.owner not in owners:
+            owners[access.owner] = await canonical_subject(self.org, access.owner)
+        return owners[access.owner]
 
     async def _groups(
         self,
@@ -316,31 +366,87 @@ class ReadPlan:
             for group in access.groups
             if (ns, source_id(uri, docs[(ns, uri)]["tags"])) in sources
         ]
+        return await self._fresh_groups(wanted, reader)
+
+    async def _fresh_groups(
+        self, wanted: list[tuple[str, str, str]], reader: ReaderIdentity
+    ) -> dict[tuple[str, str], dict[str, datetime]]:
+        """Of the `wanted` (mirror, source id, group) triples, the groups that hold one of the
+        reader's emails, by (mirror, source id), each with when it was read: only a read
+        within the bound, or under `keeps_stale` any read."""
         rows = await store.group_members(self.org, wanted) if wanted else []
         found: dict[tuple[str, str], dict[str, datetime]] = {}
-        requested = set(wanted)
+        requested, at = set(wanted), now()
         # A group read past the bound is kept with its time under `keeps_stale`:
         # `current` leaves it out and `readable` counts it.
         for row in rows:
-            key = (row["namespace"], row["source_id"], row["group"])
-            if (
-                key not in requested
-                or row["deleted"]
-                or not (
-                    self.keeps_stale
-                    or fresh(row["read_at"], now(), settings.knowledge_source_acl_stale_seconds)
-                )
-            ):
-                continue
-            members = {email.strip().lower() for email in row["members"]}
-            if reader.emails.intersection(members):
-                found.setdefault(key[:2], {})[row["group"]] = row["read_at"]
+            if _member_evidence(row, requested, reader.emails, at, keep_stale=self.keeps_stale):
+                key = (row["namespace"], row["source_id"])
+                found.setdefault(key, {})[row["group"]] = row["read_at"]
         return found
 
 
 def _address(item: Admitted) -> tuple[str, str]:
     """The copy's own address: its mirror and its source URI."""
     return item.candidate["namespace"], item.candidate["source_uri"]
+
+
+def _member_evidence(
+    row: dict[str, Any],
+    requested: set[tuple[str, str, str]],
+    emails: frozenset[str],
+    at: datetime,
+    *,
+    keep_stale: bool = False,
+) -> bool:
+    """Whether a `group_members` row proves a reader with `emails` is in its group: a
+    (namespace, source_id, group) asked for, not deleted, read within
+    `knowledge_source_acl_stale_seconds` of `at` (or at any time with `keep_stale`), and
+    listing one of `emails`."""
+    return (
+        (row["namespace"], row["source_id"], row["group"]) in requested
+        and not row["deleted"]
+        and (keep_stale or fresh(row["read_at"], at, settings.knowledge_source_acl_stale_seconds))
+        and not emails.isdisjoint(email.strip().lower() for email in row["members"])
+    )
+
+
+async def current_access_admits(
+    org: str, copy_namespace: str, source_id: str, access: AccessList, *, reader: str
+) -> bool:
+    """Whether `reader` passes `access`, an item's list as its upstream reads it now, as a
+    mirror read admits a copy: by the reader's verified identity, the list's canonical
+    owner and the source's group evidence read within `knowledge_source_acl_stale_seconds`.
+    An empty reader, or one with no verified identity, passes only a list open to anyone.
+    An unread list or any failure to read the evidence answers False."""
+    if access.unread:
+        return False
+    try:
+        # Decision statements: a wrong read admits an item to a reader.
+        with sequential_reads(), private_work(), decision_reads():
+            identity = await resolve_reader(org, reader) if reader else None
+            if identity is None:
+                return allows(access, subject="")
+            owner = await canonical_subject(org, access.owner) if access.owner else ""
+            groups: frozenset[str] = frozenset()
+            if access.groups and identity.emails:
+                wanted = {(copy_namespace, source_id, group) for group in access.groups}
+                at = now()
+                groups = frozenset(
+                    row["group"]
+                    for row in await store.group_members(org, sorted(wanted))
+                    if _member_evidence(row, wanted, identity.emails, at)
+                )
+    except Exception:  # noqa: BLE001 — unreadable access evidence admits nobody
+        return False
+    return allows(
+        access,
+        subject=identity.subject,
+        canonical_owner=owner,
+        emails=identity.emails,
+        domains=identity.domains,
+        groups=groups,
+    )
 
 
 def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) -> bool:
@@ -361,6 +467,15 @@ def _head_serves(head: store.ReadHead, candidate: dict[str, Any], chunks: bool) 
 def _worker_copies() -> bool:
     """Whether worker rows join the mirror's registrations: only while copies are on."""
     return settings.knowledge_source_worker_copies_enabled
+
+
+def admin_reads_listing(auth: AuthInfo | None, src: KnowledgeSource) -> bool:
+    """Whether an administrator of `src`'s namespace may be shown what its mirror's listing
+    says of it (docs/architecture/document-sources.md, exception 3): only on a deployment
+    that requires sign-in and on a call that carries a principal, since with sign-in off
+    the grant check passes any role, and never for a worker source. The caller checks the
+    admin grant itself."""
+    return settings.auth_actually_required() and auth is not None and not is_worker_source(src)
 
 
 async def has_active_mirrored_sources(org: str, namespace: str) -> bool:

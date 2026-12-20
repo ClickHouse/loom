@@ -330,7 +330,7 @@ MOVED: dict[str, dict[str, str]] = {
     "org_model_calls": {
         "server/identity/store/model_calls.py:insert_row": "pg:server.core.pg_model_calls.write",
         "server/identity/store/model_calls.py:get": "pg:server.core.pg_model_calls.row",
-        "server/identity/store/model_calls.py:copy_step": "copy",
+        "server/boot.py:_copy_model_calls": "copy",
         "server/llm/customer.py:_read": "pg:server.core.pg_model_calls.switched_off",
         "server/memory/app/extraction_queue.py:drop_waiting": (
             "pg:server.core.pg_model_calls.long_off"
@@ -371,7 +371,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/memory/app/namespace_types.py:_type_rows": (
             "pg:server.core.pg_namespace_types.listed"
         ),
-        "server/memory/app/namespace_types.py:copy_step": "copy",
+        "server/boot.py:_copy_types": "copy",
         # The types commit in the head's transaction (`_write_registered`).
         "server/identity/app/namespace.py:handle_namespace_register": (
             "pg:server.core.pg_namespace_types.put"
@@ -382,6 +382,64 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.core.pg_namespace_types.in_orgs"
         ),
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "org_retention": {
+        # The three cell-wide passes are not sites: `pg_org_retention.source` gives what
+        # they read, the table itself under ClickHouse-only.
+        "server/identity/store/retention.py:org_days": "pg:server.core.pg_org_retention.days",
+        "server/identity/store/retention.py:org_row": "pg:server.core.pg_org_retention.row",
+        "server/identity/store/retention.py:insert_org_row": (
+            "pg:server.core.pg_org_retention.write"
+        ),
+        "server/boot.py:_copy_org_retention": "copy",
+        "server/storage/retention_overrides.py:fetch_org_defaults": (
+            "pg:server.core.pg_org_retention.defaults"
+        ),
+        "server/erasure/store/retention_backfill.py:_org_items": (
+            "pg:server.core.pg_org_retention.page"
+        ),
+        # Beside the head's row, in its statement (`pg_registry.ORG_DAYS`).
+        "server/identity/app/namespace.py:_registry_row": "pg:server.core.pg_registry.row",
+        "server/knowledge/store/conversations.py:session_reach_rows": (
+            "pg:server.core.pg_registry.select"
+        ),
+        # Past-time's directory leg, which the Postgres mode does not read.
+        "server/memory/store/past_time.py:<module>": "ch_only",
+        "server/core/governance_fields.py:<module>": "classification",
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "sql_access": {
+        "server/insights/store/sql_access.py:grants": (
+            "pg:server.insights.store.pg_sql_access.grants"
+        ),
+        "server/insights/store/sql_access.py:covering": (
+            "pg:server.insights.store.pg_sql_access.covering"
+        ),
+        # `rescope`'s ClickHouse-only read and write: under Postgres both are
+        # `pg_sql_access.rescope`'s transaction.
+        "server/insights/store/sql_access.py:held": "ch_only",
+        "server/insights/store/sql_access.py:write_rows": "ch_only",
+        "server/insights/store/sql_access.py:copy_step": "copy",
+        # The copy's refusal while the SQL surface still reads the ClickHouse table.
+        "server/insights/store/sql_access.py:_require_moved": "copy",
+        # STATE_TABLES' leg, left out under Postgres (`ledger_reads.pg_answered_tables`).
+        "server/identity/store/namespace_census.py:<module>": (
+            "pg:server.erasure.store.steps_pg.pg_holds_namespace"
+        ),
+        "server/erasure/store/census.py:<module>": "classification",
+        "server/erasure/store/org_scope.py:<module>": "classification",
+    },
+    "instances": {
+        "server/core/instances.py:<module>": "ch_only",
+        "server/core/instances.py:beat": "pg:server.core.pg_instances.upsert",
+        # `read_live`'s KeeperMap read: under Postgres it reads `pg_instances.live`.
+        "server/core/instances.py:_read_live_keeper": "ch_only",
+        "server/core/instances.py:read_below": "pg:server.core.pg_instances.below",
+        "server/core/instances.py:_prune": "pg:server.core.pg_instances.prune",
+        "server/core/instances.py:copy_step": "copy",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
     },

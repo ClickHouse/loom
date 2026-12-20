@@ -9,9 +9,10 @@ kind's listing is proven per person.
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
-contract order. No path stores a qualification report, serves by mode, computes a
-clock's state or opens a deletion incident, so a source reads as its kind and its
-settings decide.
+contract order. No path stores a qualification report or serves by mode, so a source
+reads as its kind and its settings decide. The catalogue shows each source's mode, from
+the words its kind declares with none proven, and its clocks
+([clocks on a card](#clocks-on-a-card)).
 
 ## Capability words
 
@@ -157,6 +158,70 @@ cannot be read.
 value, so an admin may tighten a bound and never loosen it. `clamp_deletion` caps a
 declared deletion bound at the caller's `deletion_max_s`.
 
+### Clocks on a card
+
+The governance worker's catalogue leg computes each source's clocks at every refresh
+(`catalog_stats.clocks_of`) and keeps them in the source's clocks row of
+`loom.knowledge_source_stats`. `knowledge.catalog` answers them on its card
+([catalogue](../features/knowledge.md#catalogue)) with each state judged again at read
+from the clock's time and bound (`catalog_stats.judged`), so a state never outlives the
+refresh that wrote it. The bounds come from the settings:
+content three times `knowledge_source_sync_interval_seconds`, permissions and
+discoverability `knowledge_source_acl_stale_seconds`, and deletion
+`knowledge_source_deletion_lag_max_seconds`, a worker source's
+`knowledge_source_worker_copy_withhold_seconds` clamped to it. Content reads the last
+complete turn, else the last sync; deletion reads the last full listing; a worker
+source's both read its last verified turn. Permissions applies to a mirrored source
+alone, discoverability to none yet. Mirrored and worker copies always withhold on the
+deletion clock. A source shown to every reader of its namespace flags it, and with no
+full listing within twice its bound is an `ops.incidents` incident of kind
+`source_contract` with reason `deletion_lag`; a source with no full listing yet is judged
+from when it was added, so a new one raises none before its first listing could
+complete. The clocks row keeps from when the source raises it, and `ops.incidents`
+compares that time with its own, so the incident starts on time between refreshes. A
+removed source, or a source of a deactivated namespace, raises none: no pass refreshes
+it, and its last clocks row stays until the table's TTL.
+
+### Card examples
+
+A card's examples are the questions its admin says the source answers, each with the
+facet tags it filters by and the fields it relies on
+([card examples](../features/knowledge.md#card-examples-and-field-checks)).
+`catalog_probe.run` searches each example the card shows over the source's copies as a
+viewer of the namespace in no group, so it proves what any reader finds and nothing a
+mirror's access lists keep to their readers; its results index the shown list, so an
+example the lint now catches is neither run nor shown. It calls the search past the
+transport, so it passes the namespace's gate itself first: a collection admits only
+through grants and a restricted namespace only through a grant of the reader's own, and
+the probe holds none, so there every example is `unknown`. It takes no lease: it writes
+only its probe row in the source's namespace, and of two runs at once the newest row is
+read. The update that changes the examples starts a run without waiting for it; the
+catalogue leg's probe lane runs the examples again when the probe row was made for other
+examples (it names their digest) or is a day old, one card at a time beside the retags. A
+run that could not search an example, or whose search found nothing while it noted a part
+it could not read (a mirror's unread evidence), records it as `unknown`, which flags
+nothing, so an embedder or evidence outage raises no incident. A failed check of a
+mirror's candidates is noted for no reader, so that the answer says nothing of what
+matched, and the probe reads it as any reader does: `no_hit`.
+
+A source's fields come from the server, not from its worker. At the end of a full
+listing that completed (a worker's `done` commit of a whole listing, or a native turn
+that was full, complete and `ok`), `catalog_probe.record_fields` starts a task that reads
+the distinct tag prefixes of the source's live copies and keeps them in its fields row,
+so neither the commit's answer nor the sync turn waits for the read. After such a
+listing those copies are the documents it listed, the unchanged ones a worker did not
+send included, so a field only unchanged documents carry is never flagged as missing.
+An example field outside that set is missing. When it changes the verdict, or the last
+probe flags the card, the examples run again, so a card flagged before its source's
+first listing clears once that listing ends. A mirrored source's fields are not read:
+the governance figures are public and nothing of a mirror leaves it.
+
+A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
+with reason `card_probe_failing`, in the same statement as `deletion_lag`
+(`catalog_store.contract_incidents`), and each governance pass publishes the count of
+active sources whose newest probe row flags their card as
+`loom.catalog.cards_probe_failing`, which the alert `LoomCatalogCardProbeFailing` reads.
+
 ## Native kinds
 
 Each native kind declares a fixed set of words (`NATIVE_WORDS`). A word it holds in
@@ -279,10 +344,11 @@ The recording:
 - Walks the endpoints the kind's listing reads: search for pages and for data sources,
   each data source's query, the block children of each page found, with every nested
   block and each synced copy's original as the server's client reads them, the child
-  pages and child databases in those blocks, and page reads. A child page counts as
-  listed only once its own read answers, as the server's sync lists a child page: the
-  block that names it is there whether or not the person may open it. A listing that
-  reads another endpoint needs this walk extended and a new recording first.
+  pages and child databases in those blocks, and page reads. A page in the trash is never
+  listed, as the server's sync reads it as absent. A child page counts as listed only once
+  its own read answers, as the server's sync lists a child page: the block that names it
+  is there whether or not the person may open it. A listing that reads another endpoint
+  needs this walk extended and a new recording first.
 - Writes one file a request, `persons/<name>/<epoch>/<nnnn>.json`: the method, path,
   query and a POST's body, and the answer's status and body. No header is recorded.
 - Sends requests one at a time at the store's documented rate, with the API version the
@@ -292,7 +358,7 @@ The recording:
   refusal. A 403 or 404 on a read after search is recorded and the object skipped, and a
   synced copy whose original answers 403 or 404 is marked unreadable. A 403 or 404 on a
   later page of a listing stops the run, so what the earlier pages listed is never
-  dropped.
+  dropped. A listing whose next cursor is one it already followed stops the run too.
 - Leaves a stopped run's `persons/<name>/<epoch>/` directories in place and refuses to
   record that epoch into them again, naming each one to remove. The ground truth is
   copied only after every e0 walk ends, so a stopped e0 run leaves none and an e1 run
@@ -305,12 +371,15 @@ The recording:
 `neutralize` rewrites the whole tree, ground truth included, with one map held in memory:
 each id becomes the same neutral id in every file, each address `user-<n>@example.test`
 and each user's name `user-<n>`, in the user's own record and in the text of a mention of
-them. Avatars are dropped. Page links, the `href` of a mention or of a text link (which
-repeats the link's URL, and takes the same neutral link) and every other `*_url` point at
-`pages.example.test`, external file links at `files.example.test`, and a signed file URL,
-which differs per request, is blanked with its expiry. Text is kept. Nothing is written while a value still holds an id the map did
-not produce, an address outside `example.test`, a user's name, a signed URL query or an
-expiry, or when the directory holds no `ground_truth.json`.
+them. Avatars are dropped. A page's, database's or data source's own URL points at its
+neutral id on `pages.example.test`, and every other link at a neutral link there, one for
+each distinct value: a URL property's value, the `href` of a mention or of a text link
+(which repeats the link's URL, and takes the same neutral link) and every other `*_url`.
+External file links point at `files.example.test`, and a signed file URL, which differs
+per request, is blanked with its expiry. Text is kept. Nothing is written while a value
+still holds an id the map did not produce, an address outside `example.test`, a user's
+name as a word in any case, a signed URL query or an expiry, or when the directory holds
+no `ground_truth.json`.
 
 `judge` replays each person's epochs through the same walk and fetches. A request with no
 recorded exchange stops it with exit code 2, never an answer of 404. It exits 0 when the
@@ -351,6 +420,8 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
   `PersonObservation`, `Verdict`, `TruthRefused`, `judge`, `PERSONS_MAX`, `IDS_MAX`.
 - `source_worker/qualification/record_person_listing.py`: `record`, `neutralize`,
   `judge_set`, `walk`, `Replay`, `content_digest`.
+- `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
+  `server/knowledge/app/catalog.py`: the card's mode and clocks.
 
 ## Invariants
 

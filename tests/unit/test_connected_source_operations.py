@@ -143,7 +143,7 @@ class _World(_AuthorityWorld):
         assert org == "team" and all(self.row_owner(s) in self.roles for s in spellings)
         return self.account_active
 
-    async def deactivated(self, email: str) -> bool:
+    async def deactivated(self, email: str, *, org: str = "") -> bool:
         assert self.row_owner(email) in self.roles
         return self.scim_ended
 
@@ -548,7 +548,7 @@ def _reads(state: _World, monkeypatch: pytest.MonkeyPatch, *listed: KnowledgeSou
     monkeypatch.setattr(sources.store, "list_sources", list_sources)
     monkeypatch.setattr(sources.store, "read_states", read_states)
     monkeypatch.setattr(sources.store, "get_source", get_source)
-    monkeypatch.setattr(sources, "_source_refusal", accepted)
+    monkeypatch.setattr(sources, "place_refusal", accepted)
     monkeypatch.setattr(source_access, "prepare", no_mirror_plan)
     monkeypatch.setattr(source_titles, "collect", no_titles)
 

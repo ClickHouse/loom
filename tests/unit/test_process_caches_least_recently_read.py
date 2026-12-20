@@ -129,7 +129,7 @@ async def test_a_lag_pair_read_again_stays_and_the_least_recent_is_counted_again
 # Each module, the TtlCache under its override cache, and its read.
 _OVERRIDE_CACHES = [
     (coverage_sweep_gate, coverage_sweep_gate._cache._cache, coverage_sweep_gate.resolve),
-    (capture_consent, capture_consent._cache, capture_consent.resolve),
+    (capture_consent, capture_consent._cache._cache, capture_consent.resolve),
 ]
 
 

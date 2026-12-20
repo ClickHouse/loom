@@ -19,6 +19,7 @@ from server.core.listed_names import quoted_name, quoted_scope
 from server.core.naming import validate_namespace_name
 from server.core.principals import COLLECTION_PREFIX, PERSONAL_PREFIX
 from server.identity.api.models import NamespaceRegisterInput
+from server.identity.api.models_attribution import OptOutEntryOut
 from server.identity.api.models_collections import (
     CollectionCreateInput,
     CollectionCreateOutput,
@@ -30,7 +31,7 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
-from server.identity.app import registration
+from server.identity.app import attribution_settings, namespace_lifecycle, registration
 from server.identity.app.namespace import (
     delete_namespace,
     insert_admin_grant,
@@ -424,11 +425,14 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    labels, counts, in_sessions, rules = await asyncio.gather(
+    administered = [ns for ns in authorized if (r := roles.get(ns)) is not None and r >= Role.ADMIN]
+    labels, counts, in_sessions, rules, lifecycles, opt_outs = await asyncio.gather(
         _labels(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
+        _page_lifecycles(input.org, authorized),
+        _page_opt_outs(input.org, administered),
     )
     entries = [
         _CollectionEntry(
@@ -441,6 +445,8 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
+            attribution_opt_out=opt_outs.get(ns),
+            **lifecycles.get(ns, {}),
         )
         for ns in page
         if (role := roles.get(ns)) is not None
@@ -489,6 +495,33 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
     except Exception as e:  # noqa: BLE001 — the list answers without the rules
         degradations.partial("collection.list", "document_rules_unread", e)
         return {}
+
+
+async def _page_lifecycles(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
+    """The archive of each of the page's collections, as the caller is served it; none
+    when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # settings set on another replica a moment ago
+            return await namespace_lifecycle.served_rows(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — the list answers without the archive
+        degradations.partial("collection.list", "lifecycle_unread", e)
+        return {}
+
+
+async def _page_opt_outs(org: str, namespaces: list[str]) -> dict[str, list[OptOutEntryOut]]:
+    """The attribution opt-out list of each of the page's collections the caller
+    administers; none when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # a list confirmed on another replica a moment ago
+            stored = await namespaces_repo.opt_out_lists(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — the list answers without the opt-out lists
+        degradations.partial("collection.list", "opt_out_unread", e)
+        return {}
+    out: dict[str, list[OptOutEntryOut]] = {}
+    for ns, raw in stored.items():
+        if (entries := attribution_settings.read_back({"attribution_opt_out": raw})) is not None:
+            out[ns] = entries
+    return out
 
 
 async def handle_collection_delete(input: CollectionDeleteInput) -> CollectionDeleteOutput:

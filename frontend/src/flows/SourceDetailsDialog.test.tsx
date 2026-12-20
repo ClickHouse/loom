@@ -51,6 +51,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   inspectKnowledgeSource: vi.fn(),
   excludeFromSource: vi.fn(),
+  updateKnowledgeSource: vi.fn(),
 }));
 
 // The cases of a held file are read only when its administrator opens them.
@@ -149,6 +150,53 @@ describe("SourceDetailsDialog", () => {
     );
     expect(await screen.findByText("Runbook")).toBeInTheDocument();
     expect(screen.queryByText("Turn times")).not.toBeInTheDocument();
+  });
+
+  // Fails when a reader is not told the archive, when a reader gets the admin's fields, or
+  // when a save leaves the details showing the archive as it was.
+  it("tells every reader the archive and lets an admin change it in its Archive section", async () => {
+    const lifecycle = { status: "archived" as const, archived_on: "2026-01-31", preferred: ["code-x/new-docs"] };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, card: { lifecycle } });
+    const { unmount } = render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("2026-01-31. Use code-x/new-docs.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Archive" })).not.toBeInTheDocument();
+    unmount();
+
+    const onChanged = vi.fn();
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ card: { lifecycle: null } } as never);
+    const user = userEvent.setup();
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={ADMIN}
+        siblings={["design-docs", "new-docs"]}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: "Archive" })).toBeInTheDocument();
+    await user.clear(screen.getByLabelText("Archived on"));
+    await user.clear(screen.getByLabelText("Preferred sources"));
+    await user.click(screen.getByRole("button", { name: "Save archive" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(vi.mocked(api.updateKnowledgeSource).mock.calls.at(-1)?.[2]).toEqual({
+      archived_on: "",
+      preferred_sources: [],
+    });
+    expect(screen.queryByText("2026-01-31. Use code-x/new-docs.")).not.toBeInTheDocument();
   });
 
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {

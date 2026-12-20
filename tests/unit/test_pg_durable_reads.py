@@ -49,8 +49,9 @@ _NOT_READS = {
     "pg_jobs": {"project", "insert", "take", "save", "request_cancel", "expire"},
     # Writes, each in its own transaction (an upsert returns the rows it wrote, a delete
     # what it removed, `forget_published` also the snapshots later rows serve, which only
-    # keep rows from a ClickHouse delete), and the check of what Postgres can store.
-    "pg_datasets": {"storable", "upsert", "approve", "forget", "forget_published"},
+    # keep rows from a ClickHouse delete), the check of what Postgres can store, and the
+    # row's encoding.
+    "pg_datasets": {"storable", "encode_row", "upsert", "approve", "forget", "forget_published"},
     # The payload's encoding, the ClickHouse projection of a claimed job, the record
     # locks a caller's transaction takes, and purges, each in its own transaction.
     "pg_records": {
@@ -140,6 +141,9 @@ _CALLERS = {
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
     "durably, and the document built or settled from that read; the owed audit read only "
     "holds the audit verifier back and sends nothing",
+    "server/memory/app/records.py": "a record rewrite's Postgres step only leaves records "
+    "out of its ClickHouse insert, whose rows were read from ClickHouse, and commits the "
+    "head it rewrites first",
     "server/memory/app/restore_reconcile.py": "the redactions a reconcile runs again run "
     "through a commit",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",

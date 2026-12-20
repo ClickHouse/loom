@@ -428,6 +428,29 @@ def test_a_server_that_cannot_be_parsed_matches_no_session(home: Path) -> None:
     assert refused.value.code == 2
 
 
+@pytest.mark.parametrize("raised", [httpx.InvalidURL, ValueError])
+def test_a_server_the_sdk_raises_for_matches_no_session(
+    home: Path, monkeypatch: pytest.MonkeyPatch, raised: type[Exception]
+) -> None:
+    """Fails when an installed SDK whose `same_server` raises for a server address ends
+    the command with that error: such a server is no session's, so the saved token is
+    taken, and `--profile` beside it is refused with exit 2."""
+    from loom import credentials
+
+    def same_server(a: str, b: str) -> bool:
+        raise raised("not an address")
+
+    # `stored_login` reads the same name, so both guards of the client module are met.
+    monkeypatch.setattr(credentials, "same_server", same_server)
+    sign_in(home, default=(SESSION, "T1"), staging=(SESSION, "S1"))
+    _saved(home, token="file.tok")
+    args = _ns(server_url="http://[::1")
+    assert _client.connect(args)[0] == "file.tok" and _client._session is None
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns(server_url="http://[::1", profile="staging"))
+    assert refused.value.code == 2
+
+
 def test_an_agent_takes_no_session(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sign_in(home, default=(SESSION, "T1"))
     _saved(home, config={"url": "https://cfg.example", "token": "cfg.tok"})
