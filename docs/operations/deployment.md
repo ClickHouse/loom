@@ -1018,18 +1018,18 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   running inference should end at its alias's last rate, so a search that would fit were
   the running inference faster can still keep its order; waiting on that chance, it would
   keep other searches from the wait. A search whose rerank timeout ends before the
-  running inference should end keeps its order at once too, with no rate for its own
-  alias: with both aliases served, the first search of one can keep its order as `busy`
-  while the other's inference runs. A search of another org than the running inference's
-  keeps its order before its wait too when that inference should end later than 500 ms
-  before its `search.query` section deadline, which only the search's own waits on
-  providers or live sources move: waiting on that chance, it would keep out the next
-  search of the inference's org, which cannot take the wait from it. The wait goes to
-  another org than the running inference's when one asks: a search of another org takes
-  it from a waiting search of the inference's org (a `search.query` section waiting for
-  its other section's inference included), and the search it displaced keeps its fused
-  order as `busy` at once. So one org's steady stream of reranked searches keeps another
-  org's waiting for one inference at most; a wait held by a third org is kept, so with
+  running inference should end keeps its order at once too, even when its own alias has
+  no rate yet: with both aliases served, the first search of one can answer `busy` while
+  the other's inference runs. A search of another org than the running inference's keeps
+  its order before its wait too when that inference should end later than 500 ms before
+  its `search.query` section deadline, which only the search's own waits on providers or
+  live sources move: waiting on that chance, it would keep out the next search of the
+  inference's org, which cannot take the wait from it. The wait goes to another org than
+  the running inference's when one asks: a search of another org takes it from a waiting
+  search of the inference's org (a `search.query` section waiting for its other section's
+  inference included), and the search it displaced keeps its fused order as `busy` at
+  once. So one org's steady stream of reranked searches keeps another org's searches
+  waiting for one inference at most; a wait held by a third org is kept, so with
   three orgs reranking at once one can still keep its order as `busy`. A `code.search`
   `deadline_ms` that ends first cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
