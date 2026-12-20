@@ -28,6 +28,9 @@ The payload is the handler's own response (bodies included), scoped by
 (org, namespace) in the table key, so a hit serves exactly what the same
 caller would have been served up to `ttl` seconds earlier. A namespace
 that re-indexes inside the TTL is disclosed, not refused (`memo_stale`).
+A response whose history holds a tracker's records is never stored: they
+are read under the caller's grant on the tracker, which the key does not
+name (`handler._finish_search`).
 """
 
 from __future__ import annotations

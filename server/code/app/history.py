@@ -41,7 +41,6 @@ from server.code.domain.units import CodeUnit, unit_from_chunk
 from server.code.store.index import CodeRepo
 from server.core import bm25
 from server.embedding.normalize import normalize_whitespace
-from server.llm import endpoint_posture
 from server.observability import degradations
 
 logger = logging.getLogger(__name__)
@@ -213,6 +212,13 @@ async def history_for_numbers(
     return NumberedHistory(section, tracker)
 
 
+def holds_tracker_records(section: dict[str, Any] | None) -> bool:
+    """Whether a history section holds a tracker's record beside one of its items: the
+    tracker's text, read under the reading principal's grant (`_tracker_facts`)."""
+    items = (section or {}).get("items") or []
+    return any(isinstance(it.get("tracker"), dict) and it["tracker"] for it in items)
+
+
 async def merged_prs_files(org: str, namespace: str, prs: Sequence[int]) -> dict[int, list[str]]:
     """The stored changed paths of the merged PRs among `prs` in code namespace
     `namespace`, in one read; a PR with no merged row (an open one) is absent."""
@@ -231,10 +237,7 @@ async def _tracker_facts(
         tracker_ns = await authorized_tracker_namespace(org, ns, hides_answer=False)
         if not tracker_ns:
             return "", {}
-        facts = await tracker_facts_for_numbers(org, tracker_ns, nums)
-        if facts:  # the section quotes them: a model it is handed to is judged by the tracker
-            endpoint_posture.quotes(org, tracker_ns)
-        return tracker_ns, facts
+        return tracker_ns, await tracker_facts_for_numbers(org, tracker_ns, nums)
     except Exception as e:  # noqa: BLE001 — additive
         degradations.partial("tracker", "history_facts_dropped", e)
         logger.debug("qa history enrichment skipped: %s", e)

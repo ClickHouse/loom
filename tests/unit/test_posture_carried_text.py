@@ -5,6 +5,7 @@ hold as it does for any other failure of that call."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime
 from types import SimpleNamespace
@@ -13,17 +14,23 @@ from typing import Any
 import httpx
 import pytest
 
+from server.assistant.app.tools import Tools
 from server.core.errors import ModelEndpointInsecure
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
+
+# the app, imported at collection: its wiring installs the directory `sent` replaces
+from tests.unit import mcp_probe as mcp_probe
 from tests.unit.posture_world import LLM_URL, ORG, WireLLM, memory_hit, wire_client
 from tests.unit.posture_world import assistant as assistant  # the fixture
 from tests.unit.posture_world import sent as sent  # the fixture
 from tests.unit.test_model_client_posture import URL, _unit
 from tests.unit.test_model_client_posture import reranker as reranker  # the fixture
 from tests.unit.test_tracker_ask_route import wired as wired  # the fixture
+
+_TOOL_REQUEST = Tools._request  # the in-process MCP request a tool call makes
 
 
 class _WireEmbedder:
@@ -685,26 +692,31 @@ async def test_a_code_link_judge_is_judged_by_the_code_namespace_it_reads(
 
 
 async def test_carried_text_is_noted_for_the_caller_watching_the_request() -> None:
-    """What a request's model calls carry and what it returns as read are noted for a
-    caller that hands its answer to a model later (`endpoint_posture.watch_quotes`), a
-    blank org as the call's own; nothing outside a watch."""
+    """What a request's model calls carry and the records it puts in its answer are noted
+    for a caller that hands its answer to a model later (`endpoint_posture.watch_quotes`),
+    a blank org as the call's own; nothing outside a watch, and nothing a watch inside it
+    keeps."""
     from server.llm import endpoint_posture
 
     with customer.for_org(ORG, namespace="open"):
         with endpoint_posture.carrying(["secret"]):
             pass
-        endpoint_posture.quotes(ORG, "qa-x")
+        endpoint_posture.quotes(ORG, "qa-x", records="tracker")
         with endpoint_posture.watch_quotes() as quoted:
             with endpoint_posture.carrying(["secret", ("other", "code-y"), ""]):
                 pass
-            endpoint_posture.quotes(ORG, "qa-x")
-            endpoint_posture.quotes(ORG, "")
-    assert quoted == {
+            endpoint_posture.quotes(ORG, "qa-x", records="tracker")
+            endpoint_posture.quotes(ORG, "", records="code")
+            with endpoint_posture.watch_quotes() as inner:
+                endpoint_posture.quotes(ORG, "qa-inner", records="lessons")
+    assert quoted.scopes == {
         (ORG, "secret"),
         ("other", "code-y"),
         (ORG, "qa-x"),
         (ORG, endpoint_posture.UNNAMED),
     }
+    assert quoted.records == {"tracker", "code"}
+    assert (inner.scopes, inner.records) == ({(ORG, "qa-inner")}, {"lessons"})
 
 
 async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
@@ -723,8 +735,10 @@ async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
     async def linked(org: str, code_ns: str, *, hides_answer: bool = True) -> list[str]:
         return [QA, "qa-linked"]
 
+    said = {"component": "Keeper"}
+
     async def records_of(org: str, tracker_ns: str, nums: list[int]) -> dict:
-        return {117585: {"kind": "issue", "component": "Keeper"}}
+        return {117585: {"kind": "issue", **said}}
 
     monkeypatch.setattr(binding, "authorized_tracker_namespaces", linked)
     monkeypatch.setattr(facts, "tracker_facts_for_numbers", records_of)
@@ -734,19 +748,24 @@ async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
     risk = {"snapshot_date": datetime(2026, 9, 15).date(), "total_bugs": 4, "open_bugs": 1}
     wired(_Source(flaky=[issue], release=[blocker], risk={"Keeper": risk}))
 
-    async def quoted(question: str) -> set[tuple[str, str]]:
+    async def quoted(question: str) -> tuple[set[tuple[str, str]], set[str]]:
         with endpoint_posture.watch_quotes() as seen:
             answer = await records._gh_items_fallback_answer(
                 question, _inp(), settings, [], "m", None
             )
         assert answer is not None and answer.source == "record"
-        return seen
+        return seen.scopes, seen.records
 
-    assert await quoted("is 02345_keeper_session flaky?") == {(CODE_ORG, QA)}
-    assert await quoted("is 26.3 ready to ship? blockers?") == {(CODE_ORG, QA)}
+    tracker = ({(CODE_ORG, QA)}, {"tracker"})
+    assert await quoted("is 02345_keeper_session flaky?") == tracker
+    assert await quoted("is 26.3 ready to ship? blockers?") == tracker
     # a component is searched in every tracker linked to the repository
-    assert await quoted("how risky is Keeper") == {(CODE_ORG, QA), (CODE_ORG, "qa-linked")}
-    assert await quoted("what is #117585?") == {(CODE_ORG, CODE_NS), (CODE_ORG, QA)}
+    linked_trackers = {(CODE_ORG, QA), (CODE_ORG, "qa-linked")}
+    assert await quoted("how risky is Keeper") == (linked_trackers, {"tracker"})
+    numbered = {(CODE_ORG, CODE_NS), (CODE_ORG, QA)}
+    assert await quoted("what is #117585?") == (numbered, {"code", "tracker"})
+    said.clear()  # a record with nothing to say puts no line in the answer
+    assert await quoted("what is #117585?") == ({(CODE_ORG, CODE_NS)}, {"code"})
     wired(_Source())
     with endpoint_posture.watch_quotes() as seen:
         assert (
@@ -755,7 +774,7 @@ async def test_a_record_answer_notes_the_namespaces_whose_records_it_quotes(
             )
             is None
         )
-    assert seen == set()
+    assert (seen.scopes, seen.records) == (set(), set())
 
 
 async def test_a_code_reads_lessons_note_the_namespaces_they_are_read_from(monkeypatch) -> None:
@@ -774,91 +793,291 @@ async def test_a_code_reads_lessons_note_the_namespaces_they_are_read_from(monke
     with customer.for_org(ORG, namespace="open"), endpoint_posture.watch_quotes() as quoted:
         shown = await code_plane_reads.lesson_namespaces(ORG, "code-branch", ["hidden"])
     assert shown == ["open", "code-trunk"]
-    assert quoted == {(ORG, "open"), (ORG, "code-trunk")}
+    assert quoted.scopes == {(ORG, "open"), (ORG, "code-trunk")}
+    assert quoted.records == {"lessons"}
 
 
-async def test_an_assistant_answer_is_judged_by_the_tracker_its_code_search_read(
-    assistant, sent, monkeypatch
-) -> None:
-    """A code search's history items carry the bound tracker's records: the answer's
-    turns are judged by the tracker the call read them from, noted inside the call,
-    whatever the binding is by the next turn. Records no call noted a namespace for are
-    of no single namespace."""
+class _CodeIndex(_NumberedItems):
+    """A code index whose search legs rank four units of two files, whose items by number
+    are `_NumberedItems`' and whose search memo is a dict."""
+
+    memo: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    def __init__(self) -> None:
+        from tests.unit.test_code_search_pick import _Repo
+
+        self.legs = _Repo()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.legs, name)
+
+    async def search_memo_row(self, org: str, ns: str, key: str, *, ttl_s: int) -> dict | None:
+        return self.memo.get((org, ns, key))
+
+    async def insert_search_memo_row(self, row: dict[str, Any]) -> None:
+        self.memo[(row["org"], row["namespace"], row["key"])] = row
+
+
+@pytest.fixture
+def code_search(sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The registered code.search op over `_CodeIndex` in ORG's code namespace `code-x`, its
+    memo on, with the tracker `bound["code-x"]` read only by the subjects in `granted`;
+    `rows` counts the tracker reads. `call(token)` runs it as an assistant tool call
+    through the in-process MCP transport, as the token's subject (`alice`, `bob`)."""
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    from fastapi import FastAPI
+
     from server.assistant.app import tools
-    from server.code.app import history
+    from server.auth.context import current_auth
+    from server.code.app import memory_links, result_lessons
+    from server.code.app.search import handler
     from server.code.domain.index import repos
+    from server.embedding import embedder as embedding
+    from server.memory.app import code_link_reads, path_lessons
     from server.tracker.app import binding, facts
+    from server.transport import mcp
+    from tests.unit.mcp_probe import serve_probe
+    from tests.unit.test_code_search_pick import _Embedder
 
-    bound: dict[str, str] = {}
-
-    async def authorized(org: str, code_ns: str, *, hides_answer: bool = True) -> str:
-        return bound.get(code_ns, "")
-
-    async def records(org: str, tracker_ns: str, nums: list[int]) -> dict:
-        return {117585: {"kind": "issue", "verdict": f"bisected in {tracker_ns}"}}
-
-    monkeypatch.setattr(binding, "authorized_tracker_namespace", authorized)
-    monkeypatch.setattr(facts, "tracker_facts_for_numbers", records)
-    monkeypatch.setattr(settings, "code_namespace", "code-x")
+    probe = serve_probe(monkeypatch)
+    world = SimpleNamespace(bound={"code-x": "secret"}, granted={"alice"}, rows=[])
+    monkeypatch.setattr(_CodeIndex, "memo", {})
+    for name, value in {
+        "code_intel_enabled": True,
+        "code_org": ORG,
+        "code_namespace": "code-x",
+        "code_trace_log_enabled": False,
+        "code_risk_annotations": False,
+        "code_search_cursor_enabled": False,
+        "code_fusion_signals": False,
+        "code_search_pr_leg": "off",
+        "code_search_card_leg": False,
+        "code_search_concept_expand_model": "",
+        "code_search_memo_enabled": True,
+        "code_result_lessons": True,
+        "mcp_auth_mode": "required",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
     monkeypatch.setattr(repos, "_registry_loaded", True)
 
-    def code_search(read_from: str, rebound_to: str) -> None:
-        async def request(self: object, name: str, args: object) -> dict[str, object]:
-            bound["code-x"] = read_from
-            numbered = await history.history_for_numbers(_NumberedItems(), ORG, "code-x", [117585])
-            bound["code-x"] = rebound_to  # between the read and the answer's next turn
-            return {"results": [], "history": numbered.section}
+    async def authorized(org: str, code_ns: str, *, hides_answer: bool = True) -> str:
+        auth = current_auth()
+        subject = auth.subject if auth is not None else ""  # "": a read with no caller
+        return world.bound.get(code_ns, "") if subject in world.granted else ""
 
-        monkeypatch.setattr(tools.Tools, "_request", request)
+    async def tracker_rows(org: str, tracker_ns: str, nums: list[int]) -> dict:
+        world.rows.append(tracker_ns)
+        return {117585: {"kind": "issue", "verdict": f"bisected in {tracker_ns}"}}
 
-    async def unnoted(self: object, name: str, args: object) -> dict[str, object]:
-        items = [{"number": 117585, "kind": "issue", "tracker": {"verdict": "bisected"}}]
-        return {"results": [], "history": {"items": items}}
+    async def as_of(repo: Any, org: str, ns: str) -> dict[str, Any]:
+        return {"commit": "c" * 40}
 
-    asked = "Which code fixed issue 117585?"  # the host reads it with code.search
-    code_search("secret", rebound_to="qa-open")
-    with pytest.raises(ModelEndpointInsecure):
-        await assistant(asked)
-    monkeypatch.setattr(tools.Tools, "_request", unnoted)
-    with pytest.raises(ModelEndpointInsecure):
-        await assistant(asked)
+    async def thresholds(org: str, ns: str) -> tuple[float, float, float]:
+        return 0.30, 0.22, 0.62
+
+    async def nothing(*args: Any, **kwargs: Any) -> Any:
+        return None
+
+    async def no_dirs(org: str, user_id: str) -> list[str]:
+        return []
+
+    async def no_note(repo: Any, org: str, ns: str) -> str:
+        return ""
+
+    async def readable(org: str, names: set[str]) -> set[str]:
+        return set(names)
+
+    async def no_lessons(*args: Any, **kwargs: Any) -> path_lessons.Lessons:
+        return path_lessons.Lessons([])
+
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", authorized)
+    monkeypatch.setattr(facts, "tracker_facts_for_numbers", tracker_rows)
+    monkeypatch.setattr("server.code.store.index.CodeRepo", _CodeIndex)
+    monkeypatch.setattr(handler, "CodeRepo", _CodeIndex)
+    monkeypatch.setattr(handler, "index_as_of", as_of)
+    monkeypatch.setattr(handler, "resolve_code_thresholds", thresholds)
+    monkeypatch.setattr(handler, "embedding_coverage_note", no_note)
+    monkeypatch.setattr(handler, "_user_recent_dirs", no_dirs)
+    monkeypatch.setattr(handler, "_escalate_top_to_file", nothing)  # no whole-file read
+    monkeypatch.setattr("server.observability.budget.namespace_over_cap", nothing)
+    monkeypatch.setattr(embedding, "get_embedder", lambda: _Embedder())
+    # the lessons read names the trunk, as on every answer with files (`lesson_namespaces`)
+    monkeypatch.setattr(memory_links, "trunk_namespace", lambda org, ns: ns)
+    monkeypatch.setattr(code_link_reads, "readable_namespaces", readable)
+    monkeypatch.setattr(path_lessons, "lessons_for_paths", no_lessons)
+    assert result_lessons.lessons_read  # the registered op reads lessons after the search
+
+    principals = {
+        name: replace(
+            probe["tokens"]["alice"], subject=name, consumer="loom-assistant", token_id=name
+        )
+        for name in ("alice", "bob")
+    }
+    app = FastAPI()
+    mcp.attach(app)
+    monkeypatch.setattr(tools, "_app", app)
+    monkeypatch.setattr(tools.Tools, "_request", _TOOL_REQUEST)
+    monkeypatch.setattr(
+        "server.auth.jwt.authenticate_token", AsyncMock(side_effect=lambda t: principals[t])
+    )
+
+    async def may_read(auth: object, org: str, ns: str) -> tuple[bool, bool]:
+        return (org, ns) in {(ORG, "n"), (ORG, "code-x")}, False
+
+    monkeypatch.setattr("server.transport.mcp_auth._may_read", may_read)
+
+    async def call(token: str) -> Any:
+        native = tools.Tools(ORG, "n", token, f"answer-{token}")
+        arguments = {"query": "Which code fixed issue 117585?", "top_k": 3}
+        receipt = await native.call("loom_code_search", arguments, origin="model_tool")
+        for _ in range(5):  # the memo's write runs after the answer
+            await asyncio.sleep(0)
+        return receipt
+
+    world.call = call
+    return world
+
+
+def _tracker_items(result: dict[str, Any]) -> list[dict[str, Any]]:
+    return [it for it in (result.get("history") or {}).get("items") or [] if it.get("tracker")]
+
+
+async def test_an_assistant_answer_after_a_code_search_of_tracker_records_is_held_each_time(
+    assistant, code_search, sent
+) -> None:
+    """A code search's history items carry the tracker's records, read under the caller's
+    grant: the answer's turns are judged by that tracker, noted as the records go into the
+    tool's answer, and the same search asked again is searched again, never replayed from
+    the memo without its note. (`assistant` first: `code_search` restores the tool request
+    it replaces.)"""
+    from server.assistant.app import agent
+
+    async def answer(token: str) -> agent.State:
+        state = agent.State()
+        asked = [{"role": "user", "content": "Which code fixed issue 117585?"}]
+        with customer.for_org(ORG, namespace="n"):
+            async for _ in agent.run(ORG, "n", token, "viewer", asked, state):
+                pass
+        return state
+
+    for _ in range(2):
+        with pytest.raises(ModelEndpointInsecure):
+            await answer("alice")
+    assert code_search.rows == ["secret", "secret"] and _CodeIndex.memo == {}
     assert sent == []
-    code_search("qa-open", rebound_to="secret")
-    await assistant(asked)
-    assert len(sent) == 1
+    code_search.bound["code-x"] = "qa-open"
+    state = await answer("alice")
+    assert (ORG, "qa-open") in state.carried and len(sent) == 1
 
 
-async def test_an_assistant_tools_record_answer_is_judged_by_what_it_quotes(monkeypatch) -> None:
-    """A memory.ask answered from a record quotes the code namespace's items and the
-    tracker's records: the turns after it carry what the call noted, else text of no
-    single namespace."""
+async def test_a_code_search_memo_never_serves_one_callers_tracker_records_to_another(
+    code_search,
+) -> None:
+    """The memo is keyed by the namespace and the request, not by who may read the bound
+    tracker: a caller without the tracker grant gets no tracker records, whoever searched
+    the same before."""
+    first = await code_search.call("alice")
+    assert _tracker_items(first.result) and first.quoted_records == {"tracker", "lessons"}
+    assert (ORG, "secret") in first.quoted
+    second = await code_search.call("bob")
+    assert second.result["history"]["items"] and not _tracker_items(second.result)
+    assert (ORG, "secret") not in second.quoted and "tracker" not in second.quoted_records
+
+
+async def test_a_memory_asks_code_grounding_is_not_judged_by_the_tracker_its_search_read(
+    code_search,
+) -> None:
+    """memory.ask's code grounding renders the search's units alone: its tool result holds
+    none of the history's tracker records, so the answer is not judged by that tracker."""
+    from server.llm import endpoint_posture
+    from server.memory.app import code_grounding
+
+    query = "which change to retry_upload fixed issue 117585"
+    code_search.granted.add("")  # read in process, with no caller bound
+    with customer.for_org(ORG, namespace="n"), endpoint_posture.watch_quotes() as quoted:
+        hits = await code_grounding._inject_code_context(
+            query, SimpleNamespace(), settings, [], code_target=(ORG, "code-x")
+        )
+    assert hits and code_search.rows == ["secret"]  # the search read the tracker
+    assert (ORG, "secret") not in quoted.scopes and "tracker" not in quoted.records
+
+
+async def test_a_result_holding_records_of_a_kind_no_call_noted_is_held(monkeypatch) -> None:
+    """A code search's tracker records and a record answer's code items and tracker
+    records, by its keys: the turns after them carry what the call noted, and records of
+    a kind it noted no namespace for are of no single namespace, whatever else it noted."""
     from server.assistant.app import agent, runtime, tools
+    from server.code.domain.index import repos
     from server.llm import endpoint_posture
 
     async def affordable(*args: object) -> None:
         return None
 
     monkeypatch.setattr(runtime, "_afford", affordable)
+    monkeypatch.setattr(settings, "code_namespace", "code-main")  # what `code_scope` names
+    monkeypatch.setattr(repos, "_registry_loaded", True)
+    unnamed = (ORG, endpoint_posture.UNNAMED)
 
-    async def carried(result: dict[str, Any], *noted: tuple[str, str]) -> set[tuple[str, str]]:
+    async def carried(
+        tool: str, result: dict[str, Any], *noted: tuple[str, str]
+    ) -> set[tuple[str, str]]:
         async def request(self: object, name: str, args: object) -> dict[str, Any]:
-            for org, namespace in noted:
-                endpoint_posture.quotes(org, namespace)
+            for namespace, records in noted:
+                endpoint_posture.quotes(ORG, namespace, records=records)
             return result
 
         monkeypatch.setattr(tools.Tools, "_request", request)
         state = agent.State()
         native = tools.Tools(ORG, "open", "t", "r")
-        await agent._call(
-            native, "loom_memory_ask", {"question": "q"}, origin="model_tool", state=state
-        )
-        return state.carried
+        await agent._call(native, tool, {"query": "q"}, origin="model_tool", state=state)
+        return state.carried - {native.code_scope()}
 
-    record = {"answer": "#117585 is an issue", "source": "record", "results": []}
-    noted = [(ORG, "code-x"), (ORG, "qa-x")]
-    assert await carried(record, *noted) == set(noted)
-    assert await carried(record) == {(ORG, endpoint_posture.UNNAMED)}
-    assert await carried({"answer": "An answer.", "source": "synthesized"}) == set()
+    items = [{"number": 117585, "kind": "issue", "tracker": {"verdict": "bisected"}}]
+    search = {"results": [], "history": {"items": items}}
+    lessons = ("code-x", "lessons")
+    assert await carried("loom_code_search", search, lessons) == {(ORG, "code-x"), unnamed}
+    noted = {(ORG, "code-x"), (ORG, "qa-x")}
+    assert await carried("loom_code_search", search, lessons, ("qa-x", "tracker")) == noted
+    assert await carried("loom_code_search", {"results": []}) == set()
+
+    keys = ["gh_item:code-x:117585", "tracker_item:qa-x:117585"]
+    record = {"answer": "#117585 is an issue", "source": "record", "memory_keys": keys}
+    code = ("code-x", "code")
+    assert await carried("loom_memory_ask", record, code) == {(ORG, "code-x"), unnamed}
+    assert await carried("loom_memory_ask", record, code, ("qa-x", "tracker")) == noted
+    unknown = {**record, "memory_keys": ["elsewhere:1"]}
+    assert await carried("loom_memory_ask", unknown, code, ("qa-x", "tracker")) == {
+        *noted,
+        unnamed,
+    }
+    synthesized = {"answer": "An answer.", "source": "synthesized"}
+    assert await carried("loom_memory_ask", synthesized) == set()
+
+
+async def test_two_tool_calls_at_once_keep_their_notes_apart(monkeypatch) -> None:
+    """Each tool call watches its own request: two run side by side note each its own."""
+    from server.assistant.app import tools
+    from server.llm import endpoint_posture
+
+    async def request(self: object, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        namespace = args["memory_key"]
+        endpoint_posture.quotes(ORG, namespace, records="tracker")
+        await asyncio.sleep(0)  # the other call notes meanwhile
+        with endpoint_posture.carrying([f"{namespace}-carried"]):
+            await asyncio.sleep(0)
+        return {"results": []}
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    native = tools.Tools(ORG, "open", "t", "r")
+    with customer.for_org(ORG, namespace="open"):
+        one, two = await asyncio.gather(
+            native.call("loom_memory_get", {"memory_key": "qa-one"}, origin="model_tool"),
+            native.call("loom_memory_get", {"memory_key": "qa-two"}, origin="model_tool"),
+        )
+    assert one.quoted == {(ORG, "qa-one"), (ORG, "qa-one-carried")}
+    assert two.quoted == {(ORG, "qa-two"), (ORG, "qa-two-carried")}
 
 
 async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_transport(
@@ -885,7 +1104,7 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
 
     async def handler(inp: Any) -> _Out:
         if noting[0]:
-            endpoint_posture.quotes(inp.org, "qa-x")
+            endpoint_posture.quotes(inp.org, "qa-x", records="tracker")
             with endpoint_posture.carrying(["code-x"]):
                 pass
         return _Out()
@@ -902,6 +1121,7 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
     app = FastAPI()
     mcp.attach(app)
     monkeypatch.setattr(tools, "_app", app)
+    monkeypatch.setattr(tools.Tools, "_request", _TOOL_REQUEST)
     monkeypatch.setattr(
         "server.auth.jwt.authenticate_token", AsyncMock(side_effect=lambda token: principal)
     )
@@ -913,9 +1133,10 @@ async def test_what_a_tool_request_notes_reaches_its_receipt_through_the_mcp_tra
     native = tools.Tools("acme", "n", "alice", "answer-notes")
     first = await native.call("loom_memory_get", {"memory_key": "one"}, origin="model_tool")
     assert first.quoted == {("acme", "qa-x"), ("acme", "code-x")}
+    assert first.quoted_records == {"tracker"}
     noting[0] = False
     second = await native.call("loom_memory_get", {"memory_key": "two"}, origin="model_tool")
-    assert second.quoted == frozenset()
+    assert (second.quoted, second.quoted_records) == (frozenset(), frozenset())
 
 
 def test_a_held_call_answers_503_over_http(embedder, sent, monkeypatch) -> None:

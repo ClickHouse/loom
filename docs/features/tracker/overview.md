@@ -301,7 +301,10 @@ reads no tracker until an admin of the tracker links it with `code.repo.set_sour
 Links are never guessed from names, and a link belongs to one org: two orgs can hold the
 same code namespace name, and a link set in one never applies in the other. The gate runs
 again for the caller on the bound namespace, so a restricted tracker bound to a public
-repository stays closed to anyone the gate refuses. `tracker.binding` reports what a
+repository stays closed to anyone the gate refuses. A `code.search` response whose history
+holds the tracker's records is not kept in the search memo, and a `code.ask` answer built on
+them is not kept in the answer cache: every reader of the repository shares both, and the
+records were read under one caller's grant. `tracker.binding` reports what a
 namespace resolves to; unbound, refused and "no tracker" are the same answer
 (`kind: "none"`), so a refusal reveals nothing.
 

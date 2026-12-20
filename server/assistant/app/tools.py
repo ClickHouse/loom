@@ -69,8 +69,10 @@ class Receipt:
     duration_ms: int
     cost_usd: float = 0.0
     # The (org, namespace) pairs whose stored text `result` may hold beyond the answer's
-    # namespace, noted inside the call (`endpoint_posture.watch_quotes`).
+    # namespace, and the kinds of record whose namespace the call named, noted inside the
+    # call (`endpoint_posture.watch_quotes`).
     quoted: frozenset[tuple[str, str]] = frozenset()
+    quoted_records: frozenset[str] = frozenset()
 
 
 class Tools:
@@ -197,7 +199,7 @@ class Tools:
         # ASGI requests bind fresh auth, work and cost context. A child task prevents
         # their ContextVars replacing those of the answer after the request returns. The
         # tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[dict[str, Any], CostWatch, set[tuple[str, str]]]:
+        async def requested() -> tuple[dict[str, Any], CostWatch, endpoint_posture.Quotes]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
@@ -228,7 +230,8 @@ class Tools:
             origin,
             int((time.monotonic() - started) * 1000),
             watch.cost_usd,
-            frozenset(quoted),
+            frozenset(quoted.scopes),
+            frozenset(quoted.records),
         )
         self.receipts.append(receipt)
         return receipt

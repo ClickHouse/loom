@@ -247,22 +247,35 @@ async def _call(
             state.spent += budget.cost_usd
     if receipt.op.startswith("code."):
         state.carried.add(tools.code_scope())
-    # What the result holds of other namespaces' stored text, noted where the call read it
-    # or handed it to a model: records with none noted are of no single namespace.
+    # What the result holds of other namespaces' stored text, noted where the call put it
+    # in its answer or handed it to a model: records of a kind the call noted no namespace
+    # for are of no single namespace, whatever else it noted.
     state.carried |= receipt.quoted
-    if not receipt.quoted and _holds_records(receipt):
+    if _records_held(receipt) - receipt.quoted_records:
         state.carried.add((tools.org, endpoint_posture.UNNAMED))
     return receipt
 
 
-def _holds_records(receipt: Receipt) -> bool:
-    """Whether a result holds records another namespace stores beside the answer's own
-    rows: a code search's history items with the tracker's, a memory.ask answered from a
-    record (the code namespace's items, the tracker's)."""
+def _records_held(receipt: Receipt) -> set[str]:
+    """The kinds of record another namespace stores that a result holds beside the
+    answer's own rows (`endpoint_posture.quotes`): `tracker` for a code search's history
+    items with the tracker's; for a memory.ask answered from a record, each kind its keys
+    name, `code` for the code namespace's items and PRs, `tracker` for a tracker's records
+    and `record` for a key of neither form."""
     if receipt.op == "code.search":
         items = (receipt.result.get("history") or {}).get("items") or []
-        return any(isinstance(it, dict) and it.get("tracker") for it in items)
-    return receipt.op == "memory.ask" and receipt.result.get("source") == "record"
+        held = any(isinstance(it, dict) and it.get("tracker") for it in items)
+        return {"tracker"} if held else set()
+    if receipt.op != "memory.ask" or receipt.result.get("source") != "record":
+        return set()
+    return {_record_kind(str(key)) for key in receipt.result.get("memory_keys") or []} or {"record"}
+
+
+def _record_kind(key: str) -> str:
+    prefix = key.split(":", 1)[0]
+    if prefix in ("gh_item", "code_pr"):
+        return "code"
+    return "tracker" if prefix.startswith(("tracker_", "qa_")) else "record"
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:

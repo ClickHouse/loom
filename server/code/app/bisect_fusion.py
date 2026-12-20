@@ -103,7 +103,7 @@ async def _read_window(
     versions: list[str],
     bounds: tuple[datetime | None, datetime | None],
     text: str,
-    carried: Sequence[tuple[str, str]] = (),
+    carried: Sequence[tuple[str, str]],
 ) -> tuple[dict[int, dict[str, Any]], list[int], str]:
     """(rows by number, vector order, status): the window's PRs and the
     report's nearest among them. Status "" when read."""
@@ -113,7 +113,7 @@ async def _read_window(
         "window",
         lambda: source.window_prs(org, tracker_ns, versions, before=wall, after=floor),
         text,
-        carried,
+        carried=carried,
     )
     if read is None:  # the scan's candidates stand
         return {}, [], "window_unavailable"
@@ -128,7 +128,8 @@ async def _read_and_embed(
     window: str,
     read: Callable[[], Awaitable[Any]],
     text: str,
-    carried: Sequence[tuple[str, str]] = (),
+    *,
+    carried: Sequence[tuple[str, str]],
 ) -> tuple[list[dict[str, Any]], list[float]] | None:
     """A window read and the report's embedding, both run to their end: a held
     embed is raised even when the read failed first. None when either failed.
@@ -164,7 +165,7 @@ def start_prefetch(
     before: datetime | None,
     report_at: datetime | None,
     text: str,
-    carried: Sequence[tuple[str, str]] = (),
+    carried: Sequence[tuple[str, str]],
 ) -> asyncio.Task[tuple[dict[int, dict[str, Any]], list[int], str]] | None:
     """The fusion's reads as a task that runs beside the diff scan (they need
     only the window, not the scan's answer); None when there is no source or
@@ -314,7 +315,7 @@ async def rerank_stage(
     extras: list[bi.Candidate] | None = None,
     cued: list[int] | None = None,
     timeout_s: float | None = None,
-    carried: Sequence[tuple[str, str]] = (),
+    carried: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], dict[str, Any]]:
     """One LLM call over the fused top `top`, waiting at most `timeout_s`
     (default `code_bisect_rerank_timeout_s`). It runs when the caller asks (`rerank`) or
@@ -418,7 +419,7 @@ async def wide_extras(
     in_window: set[int],
     text: str,
     paths: list[str],
-    carried: Sequence[tuple[str, str]] = (),
+    carried: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], dict[int, dict[str, Any]]]:
     """The weak path's second window — 12 releases below the failing one (or 180 days with
     none named), minus what the first window already held — fused on its own; its top
@@ -435,7 +436,7 @@ async def wide_extras(
         "wide window",
         lambda: source.window_prs(org, tracker_ns, wide, before=report_at, after=floor),
         text,
-        carried,
+        carried=carried,
     )
     if read is None:  # the first window stands
         return [], {}

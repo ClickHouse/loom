@@ -181,9 +181,9 @@ def cache_hit_threshold(model: str) -> float:
 # Bump when the cache gate or the answer policy changes in a way the prompt
 # text does not show (what is memoized, what is cited).
 _ANSWER_POLICY = (
-    "policy-3: incomplete retrieval or synthesis, coverage-none and non-public memory "
-    "context are never memoized; synthesis keeps provider-bounded output without a "
-    "character cut; memory excerpts are scoped and stamped on the entry"
+    "policy-4: incomplete retrieval or synthesis, coverage-none, non-public memory "
+    "context and a tracker's records are never memoized; synthesis keeps provider-bounded "
+    "output without a character cut; memory excerpts are scoped and stamped on the entry"
 )
 
 

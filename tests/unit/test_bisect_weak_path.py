@@ -106,9 +106,9 @@ async def test_a_weak_top_is_reranked_without_being_asked(monkeypatch) -> None:
     pick = _Pick({"ranking": [{"i": 2, "p": 0.8, "why": "x"}]})
     monkeypatch.setattr(llm, "get_llm_client_for_model", lambda _m: pick)
     pool = [_cand(1), _cand(2)]
-    got, info = await cbf.rerank_stage(pool, text="report", weak=False)
+    got, info = await cbf.rerank_stage(pool, text="report", weak=False, carried=())
     assert got == pool and info == {}
-    got, info = await cbf.rerank_stage(pool, text="report", weak=True)
+    got, info = await cbf.rerank_stage(pool, text="report", weak=True, carried=())
     assert [c.pr_number for c in got] == [2, 1]
     assert info["trigger"] == "weak" and info["top_p"] == 0.8
 
@@ -133,6 +133,7 @@ async def test_the_prompt_shows_the_evidence_a_candidate_shares(monkeypatch) -> 
         weak=True,
         extras=[extra],
         cued=[2],
+        carried=(),
     )
     lines = pick.user.split("\n")
     first = next(i for i, x in enumerate(lines) if x.startswith("[1] #1 "))
@@ -151,6 +152,7 @@ async def test_an_unconfident_outside_pick_stays_behind_the_window(monkeypatch) 
         text="report",
         weak=True,
         extras=[_cand(3)],
+        carried=(),
     )
     # #3 is outside the window and shares nothing with the report
     assert [c.pr_number for c in got] == [2, 1, 3] and info["wider_window"] == 1
@@ -166,7 +168,9 @@ async def test_a_failed_rerank_keeps_the_fused_order(monkeypatch) -> None:
 
     monkeypatch.setattr(llm, "get_llm_client_for_model", lambda _m: Boom())
     pool = [_cand(1), _cand(2)]
-    got, info = await cbf.rerank_stage(pool, text="report", weak=True, extras=[_cand(3)])
+    got, info = await cbf.rerank_stage(
+        pool, text="report", weak=True, extras=[_cand(3)], carried=()
+    )
     assert [c.pr_number for c in got] == [1, 2, 3]
     assert info == {"status": "failed", "trigger": "weak"}
 
@@ -206,6 +210,7 @@ async def test_the_wider_window_adds_only_what_the_first_one_lacked(monkeypatch)
         in_window={1},
         text="grants on URI pattern",
         paths=[],
+        carried=(),
     )
     assert [c.pr_number for c in got] == [7] and got[0].why[0] == "wider_window" and 1 not in rows
     assert len(src.calls[0][0]) > 3  # twelve releases, not the first window's
@@ -221,6 +226,7 @@ async def test_the_wider_window_adds_only_what_the_first_one_lacked(monkeypatch)
         in_window=set(),
         text="x",
         paths=[],
+        carried=(),
     )
     assert got == []
 
@@ -245,6 +251,7 @@ async def test_a_time_window_report_reaches_back_the_wide_days(monkeypatch) -> N
         in_window=set(),
         text="x",
         paths=[],
+        carried=(),
     )
     versions, before, after = src.calls[0]
     assert versions == [] and before == datetime(2026, 7, 1) and (before - after).days == 180

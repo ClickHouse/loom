@@ -30,11 +30,11 @@ async def _append_tracker_facts(
 
         tracker_ns = await authorized_tracker_namespace(code_org, code_ns, hides_answer=False)
         facts = await tracker_facts_for_numbers(code_org, tracker_ns, numbers) if tracker_ns else {}
-        if facts:  # the answer quotes them (`endpoint_posture.quotes`)
-            endpoint_posture.quotes(code_org, tracker_ns)
         for num in numbers:
             line = tracker_fact_line(num, facts.get(num) or {})
             if line:
+                # the answer quotes the tracker's record (`endpoint_posture.quotes`)
+                endpoint_posture.quotes(code_org, tracker_ns, records="tracker")
                 lines.append(line)
                 keys.append(f"tracker_item:{tracker_ns}:{num}")
     except Exception as e:  # noqa: BLE001 — additive: the answer stands without the facts
@@ -123,7 +123,7 @@ async def _gh_items_fallback_answer(
     if not lines:
         return None
     # The answer quotes the code namespace's items and PRs (`endpoint_posture.quotes`).
-    endpoint_posture.quotes(code_org, code_ns)
+    endpoint_posture.quotes(code_org, code_ns, records="code")
     await _append_tracker_facts(lines, keys, code_org, code_ns, numbers)
     return MemoryAskResult(
         answer="\n".join(lines),

@@ -24,6 +24,7 @@ from typing import Any
 
 from server.core.diagnostics import public_diagnostics
 from server.core.listed_names import quoted_scope
+from server.llm import endpoint_posture
 from server.memory.domain import code_change
 from server.memory.store.code_links import LinkRow
 from server.observability import degradations
@@ -251,17 +252,21 @@ async def _inject_code_context(
 
     async def _search() -> Any | None:
         try:
-            return await handle_code_search(
-                CodeSearchInput(
-                    org=code_org,
-                    namespace=code_ns,
-                    query=query[:2000],
-                    top_k=3,
-                    token_budget=settings.memory_ask_code_search_token_budget,
-                    bodies="none",
-                    consumer=GROUNDING_CONSUMER,
+            # Only its units reach the ask, rendered as the code index's rows, which the
+            # ask's model calls carry (`_AskRun.read_from`): what the search's answer holds
+            # beside them (its history, the tracker's records) is not the ask's to note.
+            with endpoint_posture.watch_quotes():
+                return await handle_code_search(
+                    CodeSearchInput(
+                        org=code_org,
+                        namespace=code_ns,
+                        query=query[:2000],
+                        top_k=3,
+                        token_budget=settings.memory_ask_code_search_token_budget,
+                        bodies="none",
+                        consumer=GROUNDING_CONSUMER,
+                    )
                 )
-            )
         except Exception as e:  # noqa: BLE001 — additive, never fatal
             degradations.partial("memory.ask", "code_search_dropped", e)
             _warn_once("code-context search fallback failed: %s", e)

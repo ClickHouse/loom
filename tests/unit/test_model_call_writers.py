@@ -389,7 +389,7 @@ def test_the_code_link_judge_calls_for_the_memorys_writer(
         return "unsure", ""
 
     monkeypatch.setattr(code_link_judge, "judge_claim", judge_claim)
-    link: Any = {"org": "acme", "namespace": AGENT_NS, "user_id": "u1"}
+    link: Any = {"org": "acme", "namespace": AGENT_NS, "user_id": "u1", "code_namespace": "code-a"}
     asyncio.run(
         code_link_judge.judge(
             "f adds",

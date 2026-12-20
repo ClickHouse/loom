@@ -414,6 +414,36 @@ def test_a_narrowed_memory_reader_neither_reads_nor_writes_the_cache(
     assert len(repo.inserts) == 1  # nothing written for the narrowed caller either
 
 
+def test_an_answer_quoting_the_trackers_records_is_never_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The history's tracker records are read under the asking caller's grant on the
+    tracker; the cache is served to every reader of the code namespace."""
+    import server.code.app.search as cs
+
+    canary = "CANARY-restricted-verdict"
+    readers: dict[str, dict[str, Any]] = {}
+
+    async def _search(*a: Any, **k: Any) -> Any:
+        return SimpleNamespace(
+            abstain=False,
+            units=_units(),
+            history={"items": [{"number": 7, "kind": "issue", "title": "a crash", **readers}]},
+            history_tracker="qa-restricted" if readers else "",
+            retrieval_confidence=0.5,
+        )
+
+    monkeypatch.setattr(cs, "search", _search)
+    repo, q = env["repo"], "what fixed issue 7?"
+    readers["tracker"] = {"kind": "issue", "bisect_outcome": canary}  # a caller with the grant
+    first = _ask(repo, q, llm=_LLM(f"{canary} in [src/a.cpp:1-10].\nCOVERAGE: full"))
+    assert canary in first.answer
+    readers.clear()  # a caller who reads the code namespace and not the tracker
+    out = _ask(repo, q)
+    assert out.source == "synthesized" and canary not in out.answer
+    assert [canary in row["answer"] for row in repo.inserts] == [False]
+
+
 def _memory(*items: tuple[str, str], org: str = ORG) -> ca.MemoryContext:
     """Excerpts of the bound memory namespace `decisions`."""
     return ca.MemoryContext(

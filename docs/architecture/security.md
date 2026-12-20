@@ -3369,12 +3369,15 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   storing each excerpt it grades, and knowledge search's span narrowing the namespace
   storing each hit. An assistant answer's turns name the code namespace once a code
   read's result is among their messages, and each namespace whose stored text a tool's
-  result holds, noted inside the tool call where it was read or handed to a model
-  (`endpoint_posture.watch_quotes`): the tracker a code search's history records were
-  read from, the code namespace and the trackers a `memory.ask` record answer quotes,
-  the namespaces of a code read's lessons, and what the call's own model calls carried.
-  A code search's tracker records or a record answer with no namespace noted count as no
-  single namespace. An answer whose token reads mirrored sources
+  result holds, noted inside the tool call where the text goes into its answer or to a
+  model (`endpoint_posture.watch_quotes`): the tracker a code search's history records
+  were read from, the code namespace and the trackers a `memory.ask` record answer
+  quotes, the namespaces of a code read's lessons, and what the call's own model calls
+  carried. A result holding records of a kind the call noted no namespace for (a code
+  search's tracker records; a record answer's code items or tracker records, by its
+  keys) counts as no single namespace, whatever else the call noted. A code search whose
+  history holds tracker records is never kept in the search memo: they are read under
+  the caller's tracker grant. An answer whose token reads mirrored sources
   (a namespace with them, asked under session protection) counts as carrying a mirror's
   text from its first turn: its tools serve those documents under the namespace. The
   stored text a search embeds beside its query is named too: the profile section of

@@ -46,6 +46,7 @@ from server.code.app.answers_entry import (
     cache_key_for,
     cache_namespace_ok,
 )
+from server.code.app.history import holds_tracker_records
 from server.code.app.search import CodeSearchResult
 from server.code.domain.units import CodeUnit
 from server.code.store.index import CodeRepo
@@ -309,6 +310,9 @@ async def _grounded_answer(
     result.memoize = (
         not result.partial
         and result.coverage != "none"
+        # the tracker's records are read under this caller's grant on the tracker, which
+        # the cache, served to every reader of the code namespace, does not key
+        and not holds_tracker_records(getattr(retrieval, "history", None))
         and await _memory_context_cacheable(org, memory)
     )
     return result
@@ -486,8 +490,7 @@ def _tracker_scope(org: str, retrieval: CodeSearchResult) -> list[tuple[str, str
     the namespace they were read from (`history_tracker`), never the binding as it stands
     now, which may have changed since; [] when no item holds one. Records with no
     namespace named are judged restricted."""
-    items = (getattr(retrieval, "history", None) or {}).get("items") or []
-    if not any(isinstance(it.get("tracker"), dict) and it["tracker"] for it in items):
+    if not holds_tracker_records(getattr(retrieval, "history", None)):
         return []
     return [(org, retrieval.history_tracker or endpoint_posture.UNNAMED)]
 

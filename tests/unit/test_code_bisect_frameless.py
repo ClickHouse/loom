@@ -711,6 +711,7 @@ async def test_the_wide_window_waits_for_its_embed_when_the_read_fails_first(
         in_window=set(),
         text="report",
         paths=[],
+        carried=(),
     )
     if held:
         with pytest.raises(customer.SwitchUnread):  # the request answers the hold

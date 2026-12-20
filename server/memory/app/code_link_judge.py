@@ -83,7 +83,7 @@ async def judge(
             subject=subject_of(writer),
             user_id=link.get("user_id", ""),
         ),
-        endpoint_posture.carrying([(link["org"], link.get("code_namespace", ""))]),
+        endpoint_posture.carrying([(link["org"], link["code_namespace"])]),
     ):
         verdict, revised = await judge_claim(claim, old, new)
     if verdict == "malformed":
