@@ -861,7 +861,10 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
 
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not_spent(
-    metered: None, monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+    metered: None,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: NotPublic,
 ) -> None:
     """A local reranker whose model failed to load is logged once per process
     (`LogOnce`). With the customer header set, a call under private work now reaches it; a
@@ -879,16 +882,18 @@ async def test_a_once_a_process_line_met_while_diagnostics_are_not_public_is_not
     monkeypatch.setattr(R, "_LOCAL_LOAD_FAILED_LOGGED", R.LogOnce())
     monkeypatch.setattr(provider_health, "record_failure", lambda p, err: failures.append(p))
     _admitted(ORG)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     lines = unfiltered_lines(monkeypatch, R.log)  # what caplog's filter would hide
-    with not_public(kind):
+    with caplog.at_level(logging.WARNING, logger=R.log.name):
+        with not_public(kind):
+            await R.rerank(
+                endpoint="builtin:local", prompt_template="", query="q", candidates=_candidates()
+            )
+        assert lines == []
         await R.rerank(
             endpoint="builtin:local", prompt_template="", query="q", candidates=_candidates()
         )
-    assert lines == []
-    await R.rerank(
-        endpoint="builtin:local", prompt_template="", query="q", candidates=_candidates()
-    )
-    assert [line for line in lines if "failed to load" in line] == [
+    assert [r.getMessage() for r in caplog.records] == [
         "builtin:local:jina-v1-tiny failed to load (OSError('no route to the model host')); "
         "searches keep their input order and the load is tried again after 60 s"
     ]
