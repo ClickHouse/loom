@@ -226,8 +226,9 @@ Each operation has:
   parameter's `description`, as it lints a catalog card: a text that names an operation,
   tells an agent what to do or links anywhere is refused with `description_lint`.
 - One body. `sql` is one `SELECT` or `WITH` statement with no `SETTINGS` or `FORMAT`
-  clause and no comment after a closing `;`. `view` names a parameterized view, `<db>.<view>`, which Loom calls with each
-  parameter in declared order: `SELECT * FROM <db>.<view>(start = {start:DateTime64(3)})`.
+  clause and no comment after a closing `;`. `view` names a parameterized view,
+  `<db>.<view>`, which Loom calls with each parameter in declared order:
+  `SELECT * FROM <db>.<view>(start = {start:DateTime64(3)})`.
   An `endpoint` operation is not served and is refused.
 - `params`, each with a `type`: `string`, `int`, `float`, `bool`, `datetime`, `duration`,
   `enum`, `array_string` or `array_int`. `min` and `max` bound a number or a duration in
@@ -257,11 +258,12 @@ A placeholder is `{name:Type}`:
   `Z` or an offset; one without a zone is refused. A duration is a whole number of
   seconds or `30m`, bound as an integer.
 
-Copy the column types from the target, as the registered user, with the golden values:
+Copy the column types from the target, as the registered user. The statement reads no
+rows, so any values of the parameters' types give its columns:
 
 ```bash
 clickhouse client --user loom_live_reader --database analytics \
-  --param_start "$(date -u -d '1 hour ago' '+%F %T')" --param_end "$(date -u '+%F %T')" \
+  --param_start '2026-01-01 00:00:00' --param_end '2026-01-01 01:00:00' \
   --param_service '\N' \
   --query "SELECT * FROM (<the statement>) LIMIT 0 FORMAT JSONCompactEachRowWithNamesAndTypes"
 ```
@@ -305,16 +307,19 @@ holds them; each finding's `operation` names the one refused.
 
 A failing check answers 422 with `reason` `check_failed` and the item, which names the
 operation and, for a column mismatch, the first column that differs ("column ts: the
-target reports DateTime64(3, 'UTC'), the spec declares DateTime64(3)"). Nothing is stored,
-and the approved spec keeps serving. A digest other than the pending one answers
-`digest_mismatch`.
+target reports DateTime64(3, 'UTC'), the spec declares DateTime64(3)"). A connection the
+check cannot make fails the item of its cause instead, in that item's words: item 1 for a
+host Loom may no longer reach, item 3 for a stored credential that cannot be opened or a
+login that fails, which a rotate fixes. Nothing is stored, and the approved spec keeps
+serving. A digest other than the pending one answers `digest_mismatch`.
 
 A passing check activates the spec, raises the source's `generation` and answers the
 source with every operation of the spec. The source is ready once items 1 to 11 and item
-12 pass; approval leaves when the checklist last ran as it was. A re-add or rotate that
-moves the source to another target makes the approved digest pending again, unless
-another spec is pending, which stays pending: approve the pending digest to run item 12
-there, or set the approved spec again to make its digest the pending one.
+12 pass. Approval keeps `checked_at` and `check_ok_at`: it runs no other item, so it never
+extends serving past the check age (`live_registration_check_max_age_s`). A re-add or
+rotate that moves the source to another target makes the approved digest pending again,
+unless another spec is pending, which stays pending: approve the pending digest to run
+item 12 there, or set the approved spec again to make its digest the pending one.
 
 `live.source.list` shows each source's approved `operations` that the caller's audience
 admits, each with its `address` (`<namespace>/<source>/<operation>`), card text,

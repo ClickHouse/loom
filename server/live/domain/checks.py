@@ -44,6 +44,8 @@ CheckCode = Literal[
 LOGIN_REFUSED: Final = "The target refused the login."
 LOGIN_UNREACHABLE: Final = "The target could not be reached."
 LOGIN_FAILED: Final = "The login failed."
+# The login's refusal when no connection was tried: no root opens the stored credential.
+CREDENTIAL_UNOPENED: Final = "The stored credential cannot be opened."
 
 # A fix statement's placeholders, filled from the login and the item's subject.
 _LOGIN = "<login>"

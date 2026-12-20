@@ -25,7 +25,7 @@ from server.live.domain.model import Operation, SourceRow, Spec
 from server.live.store.sources import SPEC_COLUMNS, SPECS
 from server.memory.domain.provenance import source_class_for
 
-# The stored header's form, read back by `spec_of`.
+# The stored header's form; a header of any other form reads as no header.
 HEADER_FORMAT: Final = 1
 _NEVER = datetime(1970, 1, 1)
 _KEY = "org = {org:String} AND namespace = {ns:String} AND source_name = {name:String}"
@@ -166,12 +166,18 @@ async def rows(
         )
 
 
+def _header_of(definition: str) -> dict[str, Any] | None:
+    """A stored header row's definition; None for a header of another format."""
+    header: dict[str, Any] = json.loads(definition)
+    return header if header.get("format") == HEADER_FORMAT else None
+
+
 def spec_of(stored: Sequence[Mapping[str, Any]], *, namespace: str, name: str) -> Spec | None:
     """The spec its stored rows hold, its digest recomputed from them; None without a
     header of `HEADER_FORMAT`, with an operation the header names missing, or with rows
     that no longer hold a spec's shape."""
-    header = next((json.loads(r["definition"]) for r in stored if r["operation"] == ""), None)
-    if header is None or header.get("format") != HEADER_FORMAT:
+    header = next((_header_of(r["definition"]) for r in stored if r["operation"] == ""), None)
+    if header is None:
         return None
     defined = {r["operation"]: json.loads(r["definition"]) for r in stored if r["operation"]}
     if any(op_id not in defined for op_id in header["operations"]):
@@ -239,7 +245,7 @@ async def headers(
 ) -> dict[tuple[str, str], Mapping[str, Any]]:
     """The card texts (`description`, `cards`) of each (namespace, name, digest) key's
     spec, by (namespace, name), in one statement, kept only under the digest each key
-    asked for."""
+    asked for and from a header of `HEADER_FORMAT`."""
     params = _keyed(keys)
     if not params["keys"]:
         return {}
@@ -253,8 +259,7 @@ async def headers(
     out: dict[tuple[str, str], Mapping[str, Any]] = {}
     for r in found:
         key = (str(r["namespace"]), str(r["source_name"]))
-        if asked.get(key) == r["spec_digest"]:
-            header = json.loads(r["definition"])
+        if asked.get(key) == r["spec_digest"] and (header := _header_of(r["definition"])):
             out[key] = {"description": header["description"], "cards": header["cards"]}
     return out
 

@@ -5,7 +5,6 @@ from typing import Final
 
 from server.live.api.models_sources import (
     APPROVE_COMMAND,
-    APPROVE_PLACE,
     LiveSourceAddInput,
     LiveSourceApproveInput,
     LiveSourceCheckInput,
@@ -32,9 +31,11 @@ from server.live.app.sources import (
 )
 from server.operations.base import Operation, Role
 
-# The HTTP role refusal of an approval names the place and the command the MCP refusal
-# names.
-APPROVE_INSTEAD: Final = f"Approve it {APPROVE_PLACE}, or with {APPROVE_COMMAND}."
+# The HTTP role refusal of an approval names the command the MCP refusal names.
+APPROVE_INSTEAD: Final = (
+    "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
+    f"{APPROVE_COMMAND}."
+)
 
 live_source_add = Operation(
     name="live.source.add",

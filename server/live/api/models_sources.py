@@ -33,8 +33,8 @@ RESERVED_NAMES: Final = frozenset({"composite"})
 # The most JSON one spec holds.
 # not a setting: the stored rows and the diff an approval reads are sized for it
 SPEC_MAX_BYTES: Final = 256 * 1024
-# Where a person approves a spec, and the command that does it: the HTTP refusal and the
-# MCP refusal of an approval both name these two.
+# Where a person approves a spec, and the command that does it, as the MCP refusal of an
+# approval names them; the HTTP refusal names the command too.
 APPROVE_PLACE: Final = (
     "over HTTP or an SDK, where a namespace admin approves a live source's spec by its digest"
 )

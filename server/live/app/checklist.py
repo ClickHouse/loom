@@ -415,7 +415,6 @@ async def run_read_only_checks(
 # The longest one golden statement runs on the target, in seconds.
 # not a setting: a protocol bound, alike on every deployment
 GOLDEN_STATEMENT_S: Final = 10
-_UNOPENED = "The stored credential cannot be opened."
 
 
 def _golden_settings(op: Operation, principal: str) -> dict[str, Any]:
@@ -463,37 +462,37 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     `deadline` (monotonic). A failure names the first operation by id that failed and its
     fixed code (`golden_params_invalid`, `columns_mismatch` with the column at fault in
     `subject`, or the target's error class), an operation not reached by the deadline
-    reading `timeout`. `principal`: the principal set the check runs for, whose tag the
-    target counts its statements under."""
-    ops = [spec.operations[i] for i in sorted(spec.operations)]
+    reading `timeout`. A connection that cannot be made fails the item of its cause
+    instead, in that item's words: the host (1) for a refused pin, the login (3) for a
+    stored credential that cannot be opened or a login that fails. `principal`: the
+    principal set the check runs for, whose tag the target counts its statements under."""
     pinned = await registrations.pin(row)
-    password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
-    first = ops[0].id
     if pinned.refusal:
-        return checks.result(
-            "golden", False, detail="other", operation=first, subject=pinned.refusal
-        )
+        return checks.result("host", False, detail=pinned.refusal)
+    password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
     if not password:
-        return checks.result(
-            "golden", False, detail="access_denied", operation=first, subject=_UNOPENED
-        )
+        return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)
+    ops = [spec.operations[i] for i in sorted(spec.operations)]
     outcomes: dict[str, tuple[str, str] | None] = {}
 
     async def run(client: Any, op: Operation) -> None:
         outcomes[op.id] = await _golden(client, op, row, principal)
 
+    connected = False
     try:
         async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
             async with remote_clickhouse.connection(
                 candidate_of(row).connection(), password=password, address=pinned.address
             ) as client:
+                connected = True
                 await bounded_gather(row.limits.max_in_flight, (run(client, op) for op in ops))
     except TimeoutError:
-        pass  # the operations not reached read `timeout`
-    except Exception as e:  # noqa: BLE001 — a failed login fails the check by its code; the driver's text can name the target
-        login = error_code(e)
-        log.info("live source golden check: the login failed with code %s", login)
-        return checks.result("golden", False, detail=upstream_class(login), operation=first)
+        if not connected:
+            return checks.result("login", False, detail=checks.LOGIN_UNREACHABLE)
+        # The operations not reached by the deadline read `timeout`.
+    except Exception as e:  # noqa: BLE001 — a failed login fails item 3 by its code; the driver's text can name the target
+        log.info("live source golden check: the login failed with code %s", error_code(e))
+        return checks.result("login", False, detail=_login_refusal(e))
     for op in ops:
         if (outcome := outcomes.get(op.id, ("timeout", ""))) is not None:
             failure, subject = outcome

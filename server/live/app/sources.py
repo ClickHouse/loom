@@ -86,7 +86,6 @@ APPROVE_CHECK_S: Final = 60.0
 _FINDINGS_MAX: Final = 20
 # The principal a re-check runs as: no caller's reads go through it.
 _CHECK_PRINCIPAL: Final = "service"
-_UNOPENED: Final = "The stored credential cannot be opened."
 # The `reason` of every add refusal that asks for the credential.
 CREDENTIAL_REQUIRED: Final = "credential_required"
 _OTHER_ENGINE = "remove this source first to register another engine under its name"
@@ -437,9 +436,7 @@ async def handle_rotate(input: LiveSourceRotateInput) -> LiveSourceRow:
     started = int(time.time())
     await registrations.require_fleet()
     org, ns, name = input.org, input.namespace, input.name
-    old = await registrations.row(org, ns, name, fresh=True)
-    if old is None or old.deleted:
-        raise NotFoundError("no live source by that name")
+    old = await _live_head(org, ns, name)
     a = _adapter(old.engine)
     candidate = replace(checklist.candidate_of(old), login=input.login or old.login)
     if not a.needs_secret(candidate):
@@ -476,7 +473,7 @@ async def _rechecked(
     if a.needs_secret(c):
         secret = unseal(CREDENTIAL_PURPOSE, head.credential_enc)
         if not secret:
-            return [checks.result("login", False, detail=_UNOPENED)], "", ""
+            return [checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)], "", ""
     try:
         async with asyncio.timeout(CHECKLIST_S):
             return await a.checklist(c, secret, principal=_CHECK_PRINCIPAL)
@@ -561,9 +558,7 @@ async def handle_check(input: LiveSourceCheckInput) -> LiveSourceRow:
     # The admin reads the verdict in the reply: no notice.
     row = await recheck(org, ns, name, notify=False)
     if row is None:
-        head = await registrations.row(org, ns, name, fresh=True)
-        if head is None or head.deleted:
-            raise NotFoundError("no live source by that name")
+        await _live_head(org, ns, name)
         raise ValidationError(_CHANGED_UNDER_CHECK)
     return await _answer(SourceRow.of(row))
 

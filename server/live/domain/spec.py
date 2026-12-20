@@ -420,18 +420,20 @@ class ParamRefusal:
 
 def resolve_time(value: str, now: datetime) -> datetime | None:
     """`now`, `now-<n><s|m|h|d|w>` or `now+<n><unit>` against `now`, or an ISO 8601 time
-    with `Z` or an offset; None for a time with no zone or one that does not parse."""
+    with `Z` or an offset, in UTC; None for a time with no zone, one that does not parse
+    or one that UTC cannot hold."""
     try:
         if m := _RELATIVE.fullmatch(value.strip()):
             sign, n, unit = m.groups()
-            if sign is None:
-                return now
-            delta = timedelta(seconds=int(n) * _UNIT_S[unit])
-            return now - delta if sign == "-" else now + delta
-        at = datetime.fromisoformat(value)
+            delta = timedelta(seconds=int(n) * _UNIT_S[unit]) if sign else timedelta()
+            at = now - delta if sign == "-" else now + delta
+        else:
+            at = datetime.fromisoformat(value)
+            if at.tzinfo is None:
+                return None
+        return at.astimezone(UTC)
     except (ValueError, OverflowError):
         return None
-    return at if at.tzinfo is not None else None
 
 
 def _number(value: Any) -> bool:
@@ -481,7 +483,7 @@ def _value(p: Param, raw: Any, now: datetime) -> Any:
             ok = isinstance(raw, str) and raw in p.values
         case "datetime":
             at = resolve_time(raw, now) if isinstance(raw, str) else None
-            return _INVALID if at is None else at.astimezone(UTC)
+            return _INVALID if at is None else at
         case "duration":
             seconds = _seconds(raw)
             return seconds if seconds is not None and _within(p, seconds) else _INVALID

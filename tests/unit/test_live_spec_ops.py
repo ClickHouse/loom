@@ -37,7 +37,7 @@ from server.live.api.models_sources import (
     LiveSourceSetSpecInput,
 )
 from server.live.api.ops_sources import APPROVE_INSTEAD
-from server.live.app import checklist, engines
+from server.live.app import checklist, engines, registrations
 from server.live.app import sources as handlers
 from server.live.domain import checks, spec
 from server.live.domain.model import Limits, SourceRow, Spec
@@ -393,12 +393,20 @@ async def test_spec_writes_wait_for_the_fleet(store: Store, ch: SpecCH, golden: 
     assert len(store.rows) == 1 and store.specs == [] and golden.sent == []
 
 
-async def test_spec_writes_are_fenced(store: Store, ch: SpecCH) -> None:
-    store.seed()
+async def test_spec_writes_are_fenced(store: Store, ch: SpecCH, golden: Golden) -> None:
+    store.seed(check_items=_PASSED)
     store.erasing = True
     e = await _refusal(handlers.handle_set_spec(_set()))
     assert isinstance(e, ErasureRunningError)
     assert len(store.rows) == 1 and store.specs == []
+    store.erasing = False
+    await handlers.handle_set_spec(_set())
+    head, specs = dict(store.rows[-1]), len(store.specs)
+    store.erasing = True
+    e = await _refusal(handlers.handle_approve(_approve()))
+    assert isinstance(e, ErasureRunningError)
+    assert store.rows[-1] == head and len(store.specs) == specs
+    assert {r["state"] for r in _of(store, DIGEST)} == {"pending"}
 
 
 async def test_set_spec_refuses_a_source_changed_while_it_was_checked(
@@ -565,7 +573,7 @@ async def test_an_upstream_error_fails_by_its_class(
     assert f"({detail})" in item["sentence"] and "said no" not in json.dumps(e.extra)
 
 
-async def test_a_refused_pin_fails_the_check_with_no_connection(
+async def test_a_refused_pin_fails_the_host_with_no_connection(
     store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     store.seed(check_items=_PASSED, source_id="src-pin")
@@ -574,14 +582,48 @@ async def test_a_refused_pin_fails_the_check_with_no_connection(
     async def vet(org: str, host: str) -> tuple[str, str]:
         return "db.example.com resolves to a private address", ""
 
-    monkeypatch.setattr(handlers.registrations, "vet", vet)
+    monkeypatch.setattr(registrations, "vet", vet)
     e = await _refusal(handlers.handle_approve(_approve()))
     [item] = e.extra["checks"]
-    assert (item["operation"], item["subject"]) == (
-        "errors_by_service",
-        "db.example.com resolves to a private address",
-    )
+    assert (item["code"], item["item"], item["operation"]) == ("host", 1, "")
+    assert e.message == "The host is refused: db.example.com resolves to a private address."
     assert store.connects == [] and golden.sent == []
+
+
+@pytest.mark.parametrize(
+    ("credential_enc", "login_error", "sentence"),
+    [
+        ("not-a-sealed-value", None, checks.CREDENTIAL_UNOPENED),
+        (None, DatabaseError("Code: 516. bad password for reader", code=516), checks.LOGIN_REFUSED),
+        (None, TimeoutError(), checks.LOGIN_UNREACHABLE),
+    ],
+)
+async def test_a_connection_the_check_cannot_make_fails_the_login(
+    store: Store,
+    ch: SpecCH,
+    golden: Golden,
+    credential_enc: str | None,
+    login_error: BaseException | None,
+    sentence: str,
+) -> None:
+    # The login's own words: a rotate fixes it, not a spec edit.
+    store.seed(check_items=_PASSED)
+    await handlers.handle_set_spec(_set())
+    if credential_enc is not None:
+        _next(store, credential_enc=credential_enc)
+    store.login_error = login_error
+    before = len(store.rows)
+    e = await _refusal(handlers.handle_approve(_approve()))
+    [item] = e.extra["checks"]
+    assert (item["code"], item["item"], item["operation"], item["statement"]) == (
+        "login",
+        3,
+        "",
+        "",
+    )
+    assert e.message == item["sentence"] == sentence
+    assert "bad password" not in json.dumps(e.extra) and golden.sent == []
+    assert len(store.rows) == before and store.rows[-1]["pending_spec"] == DIGEST
 
 
 async def test_approve_retires_the_prior_active_spec(
@@ -737,7 +779,10 @@ def test_approve_refusal_names_the_place_and_the_command() -> None:
 
     op = OPERATIONS_BY_NAME["live.source.approve"]
     assert op.refused_instead == APPROVE_INSTEAD
-    assert APPROVE_INSTEAD.startswith("Approve it over HTTP or an SDK, where a namespace admin")
+    assert APPROVE_INSTEAD == (
+        "A namespace admin approves the spec by its digest over HTTP or an SDK, or through "
+        "the CLI's `loom call` with this operation."
+    )
     assert mcp_op._INSTEAD["live.source.approve"].startswith(f"{mcp_op.PERSON_DECISION}: ")
     assert OPERATIONS_BY_NAME["live.source.set_spec"].required_role == Role.ADMIN
 
@@ -807,3 +852,8 @@ async def test_active_operations_keep_namespaces_apart(store: Store, ch: SpecCH)
     assert [
         a.operation.id for a in await spec_store.active_ops("acme", "team", "events", DIGEST)
     ] == _OPS
+    # A header of another format reads as no card texts, as it reads as no spec.
+    stored = _of(store, DIGEST)
+    stored[0]["definition"] = json.dumps({"format": spec_store.HEADER_FORMAT + 1})
+    assert await spec_store.header("acme", "team", "events", DIGEST) == {}
+    assert spec_store.spec_of(stored, namespace="team", name="events") is None
