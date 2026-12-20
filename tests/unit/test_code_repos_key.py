@@ -4,10 +4,10 @@ with no `:` before its first `/` is a path and holds no login. The key of a URL 
 starts with a scheme of letters and `+` alone and names a path, or of `user@host:path`,
 holds neither its port nor its login, and for a reference with a repository identity
 that is no path with an `@` in its first part the key is the name the Python client
-gives a checkout (`owner_name`). A key that holds no `:` and does not end in `.git` is
-its own key, so it names the entry it is the key of. The values swept are the shared
-table of reference forms (tests/fixtures/repo_reference_rows.json) and the rows of
-`KEYS`."""
+gives a checkout (`owner_name`). A key that holds no `:`, does not end in `.git` and
+has no white space at either end is its own key, so it names the entry it is the key
+of. The values swept are the shared table of reference forms
+(tests/fixtures/repo_reference_rows.json) and the rows of `KEYS`."""
 
 from __future__ import annotations
 
@@ -74,6 +74,10 @@ KEYS: dict[str, tuple[str, str]] = {
     "my org/my repo": ("my org/my repo", LAST_TWO),
     "acme / api": ("acme / api", LAST_TWO),
     "acme/my api": ("acme/my api", LAST_TWO),
+    # White space is stripped at the ends of the value alone: at an end of a part that
+    # is no end of the value it stays in the key.
+    "git.example/ acme/api": (" acme/api", LAST_TWO),
+    "acme/api /": ("acme/api ", LAST_TWO),
     "api": ("", LAST_TWO),
     "": ("", LAST_TWO),
     "/srv/git/acme/api.git": ("acme/api", LAST_TWO),
@@ -165,9 +169,10 @@ SWEPT = list(dict.fromkeys([*SHARED, *KEYS]))
 _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]
 
 # Each swept value whose key is read as another key, and that key: a key that holds a
-# `:` is read as a remote or split at it, and one that ends in `.git` loses the suffix.
-# Its key names no entry: such a repository is named by the value its entry holds, by
-# its `repo:<id>` or by its code namespace.
+# `:` is read as a remote or split at it, one that ends in `.git` loses the suffix, and
+# one with white space at an end loses that white space. Its key names no entry: such a
+# repository is named by the value its entry holds, by its `repo:<id>` or by its code
+# namespace.
 READ_AGAIN = {
     "https://[2001:db8::1]/api.git": ":1]/api",
     "https://[2001:db8::1]:8443/api.git": ":1]/api",
@@ -176,6 +181,8 @@ READ_AGAIN = {
     "git@git.example:acme/api:v2": "api/v2",
     "helper::https://git.example:8443/api": "git.example/api",
     "acme/api.git.git": "acme/api",
+    "git.example/ acme/api": "acme/api",
+    "acme/api /": "acme/api",
 }
 
 
@@ -235,16 +242,17 @@ def test_the_key_of_every_listed_value_is_the_one_its_row_gives() -> None:
             assert identity_parts(value), ascii(value)
 
 
-def test_a_key_with_no_colon_and_no_git_suffix_is_its_own_key() -> None:
+def test_a_key_with_no_colon_no_git_suffix_and_no_white_space_at_an_end_is_its_own_key() -> None:
     """Fails when the key of a swept value is read as another key, so that the key of
-    an entry would not name it; when a key that holds a `:` or ends in `.git` is read
-    as another key than its row of `READ_AGAIN` gives; or when a value listed there has
-    a key that is its own key after all."""
+    an entry would not name it; when a key that holds a `:`, ends in `.git` or has
+    white space at an end is read as another key than its row of `READ_AGAIN` gives; or
+    when a value listed there has a key that is its own key after all."""
     assert set(READ_AGAIN) <= set(SWEPT)
     for value in SWEPT:
         key = repo_slug(value)
         assert repo_slug(key) == READ_AGAIN.get(value, key), ascii(value)
-        assert (value in READ_AGAIN) == (":" in key or key.endswith(".git")), ascii(value)
+        read_again = ":" in key or key.endswith(".git") or key != key.strip()
+        assert (value in READ_AGAIN) == read_again, ascii(value)
     assert all(repo_slug(value) != again for value, again in READ_AGAIN.items())
 
 
