@@ -371,7 +371,7 @@ describe("The Review queue's Corrections tab", () => {
     expect(screen.queryByText(/No corrections match/)).toBeNull();
     expect(await axeViolations(container)).toEqual([]);
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
-    await screen.findByRole("button", { name: ID });
+    await screen.findByRole("button", { name: nameOf(ID) });
     expect(screen.queryByText(/No correction on this page matches/)).toBeNull();
     const asked = { org: "acme", namespace: "team", limit: 50, states: ["open"], interrupted: true };
     expect(sent(fetchMock, "list")).toEqual([

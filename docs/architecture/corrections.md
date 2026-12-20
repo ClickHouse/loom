@@ -919,8 +919,8 @@ ledger for the namespace and every person the row names, the canceller among the
 reaches the row and is unfinished, or finished after the request began, refuses the call
 with 409 `ERASURE_RUNNING`, and nothing is stored. A ledger that cannot be read counts as
 an erasure. Under the Postgres authority, while a user erasure is open, the spellings of
-the people the write names are read with no transaction open, as a report write reads them
-([knowledge reports](knowledge-reports.md#erasure)).
+the people the write names are read from the directory on the write's own connection, as a
+report write reads them ([knowledge reports](knowledge-reports.md#erasure)).
 
 - A namespace erasure deletes every version of the namespace's corrections
   (`corrections.delete`).

@@ -2,13 +2,14 @@
 of the test's own (LOOM_PG_DSN) and the ClickHouse the run names (LOOM_CH_HOST): each writer
 commits one head under the correction's claim, with no write fence and no ClickHouse
 version; concurrent opens write one attempt and concurrent stages lose none; a stale writer
-and a lost insert write nothing; a write beside an erasure page answers the corrections' busy
-error, and an open user erasure is read between two transactions; every read answers what
-the ClickHouse read answers on one seed, a page its walk cut short names where it stopped
-and its cursors list every match, and each read reaches its index under a generic plan; the
-first boot's step copies each correction's newest version, resuming after a stop, a large
-plan a page alone; and a redaction of a copied correction rewrites its frozen ClickHouse
-versions (server/knowledge/store/pg_corrections.py, server/knowledge/app/corrections_boot.py)."""
+and a lost insert write nothing; a write beside an erasure page answers the corrections'
+busy error, and an open user erasure's directory is read on the write's transaction; every
+read answers what the ClickHouse read answers on one seed, a page its walk cut short names
+where it stopped and its cursors list every match, and each read reaches its index under a
+generic plan; the first boot's step copies each correction's newest version, resuming after
+a stop, a large plan a page alone; and a redaction of a copied correction rewrites its
+frozen ClickHouse versions (server/knowledge/store/pg_corrections.py,
+server/knowledge/app/corrections_boot.py)."""
 
 from __future__ import annotations
 
@@ -438,47 +439,48 @@ async def _open_user_erasure(org: str, user: str) -> None:
 
 
 class _Watched:
-    """Each transaction a write opens and the directory read, in order: `begin`, then
-    `commit` or `rollback`, and `directory`, which must come with no transaction open."""
+    """Each transaction a write opens and each directory read, in order: `begin`, then
+    `commit` or `rollback`, and `directory` with whether it came on the open transaction's
+    connection."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.events: list[str] = []
-        self.open = False
+        self.events: list[Any] = []
+        self.conn: Any = None
         transaction = pg.transaction
 
         @contextlib.asynccontextmanager
         async def watched() -> AsyncIterator[Any]:
             self.events.append("begin")
-            self.open = True
             try:
                 async with transaction() as conn:
+                    self.conn = conn
                     yield conn
             except BaseException:
                 self.events.append("rollback")
                 raise
             finally:
-                self.open = False
+                self.conn = None
             self.events.append("commit")
 
-        async def spellings(org: str, asker: str) -> list[str]:
-            assert not self.open, "the directory was read inside a transaction"
-            self.events.append("directory")
+        async def spellings(org: str, asker: str, *, conn: Any = None) -> list[str]:
+            self.events.append(("directory", conn is not None and conn is self.conn))
             return [asker]
 
         monkeypatch.setattr(pg, "transaction", watched)
         monkeypatch.setattr("server.auth.aliases.spellings", spellings)
 
 
-async def test_an_open_user_erasure_is_read_between_two_transactions(
+async def test_an_open_user_erasure_reads_the_directory_on_the_write_s_transaction(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Another person's erasure lets the open through after a directory read outside the
-    lock; the opener's own refuses it."""
+    """Another person's erasure lets the open through, the directory read on the write's
+    own transaction; the opener's own refuses the next change."""
     await _open_user_erasure(org, "olga")
     watched = _Watched(monkeypatch)
     out = await _open(org)
     # One directory read for each person the open names: its opener and the report's filer.
-    assert watched.events == ["begin", "rollback", "directory", "directory", "begin", "commit"]
+    directory = ("directory", True)
+    assert watched.events == ["begin", directory, directory, "commit"]
     assert (await _head(org, out.correction.correction_id))["version"] == 1
     await _open_user_erasure(org, "ana")
     with pytest.raises(ErasureRunningError):

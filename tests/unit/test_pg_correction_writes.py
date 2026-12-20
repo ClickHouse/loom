@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -32,6 +33,7 @@ from server.core.authority_copy import TABLE_CLASSES
 from server.core.cursors import decode_bound_cursor
 from server.core.errors import OverloadedError
 from server.erasure.domain.scopes import Unfinished
+from server.identity.app import namespace_classification
 from server.knowledge.app import corrections as corrections_app
 from server.knowledge.app import corrections_apply, corrections_boot, gaps
 from server.knowledge.domain import correction_plan as plan_rules
@@ -81,6 +83,9 @@ def pg_store(store: _Store, monkeypatch: pytest.MonkeyPatch) -> _Store:
     stored correction as a conflict and an update matches only the version read. Each
     write runs in `record_writes.committed`, whose transaction `store.tx` logs."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
+    # The registry head holds no restricted namespace, so an admin's role decides alone.
+    no_restricted = AsyncMock(return_value=frozenset())
+    monkeypatch.setattr(namespace_classification, "_restricted_in_head", no_restricted)
     tx = _Tx()
     monkeypatch.setattr(pg, "transaction", tx)
     store.tx = tx  # type: ignore[attr-defined]
