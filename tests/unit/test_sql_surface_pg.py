@@ -856,10 +856,14 @@ def test_the_role_is_bounded_by_the_transaction_setting_its_postgres_has() -> No
 
 def test_the_setup_revokes_all_on_schema_loom_before_its_usage() -> None:
     """CREATE and a grant option the owner gave go with the USAGE, which is granted
-    again in the same transaction."""
+    again in the same transaction. Each revoke cascades: a grant the role made through an
+    option the owner gave it would otherwise make Postgres refuse the revoke."""
     access = surface_pg.role_access_sql(ROLE, 170000)
-    revoke = access.index(f"REVOKE ALL ON SCHEMA loom FROM {ROLE}")
+    revoke = access.index(f"REVOKE ALL ON SCHEMA loom FROM {ROLE} CASCADE")
     assert revoke < access.index(f"GRANT USAGE ON SCHEMA loom TO {ROLE}")
+    revokes = [sql for sql in access if sql.startswith("REVOKE")]
+    assert len(revokes) == 3
+    assert all(sql.endswith(" CASCADE") for sql in revokes)
 
 
 def _state(**changes: Any) -> surface_pg.RoleState:
@@ -912,9 +916,19 @@ def _state(**changes: Any) -> surface_pg.RoleState:
             _state(privileges=(*GOOD_ROLE["privileges"], "ownership of schema x")),
             f"it holds ownership of schema x, {_BEYOND}",
         ),
+        # A database's privileges are named, so the admin revokes them and keeps CONNECT.
         (
-            _state(privileges=(*GOOD_ROLE["privileges"], "privileges on database loomdb")),
-            f"it holds privileges on database loomdb, {_BEYOND}",
+            _state(privileges=(*GOOD_ROLE["privileges"], "TEMPORARY on database loomdb")),
+            f"it holds TEMPORARY on database loomdb, {_BEYOND}",
+        ),
+        (
+            _state(
+                privileges=(
+                    *GOOD_ROLE["privileges"],
+                    "CONNECT WITH GRANT OPTION on database loomdb",
+                )
+            ),
+            f"it holds CONNECT WITH GRANT OPTION on database loomdb, {_BEYOND}",
         ),
         (_state(member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
         (_state(attributes=("CREATEROLE",)), "it holds CREATEROLE"),
@@ -987,6 +1001,7 @@ _WIDE = (*GOOD_ROLE["privileges"], "loom.sql_access SELECT")
         # Nothing the role owns, nor a privilege beyond relations and schemas, is reset.
         (_state(privileges=(*GOOD_ROLE["privileges"], "ownership of table loom.t")), True),
         (_state(privileges=(*GOOD_ROLE["privileges"], "privileges on function f(integer)")), True),
+        (_state(privileges=(*GOOD_ROLE["privileges"], "TEMPORARY on database loomdb")), True),
     ],
 )
 def test_what_migrate_leaves_in_a_role_loom_owns(state: surface_pg.RoleState, left: bool) -> None:

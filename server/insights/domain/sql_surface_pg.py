@@ -132,15 +132,16 @@ def role_access_sql(role: str, version_num: int) -> list[str]:
     revokes take back only what the owner of schema loom and of its relations granted, grant
     options and a relation's columns too: Postgres runs a revoke by the owner, a member of it
     or a superuser as the owner's, and leaves every other grantor's grant. The setup refuses
-    a role left holding one."""
+    a role left holding one. CASCADE also takes each grant the role made through an option
+    the owner gave it: without it Postgres refuses the revoke."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
         f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'",
         f"ALTER ROLE {role} SET {bound} = '{bound_s}s'",
-        f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role}",
-        f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA loom FROM {role}",
-        f"REVOKE ALL ON SCHEMA loom FROM {role}",
+        f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role} CASCADE",
+        f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA loom FROM {role} CASCADE",
+        f"REVOKE ALL ON SCHEMA loom FROM {role} CASCADE",
         f"GRANT USAGE ON SCHEMA loom TO {role}",
         f"GRANT SELECT ON {views} TO {role}",
     ]
@@ -181,9 +182,11 @@ class RoleState:
     # Each privilege it holds in this database: `schema.table privilege` on a relation,
     # `schema.table.column privilege` on a column, `schema privilege` on a schema, followed
     # by ` WITH GRANT OPTION` when grantable. Names are quoted as quote_ident quotes them,
-    # so only schema loom's privileges start with `loom.` or `loom `. Then `ownership of
-    # <object>` or `privileges on <object>` for every other object of the cluster it owns or
-    # whose ACL names it, CONNECT alone on this database aside.
+    # so only schema loom's privileges start with `loom.` or `loom `. Then `<privilege> on
+    # database <db>`, ` WITH GRANT OPTION` after the privilege when grantable, for each
+    # privilege on a database but a plain CONNECT on this one, and `ownership of <object>`
+    # or `privileges on <object>` for every other object of the cluster it owns or whose ACL
+    # names it.
     privileges: tuple[str, ...] = ()
     # The roles it is a member of, and its attributes beyond LOGIN.
     member_of: tuple[str, ...] = ()
