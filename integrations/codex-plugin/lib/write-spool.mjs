@@ -173,9 +173,10 @@ function firstTs(file) {
  *  them costs a stat, a 64-byte read and, once the file could hold more than
  *  MAX_EVENTS lines, a read of the whole file (at most MAX_BYTES) to count its
  *  newlines, with no JSON parse. Only a spool past MAX_EVENTS lines or
- *  MAX_BYTES, or whose first line is a day old, is parsed. It is claimed by rename and put back cut to TRIM_TO of both caps,
- *  oldest lines first, so a line another process appends meanwhile lands in a
- *  new file, kept, and a full spool is rewritten once in many appends. */
+ *  MAX_BYTES, or whose first line is a day old, is parsed. It is claimed by
+ *  rename and put back cut to TRIM_TO of both caps, oldest lines first, so a
+ *  line another process appends meanwhile lands in a new file, kept, and a
+ *  full spool is rewritten once in many appends. */
 function trim(srv, tid, { tmp, now }) {
   const file = spoolPath(srv, tid, tmp);
   const size = fs.statSync(file).size;
@@ -324,19 +325,20 @@ function postOp(srv) {
  * each with the headers it was sent with and its own Idempotency-Key, until
  * `deadlineMs` (a duration) is used up. The spool is claimed by rename, so a
  * second replayer finds nothing; a claim left by a process that died is taken
- * over after CLAIM_STALE_MS. Per line: older than MAX_AGE_MS less a minute is dropped
- * (`expired`); an op that is not in SPOOLED_OPS is dropped (`refused`); another
- * server's or token's line, or one whose op `allowed(op)`
- * refuses, is kept untouched; a session
- * that is off the record (`isOff(session_id)`, by default the session record,
- * fail closed) is dropped (`off_record`); a 2xx ends it; a 409
- * IDEMPOTENT_CONFLICT drops it (`conflict`); an unreachable server, a
- * 503 IDEMPOTENT_IN_PROGRESS, a retryable answer, a 5xx, a 401, a 429 or a
- * configuration refusal keeps it and stops the pass (`verdict`); any other refusal, a 403 or 404 too,
- * drops it (`refused`) and the pass goes on. Whatever is not done goes back
- * to its spool in order. `post(op, body, {headers, token, timeoutMs})` is
- * requestJson's answer, replaceable for a test. Resolves to the count of each
- * outcome; never throws.
+ * over after CLAIM_STALE_MS. Per line: older than MAX_AGE_MS less a minute is
+ * dropped (`expired`); an op that is not in SPOOLED_OPS is dropped
+ * (`refused`); another server's or token's line, or one whose op
+ * `allowed(op)` refuses, is kept untouched; a session that is off the record
+ * (`isOff(session_id)`, by default the session record, fail closed) is
+ * dropped (`off_record`); a 2xx ends it; a 409 IDEMPOTENT_CONFLICT drops it
+ * (`conflict`); an unreachable server, a 503 IDEMPOTENT_IN_PROGRESS, a
+ * retryable answer, a 5xx, a 401, a 429 or a configuration refusal keeps it
+ * and stops the pass (`verdict`); any other refusal, a 403 or 404 too, drops
+ * it (`refused`) and the pass goes on. Whatever is not done goes back to its
+ * spool in order, at the end of the pass or when the process exits first.
+ * `post(op, body, {headers, token, timeoutMs})` is requestJson's answer,
+ * replaceable for a test. Resolves to the count of each outcome; never
+ * throws.
  */
 export async function replayWrites({
   tmp = os.tmpdir(),
