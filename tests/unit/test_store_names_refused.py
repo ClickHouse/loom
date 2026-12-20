@@ -5,14 +5,13 @@ this one (rolling upgrades, rule 68), so no namespace of the form exists to refu
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import json
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -36,7 +35,7 @@ from server.insights.app.admin_models import AuditSummaryInput, EventsTailInput
 from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, migration_client
 from tests.unit.clickhouse_local import ddl as local_ddl
 
 if TYPE_CHECKING:
@@ -258,25 +257,10 @@ async def test_restore_refuses_a_store_as_its_target() -> None:
 # --- the pre-check migration (server/core/schema/prechecks.py) -----------------------
 
 
-class _Result:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
-        self.result_rows = [tuple(r.values()) for r in rows]
-
-
-class _LocalServer:
-    """The migration client's `query`, run on a clickhouse-local fake."""
-
-    def __init__(self, local: LocalCH) -> None:
-        self.local = local
-
-    def query(self, sql: str, parameters: Any = None) -> _Result:
-        return _Result(asyncio.run(self.local.query_all(sql, parameters or {})))
-
-
 def _server(*rows: str, tables: Iterable[str] = tuple(prechecks._LIVE_ROWS)) -> Client:
     made = [local_ddl(t) for t in tables]
     local = LocalCH("SET enable_quantized_codec = 1", *made, *rows)
-    return cast("Client", _LocalServer(local))
+    return migration_client(local)
 
 
 def _live_row(table: str, ns: str) -> str:
@@ -686,12 +670,13 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # mirror's own work: its registry, its retirement queue, its private events and spend, the
 # erasure steps that pair a name with the mirrors the registry holds, the legal holds that
 # keep a mirror's copies through its namespace's, the model-call check that holds a
-# mirror's copies as restricted, and the helpers themselves. Any other module that reads
+# mirror's copies as restricted, the document store that keeps access lists in mirrors
+# alone, and the helpers themselves. Any other module that reads
 # a name's form reads both forms.
 _MIRROR_ONLY = {
     "server/cli/ops.py",  # a mirror's rechunk is private: its spend, scope and status rows
     "server/core/naming.py",
-    "server/core/schema/prechecks.py",  # migration 097's check
+    "server/core/schema/prechecks.py",  # the checks of migrations 097 and 307
     "server/erasure/app/replay.py",  # the privacy mark of a mirror's saga
     "server/erasure/app/saga.py",
     "server/erasure/app/saga_steps.py",
@@ -702,6 +687,7 @@ _MIRROR_ONLY = {
     "server/knowledge/app/source_access.py",  # the registry's own answers
     "server/knowledge/app/vector_reuse.py",  # a mirror's write reuses the vectors of its other copies
     "server/knowledge/domain/legal_holds.py",
+    "server/knowledge/store/documents.py",  # an access list is stored only in a mirror
     "server/knowledge/store/legal_holds.py",  # a mirror's holds are its namespace's
     "server/knowledge/store/mirrors.py",  # the latch counts a mirror's documents
     "server/knowledge/store/source_retirements.py",

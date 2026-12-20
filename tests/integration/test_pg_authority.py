@@ -2140,12 +2140,15 @@ async def test_a_pinned_peer_holds_against_a_close_write(call: Any, pg_conn: Any
 async def test_an_unpublished_commit_is_published_by_the_next_admission(
     call: Any, pg_conn: Any, org: str, ch_client: Any
 ) -> None:
-    """A writer cut off after its commit leaves its delivery leased; once the lease is
-    out, the next admission in the namespace publishes it before it checks: the memory
+    """A writer cut off after its commit leaves its delivery leased. Once the lease is
+    out, the next admission in the namespace publishes a stalled revision no stage row
+    serves (its content's document already published) before it checks: the memory
     row, and the search document built from the revision (as the delivery worker
     does, through the same `pg_delivery.publish_claims`)."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     first = (await call("memory.set", _set(ns, "k", "written and published"))).json()
+    # Published first, so no stage row serves the stalled revision below.
+    await _published(pg_conn, org, ns)
     # A later revision of `k` committed by a writer that stopped before publishing.
     async with pg_conn.transaction():
         seq = await pg_conn.fetchval(
@@ -5983,6 +5986,7 @@ async def test_the_entity_pass_lands_the_keys_that_did_not_move(
     assert (await _head_row(pg_conn, org, ns, "k1"))["entities"] == ["k1"]
     k2 = await _head_row(pg_conn, org, ns, "k2")
     assert k2["value"] == '"k2 works with Bob"' and "k2" not in (k2.get("entities") or [])
+    await _published(pg_conn, org, ns)  # the writes answered at their commits
     documents = ch_client.query(
         "SELECT memory_key, entities FROM loom.memory_embeddings FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",

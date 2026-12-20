@@ -28,6 +28,7 @@
   "tests/integration/test_bench_drain_rate.py": 0.05,
   "tests/integration/test_blacklist.py": 6.91,
   "tests/integration/test_bots.py": 21.42,
+  "tests/integration/test_broker_fleet.py": 609.83,
   "tests/integration/test_budget_spend_rollup.py": 5.57,
   "tests/integration/test_budget_violations.py": 26.1,
   "tests/integration/test_budget_violations_report.py": 14.55,

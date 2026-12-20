@@ -337,9 +337,16 @@ class _StubCrossEncoder:
     pair_s = 0.0
     char_s = 0.0
 
-    def __init__(self, model_name: str, specific_model_path: str, threads: int) -> None:
+    def __init__(
+        self, model_name: str, specific_model_path: str, cache_dir: str, threads: int
+    ) -> None:
         _StubCrossEncoder.made.append(
-            {"model_name": model_name, "path": specific_model_path, "threads": threads}
+            {
+                "model_name": model_name,
+                "path": specific_model_path,
+                "cache": cache_dir,
+                "threads": threads,
+            }
         )
 
     def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> Iterable[float]:
@@ -451,12 +458,14 @@ async def test_candidates_come_back_by_score_with_ties_in_input_order(
     await _loaded()
     out = await _local(_cands("low 0.1", "tie a 0.5", "high 2.0", "tie b 0.5"))
     assert [c.content_excerpt for c in out] == ["high 2.0", "tie a 0.5", "tie b 0.5", "low 0.1"]
+    assert [c.rank_score for c in out] == [2.0, 0.5, 0.5, 0.1]  # each keeps its score
     assert successes == ["rerank:local"]
     # the default alias, from its pinned directory, on the process's share of the CPUs
     assert stub_model.made == [
         {
             "model_name": "jinaai/jina-reranker-v1-tiny-en",
             "path": str(tmp_path / "rerank" / "jina-v1-tiny"),
+            "cache": str(tmp_path / "rerank" / "jina-v1-tiny"),
             "threads": 3,
         }
     ]
@@ -778,6 +787,8 @@ async def test_only_the_first_candidates_are_scored_and_the_rest_keep_their_orde
         *(f"c{i} {i}" for i in reversed(range(top))),
         *(f"c{i} {i}" for i in range(top, top + 10)),
     ]
+    # the rest were not scored
+    assert [c.rank_score for c in out[top:]] == [None] * 10
 
 
 @pytest.mark.asyncio
@@ -2307,10 +2318,8 @@ async def test_knowledge_search_counts_a_deadline_passed_waiting_for_the_slot_as
         running = asyncio.create_task(_local(_cands("a 1", "b 2"), timeout_s=5))
         await _until(lambda: len(stub_model.calls) == 1)
         degradations.begin()
-        out, reranked = await asyncio.wait_for(
-            ks._rerank("builtin:local", "q", hits, 3, org="o"), 2
-        )
-        assert reranked is False and out == hits
+        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3, org="o"), 2)
+        assert ordered == 0 and out == hits
         assert degradations.current() == ["rerank:local: input_order_kept (busy)"]
         assert failures == [] and len(stub_model.calls) == 1
         assert local_rerank._turns().seat is None
@@ -2347,10 +2356,8 @@ async def test_knowledge_search_cutting_an_inference_at_its_own_deadline_is_no_f
     hits = _doc_hits(3)
     degradations.begin()
     with caplog.at_level(logging.WARNING, logger=R.log.name):
-        out, reranked = await asyncio.wait_for(
-            ks._rerank("builtin:local", "q", hits, 3, org="o"), 2
-        )
-    assert reranked is False and out == hits
+        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3, org="o"), 2)
+    assert ordered == 0 and out == hits
     assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
     assert failures == [] and _warned(caplog) == []
     assert span_errors() == [False]
@@ -2506,17 +2513,19 @@ async def test_code_search_serves_a_head_fitted_to_its_deadline_however_long_the
 async def test_knowledge_search_serves_a_head_scored_in_time_before_the_rest(
     stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """knowledge.search serves the head builtin:local scored in its order, then the rest of
-    its pool and the hits past it in fused order, as an order the reranker produced."""
+    """knowledge.search serves the head builtin:local scored in its order, each hit with its
+    score, then the rest of its pool and the hits past it in fused order, and counts only
+    that head as the reranker's order."""
     from server.knowledge.app import knowledge_search as ks
 
     await _loaded()
     _fit(monkeypatch, 2)
     hits = _doc_hits(5)
     degradations.begin()
-    out, reranked = await ks._rerank("builtin:local", "q", hits, 3, org="o")
-    assert reranked is True
+    out, ordered = await ks._rerank("builtin:local", "q", hits, 3, org="o")
+    assert ordered == 2
     assert [h.content for h in out] == ["text 1", "text 0", "text 2", "text 3", "text 4"]
+    assert [h.rerank_score for h in out] == [1.0, 0.0, None, None, None]
     assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 3 scored)"]
 
 
@@ -2543,12 +2552,10 @@ async def test_knowledge_search_keeps_its_fused_order_within_the_bound(
         stub_model.hold = gate
     hits = _doc_hits(3)
     try:
-        out, reranked = await asyncio.wait_for(
-            ks._rerank("builtin:local", "q", hits, 3, org="o"), 2
-        )
+        out, ordered = await asyncio.wait_for(ks._rerank("builtin:local", "q", hits, 3, org="o"), 2)
     finally:
         gate.set()
-    assert reranked is False and out == hits
+    assert ordered == 0 and out == hits
 
 
 def _hit(key: str, score: float, text: str) -> _MemorySearchHit:

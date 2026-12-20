@@ -287,7 +287,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "collection.settings_set": ("sdk_method",),
+    "collection.settings_set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "conflicts.allowlist_list": (
         "sdk_method",
         "dashboard",
@@ -858,6 +861,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "knowledge.source.remove": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.rotate": (
@@ -884,6 +888,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker.claim": ("sdk_method",),
     "knowledge.source.worker.commit": ("sdk_method",),
     "knowledge.source.worker.put": ("sdk_method",),
+    "knowledge.source.worker.renew": ("sdk_method",),
     "knowledge.source.worker.stored": ("sdk_method",),
     "knowledge.source.worker_accounts": (
         "sdk_method",
@@ -892,6 +897,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.source.worker_approve": ("sdk_method",),
     "knowledge.source.worker_assign": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "knowledge.source.worker_assign_preview": (
@@ -1495,6 +1501,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "ops.capabilities": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
     ),
     "ops.health": (
         "sdk_method",

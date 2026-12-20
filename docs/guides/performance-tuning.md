@@ -21,8 +21,9 @@ meaning. Where a trade-off is measured, the page names the command that measures
 > server with the providers you will deploy, and re-baseline after any embedder change.
 
 For a single slow request, read its `Server-Timing` header (`app` against `handler`, `ch`
-and `pg`) and its `system.query_log` rows before touching a setting
-([debugging](debugging.md)).
+and `pg`; the last two are sent to a request that reads the whole namespace, and the
+ledger row has them for every request) and its `system.query_log` rows before touching a
+setting ([debugging](debugging.md)).
 Per-operation cost across the deployment is one query over `log_comment`:
 
 ```sql

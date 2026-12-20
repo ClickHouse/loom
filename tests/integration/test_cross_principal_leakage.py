@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import _in_process
+from tests.integration import _in_process, _knowledge_reports
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -150,11 +150,13 @@ _SKIP_OPS = {
     "knowledge.source.worker_assign",
     # Writes: a claim is answered by assignment alone, a commit needs the writer role
     # and then the assignment; their gates are driven in
-    # tests/integration/test_source_worker_turn_ch.py, and as tenant B in
+    # tests/integration/test_source_worker_turn_ch.py, renew's in
+    # tests/integration/test_source_worker_budget.py, and as tenant B in
     # test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy.
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "procedure.add",
     "procedure.record_run",
@@ -5406,15 +5408,11 @@ class _ReportedItem:
             "created_at": self.now,
             **columns,
         }
-        self.ch.insert(
-            "loom.knowledge_reports", [[row[c] for c in _REPORT_ROW]], column_names=_REPORT_ROW
+        _knowledge_reports.seed(self.ch, {c: row[c] for c in _REPORT_ROW})
+        held = _in_process.run(
+            lambda: _knowledge_reports.held(self.ch, self.org, "report_id", self.ns)
         )
-        held = self.ch.query(
-            "SELECT count() FROM loom.knowledge_reports FINAL WHERE org = {org:String}"
-            " AND namespace = {ns:String} AND report_id = {id:String}",
-            parameters={"org": self.org, "ns": self.ns, "id": report_id},
-        ).result_rows
-        assert held == [(1,)]
+        assert (report_id,) in held
 
 
 def _no_report_fields(answer: dict[str, Any]) -> None:
@@ -7473,6 +7471,7 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
             ("knowledge.get", {**at, "source_uri": uri}),
             ("knowledge.source.worker.stored", mine),
             ("knowledge.source.worker.commit", {**mine, "seq": 2}),
+            ("knowledge.source.worker.renew", {**mine, "budget_want_rps": 1.0}),
         ):
             r = _post(control_plane_url, tokens[who], op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
@@ -10972,6 +10971,185 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     assert served_today(owner) is False
     nothing_then(owner, "no longer admitted")
     nothing_then(outsider, "never admitted")
+
+
+async def test_a_copy_s_origin_reaches_only_a_caller_its_access_list_admits(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a search hit's `synced_from` tells a caller who may not read the copy
+    where it came from: a viewer of the namespace the copy's access list leaves out gets no
+    hit and no trace of the copy or its host document (the namespace's coverage names its
+    sources to every viewer of it), and a reader of another namespace of the org,
+    searching every namespace it reads, sees not even the source's name. The control:
+    the person the list admits gets the hit with the source's name and kind, on a server
+    that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("leak-origin")
+    ns, other = f"team-{uuid.uuid4().hex[:6]}", f"lab-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    board = f"board{nonce}"
+    text = f"{nonce} minutes of the harbour board"
+    meta = {"source_kind": "gdrive", "source_name": board, "source_document_id": "file-1"}
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.install(
+            org,
+            ns,
+            text,
+            AccessList(owner="source-owner"),
+            name=board,
+            actor=SYNC_WORKER_ACTOR,
+            metadata=meta,
+            source_class="imported",
+        )
+
+    def person(subject: str, *namespaces: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=list(namespaces),
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "query": text, "namespace_scope": "all_mine"}
+        r = _post(control_plane_url, token, "knowledge.search", body)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    owner = search(person("source-owner", ns), ns).json()
+    (hit,) = [h for h in owner["results"] if nonce in h["content"]]
+    assert (hit["synced_from"]["name"], hit["synced_from"]["kind"]) == (board, "gdrive")
+    outsider = search(person("outsider", ns), ns)
+    assert outsider.json()["results"] == [], outsider.text[:300]
+    assert nonce not in outsider.text.replace(board, "") and "file-1" not in outsider.text
+    elsewhere = search(person("lab-reader", other), other)
+    assert elsewhere.json()["results"] == [], elsewhere.text[:300]
+    assert board not in elsewhere.text and "file-1" not in elsewhere.text
+
+
+async def test_the_literal_leg_serves_and_counts_no_copy_its_access_list_leaves_out(
+    control_plane_url, mint_test_token
+) -> None:
+    """A mirrored copy holds `x-ab-12`, and its access list names its owner alone. Fails
+    when a search whose query names the identifier, under `literal: "auto"`, serves the
+    copy to a viewer the list leaves out, or counts it in that viewer's `hits`, `trimmed`
+    or `withheld`, on `search.query` or on `knowledge.search`. The control: the owner is
+    served the copy as a literal match, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-literal"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.install(
+            org, ns, f"{nonce} rollout notes for x-ab-12", AccessList(owner="source-owner")
+        )
+    at = {"org": org, "namespace": ns, "namespace_scope": "this", "coverage": "full"}
+    asked = {**at, "query": "where is x-ab-12 rolled out", "literal": "auto"}
+    bodies = {"search.query": {**asked, "sections": ["knowledge"]}, "knowledge.search": asked}
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str, op: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+        r = _post(control_plane_url, token, op, bodies[op])
+        assert r.status_code == 200, r.text[:300]
+        answer = r.json()
+        hits = answer["knowledge"]["results"] if op == "search.query" else answer["results"]
+        return r.text, hits, answer["coverage"]
+
+    def documents(coverage: dict[str, Any]) -> dict[str, Any]:
+        (leg,) = [leg for leg in coverage["legs"] if leg["leg"] == "knowledge"]
+        return dict(leg)
+
+    owner, outsider = person("source-owner"), person("outsider")
+    for op in bodies:
+        _text, hits, coverage = search(owner, op)
+        (hit,) = [h for h in hits if nonce in h["content"]]
+        assert "literal" in hit["matched_by"], (op, hit["matched_by"])
+        assert documents(coverage)["literal"] == "first", (op, coverage)
+        text, hits, coverage = search(outsider, op)
+        assert hits == [] and nonce not in text, (op, text[:300])
+        leg = documents(coverage)
+        assert (leg.get("hits", 0), leg["literal"]) == (0, "none"), (op, leg)
+        assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
+
+
+async def test_a_chat_hit_names_no_author_outside_the_passage_it_cites(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a hit of a long thread names, in `locator.authors`, the author of a
+    message the hit's own text does not hold: every hit names exactly the authors of the
+    messages its text range shares a character with, in order, and counts them."""
+    from server.knowledge.domain import slack
+    from tests.integration import _speakers
+
+    org, ns = unique_org("leak-authors"), f"chat-{uuid.uuid4().hex[:6]}"
+    members = {f"U{n:04d}MEMB": slack.Person(f"U{n:04d}MEMB", f"Member {n}") for n in range(4)}
+    start = datetime(2031, 3, 2, 9, 0, tzinfo=UTC)
+    ts = slack.ts_of(start)
+    words = "the pallet lane audit waits for the corrected labels before anyone picks " * 6
+    messages = [
+        {
+            "type": "message",
+            "ts": slack.ts_of(start + timedelta(minutes=n)),
+            "thread_ts": ts,
+            "user": list(members)[n % len(members)],
+            "text": f"message {n}: {words}",
+        }
+        for n in range(30)
+    ]
+    async with _in_process.stores():
+        uri = await _speakers.rendered_thread(
+            _speakers.source(org, ns, "chat", "slack"),
+            messages,
+            members,
+            team="T0123ABCD",
+            channel="C0123ABCD",
+            channel_name="ops",
+        )
+    viewer = str(mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="vic"))
+    at = {"org": org, "namespace": ns}
+    page = {**at, "source_uri": uri, "include_turns": True}
+    got = _post(control_plane_url, viewer, "knowledge.get", page)
+    assert got.status_code == 200, got.text[:300]
+    turns = got.json()["discussion"]["turns"]
+    assert len(turns) == len(messages)
+    body = {**at, "query": "pallet lane audit", "search_mode": "lexical", "top_k": 20}
+    body["collapse_sections"] = False  # every chunk of the thread, not one per section
+    found = _post(
+        control_plane_url, viewer, "knowledge.search", {**body, "namespace_scope": "this"}
+    )
+    assert found.status_code == 200, found.text[:300]
+    hits = [h for h in found.json()["results"] if h["source_uri"] == uri]
+    assert len(hits) > 1, "the thread is long enough for more than one chunk"
+    for hit in hits:
+        span = hit["text_range"]
+        cited = [
+            t["speaker"]
+            for t in turns
+            if t["char_start"] < span["char_end"] and t["char_end"] > span["char_start"]
+        ]
+        assert [a["name"] for a in hit["locator"]["authors"]] == cited[:20]
+        assert hit["locator"]["authors_total"] == len(cited)
 
 
 def _verified_address(ch_client: Any, org: str, email: str) -> None:

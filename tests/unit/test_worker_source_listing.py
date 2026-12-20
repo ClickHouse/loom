@@ -31,7 +31,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import WorkerSourceConfig, encode_worker_source
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import source_access as source_access_store
 from server.operations.base import Role
 from tests.unit.principals import acting_as, principal
@@ -101,6 +101,7 @@ def _assigned() -> KnowledgeSource:
         source_id="22222222-2222-4333-8444-555555555555",
         worker_subject="sa:fleet:scout",
         registrant="sa:host-control",
+        access=NAMESPACE_ACCESS,
         config=config,
         items=(AssignedItem(id="page-1"),),
     )

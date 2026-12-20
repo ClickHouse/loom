@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+import time
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -17,13 +19,15 @@ from server.auth import namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
-from server.core import grant_cache, pg, pg_groups
+from server.core import grant_cache, leases, pg, pg_groups
 from server.core.ch import own_write_reads, sequential_reads
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
+from server.core.listed_names import quoted_scope
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
-from server.core.repo_base import _CHClient
+from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
@@ -33,6 +37,7 @@ from server.core.vectors.index.domain import (
     SEARCH_HOLD_SECONDS,
     IndexSpec,
 )
+from server.erasure.domain.step_claims import StepClaimBusy
 from server.erasure.store import census as erasure_census
 from server.erasure.store import refusals as refusal_steps
 from server.erasure.store import speaker_suppressions
@@ -48,20 +53,24 @@ from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
 from server.erasure.store.mutations import (
+    completed,
     current_doc_filter,
     current_saga,
     doc_filter_scope,
     namespaces_of,
     recorded,
     recorded_at,
+    step_scope,
+    wait_for_saga_mutations,
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
+from server.knowledge.app import source_claims
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
 from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
 from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import kind_status, run_feedback
+from server.memory.app import graph_write_marks, kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -204,6 +213,12 @@ async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_knowledge_reports_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_delete_pg_reports_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the reports the user filed, and the user's name and
+    words on those they maintained, under any of the user's spellings."""
+    return await pg_steps.delete_pg_reports_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_corrections_by_user(org: str, user_id: str) -> int:
@@ -473,7 +488,7 @@ async def _revoke_and_forget_granter(org: str, principal: str) -> int:
     from server.identity.app.grants import forget_granter, revoke_subject
     from server.memory.app.provenance import writer_actor
 
-    revoked = await revoke_subject(org, principal, actor=writer_actor("-"))
+    revoked = await revoke_subject(org, principal, actor=writer_actor("-"), erasure=True)
     await forget_granter(org, principal)
     return revoked
 
@@ -619,18 +634,23 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     blanked under the namespace's directory claim, the whole row carried. The entries
     stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
     list this build does not read (a newer build's) stops no other: the step blanks every
-    list it reads, then fails, so a later run reaches the rest."""
+    list it reads, then fails, so a later run reaches the rest. A replay of a completed
+    erasure names the second it completed in (`completed`): an entry the user added in a
+    later second is a new write and keeps its adder. The head's rewrite takes a second
+    above the row and never the clock (`keep_date`), so the row keeps the date of its last
+    writer, which the check after a Postgres failover reads."""
     forms = frozenset(ledger_steps.requester_forms(await folded_spellings(org, user_id)))
+    through = completed()
     with own_write_reads():
         listed = await principal_steps.opt_out_lists(org)
 
     def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
-        return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms)[0]}
+        return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms, through)[0]}
 
     blanked, unread = 0, 0
     for namespace in sorted(listed):
         try:
-            if not forget_adder(listed[namespace], forms)[1]:
+            if not forget_adder(listed[namespace], forms, through)[1]:
                 continue
         except ValueError:
             unread += 1
@@ -639,7 +659,7 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
             with own_write_reads():
                 row = await principal_steps.namespace_row(org, namespace)
             try:
-                stored, n = forget_adder((row or {}).get(OPT_OUT), forms)
+                stored, n = forget_adder((row or {}).get(OPT_OUT), forms, through)
             except ValueError:
                 unread += 1
                 continue
@@ -647,7 +667,7 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
                 continue
             stamp = max(naive_utc_now_seconds(), row["updated_at"] + timedelta(seconds=1))
             await namespace_rows.write(
-                org, [{**row, OPT_OUT: stored, "updated_at": stamp}], edit=edit
+                org, [{**row, OPT_OUT: stored, "updated_at": stamp}], edit=edit, keep_date=True
             )
             blanked += n
     if unread:
@@ -690,18 +710,103 @@ async def _forget_owner(
             return await forget(org, user_id)
 
 
-async def _step_delete_documents_by_user(org: str, user_id: str) -> int:
-    """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
-    they wrote, then their name where another writer's document names them as its
+_Sleep = Callable[[float], Awaitable[None]]
+# The most rewrites of the names on other writers' documents one run of a user's documents
+# step makes: each one after the first answers a write that stored a name back.
+_PEOPLE_PASSES = 3  # not a setting: a run that still finds a name fails, and the saga retries
+# Past the source claim's TTL, what the store's clock and this process's may differ by.
+_CLAIM_MARGIN_S = 5.0  # not a setting: bounds a clock difference, not a workload
+_CLAIM_POLL_S = 1.0  # not a setting: paces the reads inside the claim's TTL
+
+
+async def _wait_out_writes(org: str, addresses: Collection[tuple[str, str]], sleep: _Sleep) -> None:
+    """Return once no document write that held the claim of one of `addresses`
+    (namespace, source_uri) when the call began still runs: such a write may have read
+    a row before the rewrite the caller just ended and store it after. The claims are
+    read a page of names at a time, and a page is done at the first read that finds none
+    of its claims live. Every page is done once the claim's TTL and a margin have passed:
+    a claim is never renewed, so one live then was taken after the rewrite, and its write
+    reads the row under it."""
+    from server.core import pg
+
+    names = sorted(source_claims.claim_name(org, ns, uri) for ns, uri in addresses)
+    if pg.enabled():  # a name Postgres cannot store is a claim no write holds there
+        names = [name for name in names if not pg.unstorable(name)]
+    pages = list(chunks(names))
+    deadline = time.monotonic() + source_claims.SOURCE_CLAIM_S + _CLAIM_MARGIN_S
+    while True:
+        pages = [page for page in pages if await leases.any_live(page) is not None]
+        if not pages or time.monotonic() > deadline:
+            return
+        await sleep(_CLAIM_POLL_S)
+
+
+async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sleep) -> int:
+    """ERASED in place of the user where another writer's document names them as its
     publisher from a draft, its protector or the reviewer of its hidden passages: in the
-    Postgres authority's heads and owed rows first, then on ClickHouse's versions."""
+    Postgres authority's heads and owed rows first, then on ClickHouse's versions, both
+    under the legal-hold filter (a held document keeps the names). The rewrite takes no
+    claim and moves no version, so a write that read a name before it may store it after:
+    the step waits out the writes of the addresses it rewrote (`_wait_out_writes`), looks
+    again, and rewrites again, until a read finds no name. StepClaimBusy, with no holder,
+    when the read after `_PEOPLE_PASSES` rewrites still finds one: the saga runs the step
+    again, and the server log names how many addresses and which namespaces. A run that
+    finds no name returns without a wait, a resumed one too. Recovery's stale threshold
+    counts from the saga's last checkpoint, not from the end of a rewrite, and
+    `loom erasure-re-verify --resume` and a legal hold's release leg run the step under
+    no threshold: a write the run before met less than a claim's TTL and the margin
+    before the resume can store the name after this run ends, and a later
+    `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
+    rewritten."""
+    rewritten, step = 0, current_saga()[1]
+    run = uuid.uuid4().hex[:8]  # names this run's rewrites apart from every other run's
+    for rewrites in range(_PEOPLE_PASSES + 1):
+        heads = await pg_steps.scrub_pg_document_people(org, spellings)
+        named = {*heads.addresses, *await living_steps.documents_naming(org, spellings)}
+        if not named:
+            return rewritten
+        if rewrites == _PEOPLE_PASSES:
+            # A name found on the last pass fails the step, the heads just rewritten
+            # too: no wait follows that rewrite, so a write may still store the name.
+            break
+        if not rewrites:
+            # No run finds the rewrite of a run before it by its own tag. One left
+            # pending is waited on here, by the saga's tags: while it keeps failing
+            # this run fails with its reason, and a slow one is not sent again.
+            await wait_for_saga_mutations(living_steps.DOCUMENTS)
+        # The rewrite's count gates its mutation: read where the address read was, it
+        # finds the versions that read found. Every rewrite is the same statement, in
+        # this run and in a run the saga repeats: under a step name of its own its
+        # mutation has its own tag, so the wait reads its state, never that of a
+        # finished one.
+        with sequential_reads(), step_scope(f"{step}#{run}.{rewrites}"):
+            rewritten += await living_steps.scrub_document_people(org, spellings)
+        await _wait_out_writes(org, named, sleep)
+    log.warning(
+        "erasure %s: %d document addresses still name the user after %d rewrites, in %s",
+        current_saga()[0],
+        len(named),
+        _PEOPLE_PASSES,
+        ", ".join(sorted({quoted_scope(org, ns) for ns, _ in named})),
+    )
+    raise StepClaimBusy(
+        f"documents still name the user after {_PEOPLE_PASSES} rewrites: writes in flight"
+        " stored the name again; recovery retries",
+        holder=None,
+        saga=current_saga()[0],
+    )
+
+
+async def _step_delete_documents_by_user(
+    org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
+) -> int:
+    """The user's originals first, as `_step_delete_documents_by_ns`, then the documents
+    they wrote, then their name on the documents of other writers
+    (`_erase_document_people`)."""
     await memory_steps.erase_blobs_by_user(org, user_id)
     await memory_steps.delete_ingestions_by_user(org, user_id)
     n = await memory_steps.delete_documents_by_user(org, user_id)
-    spellings = await folded_spellings(org, user_id)
-    # Both scrubs carry the legal-hold filter: a held document keeps the names.
-    await pg_steps.scrub_pg_document_people(org, spellings)
-    return n + await living_steps.scrub_document_people(org, spellings)
+    return n + await _erase_document_people(org, await folded_spellings(org, user_id), sleep)
 
 
 async def _step_delete_pg_document_catalog_by_user(org: str, user_id: str) -> int:
@@ -742,7 +847,6 @@ async def _step_erase_blobs_by_ns(org: str, namespace: _NS) -> int:
 
 
 _INDEX_RESET_ACTOR = "process:erasure"
-_Sleep = Callable[[float], Awaitable[None]]
 
 
 async def _wait_out_fill(
@@ -1022,9 +1126,25 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
+    """`entity_names.prune`, once the graph projections recorded in flight in the user's
+    namespaces have ended. A projection a `memory.set` left running checks its row once,
+    before `memory.tombstone` may run, and writes the alias map and blocking keys after:
+    landing after the prune's recount, its rows would keep a name only the user's text
+    held. One that begins after the tombstone finds no row and writes nothing. The waits
+    end together at `STALE_PENDING_S`, when the record of every projection begun before the
+    step is stale. A projection is not waited on once its record is stale, or when it has
+    none: its begin failed or, under the ClickHouse authority, claimed no slot."""
+    ch = _default_client()
+    deadline = time.monotonic() + graph_write_marks.STALE_PENDING_S
+    for ns in sorted(await memory_steps.user_namespaces(org, user_id, ch=ch)):
+        await graph_write_marks.wait_projections(org, ns, wait_s=deadline - time.monotonic())
+    return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
+
+
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     """The index rows of a namespace that has no index: what a write left that put its
-    rows in after the step above, or under a method that was turned off and whose
+    rows in after `_step_drop_chunk_vectors_by_ns`, or under a method that was turned off and whose
     index the build has dropped since. No search reads them and no build fills them,
     so there is no wait, and no reset unless the caller finds the method turned on
     once the drop is done. The caller leaves an index the build has still to drop to
@@ -1116,6 +1236,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
     ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
+    # Under the Postgres authority, the reports' heads.
+    ("pg_reports.delete", pg_steps.delete_pg_reports_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_namespace),
@@ -1151,6 +1273,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),
+    ("pg_reports.delete", _step_delete_pg_reports_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
@@ -1199,6 +1322,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_groups.remove_member",
         "pg_personal.retire",
         "pg_collections.forget_owner",
+        "pg_reports.delete",
     }
 )
 
@@ -1281,7 +1405,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
     # from those rows before the links below and `memory.retire` delete them.
-    ("entity_names.prune", memory_steps.prune_entity_names_by_user),
+    ("entity_names.prune", _step_prune_entity_names_by_user),
     # With the links, the triples, edges and community rows only this user's memories (or
     # summaries of them) carried, read from the links first.
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),

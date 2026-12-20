@@ -398,14 +398,25 @@ tool name or a credential. An item id is the host's opaque id: free text, stored
 and shown to every reader of the namespace by `list` and `inspect`, so a host never puts
 a secret in one. The assignment writes no document and starts no sync.
 
-The row is a worker row (`kind` `mcp`, `credential_mode` `worker`) with `access`
-`namespace`, no owner and no credential; its registration is stored under the config key
-`worker_assignment`, beside the sealed registration's `worker_registration`
+The row is a worker row (`kind` `mcp`, `credential_mode` `worker`) with no owner and no
+credential; its registration is stored under the config key `worker_assignment`, beside
+the sealed registration's `worker_registration`
 ([source registration](mcp-source-worker-boundary.md#source-registration)), and only
-`insert_assigned_source` writes it active. Its copies live in the namespace itself, so
-every reader of the namespace reads them: `access_rule` answers `collection_wide`,
-`stores_copy` true, and `later_matches` true only for a `listed` source. Because the
-audience is the namespace's, the assignment fixes it where it is made:
+`insert_assigned_source` writes it active. Its `access` says who reads the copies:
+
+- `namespace`, the default: the copies live in the namespace itself, so every reader of
+  the namespace reads them. `access_rule` answers `collection_wide`, `stores_copy` true,
+  and `later_matches` true only for a `listed` source.
+- `mirrored`: each upload carries the access list the worker read upstream, and the copy
+  lives in the namespace's mirror, read only by the readers its list admits while the
+  list is younger than the source's `permission_lag_bound_s`
+  ([access lists on worker uploads](access-lists.md)). `access_rule` answers
+  `source_permission_checked` with the limit `groups_not_expanded`, or `unavailable`
+  (`auth_off`) on a deployment without sign-in, where no reader can be told apart.
+
+A call that leaves `access` out assigns a new source as `namespace`, and keeps a held
+source's access and bound, so a pause or an item change never switches either. Because
+the audience is fixed where the source is assigned, the assignment checks it there:
 
 | Case                                                                           | Answer                                                                         |
 | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
@@ -417,6 +428,11 @@ audience is the namespace's, the assignment fixes it where it is made:
 | No `worker_subject`                                                            | 422 `SOURCE_WORKER_NAMESPACE`                                                  |
 | The agent has lent the namespace to another agent (`grants.share_agent`)       | 409 `SOURCE_WORKER_NAMESPACE_SHARED`                                           |
 | A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
+| `access: mirrored` while a live process does not store access lists            | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
+| `access: mirrored` with `changed_since`                                        | 422 `BAD_CONFIG`: a mirrored source lists every document each turn             |
+| `permission_lag_bound_s` without `access: mirrored`, or below its floor        | 422 `BAD_CONFIG` naming the field and the limit                                |
+| `permission_lag_bound_s` above the deployment's cap                            | 422 `BAD_CONFIG`, `reason: bound_above_cap`, with `setting` and `limit`        |
+| An `access` other than the held source's                                       | 422 `BAD_CONFIG` naming `access`                                               |
 | No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`              |
 | A source of that name that is not an assignment                                | 422 `SOURCE_EXISTS`                                                            |
 | A removed worker source of that name that was not an assignment                | 422 `SOURCE_WORKER_OWNED`: that removed source keeps its name                  |
@@ -436,10 +452,13 @@ check of the table through the same code and answers the refusal the assignment 
 Otherwise it answers what the assignment would do and who would read the result:
 `created` and `changed`, the `source_id` of a source that exists, the `access_rule` the
 stored source would then show, `stores_copy`, `includes_later_matches` (true only for a
-`listed` source) and `item_count`. It writes no row, no sync state, no audit entry and
-no idempotency record. It takes no lease either, so it describes the moment it read:
-the assignment makes every check again under the lease, and a source another call
-changed in between is answered by the assignment, not by the preview. A build that does
+`listed` source) and `item_count`, and for a mirrored source the deployment's limits on
+its bound: `permission_lag_bound_min_s`, `permission_lag_bound_max_s` and
+`permission_lag_bound_default_s` (0 for a namespace source). It writes no row, no sync
+state, no audit entry and no idempotency record. It takes no lease either, so it
+describes the moment it read: the assignment makes every check again under the lease,
+and a source another call changed in between is answered by the assignment, not by the
+preview. A build that does
 not know the operation answers 404 and writes nothing.
 
 ### Where an assigned source lives
@@ -451,6 +470,9 @@ kind: `sa:<trust>:<agent>` is an agent's subject, and any other subject is not.
 | ---------------------------------------------------------- | ------------------------ | --------------------------------------------------------------- | ------------------------------------ |
 | An agent's                                                 | That agent's own, only   | The agent, and whoever an administrator granted the namespace   | The agent's own namespace            |
 | Any other: a service account that runs a worker for a team | A shared namespace, only | Every reader of the namespace, as for a source `add` registered | The org's rows that name the subject |
+
+With `access: mirrored` the copies of either live in the namespace's mirror instead, and
+each is read by the readers its own list admits, a subset of the namespace's readers.
 
 **An agent's own namespace** is the directory row the agent's trust made: active, tagged
 for the trust and owned by the agent. A share is a live grant the agent made to another
@@ -467,7 +489,8 @@ refused too. It passes the checks of `knowledge.source.add`: never a person's ow
 never an inactive namespace. A namespace with no directory row is shared. The share rule
 does not apply: the namespace's readers are the audience, whoever granted them. So a
 source whose upstream not every reader of the namespace may read is not assigned to a
-shared namespace: it stays a source a person owns.
+shared namespace as `namespace`: it is assigned as `mirrored`, or stays a source a person
+owns.
 
 The assignment does not prove what a subject string names. Only a service account
 calling as itself is answered a turn ([who is answered](#a-worker-subjects-turn)), so a
@@ -497,9 +520,10 @@ restore leaves it as the backup held it.
 The worker subject syncs its sources one turn at a time. `knowledge.source.worker.claim`
 (experimental) answers the next due source assigned to the caller, and
 `knowledge.source.worker.commit` (experimental) records how far the turn got and how it
-ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document
-and `knowledge.source.worker.stored` (experimental) lists what Loom holds of the source.
-Loom runs no reader and holds no credential: the worker lists and fetches.
+ended. Inside a turn `knowledge.source.worker.put` (experimental) uploads one document,
+`knowledge.source.worker.stored` (experimental) lists what Loom holds of the source and
+`knowledge.source.worker.renew` (experimental) renews the turn's upstream share. Loom
+runs no reader and holds no credential: the worker lists and fetches.
 
 **Who is answered.** A claim is answered by assignment, and across the org only where
 the caller's token holds the writer role on the source's namespace; a commit needs the
@@ -532,10 +556,10 @@ namespace, so the transport first requires the writer role there and refuses a c
 without it as it refuses any namespace the caller cannot write; past that gate every
 failure is one answer, 409 `CLAIM_LOST`: a missing source, another subject's source, a
 claim that is not current. A namespace writer who is not the worker subject cannot
-commit, and nobody claims a source assigned to another subject. `stored` and `put` are
-answered as a commit is: the writer role on the namespace they name, then the
-assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
-written. A token with a narrowed read scope is refused all four ops.
+commit, and nobody claims a source assigned to another subject. `stored`, `put` and
+`renew` are answered as a commit is: the writer role on the namespace they name, then
+the assignment and a current claim, and 409 `CLAIM_LOST` for anything else, with nothing
+written. A token with a narrowed read scope is refused all five ops.
 
 **One turn per source.** A turn is the lease every source's sync turn takes
 (`knowledge-source-sync:` and the source's key, in the Keeper-backed lease table),
@@ -561,7 +585,8 @@ generation, profile digest, selection, items, whether to list everything (`full`
 `checkpoint` the last turn on this row version left, `remaining_documents` (the
 source's `max_documents` less its live copies) and `excluded`: the upstream ids of the
 documents on the source's [exclusion list](#a-sources-exclusion-list), at most 1,000,
-which the turn skips. Each
+which the turn skips, and the source's `access` with, for a mirrored source, its
+`permission_lag_bound_s`. Each
 commit carries a `seq` that rises by one, an opaque `checkpoint` of at most 4,096 bytes
 and the turn's counts so far. A commit whose `seq` the state already holds answers
 `ok` and writes nothing, so a retried commit is safe, the last one included. The last
@@ -592,13 +617,14 @@ tags: `knowledge.list` and `knowledge.search` filter by them as by any tag. A co
 keeps the tags of the upload that wrote it, so an upload answered `unchanged` changes
 none. The answer's `status` says what happened:
 
-| `status`      | Meaning                                                                                                                                                                                                                                          |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `stored`      | The copy is written; `source_uri` is its address.                                                                                                                                                                                                |
-| `unchanged`   | A searchable copy of this title and text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list). No chunk is written and nothing is embedded; a copy at another revision has its document row written. |
-| `too_large`   | The text is over the bound; nothing is written.                                                                                                                                                                                                  |
-| `over_cap`    | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
-| `over_budget` | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
+| `status`         | Meaning                                                                                                                                                                                                                                          |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `stored`         | The copy is written; `source_uri` is its address.                                                                                                                                                                                                |
+| `unchanged`      | A searchable copy of this title and text is already there, or the document is on the source's [exclusion list](#a-sources-exclusion-list). No chunk is written and nothing is embedded; a copy at another revision has its document row written. |
+| `too_large`      | The text is over the bound; nothing is written.                                                                                                                                                                                                  |
+| `over_cap`       | The document is new and the source holds `max_documents` live copies; nothing is written.                                                                                                                                                        |
+| `over_budget`    | The model gateway refused the embedding call for the namespace's identity; nothing is written.                                                                                                                                                   |
+| `access_missing` | A mirrored source's upload carries no access list, or one the server does not store (`reason`); nothing is written.                                                                                                                              |
 
 Loom decides `unchanged` from the stored row: the hash the row builder would write for
 the upload's title and text, and a copy that has live chunks. The hash is of the title
@@ -673,6 +699,18 @@ and the address it derives from a document id it stored, are the ones the worker
 writes. Nothing is stored and no statement is added. A row that is not an assignment
 answers `""`: a native source's documents keep the addresses their store gives them,
 and a sealed registration's copies live in the mirror.
+
+**A mirrored source's turn.** Each `put` carries the document's `access`, the list the
+worker read upstream with the time it read it, and the copy is written in the
+namespace's mirror at the address above followed by `#<source id>`. `stored` reads the
+mirror and answers each copy's `access_checked_at`; a mirrored source has no
+`changed_since`, so every turn lists every document and each list is read again within
+the source's bound. An upload without a list, or with one the server cannot store,
+answers `status: access_missing` with its `reason` and writes nothing, and a namespace
+source's upload that carries a list is refused with 422. The claim answers
+`access_lists` among its `server_features` once every live process stores lists, and
+offers no mirrored source before then
+([access lists on worker uploads](access-lists.md)).
 
 **What a turn reports as removed.** A commit's `observations` name documents the host
 no longer serves to the worker's account, each with a `kind`: `gone` (the host says it
@@ -819,6 +857,28 @@ source is what the sync recorded, and a search hit's `synced_from` reads it from
 A copy is `imported`, so the mining workers, which read conversation content, never
 mine it.
 
+**Pacing.** The worker calls its upstream itself, so a turn paces its reader's steps,
+each a page of the listing, a fetch, or a removal or move check, to a share of the worker
+connection's upstream budget rather than drawing one request at a time. The share counts
+a step once: the few steps that send more than one request send the rest at the reader's
+own pace ([remote holders](upstream-budgets.md#remote-holders)). Every claim answer
+lists the protocol words the server serves in `server_features`, `budget_reservations`
+among them; the worker sends a budget field after its claim only to a server that lists
+it, and every claim sends `budget_want_rps`, which a server without shares ignores. A
+claim that sends it reserves the turn's share under the turn lease and answers it in
+`budget`. `stored`, `put` and `commit` renew it when they send `budget_want_rps`, and
+`renew` renews it while the reader holds a page and no other exchange is due: it proves
+the turn as `stored` does and writes nothing of it, so the next commit's `seq` is the one
+the turn expects. `put`, `commit` and `renew` may report the upstream's rate-limit
+answers the turn met (`rate_limit_answers`), which the budget learns before it answers
+the share; a rate limit of the upstream ends the turn, and the worker reports it on the
+last commit, which releases the share. A `renew` answered 404, by a replica of the build
+before, or 429, by the poll bucket, holds the worker for one share's length or the wait
+asked, then it renews again: neither ends the turn. The worker logs one line for each
+turn a share paced, `budget: rps=<r> renewals=<n> paused=<s>s`, and never a claim or a
+header value. A reader whose upstream answers no rate limit, the table reader, paces only
+to a rate a namespace admin declared, which the share's `declared` says.
+
 **When a source is due.** The schedule is pure
 (`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it
 never ran, when its last listing stopped part-way, when its registration changed since
@@ -865,9 +925,9 @@ shows, or `copies: none` when it holds no copy. A resume answers `copies: kept`.
 `profile_digest`, `selection` and `changed_since` to the subject that assigned it, in
 `assignment`.
 
-The four ops have their own rate classes, apart from the knowledge buckets a reader
-draws from: `source.worker.poll` for `claim` and `stored` (20 burst, 2 per second per
-namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
+The five ops have their own rate classes, apart from the knowledge buckets a reader
+draws from: `source.worker.poll` for `claim`, `stored` and `renew` (20 burst, 2 per
+second per namespace; 200 and 40 per org) and `source.worker.write` for `commit` and `put` (40
 burst, one per two seconds per namespace; 200 and 20 per org), so a fleet of agents that
 each poll one namespace is bounded by the org and never by one agent's readers. A claim
 names no namespace, so its handler draws the poll's buckets before it reads anything.
@@ -1335,7 +1395,8 @@ Three bounds decide how an org with thousands of assigned sources behaves:
   requests of `source.worker.write`: 200 at once and 20 a second for the org at the
   defaults, however many workers send them. A turn's polls, one `claim` and one `stored`
   for each listing page of up to 500 documents, and in the turn that ends a full
-  listing of a `listed` source one more for each 500 copies it holds, draw
+  listing of a `listed` source one more for each 500 copies it holds, and a `renew`
+  every 3 to 4 seconds while the reader holds a page, draw
   `source.worker.poll`: 200 at once and 40 a second. A
   fleet that is the org's only active trust domain and sends under those rates is never
   refused by the org; beside other active domains it sends under its equal part of them
@@ -1377,8 +1438,8 @@ statements, from `system.query_log`.
 
 For a larger org an operator raises the org's limits of the two rate classes, not a
 setting: `POST /v1/admin/ratelimit.set` with `{org, op_class, capacity, rate}` for
-`source.worker.write`, and for `source.worker.poll` when a `claim` or `stored` is
-refused. The limits hold for every worker of the org together; another org draws its
+`source.worker.write`, and for `source.worker.poll` when a `claim`, `stored` or `renew`
+is refused. The limits hold for every worker of the org together; another org draws its
 own. Nothing is raised for the expiry drain: its pace is at most 40 entries a sync interval
 (`knowledge_source_sync_interval_seconds`): at least 31 hours for 5,000 sources at the
 defaults until no copy is served. At the defaults a sync interval (900 s) is longer than
@@ -2041,6 +2102,29 @@ it had, a new owner's erasure included, since the registry keeps them. The migra
 that enables the refusal first looks for namespaces of the reserved form, registered or
 holding rows, and refuses to run, naming them, if it finds any.
 
+A [permission list](#the-permission-list) is stored only in a mirror: in any other
+namespace every reader of the namespace would read the document. The row builder
+(`build_document_row`) refuses a row that carries a list outside a mirror with 422
+`VALIDATION_FAILED`, `reason: access_list_not_in_mirror`, before either authority's
+store is written, and `loom.documents` holds the same rule as its CHECK constraint
+`access_list_in_mirror_only`, so the store refuses any other insert of one (code 469).
+Only a mirrored source's turn writes a list, into its mirror, so no writer of this build
+or the one before it meets either refusal. The migration that adds the constraint first
+looks for live documents that hold a list outside a mirror and refuses to run, naming
+each namespace and its count. A CHECK constraint holds for inserts alone, so a mutation
+is not checked, and only a backup taken before the constraint can hold such a list.
+`dev/restore_loom.py` loads each table through a staging copy of the target's own table,
+so restoring that backup into a database `loom migrate` prepared, the live one included,
+stops at `documents`, the first table it loads: the staging insert fails with code 469
+and nothing is attached. Restored into a new database, whose tables it makes from the
+backup's recorded `CREATE` statements, the rows land, as they do with a native `RESTORE`
+of the whole database, which brings back its migration ledger from before the
+constraint; either way the next `loom migrate` meets `no_ordinary_access_lists`
+([backup and recovery](../operations/backup-and-recovery.md#the-portable-dump) has the
+steps). Under the Postgres authority, a head committed with such a list before the
+constraint fails its delivery on it and is parked with the code, as any row ClickHouse
+refuses is.
+
 A knowledge read taught the mirror adds a leg over the namespace's mirror, with the
 check below, while the namespace's source list holds an active mirrored source (a fact
 that list shows every viewer); a mirror with no active mirrored source in that list runs
@@ -2129,8 +2213,8 @@ the public fallback. No reranking provider receives the provisional pools.
     host that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output
     piped too, and any other non-empty value does not, at a terminal too. Without the
     variable, piped or redirected output does not declare, whatever standard error and
-    standard input are. `ingest-transcript`, `memory-search`, `import-recall` and `okf`
-    send no declaration.
+    standard input are. `ingest-transcript`, `memory-search`, `import-recall`, `export` and
+    `import` send no declaration.
   - The dashboard declares on every request. A browser profile that has shown a flagged
     answer sends no `ui.vitals`, in any tab and for anyone who signs in, until its site
     data is cleared.
@@ -3982,10 +4066,10 @@ statements and census keys against these, and its tests pin each one:
   older build's listing fails on a kind it cannot map, and its writes leave the comments
   out at a revision the newer build then skips.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
-  (`retry_after_s`) for a source stored with `kind` empty while any live process of any
-  deployment on the ClickHouse service reports a schema version below the migration that
-  adds the columns, or no heartbeat has been read, as rule 24 does for namespace guides
-  ([rolling upgrades](rolling-upgrades.md)).
+  (`retry_after_s`) for a source stored with `kind` empty while any live process that
+  beats into the same `loom.instances` reports a schema version below the migration that
+  adds the columns, or no heartbeat has been read, as rule 49 of
+  [rolling upgrades](rolling-upgrades.md) does for a source's items.
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin
   token that names a mirror, its org-wide reads (insights, usage, cost, the analytics
   export) include `acl-` rows, and nothing on N-1 ages the lists. N reports the

@@ -1977,6 +1977,18 @@ settings:
   # chart sets 0 with workers.replicaCount 1 (0 to 3600). [restart]
   # code_shard_forming_s: 300
 
+  # Postgres mode, with workers pods: the shard group this workers pod serves ("" = the
+  # default group). A pod runs the entries whose namespace `code_shard_group_namespaces`
+  # lists in its group, by the rendezvous hash among the pods of that group. 1 to 32
+  # lower-case letters, digits, `.`, `_` or `-`. Restart-only. [restart]
+  # code_shard_group: ""
+
+  # Postgres mode, with workers pods: the code namespaces each shard group runs, a JSON
+  # object, e.g. {"heavy": ["code-loom"]}; set one value on every process. A namespace
+  # no group lists is in the default group; one listed twice, or a bad group name, is
+  # refused at startup. Restart-only. [restart]
+  # code_shard_group_namespaces: ""
+
   # TypeScript compiler-tier deltas: scip-typescript over an entry with `scip_producer`
   # "typescript" when git_head outruns scip_commit_ts. The worker prepares dependencies
   # with lifecycle scripts disabled; needs Node 22+ and the toolchain from
@@ -3493,6 +3505,10 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # How many passage authors, 1 to 200, a search hit's `locator.authors` lists;
+  # `locator.authors_total` counts them all. [live]
+  # knowledge_hit_authors_max: 20
+
   # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
   # source's or namespace's hit score by; a namespace's archived_down_rank_factor
   # overrides it for its hits. [live]
@@ -3679,6 +3695,13 @@ settings:
   # Query-history circuit states kept per process, at most; the source read least
   # recently goes first. [restart]
   # knowledge_query_history_max_breakers: 1000
+
+  # --- knowledge reports ---
+
+  # Under the Postgres authority, the most reports a list, fold or reported-targets
+  # count reads; past it the answer says so (truncated, too_large). ClickHouse-only
+  # reads all. [live]
+  # knowledge_reports_scan_cap: 20000
 
   # --- chunking ---
 
@@ -3978,6 +4001,14 @@ settings:
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
 
+  # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+  # access list after the worker read it. A larger permission_lag_bound_s is refused,
+  # and one stored above this is read as this value until it is raised again. Below
+  # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+  # refused. A runtime override of it is set by a platform admin and journalled: raising
+  # it widens. [live]
+  # knowledge_source_permission_lag_max_seconds: 21600
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000
@@ -4215,8 +4246,9 @@ settings:
 
   # ===== The MCP transport: tool listing, lean results, session runs =====
 
-  # loom_search drops knowledge hits below this cosine similarity (the conversation
-  # leg's floor, applied to the knowledge leg). [restart]
+  # loom_search's default floor: a knowledge hit under this cosine similarity is left
+  # out when the request sets no `min_similarity`. A literal match (under `literal:
+  # "auto"`, a words or key match too) is kept at any similarity. [restart]
   # mcp_loom_search_knowledge_min_similarity: 0.3
 
   # loom_search's profile leg: sections the words missed pass by cosine against
@@ -7224,11 +7256,12 @@ settings:
   # lanes to publish its commit (on a replicated ClickHouse, with their confirm) before
   # it answers PUBLICATION_PENDING, holds the deliveries of a commit it writes
   # ClickHouse rows of its own for, and how long a knowledge write holds its document's
-  # delivery, a session digest its delivery rows, and a shared copy's promotion, demote
-  # or vector repair its `shared.publish` job for its own send (a demote adds its wait
-  # for the sends it scrubbed; a promotion or demote whose send outlasts the lease
-  # answers PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds
-  # before it answers PUBLICATION_PENDING. [restart]
+  # delivery, a session digest its delivery rows, a shared copy's promotion, demote or
+  # vector repair its `shared.publish` job, and a record write or retirement its
+  # `record.publish` job, for its own send (a demote adds its wait for the sends it
+  # scrubbed; a promotion, demote or record write whose send outlasts the lease answers
+  # PUBLICATION_PENDING). At least 5, so a memory write waits at least 5 seconds before
+  # it answers PUBLICATION_PENDING. [restart]
   # pg_publish_lease_seconds: 5
 
   # Seconds the knowledge delivery worker holds a knowledge document's delivery, and a

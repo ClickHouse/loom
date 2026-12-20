@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import server.memory.store as memory_repo
+from server.core import pg
 from server.core.ch import get_client
 from server.core.errors import (
     AuthInsufficientError,
@@ -26,7 +27,7 @@ from server.core.errors import (
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_decision import SupersedeSkipped
-from server.memory.app import key_supersession
+from server.memory.app import key_supersession, record_publish
 from server.memory.app import standing as row_standing
 from server.memory.app.auto_resolution import (
     DECISION_SUPERSEDES,
@@ -170,7 +171,11 @@ async def supersede_keys(
             superseded.append(key)
         else:  # nothing live, or every row retired since the read
             skipped.append(SupersedeSkipped(key=key, reason="unknown", message=unknown))
-    if superseded:
+    if superseded and pg.enabled():
+        await record_publish.retire(
+            input.org, input.namespace, superseded, kind=SCHEMA_NAME, status="superseded"
+        )
+    elif superseded:
         await tombstone_kind_records(
             input.org,
             input.namespace,

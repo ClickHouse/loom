@@ -547,12 +547,16 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
-`loom_search` passes a document search its query, `top_k`, `tags`, `namespace_scope`,
-`include_turns`, `since` and `until` ([a date window](../features/unified-search.md#a-date-window)).
-No listing names `namespace_scope` or `include_turns`, and a toolset with a `coding` part
-does not list `since` and `until`; a call that sends any of them is served. Passages
-filtered by a document's folder, format, block type or every one of several tags come
-from `knowledge.search`, called by name through `loom_op` on a curated listing.
+`loom_search` passes a document search its query, `top_k`, `tags`, `tags_every`,
+`exclude_tags`, `namespace_scope`, `include_turns`, `since` and `until`
+([a date window](../features/unified-search.md#a-date-window),
+[tag filters](../features/unified-search.md#tag-filters)). No listing names
+`namespace_scope` or `include_turns`, a toolset with a `coding` part does not list
+`since` and `until`, and one with a `coding` or `tasks` part does not list `tags_every`
+and `exclude_tags`; a call that sends any of them is served. Passages filtered by a
+document's folder, format or block type come from `knowledge.search`, called by name
+through `loom_op` on a curated listing; a listing without `tags_every` sends documents
+carrying every one of several tags there too.
 
 `live_deadline_ms` gives `live` its time
 ([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset
@@ -673,6 +677,35 @@ a partial read keeps `degraded` at the top
 ([degraded answers](./http-api.md#degraded-answers)). HTTP, the SDKs and the `assistant`
 toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
 score breakdown).
+
+A document hit of `loom_search` or of `knowledge.search` also leaves out each
+[evidence field](read-envelope.md#evidence-fields) whose value says no more than its
+documented default (`evidence: "discovery"`, `authority: "unrated"`,
+`ranked_by: "fusion"`, a null date and a `use_guidance.lifecycle.status` of `current`),
+and a false `noise`. It leaves out its `next` too when that is the read of its own whole
+document, `knowledge.get` with the hit's `source_uri` and `namespace`: a hit without
+`next` is read whole that way, as the `loom_search` description says, so it always
+carries its `namespace`, since a read that names none lands in the caller's default
+namespace, which need not be the one the search addressed. A compact-shaped profile
+(`compact`, `plugin`) sends only the description's first paragraph, which does not say
+so, and there every hit keeps its `next`. A `next` that reads anything else (the
+document as it stood at another time, another op) stays, and a `loom_search` hit that
+keeps one in the namespace the search addressed leaves out its `namespace`, which the
+`next` names. A document hit names each author of its passages once, by name, in
+`locator.authors`, and `locator.authors_total` still counts the passages. A meeting's or
+chat's `discussion` leaves out each field at its default, in the block and in each cited
+turn, and a `title` equal to the hit's; its `speakers` and `turn_count` stay, so a client
+that fills a missing field from the default `outputSchema` declares reads no wrong value.
+`ref`, `matched_by` and `text_range` always stay. `explain: true` keeps
+every one of these fields and the default `next`. HTTP and the SDKs carry every field on
+every hit, each passage's author with its time and link.
+
+Every continuation a result's op declares, a document hit's `next` and a cut's `next`
+and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where
+`loom_op` routes it, and is left out where the connection can call neither
+([continuation](read-envelope.md#continuation)). JSON a caller wrote, such as a task's
+`brief`, is served as written, whatever keys it holds. Following a hit's `next` reads its
+whole record.
 
 Lean grep definitions keep source, matching lines and qualified names. When
 the full body is present, Loom can omit a short name already in the qualified
@@ -800,9 +833,10 @@ arguments."` followed by each field error, every unknown key with the field
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every
   other error, listed or not. Each error is one line of the text: a key of its
-  path or a message that holds a line break or another non-printing character
-  is written quoted with that character escaped, or as `(name not shown)` when
-  it cannot be listed (the rule for a name under Transport errors). The example
+  path or a message that holds a line break, another non-printing character or
+  a character that renders as nothing is written quoted with that character
+  escaped, or as `(name not shown)` when it cannot be listed (the rule for a
+  name under Transport errors), and so is an unknown key. The example
   is left out when it cannot be written as UTF-8. In the example, at any depth,
   a non-empty string, array or object under an argument whose name marks a
   credential (such as `password`, `client_secret` or `access_token`) reads `…`,
@@ -821,7 +855,11 @@ arguments."` followed by each field error, every unknown key with the field
   an op reads as one) is shown as the op reads it, without the user info of a URL
   ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
   in the text and in `structuredContent`, and the line about a hidden value
-  is not added for it. An op that
+  is not added for it. The value of a legal hold target (an entry of `targets`
+  or `if_removed`) reads `…` too, in the text and in `structuredContent`, with
+  the line about a hidden value after the example: the field takes a source
+  name, a document address or a repository, and the retry sends the caller's own
+  value. An op that
   changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and

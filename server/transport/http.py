@@ -54,6 +54,7 @@ from server.core.naming import present
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
+from server.identity.app.request_scope import request_narrowed
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -216,14 +217,15 @@ def _resolve_personal(
     return payload.model_copy(update={"namespace": namespace}), {**raw_body, "namespace": namespace}
 
 
-def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
+def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool) -> str:
     """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
     `handler` the handler's own part of it; `provider` its waits on model providers and
     live sources, which its budget leaves out of `app`; `ch` is the ClickHouse time the
     work bag summed from every statement's summary, with the statement count and bytes
     read in its description; `pg` is the time of the statements on pooled Postgres
-    connections, with their count. Absent bag → `app` (and `handler`) alone. Never
-    raises."""
+    connections, with their count. Absent bag → `app` (and `handler`) alone. `narrowed`
+    leaves `ch` and `pg` out: the two store parts go to a request that reads the whole
+    namespace. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
@@ -233,6 +235,8 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
         bag = current()
         if bag is not None and bag.provider_wait_ms:
             parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
+        if narrowed:
+            return ", ".join(parts)
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
             size = f"{mb:.1f} MB" if mb >= 1 else f"{bag.ch_read_bytes / 1e3:.0f} kB"
@@ -248,10 +252,15 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
     return ", ".join(parts)
 
 
-def _stamp_timing(response: Response, elapsed_ms: int, handler_ms: int | None = None) -> None:
+def _stamp_timing(
+    response: Response, elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool
+) -> None:
     """`Server-Timing` on a successful answer, which the browser's network
-    panel renders and the SDKs read (`server_timing_header`)."""
-    response.headers["Server-Timing"] = server_timing_header(elapsed_ms, handler_ms)
+    panel renders and the SDKs read (`server_timing_header`). `narrowed` is whether the
+    request reads below the whole namespace: every call passes it, and it has no default."""
+    response.headers["Server-Timing"] = server_timing_header(
+        elapsed_ms, handler_ms, narrowed=narrowed
+    )
 
 
 @dataclass(slots=True)
@@ -453,9 +462,10 @@ def _validate_payload(op: Operation, request_id: str, raw_body: Any) -> Any:
         )
         left_out = errors_more(e, errors)
         # The field an unknown key meant, as a served read names it: `key` for `memory_key`.
+        # The message writes the key as a quoted name; the fields hold it as sent.
         unread = ignored_block(op, body)
         guesses = unread.get("did_you_mean") or {}
-        meant = ", ".join(f"{v!r} for {k!r}" for k, v in sorted(guesses.items()))
+        meant = ", ".join(f"{v!r} for {quoted_name(k)}" for k, v in sorted(guesses.items()))
         raise HTTPException(
             status_code=422,
             detail={
@@ -1072,7 +1082,7 @@ def _success_headers(
     """Headers a successful answer carries: the timing pair, the mentor's
     hint when one fires for this call, the ignored-args header, and the replay pair of
     a handler that answered from what an earlier send of the key committed."""
-    _stamp_timing(response, elapsed_ms, handler_ms)
+    _stamp_timing(response, elapsed_ms, handler_ms, narrowed=request_narrowed())
     if request_work.replayed():
         response.headers["X-Loom-Idempotent-Replay"] = "committed"
         response.headers["X-Idempotent-Replay"] = "true"
@@ -1256,7 +1266,11 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
         raise
     elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
-    _stamp_timing(response, elapsed_ms)
+    # The route recorded whether its caller reads below the whole namespace
+    # (`me_callers.remember_read_scope`); a request that recorded nothing is stamped as
+    # narrowed.
+    narrowed = getattr(request.state, "loom_read_narrowed", True)
+    _stamp_timing(response, elapsed_ms, narrowed=narrowed)
     _file_me_row(request, request_id, elapsed_ms, response.status_code)
     return response
 

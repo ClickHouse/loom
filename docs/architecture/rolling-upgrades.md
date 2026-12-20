@@ -466,7 +466,7 @@ in ClickHouse as before.
     them too; run that erasure again once N serves. `tests/unit/test_namespace_guide.py`
     checks the refusal; the mixed-version gate does not. The gate counts the
     deployment's processes (`loom.instances` of its kind): an older process outside it
-    on the same ClickHouse, such as a branch server, is not counted.
+    that beats into the same `loom.instances`, such as a branch server, is not counted.
 
 25. **Platform-admin bots** (`loom.machine_identities.platform_admin`, migration
     `076_machine_platform_admin.sql`): the column's `UInt8 DEFAULT 0` reads 0 for every
@@ -474,7 +474,8 @@ in ClickHouse as before.
     issued by N, and its SSO account routes lack the human-only check. Both OAuth admin
     exchanges and `loom mint-token --platform-admin` therefore refuse until a fresh,
     nonempty fleet view shows every replica at migration 76 or later, including processes
-    outside the deployment on the same ClickHouse. Neither path uses the kind-filtered
+    outside the deployment that beat into the same `loom.instances`. Neither path uses the
+    kind-filtered
     replica cache. OAuth answers 503
     `temporarily_unavailable`; the CLI refreshes the fleet before minting and prints no
     token when it is unreadable or contains an older replica. Register and use such bots
@@ -883,7 +884,7 @@ in ClickHouse as before.
     goes, write an inactive row whose new columns read empty. So `knowledge.source.add`
     and `knowledge.source.update` answer 503 `OVERLOADED` (`retry_after_s` 30) for a
     source they would store with `kind` empty while any live process of any deployment
-    on the ClickHouse service (`loom.instances`, `read_live(all_deployments=True)`)
+    that beats into the same `loom.instances` (`read_live(all_deployments=True)`)
     reports a schema version below 96, or none has been read. N reads `source_kind`
     first and `kind` when it is empty, and `items_json` first and `config_json` when it
     holds no item, so a row N-1 rewrote reads as it wrote it. N-1's `sync_now` without
@@ -1410,8 +1411,8 @@ in ClickHouse as before.
     and never writes it active: its only rewrite retires the row, which leaves
     `worker_subject` at the column's default `''`, a row that is assigned to nobody. So
     `knowledge.source.worker_assign` answers 503 `OVERLOADED` (`retry_after_s` 30) while
-    any live process of any deployment on the ClickHouse service reports a schema
-    version below the migration, or no heartbeat has been read; the gate reads the
+    any live process of any deployment that beats into the same `loom.instances`
+    reports a schema version below the migration, or no heartbeat has been read; the gate reads the
     number from one constant, which `tests/unit/test_assigned_source.py` holds to the
     migration's file name. The gate covers the roll forward only. N-1's
     `grants.share_agent` does not refuse a namespace that holds an assigned source, so a
@@ -1477,8 +1478,8 @@ in ClickHouse as before.
     migration `159_namespace_finding_counts.sql`): N's worker
     writes a row of `loom.agent_runs` for each pass, under the id `cur-` and ten digits
     ([the scheduled pass](curator.md#the-scheduled-pass)). N-1 has no such worker. A
-    tick makes no pass while any live process of any deployment on the ClickHouse
-    service reports a schema version below the migration that adds
+    tick makes no pass while any live process that beats into the same
+    `loom.instances` reports a schema version below the migration that adds
     `loom.namespaces.curator_mode`, or no heartbeat has been read: a build below it
     cannot read the column, and lets a caller's `run.begin`, `run.complete` and
     `run.grade` write under a pass's id. The gate reads the number from the constant
@@ -1504,7 +1505,8 @@ in ClickHouse as before.
     (rule 12), and a namespace erasure it runs has no step for `loom.skills`. So
     `skill.save` answers 503 `OVERLOADED` with `retry_after_s: 30` until a fresh,
     nonempty fleet view shows every live replica at migration 128 or later, processes
-    outside the deployment on the same ClickHouse included (`machines.fleet_at`): no
+    outside the deployment that beat into the same `loom.instances` included
+    (`machines.fleet_at`): no
     skill is written while an N-1 replica could erase its namespace. `loom skill save`
     asks `ops.capabilities` first and exits 2 on a replica without the op. A rollback to
     N-1 after skills exist leaves them in place and unread, and a namespace erasure N-1
@@ -3475,10 +3477,12 @@ in ClickHouse as before.
      `tests/unit/test_delegated_role.py` check N's side, and the mixed-version gate does
      not check this rule.
 
-177. **A local embedder saved from the dashboard** (no migration): N saves a model
-     configuration whose embedding provider is `local` (Admin › Models,
-     `POST /v1/admin/models`) and reads one back. A previous build whose
-     `EmbeddingSetup` does not take `local` cannot open that sealed configuration. Such
+177. **Dashboard model choices** (no migration): a build must understand every provider
+     in the sealed configuration that Settings › Models & keys saves
+     (`POST /v1/admin/models`). A build that requires a hosted LLM cannot read a
+     configuration that inherits the environment's LLM or sets a local model server.
+     Hosted LLM configurations omit the local API root field so those stay readable.
+     A build without local embedding support cannot read a saved local embedder. Such
      a process refuses to start, with an error that names the signing secret although
      the secret is fine. One already running logs a refresh failure every few seconds,
      keeps its earlier model settings and stops acknowledging model changes. While a
@@ -3486,10 +3490,9 @@ in ClickHouse as before.
      switch failed; with no stored vectors the save applies at once, and such a process,
      whose admission no pending change closed, keeps embedding writes with its earlier
      model beside N's local ones. This departs from rule 3: N writes the value its own release first
-     reads. Only a deployment that saves a local embedder from the dashboard is exposed;
-     one chosen with `LOOM_EMBEDDING_MODEL` writes no saved configuration. No code gate
-     holds the save: step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
-     saves a local embedder only once every replica runs N, and the
+     reads. Environment settings alone write no saved configuration. No code gate
+     holds the save. Step 8 of the [upgrade procedure](../operations/upgrades.md#upgrade-procedure)
+     saves these choices only once every replica runs N, and the
      [rollback](../operations/upgrades.md#rollback) resets the model settings to the
      environment first. `tests/unit/test_provider_activation.py` checks N's save, and
      the mixed-version gate does not check this rule.
@@ -6599,6 +6602,7 @@ in ClickHouse as before.
      (rule 428), `queue_carried:knowledge_uploads`, which copies the knowledge uploads (rule
      356), `learnings_copied`, which copies the learnings queue (rule 370),
      `heads_copied:knowledge_schema_checks`, the schema checks' copy (rule 380),
+     `heads_copied:knowledge_reports`, the knowledge reports' copy (rule 561),
      `state_copied:chunk_vector_state`, which copies the document vector index state (rule
      383), `table_copied:auth_attempts`, which copies the attempt counts each kind still
      counts into Postgres `auth_attempts`, `table_copied:oauth_signin_state`, which copies
@@ -6652,15 +6656,16 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
-     `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
-     partition key, and `table_copied:instances`, which copies every process's heartbeat
-     row, stopped and old ones too, before the first beat and keeps the KeeperMap. A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
-     ClickHouse authority N runs no step and reads no record. A rollback is the full
-     stop's restore; N-1 ignores the table.
+     487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
+     their field rows' copies (rule 553), `table_copied:instances`, which copies every
+     process's heartbeat row, stopped and old ones too, before the first beat and keeps the
+     KeeperMap, and last `shared_copy` and `shared_unpartition`, which copy each shared
+     copy's newest `loom.shared` row into its Postgres head, then rebuild `loom.shared`
+     without its partition key. A step may be added only by a release whose upgrade is a
+     full stop: a process of the build before it would run sagas while the step copies. N
+     is the first release after 1.4, whose upgrade is a full stop, so no N-1 process runs
+     beside N's first boot. Under the ClickHouse authority N runs no step and reads no
+     record. A rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -6998,7 +7003,9 @@ in ClickHouse as before.
      stated maxima multiply past 20,000. A 422 `VALIDATION_FAILED`, and the MCP tool
      error of the same call, then lists that item's errors. N answers one error of type
      `too_many_keys` for a nested object that takes no unknown key and holds more than
-     20 keys over its fields. N-1 validates every item and names every unknown key,
+     20 keys over its fields. Its `msg` reads `at most 1 key` for an object of one
+     field; a build that reads `at most 1 keys` there answers the same `type`, `loc`
+     and `ctx`. N-1 validates every item and names every unknown key,
      lists the first 20 errors and counts the rest in `errors_more`. The declared body
      of a route that is not an op follows the same rule on N, the body itself included
      when it takes no unknown key, and its 422 lists the errors as `detail`, with no
@@ -7190,7 +7197,8 @@ in ClickHouse as before.
      UTF-8 rules to the example as shown, so a call whose credential alone is longer than
      an example or not valid UTF-8 gets one; N-1 gives it none. After an example that
      hides a value the caller sent, N adds one line of text that says so, and N-1 has no
-     such line. A client reads the example the same way on both: it puts its own value
+     such line. N shows `…` for the value of a legal hold target too, with the same
+     line. A client reads the example the same way on both: it puts its own value
      back where an example reads `…`, as it fills the `…` of a missing required
      argument. No fleet gate, and a rollback leaves nothing behind.
      `tests/unit/test_arg_feedback.py` checks N's answers. The mixed-version gate does
@@ -7999,7 +8007,31 @@ in ClickHouse as before.
      namespace alone, the caller and the session id of `conversation.delete` quoted or
      as `(name not shown)`, N-1 bare or as `repr` writes them, with the same codes,
      statuses and fields; N words the refusal of a schedule whose owner lost access
-     `the grants of its owner` and `the claims of a token`. N's refusal of a code
+     `the grants of its owner` and `the claims of a token`. A text that names an org
+     alone reads the same on both builds for an org that can be listed, holds no quote
+     mark and no character that renders as nothing; N writes any other org by the same
+     rule, where N-1 writes it as `repr` does. These texts name the org bare on
+     N-1 and between quotes on N: the two refusals of a delegated token whose creator
+     is not active, or holds too low a grant, in the org; the refusal of an erasure
+     preview whose namespace classification cannot be read; the refusal of an
+     invitation accepted from another org; the refusal of an invitation to a login
+     handle no account of the org signs in as; a collection title no free name derives
+     from; a group the org does not hold; an erasure backend's transport error; a
+     decision extraction whose model calls are held; and the refusals of a change of
+     an org's collection tree, model-call switch or default retention that another
+     change holds, that cannot be claimed or that did not finish in time. In an MCP
+     validation refusal N writes a path key or a message that holds a character that
+     renders as nothing as a quoted name with the escape, where N-1 writes the
+     character as it is; N writes an unknown key by the same rule, N-1 as `repr`
+     does. N's `loom_op` refusal of a key it does not read lists its keys by the same
+     rule, or names none when they cannot be listed together, where N-1 writes each
+     as `repr` does. N's `UNKNOWN_ARGUMENT` refusal of a write, the `did you mean`
+     clause of N's HTTP validation refusal and N's refusal of an argument nested too
+     deep write the argument's name by the same rule, or `(name not shown)` where its
+     quoted form is past the bound (the nesting refusal then names no argument and has
+     no `field`; N-1's names it and has the `field`), where N-1 writes it as `repr`
+     does; `ignored_args` and `did_you_mean` hold the name as sent on both builds, as
+     does the `field` of a nesting refusal that shows the name. N's refusal of a code
      operation that checks several namespaces at once gives the count of the refused
      namespaces when they cannot be listed together, where N-1 lists them. N's code or
      tracker index refusal over MCP writes the token's subject quoted, N-1 bare.
@@ -8011,13 +8043,17 @@ in ClickHouse as before.
      `(name not shown)` for one that cannot be listed or whose quoted form is past
      the bound. Codes, statuses and fields are the same on both builds, except for a
      name that cannot be listed: N's index refusal has no `namespace` field and N's
-     `UNKNOWN_BRANCH` has an empty `branch`. A client reads the code and the fields,
+     `UNKNOWN_BRANCH` has an empty `branch`; and except for an argument name that can
+     be listed and whose quoted form is past the bound: N's nesting refusal has no
+     `field`. A client reads the code and the fields,
      never the words. The ledger row's error text is built from the text each build
      answers, within the same 200 characters, so the same refused call can read
      differently on the two builds. No fleet gate, and a rollback leaves nothing
      behind. `tests/unit/test_refusal_scope_names.py` and
-     `tests/unit/test_handler_refusal_names.py` check N's answers. The mixed-version
-     gate does not check this rule.
+     `tests/unit/test_handler_refusal_names.py` check N's answers;
+     `tests/unit/test_arg_feedback.py`, `tests/unit/test_http_validation_guess.py` and
+     `tests/unit/test_argument_nesting_bound.py` check the three texts that name an
+     argument. The mixed-version gate does not check this rule.
 
 406. **The conflict resolver releases a distilled event's pairs** (no migration: a new
      value of `memory_embeddings.conflict_checked_at`): N never judges an event
@@ -8835,24 +8871,25 @@ in ClickHouse as before.
      rule's namespace holds a marked call in the leaf's window, among its operations
      where it names any, under the label the judged call's exposure rows carry or under
      the label the call's ledger row is filed under, and for a call judged in its
-     handler under the label its ledger row is filed under and, for a leaf keyed by user
-     or session, that label without the white space around it (`-` when nothing is
-     left); where the two are equal the leaf reads one label. An enforcing rule then
-     refuses the call, a read included, with 403 `POLICY_FORBIDDEN` and the reason
-     `protected history unavailable`, and a shadow rule records the reason. For a leaf
-     keyed by user or session the label the exposure rows carry is the one without the
-     white space around it, `-` when nothing is left: N counts the exposure rows and
-     reads the marked calls under it, for a call judged in its handler too, and N-1 does
-     both under the label as sent, so the two builds bind another label only for one
-     sent with white space around it, one of white space alone or, for a call judged in
-     its handler, an empty one. A call is judged by the build of the replica it reaches,
-     so this holds for every call once every replica runs N, and while two builds serve
-     one call can be refused by one replica and served by another. A `lead` answer of
-     `code.symbol` and `code.grep` is judged by the build its call reaches too: on N
-     under the agent, user and session the call's ledger row is filed under, which its
-     decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored in a new
-     shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py` checks N's
-     side; the mixed-version gate does not check this rule.
+     handler under the label its ledger row is filed under and the label the leaf counts
+     under: that label, without the white space around it for a leaf keyed by user or
+     session, and `-` where it is empty or nothing is left; where the two are equal the
+     leaf reads one label. An enforcing rule then refuses the call, a read included, with
+     403 `POLICY_FORBIDDEN` and the reason `protected history unavailable`, and a shadow
+     rule records the reason. For a leaf keyed by user or session the label the exposure
+     rows carry is the one without the white space around it, `-` when nothing is left:
+     N counts the exposure rows and reads the marked calls under it, for a call judged in
+     its handler too, and N-1 does both under the label as sent. So the two builds bind
+     another label only for a user or session sent with white space around it or of
+     white space alone, and, for a call judged in its handler, for an empty agent, user
+     or session, which N binds to `-`. A call is judged by the build of the replica it
+     reaches, so this holds for every call once every replica runs N, and while two
+     builds serve one call can be refused by one replica and served by another. A `lead`
+     answer of `code.symbol` and `code.grep` is judged by the build its call reaches
+     too: on N under the agent, user and session the call's ledger row is filed under,
+     which its decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored
+     in a new shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 434. **The Documents page is at `/documents`** (no migration): N's server serves the
      dashboard at `/documents` and at `/library`, and N's dashboard moves a `/library`
@@ -10178,17 +10215,15 @@ in ClickHouse as before.
      and `tests/integration/test_text_index_merges.py` check N's side; the mixed-version
      gate does not check this rule.
 
-490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
-     its field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N
-     holds the tables, the `record.publish` publisher that sends a job's rows to
-     `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that
-     order, the retention sweep of its finished jobs (`swept_record_jobs`), the erasure
-     step `pg_records.delete`, and the Postgres steps of a redaction and of the decision
-     purge. No record write of N commits a head or a job yet: under the Postgres
-     authority a record write inserts into ClickHouse as N-1 does, and the new steps find
-     nothing. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N. Under the ClickHouse authority N sends the statements N-1
-     sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables.
+490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with its
+     field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N holds the
+     tables, the `record.publish` publisher that sends a job's rows to `memory_records`,
+     `memory_record_fields` and `memory_record_conflicts` in that order, the retention sweep
+     of its finished jobs (`swept_record_jobs`), the erasure step `pg_records.delete`, and
+     the Postgres steps of a redaction and of the decision purge; its record writers are
+     rule 553. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N. Under the ClickHouse authority N sends the statements N-1 sends.
+     A rollback is the full stop's restore: N-1 ignores the Postgres tables.
      `tests/unit/test_pg_records.py` and `tests/integration/test_pg_records.py` check the
      paths; the mixed-version gate does not check this rule.
 
@@ -11482,7 +11517,6 @@ in ClickHouse as before.
      added: the value holds numbers, and the metrics carry no tenant value.
      `tests/unit/test_source_rate_budget.py` checks N's side; the mixed-version gate does
      not check this rule.
-
 549. **A namespace's attribution opt-out list** (`305_attribution_opt_out.sql`, and the
      namespace registry's `129_attribution_opt_out.sql` under the Postgres authority;
      `attribution_optout.ATTRIBUTION_OPT_OUT_MIGRATION`): a namespace gains
@@ -11496,13 +11530,410 @@ in ClickHouse as before.
      list, and N's `registry_row` carries the stored list on every other write. N-1 ignores
      the new fields and `dry_run` and names them in `ignored_args`, so `loom namespace set`
      sends a dry run with the previewed fields alone and the stored owner and tags, which
-     N-1 writes back unchanged. The new sync block reason `optout_unreadable` is dropped
-     from N-1's stored `blocked` list by `merge_blocked`, which keeps the reasons it knows.
+     N-1 writes back unchanged. N-1 answers 422 to a `collection.settings_set` that sends
+     no archive field. `APPLIED_FIELDS` names both lists and `dry_run` on both ops, told
+     by `ignored_args` alone, so the SDKs raise their not-applied error on N-1's answer to
+     any of them, a dry run N-1 wrote included, and `loom namespace set` prints the
+     not-applied line and exits 1 (`tests/unit/test_sdk_not_applied.py`).
+     `attribution_preview` proves nothing: N answers it null for empty lists, which change
+     nothing, and `loom namespace set` refuses an empty list. A `dry_run: false` raises
+     the error on N-1 too, so the command's confirmed write leaves `dry_run` out. The new
+     sync block reason `optout_unreadable` is dropped from N-1's stored `blocked` list by
+     `merge_blocked`, which keeps the reasons it knows.
      `MATCHING_BY_HASH`'s new `kind` parameter defaults to every kind. A rollback leaves
      the column, which N-1 does not serve; after it, an N-1 `namespace.register` resets a
      list set while N served, which is set again once N serves, and the rewrite of the
      stored maps stays done. `tests/unit/test_attribution_optout_change.py` checks the gate
      and `tests/unit/test_namespace_register_preserve.py` that a register carries the list.
+
+550. **The agent of the exposure row of a read that names none** (no migration, no
+     stored form): N files the agent `-` in the exposure row of a read that names no
+     agent or whose op takes none (`memory.keys`, `memory.inspect`, `skill.check`,
+     `memory.changes` sent with none, and a read other than a search or an ask sent with
+     an empty agent), and N-1 files an empty agent; a search or an ask that names no
+     agent files `*`, and a `memory.get` that names none `-`, on both. A `breadth_within`
+     leaf keyed by agent is bound to `-` for such a call on both builds, so it counts
+     those rows N filed and none of those N-1 filed, which leave its window as time
+     passes (at most `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops).
+     For a call judged in its handler whose ledger row is filed under an empty agent, N
+     binds `-` and reads the marked calls under `-` and the empty label (rule 433), and
+     N-1 binds the empty label: N counts the rows N filed and N-1 the rows N-1 filed, and
+     a call is judged by the build of the replica it reaches. `memory.exposure_summary`
+     and `memory.owner_report` list the two labels as two agents while their window
+     holds rows of both builds. Nothing is stored in a new shape (the column already
+     holds `-`, the default agent of `memory.get`), and a rollback needs no step.
+     `tests/unit/test_exposure_ledger.py`, `tests/unit/test_policy_breadth.py` and
+     `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+551. **The exposure rows of a call carry the agent of the call** (no migration, no
+     stored form): N files the exposure rows of a call under the agent of the call's
+     validated input, whatever agent its handler hands the read it makes, and N-1 under
+     the agent of that read: `*` for `context.pack`, `search.query`, a search or an ask
+     sent an empty agent and the memory rows of a `code.ask`. A `breadth_within` leaf
+     keyed by agent is bound to the agent of the call's validated input on both builds.
+     Bound to an agent other than `*`, it counts the rows N filed under it for such a
+     call and none of those N-1 filed, which leave its window as time passes (at most
+     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). Bound to `*`
+     (such as a `memory.search` or a `memory.ask` that names no agent, or a call that
+     names `*`), it counts the `*` rows N-1 filed for those calls until they leave its
+     window, and of the rows N files for them only those of a call whose own agent is
+     `*`. For a call of a token pinned to a user on an op that takes no user (such as
+     `search.query`, the one of them that files exposure rows), N binds a leaf keyed by
+     user to the pin and N-1 to `-`; the rows carry the pin on both builds, and a call
+     is judged by the build of the replica it reaches. For that call N reads the marked
+     calls recorded under the pin (rule 433), and N-1 those recorded under `-` and the
+     pin. `memory.exposure_summary` and `memory.owner_report` list a call such as a
+     `context.pack` or a `search.query` under two agents while their window holds rows
+     of both builds. Nothing is stored in a new shape (the column already holds agent
+     names and `-`), and a rollback needs no step. `tests/unit/test_exposure_ledger.py`,
+     `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_row_namespace.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+552. **The `Server-Timing` header of a request that reads below the whole namespace has
+     no `ch` and no `pg` part** (no migration, no stored form, no wire field): N leaves
+     the two parts out for a request whose token is pinned to a user, whose read scope is
+     `own_user` or `own_session` by its token or its body, or whose scope does not
+     resolve, on `POST /v1/{op}`, where the header carries `app`, `handler` and
+     `provider`, and on the `/v1/me/*` routes, and sends them to a request that reads the
+     whole namespace. No client reads the two parts: the SDKs read `app`. The ledger row
+     carries every store figure. A rollback needs no step.
+     `tests/unit/test_server_timing.py` and `tests/unit/test_me_routes_measured.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+553. **Record writes commit their heads in Postgres under the Postgres authority** (Postgres
+     migration `130_record_writer_heads.sql`, which keys `loom.records` by writer): a keyed
+     `memory.record.write`, decision.record's record write and the record write of
+     `requirement.record`, `hypothesis.record` and `experiment.record` take the key's record
+     lock, draw the version under it, fold onto the head and its field rows, and replace the
+     head in one transaction, which inserts a `record.publish` job its writer holds
+     (`jobs.enqueue_held`) and sends before it answers. A key holds one head, and one for
+     each writer (agent, user and session) of a requirement, hypothesis or experiment, whose
+     record is its writer's own (rule 372). A send that fails leaves the job to the publish
+     loop; `memory.record.write` answers 503 `PUBLICATION_PENDING` with `committed` and the
+     `record_id`, and a decision or kind op, whose reads serve the head, goes on as after a
+     send. A record with no key commits its job alone. Every closing of a keyed record goes
+     through its head: the record of a deleted kind row retires in the delivery's
+     transaction, which deletes the heads whose writer has no live row of the kind and
+     clears the delivery's target (`pg_records.retire`); a decision.record that supersedes
+     earlier decisions closes their heads as `superseded` with the same statement; and a
+     kind's or a decision's record write keeps no head for a writer whose row was deleted
+     first. The reads by key, by writer, by id and by run, and the namespaces holding a
+     decision, read the heads, and the record history and the records with no key stay
+     ClickHouse reads with no FINAL. N's first boot runs the steps `heads_copied:records`,
+     which writes the newest active ClickHouse record of each head as that head and closes
+     the head's other active records in ready jobs, and `heads_copied:record_fields`, which
+     copies the field rows of the records the heads hold (rule 335); `loom reconcile` makes
+     the projection's active records the heads again after a restore. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process writes records beside N.
+     Under the ClickHouse authority N sends the statements N-1 sends. A rollback is the full
+     stop's restore: N-1 ignores the Postgres tables, and the projection holds every record
+     N wrote once its jobs are sent. `tests/unit/test_pg_records.py`,
+     `tests/unit/test_records_boot.py` and `tests/integration/test_records_writers_pg.py`
+     check the paths; the mixed-version gate does not check this rule.
+
+554. **`search.query` takes `tags_every` and `exclude_tags`, and `knowledge.search` takes
+     `exclude_tags`** (no migration; nothing stored). N sends both fields of a
+     `search.query` to its memory leg, the scoped repository's decisions, its knowledge
+     leg and its search at another time, `exclude_tags` alone to the scoped repository's
+     documents, and applies `exclude_tags` in every leg of `knowledge.search` and in its
+     search with `known_as_of`. N-1 answers as though the new fields were not sent and
+     names them in `ignored_args`, on which the Python, TypeScript, Go, Ruby and Rust SDKs
+     raise their not-applied error (`APPLIED_FIELDS`); the Java and .NET SDKs return the
+     rows as served. A `search.query` page call reaches the memory page `memory.search`
+     parked (rule 523). This rule assumes rule 523 and this one ship in the same release,
+     so N-1 neither reads nor writes a page's `tag_filter` key. An N call sends the page
+     its tag filter: a page N-1 parked carries no key, so under `exclude_tags`, or
+     `tags_every` over two tags or more, `memory.search` refuses it and the memory section
+     reads `unavailable` while the other sections answer. An N-1 call drops the fields and
+     reads any page as parked, so a page N parked under them serves the rows its first
+     page's filter kept, while the knowledge leg leaves no tag out. Between a build with
+     rule 523 and not this one and N, that N-1 call sends the page any one of its `tags`
+     and nothing left out. When it sends `tags`, that filter is not the one N parked under
+     `exclude_tags`, or under `tags_every` over two tags or more, so the call is refused
+     and its memory section reads `unavailable`. Under `tags_every` with one tag and no
+     excluded tag, N parks any one of that tag, the same filter, and the page is served.
+     One that sends no `tags` reads the page as parked. A `knowledge.search` cursor's
+     digest holds `exclude_tags` only when the request sets it, so N-1 refuses with
+     `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
+     the same request, while a request without it pages across both. N drops a blank tag
+     from `tags` and `exclude_tags` where it reads a `memory.search`,
+     `memory.search_trace`, `knowledge.search` or `search.query` request. So
+     `knowledge.search` with `tags: [""]` answers no document on N-1, which filters by the
+     blank tag, and answers unfiltered on N; N-1 refuses it beside `live_sources` and
+     records no gap for it, and a cursor one build issued for it the other refuses. A
+     `memory.search` with `tags: [""]` runs its hard filter without the blank tag on both
+     builds, but on N-1 it records no gap, skips the records and term legs, and in the
+     `related` mode admits only rows sharing a named entity; on N it runs as without
+     tags. A `search.query` with `tags: [""]` asks no live source and records no gap on
+     N-1, and on N runs as without tags. After a rollback N-1 ignores the fields again.
+     `tests/unit/test_loom_search_tag_filters.py`,
+     `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+555. **`search.query`'s window reaches the scoped repository's documents** (no migration;
+     nothing stored). Under a code scope N searches the repository's documents with the
+     request's `since` and `until`, so its knowledge section serves only the documents
+     dated inside the window, a repository file by its last commit. N-1 searches them
+     without the window and merges those dated outside it into the knowledge section. No
+     field changes, so no `ignored_args` names the difference and no SDK raises: during
+     the rollout a windowed call answers as the build that serves it does, and a `page`
+     call, whose knowledge leg runs again, can answer otherwise than its first page. A
+     rollback restores N-1's answer. `tests/unit/test_search_date_window.py` and
+     `tests/integration/test_repo_documents.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+556. **A worker turn's upstream share** (`budget_want_rps` and `budget` on
+     `knowledge.source.worker.claim`, `.stored`, `.put` and `.commit`;
+     `rate_limit_answers` on `.put` and `.commit`; `server_features` on every claim
+     answer; the op `knowledge.source.worker.renew`; no migration). A worker of N-1 sends
+     no `budget_want_rps`, is answered no `budget`, reads no `server_features` and keeps
+     its readers' pacing: N reserves no share for its turn, and its calls reach the budget
+     only through the headers other callers see. A worker of N against N-1 reads no
+     `budget_reservations` in the claim answer, so it paces nothing and sends no budget
+     field after the claim; N-1 names the claim's `budget_want_rps` in `ignored_args`.
+     No new field is a close match of a field N-1 declares on the op that takes it, so
+     none is refused as a misspelling: `stored` takes no `rate_limit_answers`, since
+     N-1's misspelling check reads that name as `stored`'s `limit`. While both builds
+     serve, an exchange an N-1 replica answers carries no `budget`, so the worker's
+     share runs out and its next step renews it, and a `renew` an N-1 replica answers
+     404 holds the worker for one share's length (5 seconds at the default lease) before
+     it renews again. Neither ends the turn, and no turn state is involved, so nothing is
+     recorded twice. A rollback leaves each hold in its budget row to end within one
+     lease; the shares live in the existing upstream budget rows, so no store is added.
+     `tests/unit/test_source_worker_budget.py` checks each new input field against the
+     fields of N-1's ops, and with `source_worker/tests/test_sync_budget.py` checks both
+     directions; the mixed-version gate does not check this rule.
+
+557. **`policy.check` says whether any call to an operation is judged, and a rule's
+     answer names the actions that judge none** (`judged` on `policy.check`;
+     `unjudged_actions` on the rule in the answers of `policy.set` and `policy.list`; no
+     migration, no stored form): N answers `judged: false` with `decision: "allow"` and
+     `would_enforce: false` for an operation no call to which a namespace's rules judge,
+     and its rule answers carry `unjudged_actions`. Both fields are defaulted, `judged` to
+     `true` and `unjudged_actions` to an empty list: a reader takes an answer without
+     `judged` as a judged one and a rule without `unjudged_actions` as one with none, as
+     N's dashboard does, and a reader that knows neither field ignores both. No stored
+     rule changes and no call is judged differently, so a rollback leaves nothing behind.
+     `tests/unit/test_policy_check_unjudged_ops.py` and
+     `frontend/src/views/admin/Policies.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+558. **A reconcile after a Postgres restore ends each instance transfer the org index
+     does not name for every org of it** (`loom reconcile --restored postgres`, the
+     `transfers` step; no migration, no stored form): N's reconcile ends every transfer
+     job that names an org for which `loom.instance_transfer_orgs` holds no row of that
+     transfer, as an erasure of the org ends one, and deletes no index row. It reads the
+     jobs and the index rows as both builds write them and needs no state from N-1: a
+     job and an index row N-1 wrote are judged as N's are. The reconcile runs with every
+     server and worker stopped, so no build serves beside it, and it writes no stored
+     form, so a rollback needs no step. `tests/unit/test_restore_reconcile.py`,
+     `tests/unit/test_instance_transfers.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+559. **A verified citation carries the display fields of the item it matched** (no
+     migration, nothing stored): N's `assistant.ask` output, whole chat response and
+     `loom.citations` event give each citation `title`, `link`, `date`, `date_kind`,
+     `modified_at`, `created_at`, `synced_at`, `status`, `authority`, `complete`,
+     `origin`, `namespace`, `source`, `source_kind`, `tags`, `snippet` and `sql_digest`;
+     an N-1 replica's citations lack them. A client reads an answer as the replica that
+     served it wrote it: the Python and TypeScript SDK readers of N read a missing field
+     as empty, and older readers ignore the fields. Which citations verify is the same on
+     both builds. A rollback needs no step.
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's readers against both shapes; the mixed-version gate does not check this
+     rule.
+
+560. **`search.query`'s literal filters, with `contains` in place of `phrase`**
+     (`contains`, `contains_whole`, `match`, `uri_prefix`, `literal` and
+     `min_similarity` on `search.query`, `literal` on `knowledge.search`; no migration;
+     nothing stored). N applies the filters in the knowledge section and `contains` in the
+     conversation section, and reports the other sections skipped as `filtered_out`. N-1
+     answers as though the new fields were not sent: it serves every section unfiltered
+     and names them in `ignored_args`, on which the Python, TypeScript, Go, Ruby and Rust
+     SDKs raise their not-applied error for `contains`, `contains_whole`, `match` and
+     `uri_prefix` (`APPLIED_FIELDS`); the Java and .NET SDKs return the rows as served.
+     N-1 also ranks without the literal leg and applies the deployment's similarity
+     floor, naming `literal` and `min_similarity` there, which no SDK raises on: they
+     change the order and the floor, not which text a hit holds. `phrase` is gone from N,
+     which serves a call that sends it without it and names it in `ignored_args` with
+     `did_you_mean` `contains`, while N-1 still lists the conversation turns that hold it.
+     So while both builds serve, a call with `phrase` answers its conversation section
+     filtered on N-1 and unfiltered on N, and one with `contains` the other way round; the
+     op is experimental and the release notes name the break. A `page` call N-1 answered
+     under a literal filter, which it ignored, reads on N with the memory section skipped.
+     A `knowledge.search` cursor's digest holds `literal` only when it is not `off`, so
+     each build refuses with `CURSOR_FILTERS_CHANGED` the cursor the other issued under
+     `literal: "auto"`, while a request without it pages across both. After a rollback
+     N-1 ignores the fields again and reads `phrase`. `tests/unit/test_loom_search_literal.py`
+     and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version
+     gate checks the filters and `phrase` across both builds (`literal_filters_across`).
+
+561. **Knowledge reports are Postgres rows under the Postgres authority**
+     (`loom.knowledge_reports`, Postgres migrations `131_knowledge_reports.sql` and
+     `133_knowledge_reports_by_target_changed.sql`): under that authority N reads and writes
+     each report as one Postgres row, its head, with no claim and no write fence: a filing
+     is an insert, a change an update conditional on the version it read, each in a
+     transaction that holds the org's report lock shared, which each page of the erasure
+     step `pg_reports.delete` holds alone. N's first boot copies each report's newest
+     ClickHouse version there (step `heads_copied:knowledge_reports`, rule 335) and writes
+     the ClickHouse table no more: its rows stay, frozen, and the reports' ClickHouse
+     erasure steps, which take no fence there, still reach them. Run `loom migrate` before
+     starting the servers: one process copied about 12,000 reports of 2 KB a second (22 MiB
+     of words a second) on RAM-backed test stores, a deployment with many reports copies for
+     minutes, which add to the full stop's outage, and a boot the startup probe kills goes
+     on from the last page it recorded. This ClickHouse query sizes the copy, high, since it
+     counts the versions not merged yet:
+
+     ```sql
+     SELECT sum(rows) AS rows, sum(data_uncompressed_bytes) AS bytes
+     FROM system.parts
+     WHERE active AND database = 'loom' AND table = 'knowledge_reports'
+     ```
+
+     An N-1 process would write ClickHouse versions N never reads; N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process runs beside N. Under the
+     ClickHouse authority N sends the statements N-1 sends. A rollback is the full stop's
+     restore: N-1 ignores the Postgres table and reads the frozen ClickHouse rows, without
+     what N wrote. `tests/unit/test_pg_reports.py`, `tests/unit/test_pg_report_writes.py`,
+     `tests/unit/test_pg_reports_erasure.py`, `tests/integration/test_pg_reports_erasure.py`
+     and `tests/integration/test_pg_reports_writes.py` check the paths; the mixed-version
+     gate does not check this rule.
+
+562. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+     `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
+     `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
+     replaces a document under another address; no migration, no stored form): N's write
+     reads again, under its source's claim, a document whose row names a person, and
+     stores `<erased>` where a user erasure wrote it. A write that replaces a live
+     document under another address, as a repository file's document under a new
+     repository id does, holds the claims of both addresses from its read of the former
+     document to its insert; N-1's holds the claim of its own address alone. Under the
+     Postgres authority N's read answers `<erased>` for a name the source's head holds
+     so at the head's version, and a read a write makes under its claim reads again,
+     with sequential consistency, every source with no head and every row newer than its
+     head, where N-1 answers the name a replica may still hold. N's user erasure waits
+     for the writes that held a claim when its rewrite ended and rewrites again until no
+     version names the user. An N-1 server's write does not read the person columns
+     under its claim, and stores a name it read before the erasure's rewrite. Names an
+     erasure rewrote while servers of both builds ran are rewritten by
+     `loom erasure-re-verify --completed-since <start of the roll> --resume` once every
+     server runs N: for each user erasure completed since, it rewrites the names set
+     before the erasure's census. The command waits for no document write in flight, so
+     run it again until a run counts no document that names the user. Both builds store
+     rows of one form, and a rollback needs no step.
+     `tests/unit/test_knowledge_write_claims.py`, `tests/unit/test_source_claims.py`,
+     `tests/unit/test_knowledge_move.py`, `tests/unit/test_knowledge_ingest.py`,
+     `tests/unit/test_knowledge_restore.py`, `tests/unit/test_documents_repo.py`,
+     `tests/unit/test_erasure_document_people_step.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+563. **An MCP result names each continuation as the connection calls it, and a document
+     hit leaves out its default evidence values** (no migration, no stored form): N's
+     MCP result renders each `next` and `next_live` for the listing of the connection's
+     URL, as `{tool, arguments}`, as `loom_op` with the op inside where only `loom_op`
+     routes it, or not at all where the connection can call neither; N-1 serves
+     `{op, arguments}` as the op answers it. N's document hit of `loom_search` and of
+     `knowledge.search` leaves out `evidence`, `authority` and `ranked_by` at their
+     documented default, a false `noise` and a `current` lifecycle status, and, on every
+     schema profile but a compact-shaped one, a `next` that reads its own whole
+     document, so a `loom_search` hit in the searched namespace keeps its `namespace`.
+     N-1 serves each of these values and leaves that `namespace` out, except a false
+     `noise` on a `loom_search` hit, which its lean pass already leaves out: on N-1
+     only a `knowledge.search` hit called by name carries `noise: false`. N names each
+     author of a hit's passages once, by name, in `locator.authors`, where N-1 sends one
+     `{name, at, permalink}` per passage; `locator.authors_total` counts the passages on
+     both. N's meeting or chat `discussion` leaves out each field at its model default,
+     in the block and in each cited turn, and a `title` equal to the hit's; N-1 sends
+     them all. HTTP and the SDKs answer the same on both builds. A client follows either
+     continuation: `tool` names the tool to call, and `op` the op to call through
+     `loom_op`. N's `loom_search` description says that a hit without `next` is read
+     whole by its `source_uri` and `namespace`. A client that N-1 listed has a
+     description without that sentence, so it is not told how to read such a hit until
+     it lists the tools again. On `?schema_profile=full`, N declares a continuation as
+     `{tool, arguments}` and also accepts `{op, arguments}`, and a lifecycle without a
+     required `status`, so a client that N listed accepts an N-1 reply. N-1 declares
+     `NextCall` with `op` required and no other key, and requires `status`, so a client
+     that checks `structuredContent` against a schema N-1 listed refuses N's reply to a
+     call whose result holds a continuation or a document hit, until every replica runs
+     N and the client lists the tools again. Closing that window would take the widened
+     schema in a release of its own before this rendering. It is left open, as rule
+     457's is, because it reaches only a client served the full profile that checks its
+     results, and it ends at that client's next listing. The release after this one
+     removes `op` from the continuation N declares (`_RENDERED_NEXT` in
+     `server/transport/mcp_schemas.py`). A rollback leaves nothing behind.
+     `tests/unit/test_next_render.py`, `tests/unit/test_mcp_lean_results.py`,
+     `tests/unit/test_knowledge_hits_lean.py` and `tests/integration/test_next_replay.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+564. **A source assigned to a worker subject with `access: mirrored`**
+     (`306_access_lists_gate.sql`, no statement). N-1 reads an assigned row only with
+     `access: namespace`, so it never offers, proves or serves a mirrored one: its claim
+     skips it, a turn's call on it answers `CLAIM_LOST`, and its read plan reads none of
+     its copies. N-1 reads an access list that holds `checked_at` as unread, so a mirror
+     copy N wrote admits nobody on N-1. N therefore writes a mirrored assignment only once
+     every live process reports the migration (`machines.fleet_at`); before then
+     `knowledge.source.worker_assign` and its preview refuse it with 503 `OVERLOADED`,
+     `reason: rollout_incomplete`, retry after 30 s, its claim offers no mirrored source
+     and names no `access_lists` in `server_features`, and `ops.capabilities` answers
+     `access_lists: pending`. A claim names `access_lists` so a worker can tell a server
+     that stores lists: a source worker sends a list only to a server whose claim names
+     it, and uploads to no other server a document that carries one. N-1 names `access` on a
+     put, a `bulk_add` entry and an assignment in `ignored_args`; N refuses a list on a
+     `bulk_add` entry and on a namespace source's put, so a client sends one only while
+     `ops.capabilities` answers `enforced`. Under the Postgres authority, Postgres
+     migration `132_knowledge_sources_assigned_walk.sql` builds, concurrently, the index
+     N's walk of the assigned sources reads, whose predicate names both accesses; the
+     index `102_knowledge_sources.sql` built, which names `namespace` alone, stays for
+     N-1's walk, and the release after N, which no N-1 process runs beside, drops it. A
+     namespace assignment's stored registration and a list without `checked_at` keep the
+     bytes N-1 writes, so no existing row reads otherwise on either build. A retirement
+     entry N queued at a mirror is read by N-1 as a mirrored source's and retired by the
+     `source-id:` tag every mirror copy carries. A rollback keeps the rows: N-1 lists a
+     mirrored assignment, offers it no turn and serves its copies to nobody, and a removal
+     on N-1 retires them through its mirror entry. `tests/unit/test_assigned_source.py`
+     and `tests/unit/test_source_worker_mirrored.py` check N's side, and the mixed-version
+     gate checks the assignment refusal, its reason, the capability and N-1's
+     `ignored_args` (`access_lists_wait_for_the_fleet`).
+
+565. **An org other than a token's own admits only a token issued after the person's
+     newest link, and a session ends at its refresh once its account names another
+     address** (`scim.refuses_auth` and `scim.refuses_subject`, on a cell that requires
+     SCIM provisioning; no migration, no stored form): on N an org other than a token's
+     own admits a name of the token only on a token issued after the newest link of the
+     password accounts of the name's person in the token's org and that link's margin,
+     read from `loom.sso_links.linked_at` in the store that holds the links (ClickHouse,
+     or Postgres under the Postgres authority), which every build writes. The margin is
+     one second, the clock skew of a cutoff, the 30 seconds within which a link's write
+     lands and the longer of `grant_cache_ttl_seconds` and the decision's deadline, 66
+     seconds by default. On N a refresh of a session
+     whose account no longer names the address it signed in with is refused and its
+     refresh token retired, so no build serves that token again. A call is answered by
+     the build of the replica it reaches, so both hold for every call once every replica
+     runs N. A token, a session and a refresh grant are the same on both builds, and the
+     decision is memoized per process and stored nowhere, so a rollback needs no step.
+     `tests/unit/test_scim_people.py` and
+     `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+566. **A document's access list is stored only in a mirror**
+     (`308_access_lists_in_mirrors.sql`): N adds the CHECK constraint
+     `access_list_in_mirror_only` to `loom.documents`, which refuses an insert of a row
+     that holds an access list outside a mirror's name (code 469), and N's row builder
+     refuses such a row with 422 `access_list_not_in_mirror` before either authority's
+     store is written. N-1 runs on N's schema with the constraint and no insert of N-1
+     meets it: N-1 writes a list only on a mirrored source's turn, into its mirror, and
+     its row builder carries no list into another row. The migration runs only once no
+     live head in ClickHouse holds a list outside a mirror (`no_ordinary_access_lists`
+     in `server/core/schema/prechecks.py`), so neither build rewrites a head the
+     constraint refuses. ClickHouse checks no constraint on a mutation, so the erasure
+     and retention mutations of both builds run as before. A rollback keeps the
+     constraint, which N-1 never meets. `tests/unit/test_document_access_list_home.py`,
+     `tests/unit/test_ordinary_access_lists_refused.py` and
+     `tests/integration/test_document_store_constraints.py` check N's side; the
+     mixed-version gate's document writes from both builds run on N's schema.
 
 ## What checks them
 
@@ -11575,6 +12006,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
   with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
   does so at once (rule 510);
+- while a base build without the access lists gate serves, this build answers
+  `ops.capabilities` with `access_lists: pending`, refuses
+  `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503
+  `rollout_incomplete` and a 30-second retry, and lists no source of that name, and the
+  base build names `access` in `ignored_args` of the same assignment, whose source is
+  then removed (`access_lists_wait_for_the_fleet`, rule 564; skipped where the base
+  build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and
@@ -11607,6 +12045,11 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   that decision's record as `memory.chain`'s seed (rule 449); what it reads there after
   the base build records an outcome on it is printed and not judged: a base build that
   knows the fields keeps them (`decision_schema_across`, rule 287);
+- `search.query` with `contains`, `match: "all"` and `uri_prefix` is served by this build
+  with the memory section skipped as `filtered_out`, and this build names `phrase` in
+  `ignored_args`, offering `contains`; a base build that does not know the filters serves
+  every section, names them in `ignored_args`, on which the Python SDK raises
+  `NotAppliedError`, and still reads `phrase` (`literal_filters_across`, rule 560);
 - `cost.summary` grouped by `model` on this build books the ledger row of an op each
   build served, which called no model, under `''`, and splits a row stored with
   `cost_by_model` into one row per model whose costs sum to the op's, counting the op,

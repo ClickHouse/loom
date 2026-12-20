@@ -71,7 +71,9 @@ async def open_reports(
     total = (await open_report_counts(org, namespace)).total
     if limit == 0:
         return total, False, []
-    rows = await reports_store.list_reports(
+    # The page's `capped` is not passed on: `total` comes from open_counts, which counts
+    # every open report, so it is exact even when the page stopped at the scan cap.
+    page = await reports_store.list_reports(
         org,
         namespace,
         states=list(OPEN_STATES),
@@ -83,6 +85,7 @@ async def open_reports(
         limit=limit,
         oldest_first=True,
     )
+    rows = page.rows
     own = [
         str(r["target_key"])
         for r in rows

@@ -57,7 +57,7 @@ keyless providers a degraded-health condition.
 | No provider key; a model server on the machine | A local model (`local`)                        | The `local` embedder the image carries.                          |
 
 **One OpenAI API key is enough for both roles; an Anthropic key is not required.**
-In Models & keys, choose one main LLM and leave the displayed per-job overrides blank
+In Models & keys, choose a hosted LLM and leave the displayed per-job overrides blank
 to use it for those jobs, including capture verification and retrieval judging.
 Background settings such as the conflict resolver are configured separately; use the
 [per-job recipe](#keep-every-llm-job-on-your-chosen-provider) to route them explicitly.
@@ -82,13 +82,30 @@ your external agent's choice of provider is independent.
 
 As a platform administrator, open **Settings → Models & keys** (also available during Setup).
 Choose your LLM and embedding provider, enter their model IDs and API keys, then click
-**Test & apply**. Blank per-job overrides apply the main LLM to the displayed jobs;
-the [conflict resolver](#keep-every-llm-job-on-your-chosen-provider) keeps its separate setting.
+**Test & apply**. With a local LLM, a blank list of verification models disables capture
+verification. The [conflict resolver](#keep-every-llm-job-on-your-chosen-provider) keeps its separate setting.
 Saved dashboard settings override the environment and are encrypted in ClickHouse.
 **No Docker restart or Compose command is needed.** Key and LLM updates apply live;
 embedding changes start the rebuild described below. **Use environment
 configuration** removes those overrides and restores this server's startup settings;
 it does not reload an edited `.env` file. Changing the embedding space requires a rebuild.
+
+When the server starts with `LOOM_LLM_PROVIDER=local`, leave **LLM provider** on
+**local (server environment)** to change only the embedder. Loom checks the embedder
+and keeps the startup LLM, its live API root and its per-job settings, including a disabled
+capture verifier. You can select this option again after saving another LLM without
+resetting the embedder.
+
+To set the LLM here, choose **Local model server (no key)**. Enter the model ID and
+the HTTP or HTTPS API root as the Loom server sees it, such as
+`http://localhost:11434/v1`. Leave out credentials, query parameters and fragments.
+**Test & apply** sends a short request to `/chat/completions` under that root.
+For a host outside loopback, list the host with a reason in
+[`LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED`](../architecture/security.md#model-endpoint-posture).
+The deployment's inference gateway rules still apply. A local Ask AI keeps using
+`LOOM_LOCAL_LLM_BASE_URL`. As in the [installer preset](#a-model-server-on-your-machine-no-api-key),
+capture verification stays off unless you name verification models under **Advanced
+models per job**. Choosing a model here leaves the conflict resolver's switch alone.
 
 The dashboard's embedding choices are the hosted providers and the local models
 (`local`, `local:bge-base`, `local:minilm`), which run on the server with no key. The
@@ -99,7 +116,7 @@ local model, `local` included: each new cache volume downloads them on first use
 the chart's default `emptyDir`, every new pod) and needs egress to Hugging Face. To keep
 the released stack's `local` embedder and add a real LLM, change only the LLM: the
 embedding space is unchanged, so nothing is re-embedded. Before running an earlier image
-after saving a local embedder here, reset the model settings to the environment
+after saving a local embedder, local LLM or embedding-only setup, reset the model settings to the environment
 ([rollback](../operations/upgrades.md#rollback)).
 
 For dashboard embedding changes, Loom queues that rebuild automatically and keeps

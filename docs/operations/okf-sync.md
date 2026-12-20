@@ -1,16 +1,16 @@
 # Copying a namespace to another Loom
 
 A job inside the private network copies one namespace from a private Loom to a public
-one on a schedule: `loom export-okf` reads it from the private Loom, and
-`loom import-okf --prune` writes it to the public Loom. The public side never gets a
+one on a schedule: `loom export` reads it from the private Loom, and
+`loom import --prune` writes it to the public Loom. The public side never gets a
 route or a token into the private Loom. `deploy/okf-sync/cronjob.yaml` is the
 Kubernetes example: a CronJob every 15 minutes, its ServiceAccount and a
 NetworkPolicy.
 
 ```bash
-LOOM_API_KEY="$PRIVATE_VIEWER" loom export-okf --server-url "$PRIVATE_URL" \
+LOOM_API_KEY="$PRIVATE_VIEWER" loom export --server-url "$PRIVATE_URL" \
   --namespace shared-lessons --no-evidence --out /tmp/bundle
-LOOM_API_KEY="$PUBLIC_WRITER" loom import-okf /tmp/bundle --server-url "$PUBLIC_URL" \
+LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL" \
   --namespace shared-lessons --agent okf-sync --prune
 ```
 
@@ -59,8 +59,8 @@ prune guard, a path that is not a directory, or a missing `--agent`, token or or
 ## Guards
 
 - `--prune` refuses a bundle with no concepts, and one whose concept files do not hash to
-  the `loom.corpus_digest` the export wrote into `index.md`: an edited bundle, or one
-  exported into a directory that held an older bundle, never drives deletes. A bundle
+  the `loom.corpus_digest` the export wrote into `index.md`: an edited bundle, or one an
+  incomplete export wrote over an older bundle, never drives deletes. A bundle
   whose `index.md` does not carry `loom.complete: true` is written but not pruned, and the
   last line says so. Export leaves the marker off when it stopped at `--limit`, ran with
   `--include-tombstoned` (deleted rows stay in such a bundle), or the source changed while
@@ -187,5 +187,5 @@ the release's own policy refuses the export.
 
 ## Related
 
-- [OKF bundles](../features/integrations/okf.md): the bundle format and the import.
+- [Export memory to Markdown](../features/integrations/okf.md): the bundle format and the import.
 - [Kubernetes](kubernetes.md): the chart whose pod security the CronJob copies.

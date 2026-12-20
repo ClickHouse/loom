@@ -1140,6 +1140,15 @@ claim from the checkpoint Loom holds. The
 [guide](../docs/guides/document-worker-as-a-service.md) has the deployment from
 profile to status.
 
+A turn paces its reader's steps (a page of the listing, a fetch, a removal or
+move check) to a share of its source's upstream budget, and a step that sends
+more than one request sends the rest at the reader's own pace: Loom answers the
+share on the claim, each later exchange renews it
+(`knowledge.source.worker.renew` when no other is due), and a rate-limit answer
+from the upstream ends the turn and rides its last commit, so every caller of
+the budget waits as the upstream asked
+([upstream budgets](../docs/architecture/upstream-budgets.md#remote-holders)).
+
 The process reads one settings file, named by the environment variable
 `LOOM_SOURCE_SYNC_CONFIG`. It is a JSON object; an unknown or repeated key
 stops the process.

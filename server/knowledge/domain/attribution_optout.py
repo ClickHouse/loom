@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.hashing import sha256_value
@@ -202,13 +202,20 @@ def _entry(value: object) -> OptOutEntry:
     )
 
 
-def forget_adder(raw: object, forms: frozenset[str]) -> tuple[str, int]:
+def forget_adder(
+    raw: object, forms: frozenset[str], through: datetime | None = None
+) -> tuple[str, int]:
     """The stored list `raw` with `added_by` blanked on each entry whose adder is one of
-    `forms` (case-folded principals), and how many were. ValueError as `decode`."""
+    `forms` (case-folded principals), and how many were. With `through` (a whole second,
+    aware UTC) an entry added in a later second is left as it is. ValueError as `decode`."""
     entries = decode(raw)
-    kept = [replace(e, added_by="") if e.added_by.casefold() in forms else e for e in entries]
-    n = sum(1 for e in entries if e.added_by and e.added_by.casefold() in forms)
-    return encode(kept), n
+    end = through and through + timedelta(seconds=1)
+
+    def named(e: OptOutEntry) -> bool:
+        return e.added_by.casefold() in forms and (end is None or e.added_at < end)
+
+    kept = [replace(e, added_by="") if named(e) else e for e in entries]
+    return encode(kept), sum(1 for e in entries if e.added_by and named(e))
 
 
 def relabel(item: DiscussionItem, optout: OptOut) -> tuple[DiscussionItem, int]:

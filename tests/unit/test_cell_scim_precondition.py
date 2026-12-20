@@ -192,6 +192,24 @@ async def test_actual_live_refresh_uses_its_stored_verified_email(provisioned_ru
     assert people.writes == []
 
 
+async def test_a_live_refresh_whose_account_names_another_address_passes_the_census(
+    provisioned_run,
+):
+    """A current refresh family of `handle` under one provisioned address, while the
+    account `handle` names another provisioned address: the census decides the session
+    by its stored address, accepts and writes nothing."""
+    run, people, _native = provisioned_run
+    people.accounts = [("o", "handle", "second@example.test", True)]
+    people.sessions = [("", "refresh-id", "o", "handle", "person@example.test", "family", 0, 1)]
+    people.session_states["family:family"] = "0:refresh-id"
+    people.provision("person@example.test")
+    people.provision("second@example.test")
+    assert (await _accepted(run)).scim is True
+    assert run.report["scim"]["checked"] == 2
+    assert run.report["scim"]["unprovisioned"] == 0
+    assert people.writes == []
+
+
 async def test_personal_sa_checks_creator_even_without_inheritance(provisioned_run):
     run, people, _native = provisioned_run
     people.services_census = [("o", "personal", "o", "sa:personal", "", "", 0, 1)]

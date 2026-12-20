@@ -179,16 +179,16 @@ def test_an_outcome_in_an_old_namespace_evolves_before_its_record_write(
         events.append(("evolve", [f.name for f in fields]))
         return len(fields)
 
-    write = hrec.handle_memory_record_write
+    write = hrec.write_record
 
-    async def record_write(inp: Any) -> Any:
+    async def record_write(inp: Any, **kw: Any) -> Any:
         events.append(("record", sequential_reads_active()))
-        return await write(inp)
+        return await write(inp, **kw)
 
     monkeypatch.setattr(hrec, "_schema_by_name", old_schema)
     monkeypatch.setattr(hrec, "_schema_fields", old_fields)
     monkeypatch.setattr(hrec, "add_schema_fields", evolve)
-    monkeypatch.setattr(hrec, "handle_memory_record_write", record_write)
+    monkeypatch.setattr(hrec, "write_record", record_write)
     asyncio.run(
         h.handle_decision_outcome(
             DecisionOutcomeInput(

@@ -108,9 +108,16 @@ from server.settings.catalog import OP_BUDGETS_P99_MS  # noqa: E402
 
 # Settings whose value differs in every request.
 MASKED_SETTINGS = frozenset({"insert_deduplication_token", "log_comment"})
-# Set on every connection while the oldest replica is older than 26.12 (server/core/ch.py),
-# so a line would change with the ClickHouse release; its own tests cover it.
-UNLISTED_SETTINGS = frozenset({"use_query_condition_cache"})
+# Settings that follow the ClickHouse release, so a line with them would change with it.
+UNLISTED_SETTINGS = frozenset(
+    {
+        # Set on every connection while the oldest replica is older than 26.12
+        # (server/core/ch.py); its own tests cover it.
+        "use_query_condition_cache",
+        # The driver's wait_end_of_query on a buffered query; only newer releases log it.
+        "http_wait_end_of_query",
+    }
+)
 
 STATS = ("p50", "p95")
 PAIRS = 6

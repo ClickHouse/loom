@@ -291,7 +291,9 @@ async def test_six_conflicts_answer_contended(
     assert _stats()["contended"] == 1 and not budgets.log
     budgets.conflicts = 6
     got = await upstream_budget.reserve(KEY, "sync", principal="s", holder="h", want_rps=1.0)
-    assert got.rps == 0.0 and (got.until - got.at).total_seconds() == 1.0
+    # Nothing for one lease: a holder renews no sooner than it renews a granted share.
+    lease_s = settings.upstream_budget_lease_seconds
+    assert got.rps == 0.0 and (got.until - got.at).total_seconds() == lease_s
 
 
 async def test_a_lost_seen_mark_is_not_retried(budgets: FakeBudgets) -> None:

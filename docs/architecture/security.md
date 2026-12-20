@@ -338,9 +338,10 @@ Each op declares `required_role`.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
-  human credentials, including processes outside the deployment on the same ClickHouse;
-  an older replica could accept the token on an unprotected SSO route. Both checks read
-  ClickHouse directly and leave the kind-filtered replica cache unchanged.
+  human credentials, including processes outside the deployment that beat into the same
+  `loom.instances`; an older replica could accept the token on an unprotected SSO route.
+  Both checks read the heartbeats afresh and leave the kind-filtered replica cache
+  unchanged.
   Before a rollback starts an older replica, disable admin bots and revoke standalone
   CLI-minted admin subjects or tokens.
 
@@ -909,14 +910,14 @@ The handler then decides. A token with a role map (`ns_roles`) is its own ceilin
 handler acts for it only on a namespace its map reaches, and a grant its subject holds
 widens none of it.
 
-| Op                                                                                     | What a namespace-scoped token needs                                                                                                                              |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                    |
-| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                            |
-| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered; writer on a new name, which the map must therefore name |
-| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                |
-| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                   |
-| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                   |
+| Op                                                                                     | What a namespace-scoped token needs                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                                                                                                             |
+| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                                                                                                                     |
+| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered, by a call that sends neither `attribution_opt_out_add` nor `attribution_opt_out_remove`; writer on a new name, which the map must therefore name |
+| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                                                                                                         |
+| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                                                                                                            |
+| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                                                                                                            |
 
 The copy and registration roles are the gate's own check (`authz.row_in_scope`): the map
 entry, the token's write claim (`ns_write`) for writer and above, the cap its subject's
@@ -1471,18 +1472,21 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A read files its exposure row under the agent, user and
-session of its validated input (`*` for a search that names no agent), so a leaf keyed by
-one of them is bound, before the handler, to the three of the judged call's validated
-input, and in a handler's ask to the ones the call's ledger row is filed under. For user
-and session it is bound to the label without the white space around it, `-` when nothing
-is left, which is the label the exposure rows carry. A marked call files no exposure row,
-so the leaf's statement also reads whether the trace holds a marked call in the window
-under either label, the one the call's exposure rows carry or the ledger row's, and in a
-handler's ask under the ledger row's and, for a leaf keyed by user or session, that label
-without the white space around it (`-` when nothing is left); where it does the leaf is
-unknown, and an enforcing rule refuses the call, a read included
-([the mirror](document-sources.md#the-mirror)). See
+credential is shown per window. A call files its exposure rows under the agent of its
+validated input, whatever read its handler makes, and under the user and session of that
+read. Where the call names no agent, that agent is the op's own default or the one the
+transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
+lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
+to the three of the judged call's validated input and to the user a token is pinned to, and
+in a handler's ask to the ones the call's ledger row is filed under. For user and session
+it is bound to the label without the white space around it, `-` when nothing is left, which
+is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
+files no exposure row, so the leaf's statement also reads whether the trace holds a marked
+call in the window under either label, the one the call's exposure rows carry or the ledger
+row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
+that label, without the white space around it for a leaf keyed by user or session, and `-`
+where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing
+rule refuses the call, a read included ([the mirror](document-sources.md#the-mirror)). See
 [tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
@@ -1717,7 +1721,14 @@ common bearer helper. Health remains public but omits denied or unavailable admi
 That boundary decides in the token's own org. Another org decides a name of the token
 as the account the token's org holds under it, and admits it only through an account of
 its own that holds, verified, an address that account holds verified
-([cells](cells.md#scim-and-sign-in-across-cells)). A platform-admin read that names no org
+([cells](cells.md#scim-and-sign-in-across-cells)). It admits the name only on a token
+issued after the newest link of the person's password accounts in the token's org and
+that link's margin, and refuses a name on a token with no issue time. The margin is one
+second, the clock skew of a cutoff, the 30 seconds within which a link's write lands and
+the longer of `grant_cache_ttl_seconds` and the decision's deadline, 66 seconds by
+default: a process that did not write the link answers that long from a decision it read
+before the link landed. A
+platform-admin read that names no org
 (`/v1/admin/audit.summary`, `budget.violations`, `consumers`, `events.tail`, and
 `fleet.cost`, which takes none) reads the rows of every org, so it decides again in each
 org it would read, through `authz.check_acted_for`, and leaves out the rows of every org
@@ -1854,7 +1865,10 @@ holds is not one: what it mints ends with its access token at the latest, and at
 the session is revoked (the session is one of its `parents`), so disconnecting the client
 ends its reach. Any other parent bounds its children by its own expiry. Under OIDC each
 refresh checks local provisioning before spending the provider's refresh token, so a user
-deactivated there loses their sessions within the hour. Their machine tokens are not re-checked at the provider:
+deactivated there loses their sessions within the hour. On a cell that requires SCIM
+provisioning that check carries the address the session signed in with, and a refresh is
+refused, with its refresh token retired, once no active account of the session's owner
+names that address. A deactivated user's machine tokens are not re-checked at the provider:
 offboarding, or a session found stolen, revokes them (by subject, or each from the owner's
 service-account list). A revocation of a token that never expires lasts as long as the table
 can hold a row (2105). A provider that issues no refresh token gets no Loom refresh token. A
@@ -2556,7 +2570,7 @@ the part of the org's worker budget that another's draws.
 | `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
@@ -2986,7 +3000,7 @@ only those with a vector (`embedding_dim > 0`), so no search leg returns it.
   two chunks with no overlap are not joined. The check reads one call's chunks only (at
   most 256), so a key cut at the boundary between the last chunk of one call and the
   first chunk of the next reads as high in neither, and both chunks are
-  embedded. `loom import-okf` sends each session's chunks whole in one call, so only a
+  embedded. `loom import` sends each session's chunks whole in one call, so only a
   session of more than 256 chunks can still hit this gap. `memory.get` on a `chunk:` key
   leaves out a neighbour with no vector, as it leaves out one that reads as high, and
   audits a key read of either.
@@ -3238,7 +3252,7 @@ scope, a tombstoned one too, fails the saga. The saga, the census registry and t
 hashing are engineering primitives, not a compliance guarantee.
 
 The [analytics export](../operations/analytics-export.md) copies rows to a store erasure
-does not reach (an S3 bucket a warehouse loads), as `loom export-okf --out` does with a
+does not reach (an S3 bucket a warehouse loads), as `loom export --out` does with a
 namespace's memory ([copying a namespace](../operations/okf-sync.md)). It is therefore an
 allowlist of aggregate and registry columns with no memory content and no stored person
 identifier: users and sessions leave as distinct counts only, and
@@ -3358,11 +3372,13 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   by the request's namespace. A call that names no org is the deployment's own (the
   startup probe, the recalibration pairs) and carries no tenant text.
 - **Batched jobs.** A job batches rows into calls by whom a call is for
-  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting that
-  names a plain-HTTP URL, or a host this process called plain HTTP or keyless in the
-  last hour, neither loopback nor allowed), each namespace's rows go in calls of their
-  own, so a restricted namespace holds its own rows and the org's other namespaces' go
-  on. With none, an org's rows share calls. A keyless https endpoint shows only once
+  (`customer.groups`). While an endpoint may hold a call (a model endpoint setting or a
+  provider switch's rebuild target that names a plain-HTTP URL, or a host this process
+  called plain HTTP or keyless in the last hour, neither loopback nor allowed), each
+  namespace's rows go in calls of their own, so a restricted namespace holds its own rows
+  and the org's other namespaces' go on. With none, an org's rows share calls. The
+  settings name a switch's target only once it serves, so the rebuild reads its target's
+  URL itself. A keyless https endpoint shows only once
   called, and stops showing after an hour with no keyless call and on a restart: the
   batches a job forms until its next call lists it again are held whole, for five
   minutes.
@@ -3428,6 +3444,18 @@ SDKs' own credential providers connect to what the deployment configures and are
 network rules outside the process. So is the repository code a build runs without the
 sandbox: the sandbox is what confines it. `tests/unit/test_outbound_clients.py` fails on
 a client built any other way.
+
+ONNX Runtime, which runs a local embedding model, a local reranker and the extractor's
+speech models, reports usage to its vendor over connections of its own on Linux and
+macOS unless `ORT_DISABLE_TELEMETRY=1` is set before it loads. The `server` package and
+the extractor's `loom_extractor.stt` package set it as they are imported, and every
+file that loads the library imports one of the two, or sets the variable, above the
+load. So in a Loom process the library starts no uploader, keeps no device identifier
+and writes nothing under the home or the temporary directory;
+`tests/unit/test_runtime_telemetry_off.py` checks the files and where the library is
+loaded. The library's Windows build does not read the variable and carries no uploader:
+it emits operating-system trace events, which Windows records while a trace session
+collects them and, based on user consent, may send to the vendor.
 
 `outbound_hosts_mode` decides what a call to an unlisted host does:
 

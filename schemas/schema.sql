@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 279 tables + 8 views + 26 materialized views.
+-- Counts: 280 tables + 8 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (279)
+-- Tables (280)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -1740,6 +1740,18 @@ ORDER BY (org, namespace, blob_key)
 TTL expires_at + toIntervalDay(1)
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.control_state
+CREATE TABLE IF NOT EXISTS loom.control_state
+(
+    `key` String,
+    `rev` UInt64 DEFAULT 1,
+    `by` String DEFAULT '',
+    `gen` String DEFAULT '',
+    `body` String DEFAULT ''
+)
+ENGINE = KeeperMap('/loom/control_state')
+PRIMARY KEY key;
+
 -- loom.conversation_embeddings
 CREATE TABLE IF NOT EXISTS loom.conversation_embeddings
 (
@@ -2695,7 +2707,8 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `change_note` String DEFAULT '',
     `published_by` String DEFAULT '',
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
-    INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
+    INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4,
+    CONSTRAINT access_list_in_mirror_only CHECK (access_json = '') OR match(namespace, '^acl-[0-9a-f]{24}$')
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY toYYYYMM(ingested_at)
@@ -7556,7 +7569,7 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memories
     `memory_id` UUID,
     `memory_type` LowCardinality(String),
     `value` Nullable(String),
-    `value_withheld` String,
+    `value_withheld` LowCardinality(String),
     `version` UInt64,
     `status` Enum8('active' = 1, 'conflicted' = 2, 'tombstoned' = 3, 'duplicate' = 4, 'superseded' = 5, 'rejected' = 6, 'proposed' = 7),
     `confidence` Float32,
@@ -7663,7 +7676,7 @@ CREATE VIEW IF NOT EXISTS loom.sql_v1_memory_history
     `memory_id` UUID,
     `memory_type` LowCardinality(String),
     `value` Nullable(String),
-    `value_withheld` String,
+    `value_withheld` LowCardinality(String),
     `version` UInt64,
     `status` Enum8('active' = 1, 'conflicted' = 2, 'tombstoned' = 3, 'duplicate' = 4, 'superseded' = 5, 'rejected' = 6, 'proposed' = 7),
     `confidence` Float32,

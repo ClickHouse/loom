@@ -15,10 +15,11 @@ from typing import Any
 from server.code.domain.extract.lang_reference import unembedded_by_design
 from server.core.repo_base import _CHClient
 from server.embedding.embedder import Embedder
+from server.insights.app.provider_rebuild_target import RebuildEmbedder
 from server.insights.domain.provider_rebuild import EMBEDDING_SURFACES
 from server.insights.store.provider_staging import session_chunks
 from server.knowledge.domain.chunking import embedding_text
-from server.llm import customer
+from server.llm import customer, endpoint_posture
 from server.memory.app.model_attribution import attribution_for, memory_writers
 from server.memory.domain.embed_text import key_axis_text
 from server.memory.domain.import_keys import is_import_key
@@ -294,7 +295,12 @@ async def rebuild_batch(
     # One call carries one org's texts, of one identity: a model call names a single
     # customer and identity.
     writers = await memory_writers([rows[index] for index, _ in slots])
-    groups = await customer.groups(attribution_for(rows[index], writers) for index, _ in slots)
+    # A switch's target serves only once rebuilt, so the settings do not name its root yet.
+    root = target.root if isinstance(target, RebuildEmbedder) else ""
+    apart = endpoint_posture.keeps_namespaces_apart(root)
+    groups = await customer.groups(
+        (attribution_for(rows[index], writers) for index, _ in slots), apart=apart
+    )
     vectors: list[list[float]] = [[] for _ in texts]
     left: set[int] = set()
     retry_after_s = 0.0

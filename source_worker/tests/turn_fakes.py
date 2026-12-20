@@ -115,6 +115,8 @@ class Pages:
     """A reader class: it lists and fetches the `documents` of its profile, a map of
     id to text, and refuses a profile without one."""
 
+    budgeted = True
+
     def __init__(self, profile: Profile) -> None:
         documents = profile.config.get("documents")
         if not isinstance(documents, dict):

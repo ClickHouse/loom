@@ -1147,7 +1147,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   `source-kind:design_doc`, `constraint` for a ban or an invariant and `repo:<id>` under `--into source` for a document
   outside the repository's trunk. The row's `actor` is `process:cli:decisions`. Each `decision.record`, and each
   `memory.delete_version` that deletes a row, leaves the audit row the transport writes for that op, with the actor
-  `process:cli:decisions`; the tag write, `memory.update_by_id`, declares none, as over HTTP.
+  `process:cli:decisions`; the tag write, `memory.update_by_id`, declares none, as over HTTP. A decision whose
+  publication is pending under Postgres is committed with its record, so the run reports it as recorded, goes on, and
+  writes its audit row, which HTTP leaves out for a call that answers `PUBLICATION_PENDING`.
 - **Files**: each backticked or qualified name and each bare class name the document text holds is looked up with
   `code.symbol` in the document's namespace, or in the repository's trunk with `--repo`; exactly one defining file (a
   class preferred over its constructor) goes into `files`, several or none add nothing. A name only tests or Markdown
@@ -1858,7 +1860,7 @@ await agent.policy.set(
 verdict = await agent.policy.check(
     operation="memory.delete", agent="cleanup-bot", args={"memory_key": "notes/old"}
 )
-# verdict: {decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
+# verdict: {judged, decision, would_enforce, mode, write_shaped, determining_rules, errors, rules, latency_ms}
 ```
 
 A call that names the namespace, to an op whose role gate checks the caller's role on it, is judged by that namespace's
@@ -1891,15 +1893,23 @@ the same three. A `lead` answer of `code.symbol` and `code.grep` ([the `lead` bl
 judged as a call of its own op (`code.callers`, `code.coverage_claim`, `code.symbol_history`) under the agent, user and
 session the call that asked for it is recorded under: its decision row carries them, and its leaves are bound as for a
 call of that op sent with the same three.
-A `breadth_within` leaf keyed by agent, user or session counts the exposure rows, which carry the agent,
-user and session of the read's own input (`*` for a search that names no agent): it is bound to those of the judged
-call's input, and for a call judged in its handler to the ones the call is recorded under. For user and session it is
-bound to the label without the white space around it, `-` when nothing is left, which is the label the exposure rows
-carry. A call that reads a per-reader mirror of a connected source is marked in the trace and files no exposure row
-([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while the namespace's trace
-holds a marked call in its window, among its `operation` where it names any, under either label of the judged call: the
-one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the call, a read
-included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
+A `breadth_within` leaf keyed by agent, user or session counts the exposure rows. The rows a call files carry the agent
+of the call's own input, whatever read its handler makes, and the user and session of that read. Where the call names
+no agent, that is the op's own default: `*` for `memory.search`, `memory.ask`, `decision.precedents`,
+`procedure.match`, `procedure.list`, `procedure.locate` and `memory.demonstrate`, `-` for `memory.get` and
+`search.query`, and each other op's own default; it is `-` too for a call that sends an empty agent or whose op takes
+none. Over MCP on a connection with identity defaults, the input of a call that names no agent or sends an empty one
+holds the agent the transport fills in instead: the connection's, or `*` for the reads MCP sends across agents
+([sessions and identity](../reference/mcp.md#sessions-and-identity)); a `code.*` call is filled none, a `memory.update`
+holds an empty agent, and a call on the assistant toolset keeps the op's own default where it has one. The leaf is bound
+to the agent, user and session of the judged call's input, to the user a token is pinned to whether or not the op takes
+a user, and for a call judged in its handler to the ones the call is recorded under. For user and session it is bound to
+the label without the white space around it, `-` when nothing is left, which is the label the exposure rows carry; an
+empty agent is bound to `-` too. A call that reads a per-reader mirror of a connected source is marked in the trace and
+files no exposure row ([the mirror](../architecture/document-sources.md#the-mirror)), so such a leaf is unknown while
+the namespace's trace holds a marked call in its window, among its `operation` where it names any, under either label of
+the judged call: the one its exposure rows carry or the one it is recorded under. A rule that enforces then refuses the
+call, a read included, with 403 `POLICY_FORBIDDEN`, the message `<op> denied: protected history unavailable`,
 `errors: ["protected history unavailable"]` and no determining rule, and `policy.decisions` holds a `deny` row with
 those `errors` under the agent, user and session the call is recorded under; under `shadow` the call is served and its
 `allow` row carries the same `errors`. `policy.check` binds its leaves over the event trace to the `agent`, `user_id`
@@ -1917,8 +1927,18 @@ caller on no single namespace: `admin.users`, `extraction_policy.set` and `extra
 the handler admits on the org, or the first `namespace.register` of a name, which needs no role on it.
 `namespace.restore` asks no rule: into a namespace that is registered its handler admits an admin of it, and into a new
 name it needs no role. The namespace in the body of `decision.review` judges nothing either: the call is judged by the
-namespace that holds the decision. `policy.check` evaluates a rule for any op name, these ops included, and its `deny`
-for one of them refuses no call.
+namespace that holds the decision.
+
+`policy.check` says when no call to an operation is judged. For `policy.*` and `ops.*`, an op whose namespace the role
+gate does not check and whose handler asks no rule, an op that takes no namespace and a name no op has, it answers
+`judged: false` with `decision: "allow"`, `would_enforce: false` and no rule, and reads none. For every other operation
+it answers `judged: true` with the rules' verdict, an op whose handler asks the rules for some of its calls only
+(`erasure.status`, `extraction_policy.get`, `namespace.register`, `blacklist.remove`) included. Candidate `rules` are
+parsed first, so one that does not parse is refused whatever the operation.
+
+The rule in the answers of `policy.set` and `policy.list` carries `unjudged_actions`: the entries of its `actions`, in
+their order, that match no operation a call to which is judged. `["*"]` gives none, `["org.*", "memory.delete"]` gives
+`["org.*"]`, and a name no op has gives itself. The rule is stored and enforced with them.
 
 ### Modes
 

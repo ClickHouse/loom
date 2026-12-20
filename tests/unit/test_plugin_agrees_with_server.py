@@ -515,15 +515,18 @@ def test_the_document_search_section_names_what_the_op_takes() -> None:
     sent = set(KnowledgeSearchInput.model_fields)
     filters = {"since", "until", "uri_prefix", "formats", "block_types", "tags", "tags_every"}
     for where, path in {"the plugin": SKILL / "reference.md", **REFERENCE_COPIES}.items():
-        tokens = re.findall(r"`([^`\n]+)`", _section(path, SEARCH_FILTERS_TITLE))
+        section = _section(path, SEARCH_FILTERS_TITLE)
+        tokens = re.findall(r"`([^`\n]+)`", section)
         calls = {op, mcp_op.LOOM_OP_TOOL_NAME, "loom_search"}
         assert calls <= set(tokens), f"{where} does not name {sorted(calls - set(tokens))}"
         named = {token.removesuffix(": true") for token in tokens if token not in calls}
         assert named <= sent, f"{where}: no argument of {op}: {sorted(named - sent)}"
         assert named == filters, f"{where} does not name {sorted(filters - named)}"
         assert "tags_every: true" in tokens, where
-        # The passage says `loom_search` takes `since`, `until` and `tags` of these.
-        assert named & set(SearchInput.model_fields) == {"since", "until", "tags"}, where
+        said = re.split(r"`loom_search`\s+takes", section, maxsplit=1)
+        assert len(said) == 2, f"{where} does not say which of these `loom_search` takes"
+        taken = set(re.findall(r"`([^`\n]+)`", said[1]))
+        assert taken == named & set(SearchInput.model_fields), where
     assert not mcp_op.is_hidden(op)
     assert mcp_op.reachable(OPERATIONS_BY_NAME[op], "coding")
 

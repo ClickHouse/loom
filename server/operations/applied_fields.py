@@ -32,6 +32,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind stores offers alone and answers without `read_back`.
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    # A server a release behind names the attribution opt-out lists and `dry_run` in
+    # `ignored_args` and writes the call's other settings. `ignored_args` alone tells: a
+    # current server answers no `attribution_preview` for empty lists, which change nothing.
+    "collection.settings_set": {
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
+        "dry_run": "",
+    },
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
     "cost.summary": {"measures": ""},
@@ -46,13 +54,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "erasure.list": {"person_email": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
     # answers them in `document_rules`. A server that does not keep the `link_suggestions`
-    # switch names it in `ignored_args`; nothing else in the answer tells.
+    # switch names it in `ignored_args`; nothing else in the answer tells. A server a
+    # release behind names the attribution opt-out lists and `dry_run` there too and writes
+    # the rest of the call; a current one answers no `attribution_preview` for empty lists.
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "dry_run": "",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
@@ -155,13 +168,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
-    # identifiers answers every chunk that holds the literal anywhere.
+    # identifiers answers every chunk that holds the literal anywhere, and one a release
+    # behind leaves no tag out.
     "knowledge.search": {
         "contains_whole": "",
+        "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
     },
+    # A server a release behind assigns a source every reader of the namespace reads, and
+    # names `access` and `permission_lag_bound_s` in `ignored_args`.
+    "knowledge.source.worker_assign": {"access": "", "permission_lag_bound_s": ""},
+    "knowledge.source.worker_assign_preview": {"access": "", "permission_lag_bound_s": ""},
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {
@@ -203,15 +222,23 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
-    # A window, as for memory.search; `include_turns` as for knowledge.search. A server a
-    # release behind gives the live sources its own deadline and names `live_deadline_ms`
-    # in `ignored_args`.
+    # A window and the tag fields, as for memory.search; `include_turns` as for
+    # knowledge.search. A server a release behind gives the live sources its own deadline
+    # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
+    # without the literal filters, and names `contains`, `contains_whole`, `match` and
+    # `uri_prefix` in `ignored_args`.
     "search.query": {
+        "contains": "",
+        "contains_whole": "",
+        "exclude_tags": "",
         "include_turns": "",
         "lifecycle": "",
         "live_deadline_ms": "",
+        "match": "",
         "since": "",
+        "tags_every": "",
         "until": "",
+        "uri_prefix": "",
     },
     # A server a release behind lists the namespace's briefs unfiltered, closed workstreams
     # among them, and names the filters in `ignored_args`; an empty list proves nothing.

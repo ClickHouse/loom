@@ -131,7 +131,6 @@ _DECISION = "decision.record"
 
 # The changes that take statements off the path, with the release each lands in.
 _HEADS = ("document heads in Postgres", "N+2")
-_RECORD_HEADS = ("record heads in Postgres", "N")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -144,11 +143,6 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    # A record write's read of the key's active record, and a decision's of its own.
-    *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
-    *_allowed(
-        (_DECISION,), _seq("memory.app.decision._write_decision", "memory_records"), _RECORD_HEADS
-    ),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
@@ -432,6 +426,8 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The archive dates and grades of the source cards of a search's hits, read per request.
+    *_kept(("knowledge.search",), ["final:knowledge_source_cards"], _CH_FINAL),
     # The operator edges of the rows a read serves, read for their upstream notes, and the
     # watched edges out of a decision's key (`upstream_settle.check_depends_on`).
     *_kept((*_GET, "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
@@ -469,6 +465,9 @@ P_KEPT: tuple[Kept, ...] = (
         _SCAN,
     ),
     *_kept(("knowledge.get",), _seq("knowledge.app.drafts.get_reads", "document_drafts"), _CH_ROWS),
+    # A record query's scan of the projection, and the records it found of a schema with
+    # no key: they have no head and live in ClickHouse alone.
+    *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
     *_kept(
         _GET,
         _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
@@ -614,6 +613,8 @@ P_KEPT: tuple[Kept, ...] = (
                 "erasure.store.steps_living_documents._delete_user_links", "document_link_targets"
             ),
             *_seq("erasure.store.steps_living_documents.resting_pages_by_user", "document_links"),
+            # the versions, of any writer, that name the user: Postgres holds the heads alone
+            *_seq("erasure.store.steps_living_documents.documents_naming", "documents"),
             *_seq("erasure.store.steps_memory._delete_spend", "agent_spend_hourly"),
             *_seq("erasure.store.steps_memory._delete_suggestion_versions", "memory_suggestions"),
             *_seq("erasure.store.steps_memory._scrub_link_cursors", "code_index_state"),
@@ -634,22 +635,6 @@ P_KEPT: tuple[Kept, ...] = (
         (_USER_ERASURE,),
         _seq("erasure.app.handlers.handle_erasure_request", "erasure_hold_waits"),
         "an erasure's documents waiting on a legal hold: a ClickHouse table in both modes",
-    ),
-    # Whether every replica reads the decision links (`decision_gate.links_open`), which a
-    # parse, a read of a document's anchors and the anchor reconcile ask, cached 30 s a
-    # process: the replicas' heartbeats, and the schema version each runs, are KeeperMap
-    # rows in both modes.
-    *_kept(
-        (
-            "knowledge.add",
-            "knowledge.get",
-            "knowledge.delete",
-            "knowledge.restore",
-            "erasure.request.user_id",
-        ),
-        ["keeper:instances"],
-        "a rolling-upgrade gate's read of the replicas' heartbeats",
-        sent_by="some_request",
     ),
 )
 

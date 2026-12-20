@@ -569,7 +569,8 @@ _PRINTERS = {
 # `loom <command>` where a line starts to name a command, and the subject of an error
 # line (`loom skill delete: `), which names the command that failed. A formatted value
 # of an f-string stands as `\0`.
-_NAMED_COMMAND = re.compile(r"(?<![\w./\0-])loom ([a-z][a-z-]*)")
+# `from loom import X` is Python, not the `loom import` command.
+_NAMED_COMMAND = re.compile(r"(?<![\w./\0-])(?<!from )loom ([a-z][a-z-]*)")
 _ERROR_SUBJECT = re.compile(r"loom(?: [\w\0.|-]+)+: ")
 _HELP_KEYWORDS = ("help", "description", "epilog", "usage")
 
@@ -581,6 +582,11 @@ def _names_command(text: str, commands: Collection[str] = cli.COMMANDS) -> bool:
         found.group(1) in commands and not _ERROR_SUBJECT.match(text, found.start())
         for found in _NAMED_COMMAND.finditer(text)
     )
+
+
+def test_a_python_import_of_the_sdk_names_no_command() -> None:
+    assert not _names_command("    from loom import Agent", {"import"})
+    assert _names_command("run loom import ./knowledge", {"import"})
 
 
 def _joins_with_a_space(node: ast.AST) -> bool:

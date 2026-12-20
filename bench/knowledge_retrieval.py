@@ -176,6 +176,7 @@ FIXED_FIELDS = (
     "contains_whole",
     "tags",
     "tags_every",
+    "exclude_tags",
     "uri_prefix",
     "since_seconds",
     "since",
@@ -189,6 +190,9 @@ FIXED_FIELDS = (
     # The fixture promotes no definition, so `glossary` would add nothing to measure.
     "glossary",
     "glossary_namespaces",
+    # The run's namespace archives nothing, so `lifecycle` would change no hit; its
+    # `exclude_archived` is one more filter.
+    "lifecycle",
     "order",
     "cursor",
     "include_hidden",
@@ -198,7 +202,15 @@ FIXED_FIELDS = (
 # The ranking knobs an arm may set. An allow-list: a field added to knowledge.search later
 # is refused until it is named here, and the unit test fails until it is in one list.
 SEARCH_FIELDS = frozenset(
-    ("search_mode", "lexical_weight", "narrow_spans", "collapse_sections", "rerank", "brute_force")
+    (
+        "search_mode",
+        "lexical_weight",
+        "narrow_spans",
+        "collapse_sections",
+        "rerank",
+        "brute_force",
+        "literal",
+    )
 )
 
 

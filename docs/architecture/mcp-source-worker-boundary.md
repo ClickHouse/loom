@@ -316,7 +316,7 @@ ref `loom`, from the list it is given.
 A source in a shared namespace has no host: an operator runs the engine's turns as a
 process, `loom-source-sync` (`source_worker/loom_source_worker/sync_main.py`), over
 `ServiceBackend` (`service_backend.py`) and `HttpLoom` (`loom_client.py`), which sends
-the four turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
+the five turn ops to `POST /v1/{op}`. It is a second process, not a mode of the dialed
 read service, because the two hold different things:
 
 |                         | The dialed read service (`loom-source-worker`)                    | The sync worker (`loom-source-sync`)                                       |
@@ -359,6 +359,15 @@ profile's `origin`, with the credential file read before each request and sent a
 bearer token. A path that names another host is refused before a request, and a
 redirect is answered to the reader as it came and followed by nobody, so the credential
 reaches no address but the profile's own origin.
+
+**Pacing.** A turn, here as beside a host, paces its reader's steps, each a page of the
+listing, a fetch, or a removal or move check, to the turn's share of the worker
+connection's upstream budget, which Loom answers with the turn's exchanges
+([remote holders](upstream-budgets.md#remote-holders)). The share counts a step once: a
+step that sends the upstream more than one request, such as a sitemap fetch that reads a
+page's Markdown source and then the page, sends the rest at the reader's own pace. A
+rate limit of the upstream ends the turn, and its last commit carries the upstream's
+answer to Loom as a status and its rate-limit headers alone.
 
 **Stopping.** The worker runs one turn at a time. `SIGTERM` ends it: a request to Loom
 in flight is awaited to its answer and no further op is sent, a wait a rate limit asked

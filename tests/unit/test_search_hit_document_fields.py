@@ -152,6 +152,7 @@ async def test_one_document_read_serves_the_page_and_synced_from(
         "Page one",
         actor=SYNC_WORKER_ACTOR,
         source_name="notes",
+        source_reader="pages",
         source_document_id="page-1",
     )
     ch = _store(monkeypatch, [copy, _document("lab", "docs/rota.md", "Lab rota")])
@@ -176,6 +177,7 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     assert by_uri[COPY].synced_from is not None
     assert by_uri[COPY].synced_from.model_dump() == {
         "name": "notes",
+        "kind": "pages",
         "document_id": "page-1",
         "synced_at": "",
         "uploaded_by": "",
@@ -199,6 +201,7 @@ async def test_a_search_that_serves_no_hit_reads_no_document(
         "Page one",
         actor=SYNC_WORKER_ACTOR,
         source_name="notes",
+        source_reader="pages",
         source_document_id="page-1",
     )
     ch = _store(monkeypatch, [copy, _document("lab", "docs/rota.md", "Lab rota")])

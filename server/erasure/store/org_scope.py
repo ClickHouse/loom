@@ -102,6 +102,11 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     "loom.blacklist_version": ("deployment", "the blacklist cache's version counter."),
     "loom.carry_acks": ("deployment", "each process's column-list fingerprints; 1-day TTL."),
     "loom.cell_heartbeats": ("deployment", "each process's heartbeat on a cell."),
+    "loom.control_state": (
+        "deployment",
+        "versioned control state of a feature, one key per subject; names and ids only; its "
+        "owning feature deletes a subject's key.",
+    ),
     "loom.deployment_config": ("deployment", "the deployment's own configuration rows."),
     "loom.embedder_calibration": ("deployment", "the embedder's measured distribution."),
     "loom.frontend_assets": ("deployment", "the dashboard's built files."),
@@ -178,6 +183,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         "loom.document_uploaders",
         tuple((c, "text") for c in ("user_id", "namespace", "sha256", "location")),
     ),
+    Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
     Batch(
         "loom.knowledge_datasets",
         (

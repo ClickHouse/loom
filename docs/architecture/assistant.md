@@ -86,6 +86,27 @@ returned, not that every sentence is entailed by it. Each citation check records
 whether that source was returned to this answer. Support for an uncited answer derives
 from its tool receipts.
 
+On a route that sends search results (`anthropic`), each document a `knowledge.search`
+or `knowledge.get` read returned with text goes to the model as a search-result block
+with native citations enabled, its text split into blocks of about 300 to 2,000
+characters that join back to it exactly, and the rest of the result follows as a text
+block with each sent document's text replaced by its index. A document whose citation
+would not parse back to its address and section keeps its text in that block. Each
+citation span the provider returns names a result of the request, a block range and the
+text it quotes. Loom checks the span against that result before the answer shows it: the
+address must be the result's, the range inside it, and the quoted text in those blocks
+once markup, runs of whitespace and case are folded away. The answer text carries no
+string of the provider's: where a span cites, Loom writes the result's own document
+citation, built from the read, which the receipt check verifies as any other. A span
+that holds gives that citation the read text of the blocks it cites as `snippet`, never
+the provider's quote, which only has to match once folded. One that fails marks that
+citation unverified with the reason `the cited text is not in what this answer read`,
+and one that names no result of the request adds an unverified `[doc:]` citation; either
+leaves the answer `unsupported` unless another citation verified, as an unread citation
+does. A malformed citation, one of another type, or more than 64 in one model turn fail
+the answer with `model_failed`. Spans and their quoted text live only in the answer:
+they never reach the ledger, a log or a table.
+
 History is never evidence. Text that only the caller's history holds is never a verified
 citation and never counted as support: the checks read this answer's own receipts, and
 its reads run under the answer's token against what the namespace holds now. This holds
@@ -103,6 +124,37 @@ that receipt; redacted rows cannot verify it. Current-value questions use curren
 reads. Population questions use `namespace.inventory`, keeping its read scope,
 observed-agent and member distinction, totals, bounded top lists and incomplete
 reasons. A complete count does not make a shorter top list exhaustive.
+
+### Citation fields
+
+A verified citation carries the display and evidence fields of the item its read
+returned, copied from that receipt alone and never from the citation's text. A field the
+item lacks is `""`, empty or false, and an unverified or help citation carries none. The
+stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
+same fields.
+
+| Field                       | What it holds                                                 |
+| --------------------------- | ------------------------------------------------------------- |
+| `title`, `link`             | The item's title, and its https link (`""` for none).         |
+| `modified_at`, `created_at` | When it last changed and was created at its source, ISO UTC.  |
+| `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
+| `synced_at`                 | When its source last confirmed the copy current.              |
+| `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
+| `status`                    | Its lifecycle status, as its read served it.                  |
+| `authority`                 | How far readers may rely on its source, as graded.            |
+| `complete`                  | Whether the read covered the item whole.                      |
+| `origin`                    | Where the passage sits in the item: the hit's locator.        |
+| `namespace`                 | The namespace the read found it in.                           |
+| `tags`                      | Its tags, at most 20.                                         |
+| `snippet`                   | The cited passage, else its start, at most 200 characters.    |
+| `sql_digest`                | For `sql`: the digest of the statement the read ran.          |
+
+A document citation whose read carried no title, link or date, such as a
+`knowledge.grep` line, takes them from the document's live row, in one read per answer.
+That read runs only at addresses a verified receipt named and only in the answer's
+namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
+fields the receipt gave and notes the degradation; the citation stays verified. Nothing
+is stored: the snippet and tags leave only in the response, never on the ledger.
 
 ### Steps
 
@@ -758,8 +810,11 @@ Retained provisioning metadata and database volumes are not erased by a code upg
 ## Model and cost
 
 OpenAI and Anthropic use the shared guarded HTTP model pool; Bedrock uses a signed
-Converse stream through that pool. Vertex AI calls `streamGenerateContent` through the
-same pool ([Vertex AI](llm-architecture.md#vertex-ai)) at the project and location in
+Converse stream through that pool. The Anthropic route sends document reads as
+search-result blocks with native citations ([Support](#support)); every other route
+sends each tool result as text. An answer keeps the provider and model it started with
+for all its turns, so a live change of either applies from the next answer. Vertex AI
+calls `streamGenerateContent` through the same pool ([Vertex AI](llm-architecture.md#vertex-ai)) at the project and location in
 `LOOM_VERTEX_PROJECT` and `LOOM_VERTEX_LOCATION`, using Google Application Default
 Credentials, and is priced under its `vertex:<model>` key. Bedrock and Vertex AI
 refuse while model calls must go through the inference gateway. The fake route is
@@ -835,6 +890,7 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
+- `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`:
   streaming model protocol.
 - `server/assistant/app/routes.py`, `ask.py`: chat and op surfaces.
