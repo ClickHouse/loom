@@ -358,7 +358,7 @@ def _embeds(alias: str, where: Path) -> None:
     from fastembed import TextEmbedding
 
     hf_id, dim = LOCAL_EMBEDDING_MODELS[alias]
-    # The cache directory is named as in `LocalEmbedder`.
+    # The cache directory is named as in `local.LocalEmbedder`.
     model = TextEmbedding(model_name=hf_id, specific_model_path=str(where), cache_dir=str(where))
     (vector,) = list(model.embed(["The image carries this model."]))
     if len(vector) != dim:
