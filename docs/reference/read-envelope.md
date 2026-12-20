@@ -7,7 +7,8 @@ answer carries only the fields its op has adopted, which the op's entry in the
 [operations reference](operations.md) lists: the answers about another time carry
 `coverage`, and `search.query`, `knowledge.search`, `memory.search` and `context.pack`
 always do. This page lists the fields, the coverage block and its vocabularies, the
-summary sentence, and how `render_next` renders a continuation for each transport.
+summary sentence, the evidence fields every document hit carries, and how `render_next`
+renders a continuation for each transport.
 
 ## Envelope fields
 
@@ -329,6 +330,76 @@ were all searched. No cut drops a leg or shortens the summary, which names every
 the live sources searched and up to five sources per state that is not current, so more
 legs, legs that were not searched or long source names can keep a block above 1,000
 characters.
+
+## Evidence fields
+
+Every document hit, from `knowledge.search` and from the document leg of `search.query`,
+carries the same evidence fields beside its text. They say where the hit came from and
+how far to rely on it. Each is computed from what the search already read: no field adds
+a statement, and none is filled with a guess. A value Loom does not know is `null`, and
+no time earlier than 1971 is served: an upstream that sends 0 for an unknown time, or a
+stored epoch, reads `null`.
+
+| Field          | Type            | Meaning                                                                                                                                                                                    |
+| -------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ref`          | string          | The hit's stable ref, `doc:` and 24 hex characters: the same namespace, address, chunk and document version give the same ref on every search. It names no stored address.                 |
+| `created_at`   | string or null  | When the item was created at its source, ISO 8601 in UTC; `null` when the source does not say.                                                                                             |
+| `authority`    | string          | The grade an admin set on the hit's source (`primary`, `authoritative`, `corroborating`); `unrated` for a source with no grade and for a hit no source wrote.                              |
+| `evidence`     | string          | `discovery`: the hit is a passage a search found, not the whole item.                                                                                                                      |
+| `matched_by`   | list of strings | How the hit matched, the most exact first (below).                                                                                                                                         |
+| `text_range`   | object or null  | Where the hit's text sits in the text `knowledge.get` serves of its document by default (below).                                                                                           |
+| `rerank_score` | number or null  | The reranker's score of the hit; `null` when no reranker scored it.                                                                                                                        |
+| `ranked_by`    | string or null  | What ordered the hit (below).                                                                                                                                                              |
+| `synced_from`  | object or null  | Where a copy a source wrote came from: the source's `name`, its `kind`, the host's `document_id` and `synced_at`; `null` for a hit no source wrote.                                        |
+| `next`         | object          | The read that opens the hit's whole document: `knowledge.get` with its `source_uri` and `namespace`, and on a search about another time its `known_as_of` ([continuation](#continuation)). |
+
+A search about another time (`known_as_of`) reads no current document row for its hits:
+their `created_at`, `text_range` and `synced_from` are `null` and `authority` is
+`unrated`.
+
+`authority` is read on every search, so a grade an admin changes through
+`knowledge.source.update` shows on the next search, and no stored chunk or vector is
+written again. `synced_from.synced_at` is a string, `""` when unknown, never `null`; the
+[knowledge page](../features/knowledge.md#searching) lists each kind of origin under imported copies.
+
+`matched_by` lists each kind once, in this order:
+
+| Kind      | The hit matched                                                  |
+| --------- | ---------------------------------------------------------------- |
+| `literal` | the request's literal string (`contains`), which every hit holds |
+| `words`   | the query's words, in the BM25 leg                               |
+| `meaning` | the query's meaning, in the vector leg                           |
+| `key`     | an identifier the query names, in the exact-key leg              |
+| `title`   | the item's title; no leg of `knowledge.search` reports it        |
+
+A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
+kind, and a search ordered by date lists `words` when its query has words.
+
+`ranked_by` is `fusion` for a hit in the fused order, `rerank:<reranker>` for one the
+reranker ordered (the first `knowledge_search_rerank_top` hits when a reranker ran), and
+`null` on a search ordered by date (`order: "recent"`).
+
+`text_range` counts code points of the default text from 0, `char_end` exclusive, and
+lines from 1, both ends inclusive: `line_end` is the line of the hit's last character.
+
+| Field        | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `char_start` | The first character of the hit's text.                                    |
+| `char_end`   | The character after its last.                                             |
+| `line_start` | The line its first character is on; `null` for a chunk that records none. |
+| `line_end`   | The line its last character is on; `null` when `line_start` is.           |
+
+The default read leaves out the passages an original file hid from its readers. Each cut
+moves the text after it, so a hit keeps its range only while no such passage starts
+before the hit's end, and is `null` otherwise. It is `null` too for a chunk that records
+no place, one written without a section before every chunk recorded where it starts, and
+for a hit whose document row was not read.
+
+A hit of a meeting or chat also names the author of each passage it cites in
+`locator.authors`, each `{name, at, permalink}` (`name` is `unknown` for a passage with
+no speaker label), up to `knowledge_hit_authors_max`, and counts them all in
+`locator.authors_total`. Any other hit whose source names the item's author carries that
+one author.
 
 ## Continuation
 

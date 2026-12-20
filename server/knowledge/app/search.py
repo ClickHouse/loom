@@ -152,9 +152,14 @@ class ChunkHit:
     unread: bool = False
     # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
     hidden: str = ""
-    # Where the chunk's text starts in its document's text; -1 when the chunk records no
-    # place (only a chunk with a section path records one).
+    # Where the chunk's text starts in its document's text, -1 when the chunk records no
+    # place (one written before every chunk recorded it, without a section path); and the
+    # line it starts on, None when not recorded.
     char_start: int = -1
+    line_start: int | None = None
+    # How the legs that ranked the chunk matched it (`MatchedBy` values): `words` for the
+    # lexical leg, `meaning` for the vector leg, `key` for the exact-key leg.
+    matched: tuple[str, ...] = ()
 
     @property
     def section(self) -> str:
@@ -162,6 +167,8 @@ class ChunkHit:
 
 
 RRF_K = 60.0
+# What a hit's place in each leg says matched it (`ChunkHit.matched`).
+_LEG_MATCH: dict[str, str] = {"semantic": "meaning", "lexical": "words", "keys": "key"}
 
 
 def key_of(hit: ChunkHit) -> source_candidates.VersionKey:
@@ -215,25 +222,37 @@ def fuse_rrf(
     fused: list[ChunkHit] = []
     for key, h in by_key.items():
         score = 0.0
+        matched: list[str] = []
         if key in sem_rank:
             score += 1.0 / (RRF_K + sem_rank[key])
+            matched.append("meaning")
         if key in lex_rank and h.lexical_score > 0:
             score += w_lex / (RRF_K + lex_rank[key])
+            matched.append("words")
         if key in key_rank:
             score += 1.0 / (RRF_K + key_rank[key])
-        fused.append(dataclasses.replace(h, score=score))
+            matched.append("key")
+        fused.append(dataclasses.replace(h, score=score, matched=tuple(matched)))
     fused.sort(key=fused_order)
     return fused[:top_k]
+
+
+def one_leg(leg: str, hits: list[ChunkHit]) -> list[ChunkHit]:
+    """`hits`, one leg's page served unfused, each marked with what the leg matched; a
+    leg that names no match kind (one ordered by date) leaves them as they are."""
+    match = _LEG_MATCH.get(leg)
+    return [dataclasses.replace(h, matched=(match,)) for h in hits] if match else hits
 
 
 def _structure(row: dict[str, Any]) -> dict[str, Any]:
     """The ChunkHit fields of a chunk row beyond its key and provenance: what its
     metadata records (`read_structure`) and why the original hid its text. A chunk
-    records its place in the document only with a section path; without one the 0
-    `read_structure` answers is no place."""
+    that records no first character has no place, whatever the 0 `read_structure`
+    answers for it."""
     meta = read_structure(row.get("chunk_metadata"))
     return {
-        "char_start": meta.char_start if meta.section_path else -1,
+        "char_start": meta.char_start if meta.placed else -1,
+        "line_start": meta.line_start,
         "section_path": meta.section_path,
         "revision": meta.revision,
         "format": meta.format,
@@ -549,6 +568,8 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             int(last["doc_version"]),
         )
     keys = [source_candidates.chunk_key(r) for r in page]
+    # A hit holds a query word, or with no word the literal alone.
+    matched = ("words",) if q.tokens else ()
     columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
     for start in range(0, len(keys), 64):
         batch = keys[start : start + 64]
@@ -569,6 +590,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             **_structure(columns[key]),
             ingested_at=columns[key].get("ingested_at"),
             dated_at=parse_iso_dt(ordered["dated_at"]),
+            matched=matched,
             **_provenance(columns[key]),
         )
         for ordered, key in zip(page, keys, strict=True)

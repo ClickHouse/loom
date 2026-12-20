@@ -12,11 +12,13 @@ A native source's write also stamps what the upstream says of the item itself
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
 from server.core.errors import ValidationError
+from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
 
 LINK_KEY = "source_link"
 DATE_KEY = "source_modified_at"
@@ -34,6 +36,9 @@ IMPORTED_FROM_KEY = "source_imported_from"  # the archive an imported copy came 
 # itself (`card_tags.stamp`), never a facet tag: a tag that leaves the card is found by it.
 CATALOG_TAGS_KEY = "source_catalog_tags"
 MAX_AUTHOR_CHARS = 256  # not a setting: wire contract of a stored author name
+# The origin kinds a copy names (`origin_kind`) that are no source's own kind.
+MCP_COPY_KIND = "mcp_mapped"
+REPO_FILE_KIND = "repo_file"
 _EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 # The times the `dated_at` column reads as a source date; any other falls back to the
@@ -113,6 +118,23 @@ def stamped(
     return {key: value for key, value in values.items() if value}
 
 
+def origin_kind(
+    metadata: Mapping[str, Any], actor: str, *, worker_copy: bool = False, mcp_copy: bool = False
+) -> str:
+    """The kind of origin a copy came from, the one place that maps a copy's writer and
+    `metadata` to it: `mcp_mapped` for an MCP worker source's copy, the reader an assigned
+    source's worker ran (`source_reader`) for its upload (`worker_copy`), `repo_file` for
+    a repository's file, else the source kind its writer recorded (`source_kind`); '' when
+    it names none."""
+    if mcp_copy:
+        return MCP_COPY_KIND
+    if actor == REPO_DOCUMENTS_ACTOR:
+        return REPO_FILE_KIND
+    reader = metadata.get("source_reader") if worker_copy else None
+    kind = reader if isinstance(reader, str) and reader else metadata.get("source_kind")
+    return kind if isinstance(kind, str) else ""
+
+
 def dated_at(date: object, written: datetime) -> datetime:
     """A document's date from what its `metadata` holds under `DATE_KEY` and the time it
     was written: the source date when `stored_date` accepts it, else `written`. For a
@@ -179,11 +201,14 @@ __all__ = [
     "MAX_AUTHOR_CHARS",
     "MAX_DATE_CHARS",
     "MAX_LINK_CHARS",
+    "MCP_COPY_KIND",
+    "REPO_FILE_KIND",
     "STATUS_KEY",
     "TERMS_KEY",
     "dated_at",
     "display_link",
     "fold",
+    "origin_kind",
     "served",
     "stamped",
     "stored_author",

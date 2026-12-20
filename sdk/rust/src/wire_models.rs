@@ -6493,11 +6493,77 @@ impl KnowledgeGetInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchHitAuthority {
+    #[serde(rename = "primary")]
+    Primary,
+    #[serde(rename = "authoritative")]
+    Authoritative,
+    #[serde(rename = "corroborating")]
+    Corroborating,
+    #[serde(rename = "unrated")]
+    Unrated,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchHitEvidence {
+    #[serde(rename = "discovery")]
+    Discovery,
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSearchHitMatchedByItem {
+    #[serde(rename = "literal")]
+    Literal,
+    #[serde(rename = "words")]
+    Words,
+    #[serde(rename = "meaning")]
+    Meaning,
+    #[serde(rename = "key")]
+    Key,
+    #[serde(rename = "title")]
+    Title,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TextRange {
+    pub char_start: Integer,
+    pub char_end: Integer,
+    #[serde(default = "default_text_range_line_start")]
+    pub line_start: Option<Integer>,
+    #[serde(default = "default_text_range_line_end")]
+    pub line_end: Option<Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct NextCall {
+    pub op: String,
+    #[serde(default = "default_next_call_arguments")]
+    pub arguments: std::collections::HashMap<String, Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SyncedFrom {
     #[serde(default = "default_synced_from_name")]
     pub name: String,
+    #[serde(default = "default_synced_from_kind")]
+    pub kind: String,
     #[serde(default = "default_synced_from_document_id")]
     pub document_id: String,
     #[serde(default = "default_synced_from_synced_at")]
@@ -6629,6 +6695,24 @@ pub enum KnowledgeSearchHitSince {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSearchHit {
+    #[serde(rename = "ref", default = "default_knowledge_search_hit_ref")]
+    pub r#ref: String,
+    #[serde(default = "default_knowledge_search_hit_created_at")]
+    pub created_at: Option<String>,
+    #[serde(default = "default_knowledge_search_hit_authority")]
+    pub authority: KnowledgeSearchHitAuthority,
+    #[serde(default = "default_knowledge_search_hit_evidence")]
+    pub evidence: KnowledgeSearchHitEvidence,
+    #[serde(default = "default_knowledge_search_hit_matched_by")]
+    pub matched_by: Vec<KnowledgeSearchHitMatchedByItem>,
+    #[serde(default = "default_knowledge_search_hit_text_range")]
+    pub text_range: Option<TextRange>,
+    #[serde(default = "default_knowledge_search_hit_rerank_score")]
+    pub rerank_score: Option<f64>,
+    #[serde(default = "default_knowledge_search_hit_ranked_by")]
+    pub ranked_by: Option<String>,
+    #[serde(default = "default_knowledge_search_hit_next")]
+    pub next: Option<NextCall>,
     #[serde(default = "default_knowledge_search_hit_use_guidance")]
     pub use_guidance: Option<UseGuidance>,
     pub source_uri: String,
@@ -39531,14 +39615,6 @@ pub enum CutReason {
     ReplyBudget,
     #[serde(rename = "transport_ceiling")]
     TransportCeiling,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct NextCall {
-    pub op: String,
-    #[serde(default = "default_next_call_arguments")]
-    pub arguments: std::collections::HashMap<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -107604,6 +107680,42 @@ fn default_knowledge_get_output_on_hold() -> Option<bool> {
 fn default_knowledge_get_output_hold_ids() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_search_hit_ref() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_search_hit_created_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_authority() -> KnowledgeSearchHitAuthority {
+    serde_json::from_str("\"unrated\"").expect("schema default")
+}
+fn default_knowledge_search_hit_evidence() -> KnowledgeSearchHitEvidence {
+    serde_json::from_str("\"discovery\"").expect("schema default")
+}
+fn default_knowledge_search_hit_matched_by() -> Vec<KnowledgeSearchHitMatchedByItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_text_range_line_start() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_text_range_line_end() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_text_range() -> Option<TextRange> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_rerank_score() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_search_hit_ranked_by() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_next_call_arguments() -> std::collections::HashMap<String, Value> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_knowledge_search_hit_next() -> Option<NextCall> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_search_hit_use_guidance() -> Option<UseGuidance> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -107686,6 +107798,9 @@ fn default_knowledge_search_hit_noise() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_synced_from_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_synced_from_kind() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_synced_from_document_id() -> String {
@@ -113767,9 +113882,6 @@ fn default_cut_clipped() -> Option<Integer> {
 }
 fn default_cut_remaining() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
-}
-fn default_next_call_arguments() -> std::collections::HashMap<String, Value> {
-    serde_json::from_str("{}").expect("schema default")
 }
 fn default_cut_next() -> Option<NextCall> {
     serde_json::from_str("null").expect("schema default")

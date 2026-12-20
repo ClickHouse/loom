@@ -9611,6 +9611,15 @@ export interface KnowledgeSearchInput {
 }
 
 export interface SearchHit {
+  ref?: string;
+  created_at?: string | null;
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  evidence?: "discovery" | "complete" | "partial";
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
+  text_range?: TextRange | null;
+  rerank_score?: number | null;
+  ranked_by?: string | null;
+  next?: NextCall | null;
   use_guidance?: UseGuidance | null;
   source_uri: string;
   chunk_idx: number;
@@ -9663,8 +9672,16 @@ export interface SearchHit {
   hidden?: string;
 }
 
+export interface TextRange {
+  char_start: number;
+  char_end: number;
+  line_start?: number | null;
+  line_end?: number | null;
+}
+
 export interface SyncedFrom {
   name?: string;
+  kind?: string;
   document_id?: string;
   synced_at?: string;
   uploaded_by?: string;

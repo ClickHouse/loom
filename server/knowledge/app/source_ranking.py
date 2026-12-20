@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from server.core.datetimes import parse_iso_dt
-from server.knowledge.app.search import ChunkHit, _provenance, _structure, fuse_rrf
+from server.knowledge.app.search import ChunkHit, _provenance, _structure, fuse_rrf, one_leg
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.app.source_search import Hydrated
 from server.knowledge.domain.document_access import public_tags
@@ -110,7 +110,7 @@ def rank(
         for leg, pool in pools.items()
     }
     if len(legs) == 1:
-        ranked = pools[legs[0]]
+        ranked = one_leg(legs[0], pools[legs[0]])
     else:
         # An early fused limit could be consumed by different copies of one chunk.
         ranked = fuse_rrf(

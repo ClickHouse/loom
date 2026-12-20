@@ -21388,6 +21388,15 @@ class KnowledgeSearchOutput(TypedDict, total=False):
 
 
 class SearchHit(TypedDict, total=False):
+    ref: NotRequired[str]
+    created_at: NotRequired[Optional[str]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    evidence: NotRequired[Literal["discovery", "complete", "partial"]]
+    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
+    text_range: NotRequired[Optional["TextRange"]]
+    rerank_score: NotRequired[Optional[float]]
+    ranked_by: NotRequired[Optional[str]]
+    next: NotRequired[Optional["NextCall"]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     source_uri: Required[str]
     chunk_idx: Required[int]
@@ -21442,10 +21451,20 @@ class SearchHit(TypedDict, total=False):
     hidden: NotRequired[str]
 
 
+class TextRange(TypedDict, total=False):
+    "Where a hit's text sits in the text a default read serves of its document."
+
+    char_start: Required[int]
+    char_end: Required[int]
+    line_start: NotRequired[Optional[int]]
+    line_end: NotRequired[Optional[int]]
+
+
 class SyncedFrom(TypedDict, total=False):
-    "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
+    "Where a hit's copy came from: the source that wrote it, read once per page."
 
     name: NotRequired[str]
+    kind: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]

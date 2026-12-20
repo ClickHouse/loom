@@ -19,6 +19,7 @@ from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
+from server.core.evidence import hit_ref, ordered_matches
 from server.core.read_envelope import (
     Applied,
     Coverage,
@@ -49,6 +50,7 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     hit_documents,
+    hit_evidence,
     hit_marks,
     lexical_leg,
     lifecycle,
@@ -146,10 +148,11 @@ class _SearchRenderer:
         proofs: SearchProofs | None,
         edge: PageEdge,
     ) -> KnowledgeSearchOutput:
+        literal = self.input.contains is not None
         if self.input.order == "recent":
-            all_hits = _newest_first([_as_search_hits([group]) for group in rows])
+            all_hits = _newest_first([_as_search_hits([group], literal=literal) for group in rows])
         else:
-            all_hits = _as_search_hits(rows)
+            all_hits = _as_search_hits(rows, literal=literal)
             all_hits.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
         option = self.input.lifecycle
         reach = reach_of(self.input.org)
@@ -191,8 +194,10 @@ class _SearchRenderer:
                 # Publication checks establish access to this revision, independent of
                 # factual review.
                 hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
-        if self.document_fields and lmap is not None:
-            lifecycle.label(top, lmap)
+        if self.document_fields:
+            if lmap is not None:
+                lifecycle.label(top, lmap)
+            hit_evidence.fill(top, found, lmap)
         missed = _missed(
             self.input, top, skipped=bool(self.skipped), dropped=bool(dropped or archived)
         )
@@ -235,9 +240,10 @@ class _SearchRenderer:
         proofs: SearchProofs | None,
     ) -> tuple[list[_SearchHit], str, int, list[Applied]]:
         """`all_hits` in their served order under the request's `lifecycle` option and
-        the reranker; with the reranker that ordered them ('' for none), how many archived
-        hits were left out and the option's `applied` entries. `lmap` is None for
-        `include` and for a read that failed, which serves the option as `include`."""
+        the reranker, each saying what ranked it (`hit_evidence.ranked`); with the
+        reranker that ordered them ('' for none), how many archived hits were left out and
+        the option's `applied` entries. `lmap` is None for `include` and for a read that
+        failed, which serves the option as `include`."""
         option = self.input.lifecycle
         applied = [lifecycle_domain.unread(option)] if option != "include" and lmap is None else []
         archived = 0
@@ -254,6 +260,8 @@ class _SearchRenderer:
             if proofs is not None:
                 await proofs.check()
             reranked_by = self.endpoint if reranked else ""
+        if self.input.order != "recent":
+            hit_evidence.ranked(all_hits, reranked_by, self.pool)
         if option == "down_rank" and lmap is not None:
             # after the rerank: no reranker lifts an archived hit again
             all_hits, _, applied = lifecycle_domain.apply(
@@ -1264,13 +1272,20 @@ async def _search_private_first(
     )
 
 
-def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_SearchHit]:
+def _as_search_hits(
+    results_per_ns: list[tuple[str, list[ChunkHit]]], *, literal: bool = False
+) -> list[_SearchHit]:
+    """The hits the legs ranked as a search serves them, each with its ref and how it
+    matched: also `literal` when the request's literal string held for every hit."""
+    also = ("literal",) if literal else ()
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
             # The revision this search read, for a receipt of a hit the answer keeps.
             note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
             hit = _SearchHit(
+                ref=hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version),
+                matched_by=ordered_matches((*h.matched, *also)),
                 source_uri=h.source_uri,
                 chunk_idx=h.chunk_idx,
                 content=h.content,
@@ -1298,7 +1313,7 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
-            hit._char_start = h.char_start
+            hit._char_start, hit._line_start = h.char_start, h.line_start
             hit._dated_at = h.dated_at
             hit._doc_version = h.doc_version
             all_hits.append(hit)

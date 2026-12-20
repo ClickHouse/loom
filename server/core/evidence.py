@@ -1,0 +1,165 @@
+"""The evidence a search hit carries beside its text: when the item was created, how far
+its source is graded to be relied on, how it matched, where its text sits in the
+document a fetch serves, where the copy came from and the hit's stable ref.
+
+A value Loom does not know is null, never a guess, and no time before 1971 is served:
+an upstream that sends 0 for an unknown time, or a stored epoch, reads null.
+
+No I/O: every plane's domain and api code may import this module.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from typing import Literal, get_args
+
+from pydantic import BaseModel, Field
+
+from server.core.read_envelope import NextCall
+
+# An admin's grade of how far readers may rely on a source.
+Authority = Literal["primary", "authoritative", "corroborating", "unrated"]
+# How much of the item a reply holds: a hit is a passage found, never the whole item.
+EvidenceLevel = Literal["discovery", "complete", "partial"]
+# How a hit matched the request: the literal string, the query's words, its meaning, an
+# identifier the query names, the item's title.
+MatchedBy = Literal["literal", "words", "meaning", "key", "title"]
+# The order `matched_by` lists its kinds in, the most exact first.
+MATCH_ORDER: tuple[MatchedBy, ...] = get_args(MatchedBy)
+# No served time is earlier than this: an earlier one is an unknown time written as 0.
+EPOCH_FLOOR = datetime(1971, 1, 1, tzinfo=UTC)
+REF_PREFIX = "doc:"
+_REF_HEX = 24  # not a setting: 96 bits of a hit ref's digest
+
+
+class SyncedFrom(BaseModel):
+    """Where a hit's copy came from: the source that wrote it, read once per page."""
+
+    # The source's name in the hit's namespace; a repository's documents are named
+    # `repo:<id>`.
+    name: str = ""
+    # The kind of origin: the source's kind (`gdrive`, `slack`, ...), the reader an
+    # assigned worker ran, `mcp_mapped` for an MCP worker copy, `repo_file` for a
+    # repository's file.
+    kind: str = ""
+    # The host's id of the document: what the host's own read tool takes (an MCP worker
+    # copy's selected resource id).
+    document_id: str = ""
+    # How old the copy's text is at most, ISO UTC: when the source last confirmed the copy
+    # current (its last turn without an error, a channel's last listing, an assigned
+    # source's last verified turn, an MCP worker copy's last matching read). '' when no
+    # turn has, the source's sync state could not be read, or the origin keeps no such
+    # time.
+    synced_at: str = ""
+    # The worker subject that uploaded the copy; '' for any other copy.
+    uploaded_by: str = ""
+
+
+class TextRange(BaseModel):
+    """Where a hit's text sits in the text a default read serves of its document.
+
+    `knowledge.get` serves that text: characters count from 0, `char_end` exclusive,
+    and lines from 1, both ends inclusive."""
+
+    char_start: int = Field(ge=0)
+    char_end: int = Field(ge=0)
+    # Null for a chunk written before its line was recorded.
+    line_start: int | None = Field(default=None, ge=1)
+    line_end: int | None = Field(default=None, ge=1)
+
+
+class AuthorRef(BaseModel):
+    """One author of a hit's passage: who wrote or said it, when, and its link."""
+
+    name: str
+    # ISO UTC; null when unknown.
+    at: str | None = None
+    # The passage's own link (a chat message); null when it has none.
+    permalink: str | None = None
+
+
+class Evidence(BaseModel):
+    """The evidence fields of a search hit."""
+
+    # The hit's stable ref: the same namespace, address, chunk and document version give
+    # the same ref on every search. It names no stored or mirror address.
+    ref: str = ""
+    # When the item was created at its source, ISO UTC; null when the source does not say.
+    created_at: str | None = None
+    # How far readers may rely on the hit's source, as its namespace's admin graded it;
+    # `unrated` for a source with no grade and for a hit no source wrote.
+    authority: Authority = "unrated"
+    # `discovery`: the hit is a passage found by a search, not the whole item.
+    evidence: EvidenceLevel = "discovery"
+    # How the hit matched, the most exact first (`literal`, `words`, `meaning`, `key`,
+    # `title`); empty for a hit a listing by date found by a literal alone.
+    matched_by: list[MatchedBy] = Field(default_factory=list)
+    # Where the hit's text sits in the text `knowledge.get` serves of its document; null
+    # when the chunk records no place, or when a passage that read leaves out comes
+    # before the chunk's end.
+    text_range: TextRange | None = None
+    # The reranker's score of the hit; null when no reranker scored it.
+    rerank_score: float | None = None
+    # What ordered the hit: `fusion`, or `rerank:<name>` for a hit the reranker ordered;
+    # null on a search ordered by date.
+    ranked_by: str | None = None
+    # The read that opens the hit's whole document.
+    next: NextCall | None = None
+
+
+def clean_time(value: datetime | None) -> datetime | None:
+    """`value` in UTC (a naive one is taken as UTC); None for None and for a time before
+    EPOCH_FLOOR."""
+    if value is None:
+        return None
+    at = value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+    return at if at >= EPOCH_FLOOR else None
+
+
+def clean_iso(value: object) -> str | None:
+    """`value`, a time or its ISO 8601 text, as ISO 8601 in UTC (`clean_time`); None for
+    anything that is no time."""
+    if isinstance(value, str) and value:
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    at = clean_time(value)
+    return at.isoformat() if at is not None else None
+
+
+def hit_ref(namespace: str, source_uri: str, chunk: int, doc_version: int) -> str:
+    """The ref of the hit at this namespace, address, chunk and document version:
+    `doc:` and 24 hex characters of a digest over the four."""
+    key = json.dumps([namespace, source_uri, chunk, doc_version], separators=(",", ":"))
+    return REF_PREFIX + hashlib.sha256(key.encode()).hexdigest()[:_REF_HEX]
+
+
+def ordered_matches(found: Iterable[str]) -> list[MatchedBy]:
+    """The match kinds of `found`, each once, in MATCH_ORDER; a value that is none is
+    left out."""
+    held = set(found)
+    return [kind for kind in MATCH_ORDER if kind in held]
+
+
+__all__ = [
+    "EPOCH_FLOOR",
+    "MATCH_ORDER",
+    "REF_PREFIX",
+    "AuthorRef",
+    "Authority",
+    "Evidence",
+    "EvidenceLevel",
+    "MatchedBy",
+    "SyncedFrom",
+    "TextRange",
+    "clean_iso",
+    "clean_time",
+    "hit_ref",
+    "ordered_matches",
+]

@@ -5633,6 +5633,9 @@ type TestedHypothesis = wire.TestedHypothesis
 // TextOwner is a model used by Loom operations.
 type TextOwner = wire.TextOwner
 
+// TextRange is a model used by Loom operations.
+type TextRange = wire.TextRange
+
 // TierFilter is a model used by Loom operations.
 type TierFilter = wire.TierFilter
 

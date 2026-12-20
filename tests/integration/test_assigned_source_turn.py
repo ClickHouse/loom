@@ -239,6 +239,7 @@ async def test_a_host_worker_imports_an_assigned_source_until_its_registrant_rem
     )
     assert hit["synced_from"] == {
         "name": NAME,
+        "kind": READER,
         "document_id": "doc-0001",
         "synced_at": sync["verified_at"],
         "uploaded_by": WORKER,
