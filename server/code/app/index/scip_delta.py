@@ -928,23 +928,9 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         since_kept: set[str] = set()
         if kept and kept != base:
             since_kept = set(await gitrepo.diff_name_only(git_dir, kept, base, limit=sys.maxsize))
-        # an `include` gives a project another file of a name only where one is added or
-        # deleted beside it, as the harness's `same-name` reads a window, and a package's
-        # export another source where one is, or where a link on the way to one changes
-        # (`_reach`)
-        moved_held: set[str] = set()
-        moved_kept: set[str] = set()
-        relinked_held: set[str] = set()
-        relinked_kept: set[str] = set()
-        if tier == "typescript" and (changed or since_kept):
-            moved_held, relinked_held = map(set, await gitrepo.diff_moved(git_dir, held, base))
-            moved_kept, relinked_kept = moved_held, relinked_held
-            if kept and kept != held:
-                moved_kept, relinked_kept = map(set, await gitrepo.diff_moved(git_dir, kept, base))
-        moved = moved_held | moved_kept
-        reach_held, reach_kept = moved_held | relinked_held, moved_kept | relinked_kept
-        if (reach_held or reach_kept) and not await _holds_package(git_dir, base):
-            reach_held, reach_kept = set(), set()  # no export to move: `_reach`
+        moved, reach_held, reach_kept = await _typescript_moves(
+            git_dir, (held, kept, base), tier == "typescript" and bool(changed or since_kept)
+        )
         if tier == "go" and (changed or since_kept):
             links = await _go_links(git_dir, base)
             if changed:
@@ -981,6 +967,31 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         moved=(reach_held - own_held, reach_kept - own_kept),
     )
     return Unbuilt(tuple(asked), delta.commit, reached)
+
+
+async def _typescript_moves(
+    git_dir: str, commits: tuple[str, str, str], read: bool
+) -> tuple[set[str], set[str], set[str]]:
+    """For a TypeScript window `window_unbuilt` reads (`read`): the paths it adds or deletes
+    from the watermark's commit or the kept one to the base, and the paths that can move a
+    package's export from each of the two (`gitrepo.diff_moved`: those and the links it
+    changes), none where the base holds no `package.json` (`_reach`). An `include` gives a
+    project another file of a name only where one is added or deleted beside it, as the
+    harness's `same-name` reads a window, and a package's export another source where one
+    is, or where a link on the way to one changes."""
+    from server.code.app.index import gitrepo
+
+    held, kept, base = commits
+    if not read:
+        return set(), set(), set()
+    moved_held, relinked_held = map(set, await gitrepo.diff_moved(git_dir, held, base))
+    moved_kept, relinked_kept = moved_held, relinked_held
+    if kept and kept != held:
+        moved_kept, relinked_kept = map(set, await gitrepo.diff_moved(git_dir, kept, base))
+    reach_held, reach_kept = moved_held | relinked_held, moved_kept | relinked_kept
+    if (reach_held or reach_kept) and not await _holds_package(git_dir, base):
+        reach_held, reach_kept = set(), set()  # no export to move: `_reach`
+    return moved_held | moved_kept, reach_held, reach_kept
 
 
 async def _own_window(
