@@ -32,6 +32,7 @@ from server.core.read_envelope import (
     SourceCoverage,
 )
 from server.core.tag_sql import BlankFreeTags
+from server.knowledge.api.models_access import AccessListIn
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -887,6 +888,12 @@ class _KnowledgeBulkEntry(BaseModel):
     change_note: str = Field(default="", max_length=NOTE_CHARS_MAX)
     # As `knowledge.add`'s: the content_sha256 of your open draft of this document.
     expected_draft_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    access: AccessListIn | None = Field(
+        None,
+        description="An access list, refused with the whole call (422 VALIDATION_FAILED, "
+        "reason `access_needs_source`): only an upload to a mirrored source stores one. An "
+        "entry without one is written for every reader of the namespace.",
+    )
 
 
 class KnowledgeBulkAddInput(BaseModel):

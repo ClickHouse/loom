@@ -649,7 +649,8 @@ def _unchecked(
     pending_cut: bool = False,
 ) -> list[SpeakerUnchecked]:
     """What the identifiers given could not check in the namespace, per source, from
-    S3m's counts; a mirrored Drive source is always one line with no count."""
+    S3m's counts; a mirrored Drive source, and a source assigned to a worker whose copies
+    live in the mirror, is always one line with no count."""
     out: list[SpeakerUnchecked] = []
     by_tag = ctx.triage.counts.get(ns, {})
     keyed = bool(person.emails or person.slack_ids)
@@ -743,7 +744,7 @@ def _slack_lines(
 
 
 def _mirrored_lines(ctx: _Ctx, ns: str) -> list[SpeakerUnchecked]:
-    return [
+    drive = [
         SpeakerUnchecked(
             source_name=name,
             documents=None,
@@ -755,6 +756,20 @@ def _mirrored_lines(ctx: _Ctx, ns: str) -> list[SpeakerUnchecked]:
         )
         for name in ctx.srcs.mirrored.get(ns, ())
     ]
+    # A worker's upload carries no turns to drop: its later uploads are stored as sent.
+    assigned = [
+        SpeakerUnchecked(
+            source_name=name,
+            documents=None,
+            reason="mirrored_source",
+            hint=f"{name} (synced by a worker, read per document): Loom keeps this source's "
+            "copies apart for the people each copy's access list names, so the preview does "
+            "not search them, and a speaker erasure changes neither them nor the worker's "
+            "later uploads. Removing the source or erasing the namespace removes its copies.",
+        )
+        for name in ctx.srcs.assigned_mirrored.get(ns, ())
+    ]
+    return [*drive, *assigned]
 
 
 # ============================================================

@@ -88,6 +88,7 @@ _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
+_access_withheld: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_clock_lag: Any = None
@@ -213,6 +214,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
+        _init_access_instruments(meter)
         _init_catalog_instruments(meter)
         _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
@@ -501,6 +503,17 @@ def _init_governance_instruments(meter: Any) -> None:
     _store_check_checked = meter.create_counter(
         name="loom.knowledge.store_check.checked",
         description="Stored transcripts the store check asked the store about, by mode and verdict",
+        unit="1",
+    )
+
+
+def _init_access_instruments(meter: Any) -> None:
+    """The instrument of the uploads an access list kept out of the store."""
+    global _access_withheld
+    _access_withheld = meter.create_counter(
+        name="loom.knowledge.access.withheld",
+        description="Uploads to a mirrored source not stored because their access list was "
+        "absent, too long or read ahead of the server's clock, by reason",
         unit="1",
     )
 
@@ -1967,6 +1980,18 @@ def record_governance_removals(
             _governance_removed.add(removed, attributes=attributes)
         if _governance_deferred is not None and deferred > 0:
             _governance_deferred.add(deferred, attributes=attributes)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_access_withheld(reason: str, n: int) -> None:
+    """Add `n` uploads to a mirrored source an access list kept out of the store.
+    `reason`: absent, too_many_entries or checked_at. No org, namespace, source or
+    address. Never raises."""
+    try:
+        if _access_withheld is not None and n > 0:
+            _access_withheld.add(n, attributes={"reason": reason[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
