@@ -273,6 +273,21 @@ they need: set anywhere else, the probes would still use HTTP. */}}
 {{- range $k, $_ := $settingsFile }}
 {{- if has (printf "LOOM_%s" (upper $k)) $tlsNames }}{{ fail (printf "set %s through tls.*, not settingsFile or settingsFileWithPostgres" $k) }}{{ end }}
 {{- end }}
+{{- /* The group each workers set runs and the map of them: set anywhere else, the
+default workers would take another group and leave the unlisted namespaces without a pod. */}}
+{{- if .Values.workers.groups }}
+{{- $groupNames := list "LOOM_CODE_SHARD_GROUP" "LOOM_CODE_SHARD_GROUP_NAMESPACES" }}
+{{- range $groupNames }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through workers.groups, not env" .) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through workers.groups, not secrets.extra" .) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $groupNames }}{{ fail (printf "set %s through workers.groups, not extraEnv" .name) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := $settingsFile }}
+{{- if has (printf "LOOM_%s" (upper $k)) $groupNames }}{{ fail (printf "set %s through workers.groups, not settingsFile or settingsFileWithPostgres" $k) }}{{ end }}
+{{- end }}
+{{- end }}
 LOOM_DEPLOYMENT: "1"
 LOOM_OTEL_SERVICE_NAME: {{ include "loom.otelServiceName" . | quote }}
 {{- if .Values.workers.groups }}

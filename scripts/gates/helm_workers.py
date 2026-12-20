@@ -305,6 +305,16 @@ def check_groups() -> None:
         *sets("workers.replicaCount=1", "workers.claim.existingClaim=c"),
         *groups({"name": "a"}),
     )
+    # The two names the chart renders for the groups, set for every pod of the release.
+    for overlays in (EKS, CLOUD):
+        for name in ("LOOM_CODE_SHARD_GROUP", "LOOM_CODE_SHARD_GROUP_NAMESPACES"):
+            for where in (
+                sets(f"env.{name}=heavy"),
+                sets(f"secrets.extra.{name}=heavy"),
+                sets(f"extraEnv[0].name={name}", "extraEnv[0].value=heavy"),
+                sets(f"settingsFile.{name.removeprefix('LOOM_').lower()}=heavy"),
+            ):
+                refused("through workers.groups", *overlays, *groups(heavy), *where)
 
 
 def main() -> None:
