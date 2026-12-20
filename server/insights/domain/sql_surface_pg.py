@@ -52,11 +52,18 @@ RESTRICTED_TABLE = "sql_surface_restricted_pg"
 LINK_TABLE = "sql_surface_link_pg"
 # The Postgres views the role reads, and nothing else.
 PG_VIEWS = tuple(sorted(view for view, _ in TABLES.values()))
-# What the role holds, spelled as `RoleState.privileges` spells it: USAGE on schema loom
-# and SELECT on the three views.
-_WANTED = frozenset({"loom USAGE", *(f"loom.{view} SELECT" for view in PG_VIEWS)})
-# The end of role_problem's `it holds ...`: what the role should hold.
-_BEYOND = "beyond USAGE on schema loom and SELECT on the three views"
+# The surface's relations in schema loom: the three views and the table they read.
+RELATIONS = ("sql_access", *PG_VIEWS)
+# What the setup grants the role, as an entry names its object and privilege: USAGE on
+# schema loom and SELECT on the three views.
+_WANTED = frozenset({("schema loom", "USAGE"), *((f"view loom.{v}", "SELECT") for v in PG_VIEWS)})
+_OPTION = " WITH GRANT OPTION"
+# How the table's owner removes a column grant its grantor cannot revoke.
+_ORPHAN_STEP = (
+    "; the owner of the table removes a grant whose grantor holds no grant option for it by "
+    "granting that grantor the privilege on the column WITH GRANT OPTION, then revoking it "
+    "from the grantor with CASCADE"
+)
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
 CLOSED_SCOPE = "SELECT '' AS user_name, '' AS org, '' AS namespace WHERE 0"
@@ -133,11 +140,10 @@ def role_access_sql(role: str, version_num: int) -> list[str]:
     """The role's bounds, its USAGE on schema loom and its SELECT on the three views. The
     revokes take back only what the owner of schema loom and of its relations granted, grant
     options and a relation's columns too: Postgres runs a revoke by the owner, a member of it
-    or a superuser as the owner's, and leaves every other grantor's grant. The setup refuses
-    a role left holding one. CASCADE also takes each grant the role made on the schema or a
-    relation through an option the owner gave it: without it Postgres refuses the revoke. It
-    does not reach a grant the role made on a column through an option on the table, so the
-    setup refuses a role that made any grant on a column."""
+    or a superuser as the owner's, and leaves every other grantor's grant. CASCADE also takes
+    each grant the role made on the schema or a relation through an option the owner gave
+    it: without it Postgres refuses the revoke. What they leave (`admin_step`) the setup
+    refuses."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
@@ -176,6 +182,33 @@ def password_role_sql(role: str, verifier: str) -> str:
     return f"ALTER ROLE {role} PASSWORD {sql_string(verifier)}"
 
 
+class Entry(NamedTuple):
+    """A grant the setup checks: an entry of a surface relation's ACL, of an ACL that names
+    the role as grantee or grantor, or a membership of the role. Without a grantor, what
+    Postgres records as no grant: an object the role owns, or an attribute of the role."""
+
+    object: str
+    privilege: str
+    grantee: str = ""
+    grantor: str = ""
+    # The object is schema loom, a relation of it or a column of one, and Loom's Postgres
+    # role acts as its owner, as the setup's revokes do.
+    ours: bool = False
+    # The object's owner granted it.
+    by_owner: bool = False
+    # An entry of a column's ACL.
+    col: bool = False
+    # A column grant whose grantor holds no grant option for it: Postgres refuses the
+    # grantor's own revoke of it.
+    orphan: bool = False
+
+    def line(self) -> str:
+        if not self.grantor:
+            return f"{self.object}: {self.privilege}"
+        line = f"{self.object}: {self.privilege} to {self.grantee} granted by {self.grantor}"
+        return f"{line}, who holds no grant option for it" if self.orphan else line
+
+
 @dataclass(frozen=True)
 class RoleState:
     """The role as Postgres's catalogs show it."""
@@ -183,25 +216,10 @@ class RoleState:
     exists: bool
     limit: int = 0
     config: tuple[str, ...] = ()
-    # Each privilege it holds in this database: `schema.table privilege` on a relation,
-    # `schema.table.column privilege` on a column, `schema privilege` on a schema, followed
-    # by ` WITH GRANT OPTION` when grantable. Names are quoted as quote_ident quotes them,
-    # so only schema loom's privileges start with `loom.` or `loom `. Then
-    # `<privilege>[ WITH GRANT OPTION] on database <db>` for each database privilege except
-    # a plain CONNECT on this one, and `ownership of <object>` or `privileges on <object>`
-    # for every other object of the cluster it owns or whose ACL names it.
-    privileges: tuple[str, ...] = ()
-    # The roles it is a member of, and its attributes beyond LOGIN.
-    member_of: tuple[str, ...] = ()
-    attributes: tuple[str, ...] = ()
-    # `(privilege, grantor)` for each of `privileges` that neither the role itself nor the
-    # owner of its relation, schema or database granted. A grant the role made to itself is
-    # left out: the setup's cascading revoke of the owner's option takes one on schema loom
-    # or a relation, and `made` lists one on a column, which the owner's step takes.
-    granted_by_others: tuple[tuple[str, str], ...] = ()
-    # `<column privilege> to <grantee or PUBLIC>`, the privilege spelled as in `privileges`,
-    # for each grant it made on a column.
-    made: tuple[str, ...] = ()
+    # Every entry of the surface's relations' ACLs but their owners' own, every entry of an
+    # ACL that names the role, the roles it is a member of, what it owns and its attributes
+    # beyond LOGIN, a plain CONNECT on Loom's database aside.
+    entries: tuple[Entry, ...] = ()
     # Whether Loom's Postgres role holds the ADMIN option on it, as altering it takes (a
     # superuser holds it on every role).
     admin_option: bool = False
@@ -229,52 +247,56 @@ def bounds_problem(statement_timeout: str, transaction_bound: str) -> str:
     return ""
 
 
-def role_problem(state: RoleState, limit: int, version_num: int) -> str:
-    """What the role holds or lacks that the surface refuses, or ''. What `loom migrate`
-    leaves in place is named first, so the doctor names the problem that needs an admin."""
+def _beyond(role: str, state: RoleState) -> list[Entry]:
+    """The entries beyond the setup's: all but the role's USAGE on schema loom and SELECT on
+    the three views, without the grant option, whoever granted them."""
+    return [e for e in state.entries if e.grantee != role or (e.object, e.privilege) not in _WANTED]
+
+
+def role_problem(role: str, state: RoleState, limit: int, version_num: int) -> str:
+    """Everything the setup refuses in the role, or '': each entry beyond the setup's, then
+    what the role lacks, its limit and its bounds."""
     if not state.exists:
         return "it does not exist"
-    if state.member_of:
-        return f"it is a member of {', '.join(state.member_of)}"
-    if state.attributes:
-        return f"it holds {', '.join(state.attributes)}"
-    if others := sorted((p, g) for p, g in state.granted_by_others if p not in _WANTED):
-        # Before `made`: the owner's step below leaves a column grant the role made through
-        # a column option another role gave it, which that role's revoke with CASCADE takes.
-        held = ", ".join(f"{p} (granted by {g}, who revokes it)" for p, g in others)
-        return f"it holds {held}, {_BEYOND}"
-    if state.made:
-        # The owner grants the role the column option, then revokes it with CASCADE, which
-        # takes these grants whatever the role holds on the table.
-        return (
-            f"it granted {', '.join(state.made)}; for each grant, the owner of the table "
-            "grants the role that privilege on the column WITH GRANT OPTION, then revokes "
-            "it from the role with CASCADE"
-        )
-    if extra := sorted(set(state.privileges) - _WANTED):
-        return f"it holds {', '.join(extra)}, {_BEYOND}"
-    if missing := sorted(_WANTED - set(state.privileges)):
-        return f"it lacks {', '.join(missing)}"
+    found = []
+    if beyond := sorted(e.line() for e in _beyond(role, state)):
+        found.append(f"beyond the setup's grants: {'; '.join(beyond)}")
+    mine = [e for e in state.entries if e.grantee == role]
+    held = {(e.object, e.privilege.removesuffix(_OPTION)) for e in mine}
+    if missing := sorted(f"{p} on {o}" for o, p in _WANTED - held):
+        found.append(f"it lacks {', '.join(missing)}")
     if state.limit != limit:
-        return f"its connection limit is {state.limit}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}"
+        found.append(
+            f"its connection limit is {state.limit}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}"
+        )
     config = dict(item.split("=", 1) for item in state.config if "=" in item)
     bound, bound_s = transaction_bound(version_num)
     for name, most in (("statement_timeout", STATEMENT_TIMEOUT_S), (bound, bound_s)):
-        found = seconds(config.get(name, "0"))
-        if not found or found > most:
-            return f"it sets {name} to {config.get(name, 'nothing')}, not at most {most}s"
-    return ""
+        set_to = seconds(config.get(name, "0"))
+        if not set_to or set_to > most:
+            found.append(f"it sets {name} to {config.get(name, 'nothing')}, not at most {most}s")
+    return "; ".join(found)
 
 
-def holds_beyond_setup(state: RoleState) -> bool:
-    """Whether the role has what `role_spec_sql` cannot reset, which the setup refuses before
-    it alters the role: a membership, an attribute, a privilege outside schema loom, an
-    object it owns; a privilege in schema loom, beyond its USAGE and the three SELECTs, that
-    a role other than the owner and itself granted; or a grant it made on a column, which
-    the revoke of an option on the table does not reach."""
-    outside = any(not p.startswith(("loom.", "loom ")) for p in state.privileges)
-    others = any(p not in _WANTED for p, _ in state.granted_by_others)
-    return bool(state.member_of or state.attributes or state.made or outside or others)
+def _revoked(role: str, entry: Entry) -> bool:
+    """Whether the setup's revokes take the entry back. Run as the owner of schema loom and
+    of its relations, they take each grant the owner made to the role, on a column too, and
+    with CASCADE each grant the role made through one on the schema or a relation. Not a
+    grant the role made on a column, which the revoke of an option on the table leaves."""
+    if not entry.ours:
+        return False
+    return (entry.grantee == role and entry.by_owner) or (entry.grantor == role and not entry.col)
+
+
+def admin_step(role: str, state: RoleState) -> str:
+    """What an admin removes before `loom migrate` can open the surface on a role Loom owns,
+    or '': each entry beyond the setup's that the setup's revokes leave. The setup refuses
+    such a role before it alters it, so a superuser role gets this refusal."""
+    left = [e for e in _beyond(role, state) if not _revoked(role, e)]
+    if not left:
+        return ""
+    orphan = _ORPHAN_STEP if any(e.orphan for e in left) else ""
+    return f"an admin removes {'; '.join(sorted(e.line() for e in left))}{orphan}"
 
 
 def setup_problem(

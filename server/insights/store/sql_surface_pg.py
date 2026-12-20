@@ -16,69 +16,83 @@ from server.insights.store import sql_access
 from server.settings import settings
 
 _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
-# The role's privileges on every relation, column and schema of the database and on every
-# database, a plain CONNECT on this one aside (`held`), and every other object of the
-# cluster it owns or whose ACL names it, from pg_shdepend (`other_objects`), spelled as
-# `RoleState.privileges` says; then the grantor of each privilege in `held` that neither the
-# object's owner nor the role itself granted, and each grant the role made on a column
-# (`RoleState.made`).
 _ROLE = """
-WITH objects AS (
-  SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS object,
-         c.relowner AS owner, c.relacl AS acl, false AS col
+SELECT rolconnlimit AS conn_limit, coalesce(rolconfig, '{}') AS config,
+  pg_has_role(current_user, oid, 'USAGE WITH ADMIN OPTION') AS admin_option
+FROM pg_roles WHERE rolname = $1
+"""
+# `RoleState.entries` for the role $1, the surface's relations named in $2: every ACL entry
+# of a relation, a column, a schema or a database that names the role or sits on one of
+# those relations, but an owner's own and the role's plain CONNECT on this database; its
+# memberships; the other objects of the cluster it owns or whose ACL names it, from
+# pg_shdepend, with no grantor recorded; its attributes beyond LOGIN. An object is named
+# by its type and pg_identify_object's identity, which qualifies a name whatever the
+# session's search_path.
+_ENTRIES = """
+WITH me AS (
+  SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
+  FROM pg_roles WHERE rolname = $1
+), here AS (
+  SELECT oid FROM pg_database WHERE datname = current_database()
+), objects AS (
+  SELECT 'pg_class'::regclass AS classid, c.oid AS objid, 0 AS objsubid, c.relowner AS owner,
+         c.relacl AS acl, n.nspname = 'loom' AS in_loom,
+         n.nspname = 'loom' AND c.relname = ANY($2::text[]) AS surface
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   UNION ALL
-  SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) || '.' || quote_ident(t.attname),
-         c.relowner, t.attacl, true
+  SELECT 'pg_class'::regclass, c.oid, t.attnum, c.relowner, t.attacl, n.nspname = 'loom',
+         n.nspname = 'loom' AND c.relname = ANY($2::text[])
   FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
        JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE t.attacl IS NOT NULL AND NOT t.attisdropped
   UNION ALL
-  SELECT quote_ident(n.nspname), n.nspowner, n.nspacl, false FROM pg_namespace n
-), here AS (
-  SELECT oid FROM pg_database WHERE datname = current_database()
-), held AS (
-  SELECT o.object || ' ' || a.privilege_type
-           || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END AS privilege,
-         a.grantor, a.grantee, o.owner, o.col
-  FROM objects o, aclexplode(o.acl) a
+  SELECT 'pg_namespace'::regclass, oid, 0, nspowner, nspacl, nspname = 'loom', false
+  FROM pg_namespace
   UNION ALL
-  SELECT a.privilege_type || CASE WHEN a.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END
-           || ' on database ' || quote_ident(db.datname),
-         a.grantor, a.grantee, db.datdba, false
-  FROM pg_database db, here d, aclexplode(db.datacl) a
-  WHERE a.grantee <> db.datdba
-    AND NOT (db.oid = d.oid AND a.privilege_type = 'CONNECT' AND NOT a.is_grantable)
-), other_objects AS (
-  SELECT s.refobjid AS holder,
-    CASE s.deptype WHEN 'o' THEN 'ownership of ' ELSE 'privileges on ' END
-      || CASE WHEN s.dbid IN (0, d.oid) THEN pg_describe_object(s.classid, s.objid, s.objsubid)
-         ELSE 'an object in database '
-           || (SELECT quote_ident(datname) FROM pg_database WHERE oid = s.dbid) END AS privilege
-  FROM pg_shdepend s, here d
-  WHERE s.refclassid = 'pg_authid'::regclass AND s.deptype IN ('o', 'a')
-    AND NOT (s.deptype = 'a' AND (s.classid = 'pg_database'::regclass
-             OR s.dbid = d.oid AND s.classid IN ('pg_class'::regclass, 'pg_namespace'::regclass)))
+  SELECT 'pg_database'::regclass, oid, 0, datdba, datacl, false, false FROM pg_database
+), acl AS (
+  SELECT o.*, a.privilege_type, a.is_grantable, a.grantee, a.grantor
+  FROM objects o, me, here, aclexplode(o.acl) a
+  WHERE a.grantee <> o.owner AND (o.surface OR me.oid IN (a.grantee, a.grantor))
+    AND NOT (o.classid = 'pg_database'::regclass AND o.objid = here.oid
+             AND a.grantee = me.oid AND a.privilege_type = 'CONNECT' AND NOT a.is_grantable)
 )
-SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
-  ARRAY(SELECT h.privilege FROM held h WHERE h.grantee = r.oid
-        UNION ALL SELECT o.privilege FROM other_objects o WHERE o.holder = r.oid
-        ORDER BY 1) AS privileges,
-  ARRAY(SELECT ARRAY[h.privilege, pg_get_userbyid(h.grantor)::text] FROM held h
-        WHERE h.grantee = r.oid AND h.grantor NOT IN (h.owner, r.oid)
-        ORDER BY 1) AS granted_by_others,
-  ARRAY(SELECT h.privilege || ' to '
-          || CASE h.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(h.grantee)::text END
-        FROM held h WHERE h.grantor = r.oid AND h.col ORDER BY 1) AS made,
-  ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
-        WHERE m.member = r.oid ORDER BY 1) AS member_of,
-  array_remove(ARRAY[
-    CASE WHEN r.rolsuper THEN 'SUPERUSER' END, CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
-    CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
-    CASE WHEN r.rolreplication THEN 'REPLICATION' END,
-    CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END], NULL) AS attributes,
-  pg_has_role(current_user, r.oid, 'USAGE WITH ADMIN OPTION') AS admin_option
-FROM pg_roles r WHERE r.rolname = $1
+SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, objsubid))
+         AS object,
+       privilege_type || CASE WHEN is_grantable THEN ' WITH GRANT OPTION' ELSE '' END
+         AS privilege,
+       CASE grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(grantee)) END
+         AS grantee,
+       quote_ident(pg_get_userbyid(grantor)) AS grantor,
+       in_loom AND pg_has_role(current_user, owner, 'USAGE') AS ours,
+       grantor = owner AS by_owner, objsubid > 0 AS col,
+       CASE WHEN objsubid > 0 AND grantor <> owner THEN NOT has_column_privilege(
+         grantor, objid, objsubid::int2, privilege_type || ' WITH GRANT OPTION') ELSE false END
+         AS orphan
+FROM acl
+UNION ALL
+SELECT 'role ' || quote_ident(g.rolname), 'membership', quote_ident(me.rolname),
+       quote_ident(pg_get_userbyid(m.grantor)), false, false, false, false
+FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN me ON me.oid = m.member
+UNION ALL
+SELECT CASE WHEN s.dbid IN (0, here.oid) THEN (
+           SELECT type || ' ' || identity FROM pg_identify_object(s.classid, s.objid, s.objsubid))
+         ELSE 'an object in database '
+           || (SELECT quote_ident(datname) FROM pg_database WHERE oid = s.dbid) END,
+       CASE s.deptype WHEN 'o' THEN 'owned by ' || quote_ident(me.rolname) ELSE 'privileges' END,
+       CASE s.deptype WHEN 'o' THEN '' ELSE quote_ident(me.rolname) END,
+       CASE s.deptype WHEN 'o' THEN '' ELSE 'unknown' END, false, false, false, false
+FROM pg_shdepend s, me, here
+WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid = me.oid AND s.deptype IN ('o', 'a')
+  AND NOT (s.deptype = 'a' AND (s.classid = 'pg_database'::regclass
+           OR s.dbid = here.oid AND s.classid IN ('pg_class'::regclass, 'pg_namespace'::regclass)))
+UNION ALL
+SELECT 'role ' || quote_ident(me.rolname), a, '', '', false, false, false, false
+FROM me, unnest(ARRAY[
+  CASE WHEN me.rolsuper THEN 'SUPERUSER' END, CASE WHEN me.rolcreaterole THEN 'CREATEROLE' END,
+  CASE WHEN me.rolcreatedb THEN 'CREATEDB' END, CASE WHEN me.rolreplication THEN 'REPLICATION' END,
+  CASE WHEN me.rolbypassrls THEN 'BYPASSRLS' END]) a
+WHERE a IS NOT NULL
 """
 _LOOM_ROLE = (
     "SELECT quote_ident(current_user) AS name, rolsuper, rolcreaterole FROM pg_roles "
@@ -250,15 +264,12 @@ async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
     row = await conn.fetchrow(_ROLE, role)
     if row is None:
         return surface_pg.RoleState(False)
+    entries = await conn.fetch(_ENTRIES, role, list(surface_pg.RELATIONS))
     return surface_pg.RoleState(
         True,
         int(row["conn_limit"]),
         tuple(row["config"]),
-        tuple(row["privileges"]),
-        tuple(row["member_of"]),
-        tuple(row["attributes"]),
-        tuple((str(p), str(g)) for p, g in row["granted_by_others"]),
-        tuple(row["made"]),
+        tuple(surface_pg.Entry(**dict(e)) for e in entries),
         bool(row["admin_option"]),
     )
 
