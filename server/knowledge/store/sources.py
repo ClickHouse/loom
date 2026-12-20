@@ -1182,6 +1182,9 @@ async def release_turn(lease_name: str, holder: str, *, ch: _CHClient | None = N
 
 async def _insert(src: KnowledgeSource, raw: dict[str, str], *, ch: _CHClient | None) -> None:
     row = _row(src, raw)
+    if pg.enabled():
+        # Before governed_write records a narrowing that never commits.
+        pg_sources.refuse(row)
 
     async def write() -> None:
         if pg.enabled():

@@ -137,6 +137,9 @@ async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any 
 
 
 async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None = None) -> None:
+    if pg.enabled():
+        pg_grants.refuse([row])
+
     async def write() -> None:
         if pg.enabled():
             await pg_grants.write([row])
