@@ -1381,6 +1381,59 @@ describe("ReviewQueue", () => {
     await waitFor(() => selected(/Stewardship/), WAIT);
   });
 
+  // Fails when the Review queue stops counting the Slack channels that wait for their
+  // notice, or Other stops listing them with the way to Document sources.
+  it("counts the channels waiting for their notice on Other and opens Document sources for one", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ channel_pending_notice: 2 }));
+    vi.mocked(namespaceWorklist).mockResolvedValue({
+      org: ORG,
+      namespace: "ns-a",
+      computed_at: "2026-12-01T08:00:00",
+      window_days: 30,
+      kinds: [
+        {
+          kind: "channel_pending_notice",
+          total: 2,
+          truncated: false,
+          reason: "The source's app joined a channel its follow item matches.",
+          settle_op: "knowledge.source.update",
+          settle_role: "admin",
+        },
+      ],
+      items: [],
+      entries: ["eng-api", "eng-web"].map((name, i) => ({
+        kind: "channel_pending_notice",
+        target_kind: "channel",
+        target_key: "eng-slack",
+        agent: "-",
+        ref: `C0000ENG${i + 1}`,
+        revision: null,
+        state: "pending_notice",
+        label: `#${name}`,
+        waiting_since: "2026-11-28T08:00:00",
+      })),
+      served_recorded: true,
+      served_covers: "",
+    });
+    const navigate = vi.fn();
+    const shown = useStore.getState().navigate;
+    useStore.setState({ navigate });
+    onTestFinished(() => useStore.setState({ navigate: shown }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Other2"]), WAIT);
+    selected(/Other/);
+    const open = await screen.findByRole(
+      "button",
+      { name: "Open Document sources to confirm #eng-api of eng-slack" },
+      WAIT,
+    );
+    expect(vi.mocked(namespaceWorklist).mock.calls[0]?.[1]?.kinds).toContain("channel_pending_notice");
+    await userEvent.click(open);
+    expect(navigate).toHaveBeenLastCalledWith("knowledge", { query: { sources: "open" } });
+  });
+
   // Fails when the count stays as it was before a decision on the tab, or a tab emptied by
   // that decision is taken away while it is open.
   it("counts again after a decision on a tab, and keeps the tab it emptied", async () => {

@@ -352,6 +352,7 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
             ("skill_draft", "role"),
             ("document_draft", "role"),
             ("suite_draft", "role"),
+            ("channel_pending_notice", "role"),
             ("correction", "role"),
         ]
 
@@ -368,7 +369,14 @@ async def test_the_assistant_reads_five_rows_per_kind_with_the_total(
         # The kinds that are not memory rows are counted and, unnamed, list no entry.
         assert out["entries"] == []
         assert kinds["definition_dispute"]["total"] == 0
-        withheld = {"report", "curator_draft", "skill_draft", "suite_draft", "correction"}
+        withheld = {
+            "report",
+            "curator_draft",
+            "skill_draft",
+            "suite_draft",
+            "channel_pending_notice",
+            "correction",
+        }
         assert not withheld & set(kinds)
         assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (10, True)
         assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (0, False)

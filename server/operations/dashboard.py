@@ -326,6 +326,9 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             f"{AGENT_READ}: the assistant agent's SQL tool, which no dashboard page calls "
             "until the Assistant page's chat"
         ),
+        "collection.settings_set": (
+            f"{NOT_YET_IN_DASHBOARD}: Library → a collection's menu → Settings…"
+        ),
         "knowledge.catalog": (
             f"{NOT_YET_IN_DASHBOARD}: Library → Sources, the Catalogue tab; the Library page "
             "lists sources through knowledge.source.list"
@@ -372,10 +375,12 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
     dict.fromkeys(
         (
             "live.source.add",
+            "live.source.approve",
             "live.source.check",
             "live.source.list",
             "live.source.remove",
             "live.source.rotate",
+            "live.source.set_spec",
         ),
         f"{NOT_YET_IN_DASHBOARD}: the Live tab under Library → Sources",
     ),

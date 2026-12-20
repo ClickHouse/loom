@@ -70,7 +70,8 @@ retrieval defaults filled, and soft tags such as a `role`'s, do not count):
   dropped (`stale_dropped`) (`server/memory/app/search/output.py`);
 - `knowledge.search` with no hit as close as the close-hit threshold (`_close` in
   `server/knowledge/app/knowledge_search.py`), no exact-key hit and, in `lexical` mode, no
-  hit at all, with no namespace skipped and no hit the memory authority dropped;
+  hit at all, with no namespace skipped, no hit the memory authority dropped and no
+  archived hit `lifecycle: exclude_archived` left out;
 - `loom_search` (`search.query`) whose memory section missed (it abstained or answered at
   high retrieval risk as `memory.search` does, its flagged hits kept, or every memory hit
   fell below loom_search's precision floor, and it holds no decision merged from the code
@@ -79,7 +80,8 @@ retrieval defaults filled, and soft tags such as a `role`'s, do not count):
   failed profile or tracker leg reads as empty), no tracker verdict, no namespace skipped,
   no `tags`, `exclude_tags`, `since` or `until` and nothing withheld because an answer
   led (`withheld` reason `home_fact_leads` or `tracker_verdict_leads`), no section
-  degraded, waiting on extraction or with hits dropped, under a token that reads the
+  degraded, waiting on extraction or with hits dropped, no archived hit `lifecycle:
+  exclude_archived` left out (`coverage.trimmed.archived`), under a token that reads the
   whole namespace. Its own memory and knowledge searches record nothing, so a question
   knowledge answers is not a gap because memory abstained.
 

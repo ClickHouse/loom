@@ -28,11 +28,11 @@ under server/, scripts/, bench/ and dev/ and holds:
    table in a SELECT and an erasure in a DELETE, neither of which is a write here; the
    schema files are SQL, outside the scanned sources. Under Postgres the registry's store
    (`server.auth.pg_machines`) writes the table for it, so outside the store a source names
-   only the store's reads (`STORE_READS`), but for the store's `save` in the registry's
-   `save` and its `copy_rows` in the registry's boot step (`copy_step`). A name of the
-   store is an attribute of a name bound to the store module or of an attribute chain that
-   ends in `.pg_machines`, or a name imported from the store; a star import of the store
-   names `*`, which is not a read;
+   only the store's reads and its refusal (`STORE_READS`), but for the store's `save` in the
+   registry's `save` and its `copy_rows` in the registry's boot step (`copy_step`). A name
+   of the store is an attribute of a name bound to the store module or of an attribute
+   chain that ends in `.pg_machines`, or a name imported from the store; a star import of
+   the store names `*`, which is not a read;
 5. the census is not vacuous: it finds the saves of a release, a create or replace and a
    disable, and a made-up source fails for each way a save can miss rules 1 to 4.
 
@@ -68,6 +68,7 @@ STORE_READS = frozenset(
         "agent_trusts",
         "export_rows",
         "STEP",
+        "refuse",  # a check that sends nothing, run before the governance journal
     }
 )
 TABLE = "loom.machine_identities"

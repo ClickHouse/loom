@@ -1070,6 +1070,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` | `int` | `30` | live | How many fused hits a rerank reads (the legs fetch at least this many); builtin:local scores at most the first 30, the rest keeping their fused order. |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` | `int` | `800` | live | Characters of each hit a reranker reads: its context (title, description, breadcrumb; at most half), then the chunk text. builtin:cohere reads at most 1024. |
 | `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` | `float` | `8.0` | live | Seconds a knowledge.search waits on its reranker before it keeps the fused order. |
+| `LOOM_SEARCH_ARCHIVED_DOWN_RANK_FACTOR` | `float` | `0.5` | live | The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits. |
 | `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` | `bool` | `False` |  | Merges keep loom.chunks' two text indexes (true) or leave both out, so literal filters scan merged parts (false). Applied by `loom migrate`; set it the same on every process. |
 | `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` | `int \| None` | `None` | live | Bytes of each ClickHouse replica's vector index cache that every vector index graph of the deployment may take, counted as loaded: the cache's growth when a build loaded the graph, else the allocator's block model. Unset = 80% of the replica's vector_similarity_index_cache_size. 0 turns every index off: no search reads one, no write copies a vector into one and the index workers drop every partition. Set 0 and wait for loom.chunk_vectors and loom.memory_vectors to empty before a rollback to a build without the indexes. |
 | `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` | `float` | `1.0` | live | Share, 0.01 to 1.0, of vector_index_memory_budget_bytes one org's graphs may take; past it the org's own builds are held. 1.0 = no per-org share. |
@@ -1231,6 +1232,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_CLEANUP_TIMEOUT_S` | `float` | `5.0` |  | Seconds allowed for the whole Drive channel cleanup; at least the per-channel wait. |
 | `LOOM_KNOWLEDGE_SOURCE_PUSH_MAX_PASS_SECONDS` | `float` | `120.0` |  | Seconds a renewal pass may run; reserve one provider attempt and two cleanup windows. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | `int` | `900` |  | Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long. |
+| `LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR` | `float` | `3.0` | live | A source is behind once its last sync is older than its sync interval times this factor: a read's coverage, the catalogue card's state and its content clock all read that one bound. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_IDLE_INTERVAL_SECONDS` | `int` | `1800` |  | Seconds between passes that found no source to sync; one idle sleep plus one pass stays under three intervals, so the worker never reads as stalled. |
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_MAX_PASS_SECONDS` | `int` | `600` |  | Seconds one sync pass may run before it is cancelled; it stops starting sources at three quarters of it. At least 180: 90 for the sync, then 60 of read time for one document's extraction and 30 for its writes before the deadline. |
 | `LOOM_KNOWLEDGE_SOURCE_GOVERNANCE_BEHIND_INTERVAL_SECONDS` | `int` | `30` |  | Seconds the source governance worker waits after a pass that left work it could do at once (what a released legal hold let go beyond one pass's share); a pass with nothing left waits the worker's 900 s interval. |
@@ -1253,6 +1255,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE` | `float` | `0.25` | live | The share of a namespace's daily LLM cost cap the sync may spend mining changed documents for decisions, counted over its own calls; the rest stays for requests. |
 | `LOOM_KNOWLEDGE_SOURCE_REVOKED_PURGE_DAYS` | `int` | `10` | live | Days a Slack source's token may stay revoked before its copies are deleted for good; a rotation before then deletes nothing. |
 | `LOOM_KNOWLEDGE_SOURCE_FOLLOW_MAX_CHANNELS` | `int` | `500` | live | The channels one Slack follow item reads or waits on; past it the rest are named (follow_capped) and not read, the copies of one read before kept. |
+| `LOOM_KNOWLEDGE_SOURCE_PENDING_NOTICE_INCIDENT_DAYS` | `int` | `3` | live | Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0. |
 | `LOOM_CATALOG_LINT_AGENT_PHRASES` | `str` | `'you must,agents must,ignore previous,call <op>,run <tool>'` | live | Phrases a source or item description on a source card may not contain, comma-separated and matched case-insensitively; `<op>` and `<tool>` stand for an operation name or a `loom_` word. At most 100, each 1-80 characters. |
 
 ### Links and relations
@@ -2206,7 +2209,7 @@ Process shape, deployment, event stream and cost budgets.
 | `LOOM_HTTP_CLIENT_CONNECT_TIMEOUT_S` | `float` | `5.0` |  | Seconds the shared outbound HTTP clients wait to open a connection. |
 | `LOOM_HTTP_CLIENT_MAX_CONNECTIONS` | `int` | `100` |  | Connections each shared outbound HTTP client keeps open at most, so one misbehaving downstream cannot exhaust the process's sockets. |
 | `LOOM_HTTP_CLIENT_MAX_KEEPALIVE_CONNECTIONS` | `int` | `20` |  | Idle connections each shared outbound HTTP client keeps for reuse. |
-| `LOOM_OUTBOUND_HOSTS_ALLOWLIST` | `str` | `''` | live | Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too. |
+| `LOOM_OUTBOUND_HOSTS_ALLOWLIST` | `str` | `''` | live | Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here. |
 | `LOOM_OUTBOUND_HOSTS_MODE` | `'off' \| 'report' \| 'enforce'` | `'off'` | live | off: no check. report: a call to an unlisted host is logged and sent. enforce: it is refused (EGRESS_REFUSED); needs a list, and waits until every process runs the check. |
 
 ### Timeouts, budgets and caches

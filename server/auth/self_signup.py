@@ -137,6 +137,9 @@ async def insert_owner_grant(org: str, namespace: str, subject: str, *, ch: Any 
 
 
 async def _write_grant(row: dict[str, Any], ch: Any, subjects: list[str] | None = None) -> None:
+    if pg.enabled():
+        pg_grants.refuse([row])
+
     async def write() -> None:
         if pg.enabled():
             await pg_grants.write([row])
@@ -490,7 +493,7 @@ _HEADS_HELD = (
     " OR EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1"
     f" AND {pg_registry.equals(pg_registry.folded('owner_email'), '$2')})"
     " OR EXISTS (SELECT 1 FROM loom.service_accounts WHERE org = $1"
-    " AND lower(created_by) = $2 AND revoked_at IS NULL)"
+    f" AND {pg_registry.folded('created_by')} = $2 AND revoked_at IS NULL)"
     " OR EXISTS (SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2)"
 )
 

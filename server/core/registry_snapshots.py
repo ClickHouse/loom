@@ -189,6 +189,9 @@ class NamedEntries[V]:
     def clear(self) -> None:
         self._cache.clear()
 
+    def __len__(self) -> int:
+        return len(self._cache)
+
     def _is_voided(self, key: tuple[str, str], hit: tuple[int, V]) -> bool:
         return hit[0] != self._dropped.get(key[0], 0)
 

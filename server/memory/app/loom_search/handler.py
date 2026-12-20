@@ -15,6 +15,7 @@ from server.memory.api.models_loom_search import SearchInput, SearchOutput
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import past_time
 from server.memory.app.loom_search.fanout import (
+    SERVED_APPLIED,
     SERVED_LIVE_LEGS,
     SERVED_MEMORY_HITS,
     search_sections,
@@ -105,6 +106,7 @@ async def handle_search(input: SearchInput) -> SearchOutput:
         coverage = finish_coverage(cov, empty=empty, view=plan.view)
         metrics.record_coverage("search.query", coverage)
         applied = [plan.live_applied] if plan.live_applied is not None else []
+        applied += payload.pop(SERVED_APPLIED, [])
         out = SearchOutput.model_validate({**payload, "coverage": coverage, "applied": applied})
         out._memory_hits = served
         out._live_legs = live_legs
@@ -120,7 +122,8 @@ def _record_gap_miss(
 ) -> None:
     """A knowledge-gap miss: the memory section missed as `memory.search` does or had
     every hit fall below the precision floor, every other section came back empty, and
-    nothing failed, led or narrowed the search (`cov`, the answer's legs)."""
+    nothing failed, led, narrowed the search or left archived hits out (`cov`, the
+    answer's legs and trims)."""
     from server.knowledge.app.gaps import reads_whole_namespace, record_miss
     from server.knowledge.domain.gaps import memory_missed, unsettled
     from server.settings import settings
@@ -139,6 +142,8 @@ def _record_gap_miss(
         return  # tracker evidence answered, or the fan-out stopped short
     if any(leg.state in ("unavailable", "cut_off") for leg in cov.legs):
         return  # a section failed or ran out of time
+    if cov.trimmed.get("archived"):
+        return  # `lifecycle: exclude_archived` left hits out, as `knowledge.search` judges it
     memory = payload.get("memory") or {}
     others = [payload.get(k) or {} for k in ("knowledge", "profile", "conversations")]
     if any(s.get("results") for s in others):

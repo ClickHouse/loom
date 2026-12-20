@@ -74,27 +74,24 @@ async def ch(stores, monkeypatch):
     real = ch_module.get_client()
     await real.connect()
     tag = uuid.uuid4().hex
+    # Restore refuses while a participant is live, and the integration server's processes
+    # beat into the shared table: the test reads an empty table of its own.
     aliases = {
         f"loom.{name}": f"loom.restore_reconcile_{tag}_{name}"
         for name in (
             "storage_authority",
             "erasure_requests",
             "audit_log",
-            "instances",
             "conversation_threads",
+            "_provider_participants",
         )
     }
     stack = contextlib.AsyncExitStack()
     stack.push_async_callback(real.disconnect)
     try:
+        # The instance rows are the private Postgres database's.
         for source, target in aliases.items():
-            if source == "loom.instances":
-                # A KeeperMap clone would share the running server's heartbeat keys.
-                await real.execute(
-                    f"CREATE TABLE {target} ENGINE = Memory AS SELECT * FROM {source} LIMIT 0"
-                )
-            else:
-                await real.execute(f"CREATE TABLE {target} AS {source}")
+            await real.execute(f"CREATE TABLE {target} AS {source}")
             stack.push_async_callback(real.execute, f"DROP TABLE IF EXISTS {target}")
         await real.insert(
             aliases["loom.storage_authority"],

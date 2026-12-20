@@ -96,6 +96,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerTurn,
 )
 from server.knowledge.app import (
+    catalog_probe,
     catalog_tags,
     copy_freshness,
     coverage_sources,
@@ -709,12 +710,22 @@ async def handle_knowledge_source_worker_commit(
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
-    if revoked:
-        # Outside the sources lease, which every write of the namespace's sources waits
-        # for: the entry is queued and the state written, so the retirement worker
-        # finishes whatever this request's bound leaves.
-        answer.retired += await _retire_revoked(turn, held)
+    answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
     return answer
+
+
+async def _past_lease(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, held: int, revoked: bool, whole: bool
+) -> int:
+    """What a commit does outside the sources lease, which every write of the namespace's
+    sources waits for: a revoked turn's retirement, whose entry is queued and state
+    written, so the retirement worker finishes whatever this request's bound leaves; and
+    after the last commit of a whole listing, the fields of the copies it left, read
+    beside the request (`catalog_probe.record_fields`). The copies it retired."""
+    retired = await _retire_revoked(turn, held) if revoked else 0
+    if input.done and whole:
+        catalog_probe.record_fields(turn.src, read=input.counts.listed)
+    return retired
 
 
 def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retirement:
