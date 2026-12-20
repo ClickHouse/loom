@@ -71,7 +71,7 @@ async def _start_services(ch: Any) -> list[asyncio.Task[None]]:
             track(asyncio.create_task(_trackers(), name="loom-tracker-sources-refresh")),
             track(await repo_registry.start_refresher(ch)),
             # The live source re-check vets the hosts the org's approved specs list.
-            track(egress_hosts.start_refresher(ch)),
+            track(await egress_hosts.start_refresher(ch)),
             # The workers read LIVE settings too: their passes see the deployment's overrides.
             track(boot.start_runtime_overrides()),
         ]

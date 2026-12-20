@@ -288,8 +288,9 @@ stores nothing. The answer lists the operations approval would add, change and r
 in `changes` the fields that differ with their approved and new values, the audience
 first; `widens_audience` marks a changed operation that may admit someone the approved one
 did not. `hosts_added` lists the source's hosts that the outbound host allowlist does
-not hold and approving the digest lets the org's live calls reach. A newer spec replaces a
-pending one. The approved spec sent again reads `state: unchanged` and withdraws a pending
+not hold and approving the digest lets the org's live calls reach. Under `enforce` it is
+empty: an approval adds no host then, and refuses until a platform admin lists each one.
+A newer spec replaces a pending one. The approved spec sent again reads `state: unchanged` and withdraws a pending
 one; where its golden check does not stand, after a move to another target, it reads
 `state: pending` and waits for approval there.
 

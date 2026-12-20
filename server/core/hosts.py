@@ -14,7 +14,7 @@ tells the refusal observers (a log line, a metric and a ledger row, wired by
 is listed when `outbound_hosts_allowlist` names it, when a URL in an endpoint setting
 (`server.settings.ENDPOINT_SETTINGS`) names it, or when it is loopback. For a live
 source's call, and only for one, a host of a live source of the same org whose spec is
-approved is listed too (`live_org`, `set_registered_hosts`).
+approved is listed too (`live_org`, `set_approved_hosts`).
 
 A host `vet_host` accepts must also be public: it resolves, and every address it resolves
 to is globally reachable (`ipaddress.is_global`, not multicast) once an IPv4 address
@@ -211,21 +211,21 @@ def is_loopback_host(host: str) -> bool:
 # Per org, the hosts of its live sources whose spec is approved, as `_normal` spells them.
 # Replaced whole, never changed in place, so a reader holds one snapshot or the next.
 # Empty until the first read of them: none of them is listed before it.
-_registered: Mapping[str, frozenset[str]] = {}
+_approved: Mapping[str, frozenset[str]] = {}
 
 
-def set_registered_hosts(by_org: Mapping[str, Iterable[str]]) -> None:
+def set_approved_hosts(by_org: Mapping[str, Iterable[str]]) -> None:
     """Replace every org's approved live source hosts with what one read of them found."""
-    global _registered
-    _registered = {org: frozenset(map(_normal, found)) for org, found in by_org.items()}
+    global _approved
+    _approved = {org: frozenset(map(_normal, found)) for org, found in by_org.items()}
 
 
-def note_registered(org: str, found: Iterable[str]) -> None:
+def note_approved_hosts(org: str, found: Iterable[str]) -> None:
     """Add the hosts of a live source of `org` whose spec this process approved: this
     process lists them at once, every other one at its next read."""
-    global _registered
-    held = _registered.get(org, frozenset())
-    _registered = {**_registered, org: held.union(map(_normal, found))}
+    global _approved
+    held = _approved.get(org, frozenset())
+    _approved = {**_approved, org: held.union(map(_normal, found))}
 
 
 def _listed(h: str, live_org: str) -> bool:
@@ -234,7 +234,7 @@ def _listed(h: str, live_org: str) -> bool:
     return (
         is_loopback_host(h)
         or _allowlist().admits(h)
-        or (bool(live_org) and h in _registered.get(live_org, ()))
+        or (bool(live_org) and h in _approved.get(live_org, ()))
     )
 
 

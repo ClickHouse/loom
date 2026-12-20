@@ -11,10 +11,10 @@ stored credential never reaches a host it was not sent for.
 A spec is checked and stored pending under its digest, and the answer says what
 approving that digest would change, the outbound hosts it would let the org's live calls
 reach among them. An approval takes the digest, never the text: it reads the pending rows
-back, refuses them unless they still give the digest, runs the golden check on the target
-before it takes the namespace's claim, and then activates the spec, raises the
-registration's generation and lists its hosts for the org's live calls. A registration is
-ready only once every check, the golden one included, passes.
+back, refuses them unless they still give the digest, vets every host of the source and
+runs the golden check on the target before it takes the namespace's claim, and then
+activates the spec, raises the registration's generation and lists its hosts for the org's
+live calls. A registration is ready only once every check, the golden one included, passes.
 
 The handlers name no engine: the engine's adapter (`server.live.app.engines`) says which
 fields and credential modes it takes, whether it seals a secret, how it checks a
@@ -890,12 +890,17 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
     )
     if isinstance(checked, list):
         raise _spec_refusal(checked)
-    result = await check(
-        head,
-        pending,
-        deadline=time.monotonic() + APPROVE_CHECK_S,
-        principal=principal_of(current_auth()),
-    )
+    # The approval lists every host of the source for the org's live calls, so each one
+    # passes item 1 first, not only the one the golden check connects to.
+    if refused := await egress_hosts.first_refusal(head):
+        result = checks.result("host", False, detail=refused)
+    else:
+        result = await check(
+            head,
+            pending,
+            deadline=time.monotonic() + APPROVE_CHECK_S,
+            principal=principal_of(current_auth()),
+        )
     if not result.ok:
         raise ValidationError(
             checks.refusal_text([result]),

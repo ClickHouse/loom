@@ -373,7 +373,8 @@ class LiveSourceSetSpecOutput(BaseModel):
     changes: list[LiveOpChange] = Field(default_factory=list)
     header: LiveHeaderChange | None = None
     # The source's hosts that approving the digest lets the org's live calls reach and
-    # the outbound host allowlist does not list, sorted: read for each answer, never stored.
+    # the outbound host allowlist does not list, sorted (none under `enforce`, where an
+    # approval adds no host): read for each answer, never stored.
     hosts_added: list[str] = Field(default_factory=list)
 
 

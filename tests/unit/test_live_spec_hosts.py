@@ -1,8 +1,9 @@
 # ruff: noqa: F811 — the `store`, `ch` and `golden` fixtures are imported and named in signatures
 """What setting a live source's spec answers about the outbound hosts its approval adds,
 and what an approval lists: `live.source.set_spec` answers the source's hosts the outbound
-host check does not list for its org's live calls, and once `live.source.approve` commits,
-the approving process lists them for that org's live calls alone."""
+host check does not list for its org's live calls (none under `enforce`), an approval vets
+every one of them first, and once `live.source.approve` commits, the approving process
+lists them for that org's live calls alone."""
 
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ def report(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Report mode with one suffix entry listed, no approved host read yet, and no
     refusal observer."""
     monkeypatch.setattr(hosts, "_observers", [])
-    monkeypatch.setattr(hosts, "_registered", {})
+    monkeypatch.setattr(hosts, "_approved", {})
     _mode(monkeypatch, "report", ".acme.example")
     yield
     hosts._allow_cache.clear()
@@ -69,6 +70,9 @@ async def test_an_approval_lists_its_hosts_for_its_orgs_live_calls_on_this_proce
     store.seed(check_items=_PASSED, replica_hosts=["db2.example.com"])
     await handlers.handle_set_spec(_set())
     await handlers.handle_approve(_approve())
+    # The approved spec sent again adds no host.
+    again = await handlers.handle_set_spec(_set())
+    assert (again.state, again.hosts_added) == ("unchanged", [])
     # Enforce, with neither host on the operator's list: the approval lists them.
     _mode(monkeypatch, "enforce", "api.example.com")
     monkeypatch.setattr(registrations, "vet", _VET)
@@ -85,9 +89,30 @@ async def test_an_approval_lists_its_hosts_for_its_orgs_live_calls_on_this_proce
         "db.example.com is not on the outbound host allowlist (outbound_hosts_mode=enforce)",
         "",
     )
-    # The approved spec sent again adds no host.
-    again = await handlers.handle_set_spec(_set())
-    assert (again.state, again.hosts_added) == ("unchanged", [])
+
+
+async def test_under_enforce_an_approval_refuses_an_unlisted_replica_host_and_lists_none(
+    store: Store, ch: SpecCH, golden: Golden, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Added before enforce was turned on: its host is on the operator's list, its replica
+    # host is not.
+    store.seed(check_items=_PASSED, replica_hosts=["r.example.com"])
+    _mode(monkeypatch, "enforce", "db.example.com")
+    monkeypatch.setattr(registrations, "vet", _VET)
+    _hosts.resolves(monkeypatch, lambda host: [_ADDRESS])
+    out = await handlers.handle_set_spec(_set())
+    # Under enforce an approval adds no host, so the answer lists none.
+    assert (out.state, out.hosts_added) == ("pending", [])
+    with pytest.raises(LoomServerError) as e:
+        await handlers.handle_approve(_approve())
+    assert e.value.extra["reason"] == "check_failed"
+    [item] = e.value.extra["checks"]
+    assert (item["code"], item["ok"]) == ("host", False)
+    assert item["sentence"].startswith("The host is refused: r.example.com is not on the")
+    # Refused before the golden check runs, and nothing is approved or listed.
+    assert golden.sent == [] and hosts._approved == {}
+    assert (store.rows[-1]["active_spec"], store.rows[-1]["pending_spec"]) == ("", DIGEST)
+    assert (await registrations.vet("acme", "r.example.com"))[0]
 
 
 async def test_a_moved_source_answers_its_new_host_until_approved_there(
@@ -109,6 +134,6 @@ async def test_a_refused_approval_lists_no_host(store: Store, ch: SpecCH, golden
     golden.codes["event"] = 60
     with pytest.raises(LoomServerError):
         await handlers.handle_approve(_approve())
-    assert hosts._registered == {}
+    assert hosts._approved == {}
     assert (await handlers.handle_set_spec(_set())).hosts_added == ["db.example.com"]
     assert store.rows[-1]["pending_spec"] == DIGEST

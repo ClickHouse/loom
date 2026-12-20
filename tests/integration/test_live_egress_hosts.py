@@ -52,7 +52,7 @@ async def test_an_approved_host_is_listed_for_its_org_on_every_process(
     loopback = hosts.is_loopback_host
     monkeypatch.setattr(hosts, "is_loopback_host", lambda h: h != host and loopback(h))
     monkeypatch.setattr(hosts, "_observers", [])
-    monkeypatch.setattr(hosts, "_registered", {})
+    monkeypatch.setattr(hosts, "_approved", {})
     _mode(monkeypatch, "report", "")
     try:
         org, admin, _ = await _registered(served, mint_test_token, live_targets, "readonly_one")
@@ -69,7 +69,7 @@ async def test_an_approved_host_is_listed_for_its_org_on_every_process(
         assert approved.json()["check_state"] == "ready"
 
         # Another process, which has not read the store since: enforce refuses the host.
-        hosts.set_registered_hosts({})
+        hosts.set_approved_hosts({})
         _mode(monkeypatch, "enforce", "api.example.com")
         checked = await post(served, admin, "live.source.check", where)
         assert checked.status_code == 200, checked.text[:800]
@@ -81,7 +81,6 @@ async def test_an_approved_host_is_listed_for_its_org_on_every_process(
         # Its next read lists the host for this org's live calls, and for no other.
         with own_write_reads():
             await egress_hosts.refresh()
-        assert host in hosts._registered[org]
         checked = await post(served, admin, "live.source.check", where)
         assert checked.status_code == 200, checked.text[:800]
         assert checked.json()["check_state"] == "ready"
@@ -89,6 +88,8 @@ async def test_an_approved_host_is_listed_for_its_org_on_every_process(
         assert refusal.startswith(f"{host} is not on the outbound host allowlist")
         assert (await hosts.vet_host(host, private_listed=True))[0].startswith(host)
 
+        # Under report the spec answer lists what an approval would add: nothing now.
+        _mode(monkeypatch, "report", "api.example.com")
         again = await post(
             served, admin, "live.source.set_spec", {**where, "spec": _spec(live_targets)}
         )

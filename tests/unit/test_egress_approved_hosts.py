@@ -23,7 +23,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     to the refusal observers."""
     told: list[str] = []
     monkeypatch.setattr(hosts, "_observers", [lambda h, c, m: told.append(h)])
-    monkeypatch.setattr(hosts, "_registered", {})
+    monkeypatch.setattr(hosts, "_approved", {})
     monkeypatch.setattr(settings, "outbound_hosts_allowlist", "api.example.com, .acme.example")
     monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
     hosts._allow_cache.clear()
@@ -32,7 +32,7 @@ def seen(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
 
 
 def test_an_approved_host_is_listed_for_its_orgs_live_calls_alone(seen: list[str]) -> None:
-    hosts.set_registered_hosts({"acme": ["DB.Example.com."], "globex": ["db2.example.com"]})
+    hosts.set_approved_hosts({"acme": ["DB.Example.com."], "globex": ["db2.example.com"]})
     assert hosts.egress_check("db.example.com", live_org="acme") == ""
     # Another org's live call, and a call that is no live source's, are refused.
     assert hosts.egress_check("db.example.com", live_org="globex").startswith(PLAIN)
@@ -57,13 +57,13 @@ def test_no_approved_host_is_listed_before_the_first_read(seen: list[str]) -> No
 
 
 def test_a_read_replaces_every_org_and_a_note_adds_to_one(seen: list[str]) -> None:
-    hosts.set_registered_hosts({"acme": ["a.example.com"], "globex": ["g.example.com"]})
-    hosts.note_registered("acme", ["b.example.com"])
+    hosts.set_approved_hosts({"acme": ["a.example.com"], "globex": ["g.example.com"]})
+    hosts.note_approved_hosts("acme", ["b.example.com"])
     for host in ("a.example.com", "b.example.com"):
         assert hosts.egress_check(host, live_org="acme") == ""
     assert hosts.egress_check("g.example.com", live_org="globex") == ""
     # The next read holds what the store holds: a removed source's host leaves.
-    hosts.set_registered_hosts({"acme": ["b.example.com"]})
+    hosts.set_approved_hosts({"acme": ["b.example.com"]})
     assert hosts.egress_check("a.example.com", live_org="acme")
     assert hosts.egress_check("g.example.com", live_org="globex")
     assert hosts.egress_check("b.example.com", live_org="acme") == ""
@@ -73,14 +73,14 @@ def test_report_mode_tells_only_the_hosts_a_live_call_may_not_reach(
     seen: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
-    hosts.set_registered_hosts({"acme": ["db.example.com"]})
+    hosts.set_approved_hosts({"acme": ["db.example.com"]})
     assert hosts.egress_check("db.example.com", live_org="acme") == ""
     assert hosts.egress_check("db.example.com", live_org="globex") == ""
     assert seen == ["db.example.com"]
 
 
 def test_unlisted_hosts_leave_out_what_the_check_lists(seen: list[str]) -> None:
-    hosts.set_registered_hosts({"acme": ["approved.example.com"], "globex": ["g.example.com"]})
+    hosts.set_approved_hosts({"acme": ["approved.example.com"], "globex": ["g.example.com"]})
     found = [
         "db.example.com",
         "BÜCHER.example",
@@ -110,7 +110,7 @@ async def test_vet_host_lists_an_approved_host_for_its_org_alone(
     seen: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _hosts.resolves(monkeypatch, lambda host: ["93.184.216.34"])
-    hosts.set_registered_hosts({"acme": ["db.example.com"]})
+    hosts.set_approved_hosts({"acme": ["db.example.com"]})
     assert await hosts.vet_host("db.example.com", live_org="acme") == ("", "93.184.216.34")
     with no_sockets():
         refusal, address = await hosts.vet_host("db.example.com", live_org="globex")

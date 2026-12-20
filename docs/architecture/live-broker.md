@@ -363,7 +363,9 @@ and stores nothing when a check fails:
    must resolve to public addresses, or, when the operator lists it in
    `live_private_hosts`, to private or loopback ones; a link-local, multicast,
    unspecified or instance-metadata address is refused for every host. The refusal names
-   the host, never the address.
+   the host, never the address. It asks the outbound host check with the source's org,
+   which lists the hosts of the org's sources whose spec is approved too
+   ([approved live hosts](security.md#approved-live-hosts)).
 2. **TLS.** Plain HTTP only to a loopback address.
 3. **Login.** One statement on a client pinned to the vetted address, sending no
    `readonly` setting, since a user held at `readonly = 1` refuses a statement that sets
@@ -421,7 +423,8 @@ its golden item does not stand, after a move to another target.
 
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
-registration's limits as they are now, and runs the golden check (item 12,
+registration's limits as they are now, vets the host and every replica host as item 1
+does (a refusal fails item 1), and runs the golden check (item 12,
 `checklist.check_spec`) before it takes the namespace's claim: each operation's statement,
 bound to its golden parameters, runs as `SELECT * FROM (<statement>) LIMIT 0` on one
 connection to the pinned host, `limits.max_in_flight` at once, each statement bounded at
@@ -432,9 +435,12 @@ the first column that differs or the class of the target's error code
 (`outcomes.upstream_class`), never the target's text. A connection the check cannot make
 fails the item of its cause instead: the host (1) for a refused pin, the login (3) for a
 stored credential that cannot be opened or a failed login. A pass activates the spec's
-rows, retires the prior active spec's, clears `pending_spec`, raises `generation` and
-merges the golden item into the stored items. It keeps `checked_at` and `check_ok_at`:
-approval runs no other item, so it never extends serving past the check age.
+rows, retires the prior active spec's, clears `pending_spec`, raises `generation`,
+merges the golden item into the stored items and lists the source's hosts for the org's
+live calls, so the outbound host check admits them without `outbound_hosts_allowlist`
+([approved live hosts](security.md#approved-live-hosts)); `live.source.set_spec` answers
+those it would add in `hosts_added`. It keeps `checked_at` and `check_ok_at`: approval
+stores no item but the golden one, so it never extends serving past the check age.
 `live.source.approve` is kept off MCP, since a person approves a spec. `live.source.list`
 reads the listed registrations' active operations in one statement, each row counted only
 under the digest its key asked for, and shows a caller the operations whose `audience`

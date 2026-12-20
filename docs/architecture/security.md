@@ -3505,20 +3505,25 @@ source's host (`registrations.vet`, which the source's checks and every connecti
 run) asks the check with the source's org, so another org's live calls, a webhook, a
 tracker, a model call and every other client still need the host on the allowlist.
 
-Every server and workers process reads these hosts when it starts and every 30 seconds
-after (`server/live/app/egress_hosts.py`), and an approval lists its source's hosts on
-the process that made it at once. Another process lists a newly approved host within 30
-seconds, and a removed or moved source's hosts leave at its next read. Until the first
-read succeeds none of them is listed, and a failed read keeps the hosts of the last one.
+Every server and workers process reads these hosts before it serves or runs a pass and
+every 30 seconds after (`server/live/app/egress_hosts.py`), and an approval lists its
+source's hosts on the process that made it at once. Another process lists a newly approved
+host within 30 seconds, and a removed or moved source's hosts leave at its next read.
+Until the first read succeeds none of them is listed, and a failed read keeps the hosts of
+the last one.
+
+An approval vets every host it lists before the golden check runs, the replica hosts the
+golden check never connects to among them, and refuses with the host item when one fails.
+Under `enforce` the check refuses a host it does not list, so an approval adds no host
+while enforce is on: a platform admin lists a new source's hosts first, with `loom settings
+set outbound_hosts_allowlist` or on Deployment settings (search outbound_hosts_allowlist),
+as that refusal says. A source approved before `enforce` was turned on keeps its hosts
+listed for its org.
 
 `live.source.set_spec` answers `hosts_added`: the source's hosts the check does not list
-for its org's live calls yet, which approving the digest adds. It is read for each answer,
-whatever the mode, and never stored. Under `enforce` the add and every check refuse a host
-the check does not list, the approval's golden check among them, so an approval adds no
-host while enforce is on: a platform admin lists a new source's hosts first, with `loom
-settings set outbound_hosts_allowlist` or on Deployment settings (search
-outbound_hosts_allowlist), as that refusal says. A source approved before `enforce` was
-turned on keeps its hosts listed for its org.
+for its org's live calls yet, which approving the digest adds. It is read for each answer
+and never stored, and it is empty under `enforce`, where the approval refuses such a host
+instead of adding it.
 
 ## Outbound webhooks
 
