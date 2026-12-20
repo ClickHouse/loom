@@ -193,12 +193,14 @@ can stop both when it receives Ctrl-C.
     one health request to that port before its first look. A health request and the
     one to the model server wait 2 seconds for the connection and for each read of
     the answer, a settings request 5, so a peer that keeps sending holds the
-    supervisor for as long as it does.
+    supervisor for as long as it does. A model server named by a host name is looked
+    up first, for as long as the system's resolver takes, and each of its addresses
+    gets the 2 seconds.
   - A write of the supervisor's own output is one more wait. While its standard
     output is a pipe that is full and that nobody reads, the write does not return,
     and the stop begins when the pipe is read.
-  - A signal that comes while the children stop kills them at once, so no child is
-    left running.
+  - A signal that comes while the children stop leaves no child running: on Unix it
+    kills them at once.
   - A Ctrl-C or a hangup the process started out ignoring (a script's background job,
     `nohup clickhouse-loom-lite`) stays ignored. A start through `npx` ignores
     neither: Node resets signal handling as it starts, so a hangup stops a Lite

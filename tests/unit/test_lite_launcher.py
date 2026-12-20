@@ -141,9 +141,9 @@ def started_from_a_terminal() -> Iterator[None]:
     """Each test starts with neither Ctrl-C nor the hangup ignored, as a start from a
     terminal has them, whatever this test run started with (a script's background job
     starts out ignoring Ctrl-C, `nohup` the hangup), and leaves the stop signals'
-    handlers as it found them. The termination signals get a handler that does nothing:
-    their default action would end the test run, at a signal a start did not take or
-    when the run's terminal closes."""
+    handlers as it found them, and no signal recorded. The termination signals get a
+    handler that does nothing: their default action would end the test run, at a signal
+    a start did not take or when the run's terminal closes."""
     before = {s: signal.getsignal(s) for s in (signal.SIGINT, *lite._TERMINATION)}
     signal.signal(signal.SIGINT, signal.default_int_handler)
     for signum in lite._TERMINATION:
@@ -151,6 +151,7 @@ def started_from_a_terminal() -> Iterator[None]:
     yield
     for signum, handler in before.items():
         signal.signal(signum, handler)
+    lite._STOPPING.clear()
 
 
 def test_lite_starts_the_server_and_its_extractor_on_loopback(
@@ -432,12 +433,9 @@ def test_a_stop_signal_is_recorded_and_its_handler_raises_nothing() -> None:
             lite._record_stop(signum, None)
     except KeyboardInterrupt:  # left to pytest, it would end the run with no failure
         pytest.fail("the handler of a stop signal raised")
-    try:
-        assert lite._STOPPING == [signal.SIGTERM, signal.SIGINT]
-        with pytest.raises(KeyboardInterrupt):
-            lite._check_stop(Path("no-such-directory"))
-    finally:
-        lite._STOPPING.clear()
+    assert lite._STOPPING == [signal.SIGTERM, signal.SIGINT]
+    with pytest.raises(KeyboardInterrupt):
+        lite._check_stop(Path("no-such-directory"))
 
 
 @pytest.mark.parametrize("child", ["loom_extractor", "server.cli"])
@@ -755,6 +753,7 @@ class _SignalledAtFirstPoll(_Proc):
         if not self.signalled:
             self.signalled = True
             _deliver(signal.SIGINT)
+            assert self.killed, "a signal as the stop begins kills the child at once"
         return super().poll()
 
 
@@ -901,11 +900,8 @@ def test_a_stop_request_during_the_model_fetch_ends_the_download_and_the_start(
         embedding_model="local",
         local_embedding_model_dir=str(tmp_path),
     )
-    try:
-        with pytest.raises(KeyboardInterrupt):
-            lite._fetch_model(settings, {})
-    finally:
-        lite._STOPPING.clear()
+    with pytest.raises(KeyboardInterrupt):
+        lite._fetch_model(settings, {})
     running = then != "the download ends too"
     waited = [lite._DOWNLOAD_EXIT_S] if running else []
     assert [(d.killed, d.waited, d.looks) for d in made] == [(running, waited, 3)]

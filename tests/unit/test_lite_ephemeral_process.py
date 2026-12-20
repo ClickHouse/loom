@@ -58,13 +58,15 @@ server.serve_forever()
 # Told to, it takes a termination signal as its server starts (the server's process ID
 # goes to the file named), once the start returned, before an ephemeral directory's
 # removal, or inside a destructor once it serves. Ctrl-C and the hangup reach it as they
-# do a start from a terminal, whatever the test run itself started with.
+# do a start from a terminal, whatever the test run itself started with; told to, it
+# starts out ignoring the hangup, as under `nohup`.
 _LITE = """
 import os, signal, subprocess, sys
 from server.cli import app, lite
 
 signal.signal(signal.SIGINT, signal.default_int_handler)
-signal.signal(signal.SIGHUP, signal.SIG_DFL)
+nohup = os.environ.get("STAND_IN_IGNORES_THE_HANGUP")
+signal.signal(signal.SIGHUP, signal.SIG_IGN if nohup else signal.SIG_DFL)
 
 
 def signalled():
@@ -376,6 +378,32 @@ def test_two_stop_signals_at_once_still_stop_the_server(
         with pytest.raises(ProcessLookupError):
             os.kill(known["server_pid"], 0)
         assert "Stopping Loom Lite" in run.said()
+        assert list(run.tmp.iterdir()) == [] and not ready.exists()
+    finally:
+        _end(lite)
+        if known:  # a server the supervisor left running
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(known["server_pid"], signal.SIGKILL)
+
+
+def test_a_hangup_does_not_stop_a_lite_that_started_out_ignoring_it(tmp_path: Path) -> None:
+    """As under `nohup`. A termination signal still stops it."""
+    run = _Run(tmp_path)
+    run.env["STAND_IN_IGNORES_THE_HANGUP"] = "1"
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
+    known: dict[str, Any] = {}
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        os.kill(lite.pid, signal.SIGHUP)
+        # A Lite that took the hangup begins its stop within a quarter second and exits.
+        with pytest.raises(subprocess.TimeoutExpired):
+            lite.wait(2)
+        assert _answers(known["url"]), run.said()
+        os.kill(lite.pid, signal.SIGTERM)
+        assert run.stopped(lite) == 0, run.said()
+        with pytest.raises(ProcessLookupError):
+            os.kill(known["server_pid"], 0)
         assert list(run.tmp.iterdir()) == [] and not ready.exists()
     finally:
         _end(lite)
