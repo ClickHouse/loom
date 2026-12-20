@@ -1345,6 +1345,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `glossary_namespaces` | `list[str]` | *(computed)* | With `glossary`: the namespaces whose definitions are compared (at most 8, `@me` the caller's personal collection), each one the caller may read, else the call is refused (403). |
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
 | `coverage` | `Literal['summary', 'full']` | `'summary'` | How much the coverage block lists: `summary` keeps it within 1,000 characters, `full` lists every source and namespace; default `summary`. |
+| `lifecycle` | `Literal['include', 'down_rank', 'exclude_archived']` | `'include'` | How hits of archived sources and namespaces rank: `include` (the default) keeps their rank, `down_rank` multiplies their score by the namespace's factor, `exclude_archived` leaves them out and counts them in coverage. |
 | `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 
 | Output field | Type | Meaning |
@@ -1363,6 +1364,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `coverage` | `Coverage \| None` | What the answer covers and may leave out: the documents leg, the sources of the namespaces read and how current each is, the copies left out for their state, and one sentence. |
 | `code_note` | `str` | What the served hits' code states compare and, when a repository document's section is marked, that a branch fix clears at the merge; '' when no hit names code. |
 | `glossary` | `GlossaryResult \| None` | What the request's `glossary` did; absent when the request did not send it. |
+| `applied` | `list[Applied]` | Each request option served otherwise than sent, such as the factor a `lifecycle: down_rank` used; absent when there is none. |
 
 ## `knowledge.source.add`
 
@@ -1396,6 +1398,8 @@ Register a document source on a namespace, read with a shared credential, the ca
 | `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key such as channel:<id>, each at most 300 characters; '' removes one and null keeps all. |
 | `item_tags` | `dict[str, list[str]] \| None` | `None` | An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. |
 | `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated'] \| None` | `None` | How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. |
+| `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
+| `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
 | `dry_run` | `bool` | `False` | Probe and write nothing. |
 
 | Output field | Type | Meaning |
@@ -1874,6 +1878,8 @@ Add items to a registered document source or remove them, change a gdrive source
 | `item_tags` | `dict[str, list[str]] \| None` | `None` | An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. |
 | `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated'] \| None` | `None` | How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. |
 | `examples` | `list[CardExample] \| None` | `None` | Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. |
+| `archived_on` | `date \| Literal[''] \| None` | `None` | The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. |
+| `preferred_sources` | `list[str] \| None` | `None` | The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another namespace is not checked; [] clears them and null keeps them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

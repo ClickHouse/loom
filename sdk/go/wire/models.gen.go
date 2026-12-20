@@ -878,6 +878,13 @@ type CardExample struct {
 	Fields *[]string `json:"fields,omitempty"`
 }
 
+// CardLifecycle is a model used by Loom operations.
+type CardLifecycle struct {
+	Status     *string          `json:"status,omitempty"`
+	ArchivedOn Optional[string] `json:"archived_on,omitempty"`
+	Preferred  *[]string        `json:"preferred,omitempty"`
+}
+
 // CardLintFinding is a model used by Loom operations.
 type CardLintFinding struct {
 	Rule   string `json:"rule"`
@@ -923,6 +930,7 @@ type CatalogCard struct {
 	DataSets      *[]DataSetView              `json:"data_sets,omitempty"`
 	Items         *[]CatalogItem              `json:"items,omitempty"`
 	TagsPending   Optional[bool]              `json:"tags_pending,omitempty"`
+	Lifecycle     Optional[CardLifecycle]     `json:"lifecycle,omitempty"`
 	CardLint      Optional[[]CardLintFinding] `json:"card_lint,omitempty"`
 	Examples      *[]CardExample              `json:"examples,omitempty"`
 	Probe         Optional[ProbeView]         `json:"probe,omitempty"`
@@ -4272,15 +4280,18 @@ type CollectionDocumentRulesSetOutput struct {
 
 // CollectionEntry is a model used by Loom operations.
 type CollectionEntry struct {
-	Namespace     string                     `json:"namespace"`
-	Parent        string                     `json:"parent"`
-	Personal      bool                       `json:"personal"`
-	Role          string                     `json:"role"`
-	Description   *string                    `json:"description,omitempty"`
-	Title         *string                    `json:"title,omitempty"`
-	DocumentCount Optional[int64]            `json:"document_count,omitempty"`
-	InSessions    Optional[bool]             `json:"in_sessions,omitempty"`
-	DocumentRules Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
+	Namespace              string                     `json:"namespace"`
+	Parent                 string                     `json:"parent"`
+	Personal               bool                       `json:"personal"`
+	Role                   string                     `json:"role"`
+	Description            *string                    `json:"description,omitempty"`
+	Title                  *string                    `json:"title,omitempty"`
+	DocumentCount          Optional[int64]            `json:"document_count,omitempty"`
+	InSessions             Optional[bool]             `json:"in_sessions,omitempty"`
+	DocumentRules          Optional[DocumentRulesOut] `json:"document_rules,omitempty"`
+	ArchivedOn             Optional[string]           `json:"archived_on,omitempty"`
+	PreferredNamespaces    *[]string                  `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor Optional[float64]          `json:"archived_down_rank_factor,omitempty"`
 }
 
 // CollectionListInput is the request to collection.list.
@@ -4317,6 +4328,28 @@ type CollectionMoveOutput struct {
 	Namespace   string             `json:"namespace"`
 	Parent      string             `json:"parent"`
 	Moved       bool               `json:"moved"`
+}
+
+// CollectionSettingsSetInput is the request to collection.settings_set.
+type CollectionSettingsSetInput struct {
+	Org                    string             `json:"org"`
+	Namespace              string             `json:"namespace"`
+	ArchivedOn             Optional[string]   `json:"archived_on,omitempty"`
+	PreferredNamespaces    Optional[[]string] `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
+}
+
+// CollectionSettingsSetOutput is the response from collection.settings_set.
+type CollectionSettingsSetOutput struct {
+	IgnoredArgs            *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean             *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored               *bool              `json:"mirrored,omitempty"`
+	Degraded               *[]string          `json:"degraded,omitempty"`
+	Namespace              string             `json:"namespace"`
+	Changed                bool               `json:"changed"`
+	ArchivedOn             Optional[string]   `json:"archived_on,omitempty"`
+	PreferredNamespaces    *[]string          `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor Optional[float64]  `json:"archived_down_rank_factor,omitempty"`
 }
 
 // CommitIn is a model used by Loom operations.
@@ -8049,9 +8082,11 @@ type GuidanceFreshness struct {
 
 // GuidanceLifecycle is a model used by Loom operations.
 type GuidanceLifecycle struct {
-	Status            string `json:"status"`
-	ProcedureStatus   string `json:"procedure_status"`
-	ReviewRequirement string `json:"review_requirement"`
+	Status            string             `json:"status"`
+	ProcedureStatus   string             `json:"procedure_status"`
+	ReviewRequirement string             `json:"review_requirement"`
+	ArchivedOn        Optional[string]   `json:"archived_on,omitempty"`
+	Preferred         Optional[[]string] `json:"preferred,omitempty"`
 }
 
 // GuideRevision is a model used by Loom operations.
@@ -10505,6 +10540,7 @@ type KnowledgeSearchInput struct {
 	GlossaryNamespaces *[]string        `json:"glossary_namespaces,omitempty"`
 	LiveSources        *[]LiveSourceRef `json:"live_sources,omitempty"`
 	Coverage           *string          `json:"coverage,omitempty"`
+	Lifecycle          *string          `json:"lifecycle,omitempty"`
 	IncludeHidden      *bool            `json:"include_hidden,omitempty"`
 }
 
@@ -10528,6 +10564,7 @@ type KnowledgeSearchOutput struct {
 	Coverage           Optional[Coverage]             `json:"coverage,omitempty"`
 	CodeNote           *string                        `json:"code_note,omitempty"`
 	Glossary           Optional[GlossaryResult]       `json:"glossary,omitempty"`
+	Applied            *[]Applied                     `json:"applied,omitempty"`
 }
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
@@ -10565,6 +10602,8 @@ type KnowledgeSourceAddInput struct {
 	ItemDescriptions Optional[map[string]string]            `json:"item_descriptions,omitempty"`
 	ItemTags         Optional[map[string][]string]          `json:"item_tags,omitempty"`
 	Authority        Optional[string]                       `json:"authority,omitempty"`
+	ArchivedOn       json.RawMessage                        `json:"archived_on,omitempty"`
+	PreferredSources Optional[[]string]                     `json:"preferred_sources,omitempty"`
 	DryRun           *bool                                  `json:"dry_run,omitempty"`
 }
 
@@ -11224,6 +11263,8 @@ type KnowledgeSourceUpdateInput struct {
 	ItemTags             Optional[map[string][]string]         `json:"item_tags,omitempty"`
 	Authority            Optional[string]                      `json:"authority,omitempty"`
 	Examples             Optional[[]CardExample]               `json:"examples,omitempty"`
+	ArchivedOn           json.RawMessage                       `json:"archived_on,omitempty"`
+	PreferredSources     Optional[[]string]                    `json:"preferred_sources,omitempty"`
 }
 
 // KnowledgeSourceUpdateOutput is the response from knowledge.source.update.
@@ -16563,6 +16604,9 @@ type NamespaceGetOutput struct {
 	GuideSummary                        Optional[string]                       `json:"guide_summary,omitempty"`
 	DocumentRules                       Optional[DocumentRulesOut]             `json:"document_rules,omitempty"`
 	DocumentRulesNote                   *string                                `json:"document_rules_note,omitempty"`
+	ArchivedOn                          Optional[string]                       `json:"archived_on,omitempty"`
+	PreferredNamespaces                 Optional[[]string]                     `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor              Optional[float64]                      `json:"archived_down_rank_factor,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -16877,6 +16921,9 @@ type NamespaceRegisterInput struct {
 	CodeChangePolicy           Optional[string]                     `json:"code_change_policy,omitempty"`
 	CuratorMode                Optional[string]                     `json:"curator_mode,omitempty"`
 	ReviewPolicy               Optional[string]                     `json:"review_policy,omitempty"`
+	ArchivedOn                 Optional[string]                     `json:"archived_on,omitempty"`
+	PreferredNamespaces        Optional[[]string]                   `json:"preferred_namespaces,omitempty"`
+	ArchivedDownRankFactor     Optional[float64]                    `json:"archived_down_rank_factor,omitempty"`
 }
 
 // NamespaceRegisterOntologyInput is the request to namespace.register_ontology.
@@ -20882,6 +20929,7 @@ type SearchInput struct {
 	IncludeTurns   *bool              `json:"include_turns,omitempty"`
 	Sections       Optional[[]string] `json:"sections,omitempty"`
 	Coverage       *string            `json:"coverage,omitempty"`
+	Lifecycle      *string            `json:"lifecycle,omitempty"`
 }
 
 // SearchOutput is a model used by Loom operations.
@@ -21756,6 +21804,7 @@ type SourceCardSummary struct {
 	Authority        *string                       `json:"authority,omitempty"`
 	TagsPending      Optional[bool]                `json:"tags_pending,omitempty"`
 	Examples         *[]CardExample                `json:"examples,omitempty"`
+	Lifecycle        Optional[CardLifecycle]       `json:"lifecycle,omitempty"`
 }
 
 // SourceCoverage is a model used by Loom operations.

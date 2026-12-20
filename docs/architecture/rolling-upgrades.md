@@ -11415,6 +11415,39 @@ in ClickHouse as before.
      before its symbols and file row with and without a mirror. The mixed-version
      gate does not run this scenario.
 
+547. **Archived sources and namespaces** (`304_source_lifecycle.sql`, and the
+     namespace registry's `128_namespace_lifecycle.sql` under the Postgres authority;
+     `namespace_lifecycle.LIFECYCLE_MIGRATION`): a source card gains `archived_on` and
+     `preferred_sources`, and a namespace `archived_on`, `preferred_namespaces` and
+     `archived_down_rank_factor`. The card table is carried by `rmt_carry`, so N-1's card
+     write keeps the two card columns, and N's starts from the stored row. Under the
+     ClickHouse authority N-1's `namespace.register` builds the namespace row field by
+     field and writes it without the three namespace columns, which resets them; N-1's
+     other namespace writes, `collection.budget_set` among them, start from the stored row
+     (`SELECT *`) and carry them. So N writes a namespace lifecycle field, through
+     `namespace.register` or `collection.settings_set`, only once `machines.fleet_at` says
+     every live replica runs the migration: until then the call answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing, and no value
+     exists for N-1 to reset. Under the Postgres authority the registry head is new in the
+     first release after 1.4 (rule 445), whose upgrade is a full stop, so no N-1 process
+     reads it beside N. N reads a head row it edits by its own columns
+     (`pg_registry.COLUMNS`), and its upsert sets only those, so it serves on a later
+     build's head and keeps the columns that build adds. Reads need only N's schema. N-1
+     serves a search without lifecycle labels and names `lifecycle` in `ignored_args`, as
+     it names `archived_on` and `preferred_sources` on a source write; N's labels are
+     additive, and `use_guidance.lifecycle` leaves `archived_on` and `preferred` off the
+     wire when null, so a reader of N-1's shape sees the same keys. `source_archived` is a
+     new reason value, which every client reads as a string. A rollback leaves the
+     columns, which N-1 does not serve. A card write by N-1 carries the card columns, so a
+     source's archive applies again once N serves. After a rollback under the ClickHouse
+     authority an N-1 `namespace.register` resets the namespace's three columns, so a
+     namespace or collection archive set while N served must be set again once N serves.
+     `tests/unit/test_namespace_lifecycle.py` checks the gate,
+     `tests/unit/test_collection_settings_set.py` that N's `collection.budget_set` keeps
+     the namespace columns, and `tests/unit/test_pg_registry.py` that an edit serves on a
+     head with a column the build does not know; the mixed-version gate checks the refusal
+     and `ignored_args` on a search and a source write under the ClickHouse authority.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

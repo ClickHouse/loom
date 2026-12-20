@@ -30,7 +30,7 @@ from server.identity.api.models_collections import (
     CollectionMoveOutput,
     _CollectionEntry,
 )
-from server.identity.app import registration
+from server.identity.app import namespace_lifecycle, registration
 from server.identity.app.namespace import (
     delete_namespace,
     insert_admin_grant,
@@ -423,11 +423,12 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
     else:
         roles = await sharing.roles(auth, input.org, page)
     authorized = [ns for ns in page if roles.get(ns) is not None]
-    labels, counts, in_sessions, rules = await asyncio.gather(
+    labels, counts, in_sessions, rules, lifecycles = await asyncio.gather(
         _labels(input.org, authorized),
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
+        _page_lifecycles(input.org, authorized),
     )
     entries = [
         _CollectionEntry(
@@ -440,6 +441,7 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             document_count=counts.get(ns),
             in_sessions=in_sessions.get(ns),
             document_rules=rules.get(ns),
+            **lifecycles.get(ns, {}),
         )
         for ns in page
         if (role := roles.get(ns)) is not None
@@ -487,6 +489,17 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
             return await document_rules.served_rows(org, namespaces)
     except Exception as e:  # noqa: BLE001 — the list answers without the rules
         degradations.partial("collection.list", "document_rules_unread", e)
+        return {}
+
+
+async def _page_lifecycles(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
+    """The archive of each of the page's collections, as the caller is served it; none
+    when the read fails, noted: a list answers without them."""
+    try:
+        with own_write_reads():  # settings set on another replica a moment ago
+            return await namespace_lifecycle.served_rows(org, namespaces)
+    except Exception as e:  # noqa: BLE001 — the list answers without the archive
+        degradations.partial("collection.list", "lifecycle_unread", e)
         return {}
 
 

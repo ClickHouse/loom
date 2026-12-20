@@ -6,7 +6,7 @@ card of each source (`knowledge.catalog`; docs/features/knowledge.md, Catalogue)
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
@@ -28,6 +28,7 @@ from server.knowledge.domain.catalog_card import (
     SourceAuthority,
     hidden_char,
 )
+from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
 
 
@@ -73,6 +74,15 @@ class CardLintFinding(BaseModel):
     detail: str
 
 
+class CardLifecycle(BaseModel):
+    # archived from the date an admin set (UTC) on; current before it and with no date.
+    status: Literal["current", "archived"] = "current"
+    # The date the source is archived from; null when none is set.
+    archived_on: date | None = None
+    # The sources that replace it, as namespace/name, only those the caller reaches.
+    preferred: list[str] = Field(default_factory=list)
+
+
 class SourceCardSummary(BaseModel):
     # The admin's description; None when none is set or a refusing finding holds now.
     description: str | None = None
@@ -97,6 +107,8 @@ class SourceCardSummary(BaseModel):
     # Questions the source answers, which the catalogue runs as a plain reader of the
     # namespace on a change and daily; one a refusing lint finding holds now is left out.
     examples: list[CardExample] = Field(default_factory=list)
+    # The source's archive; null when no archive date is set.
+    lifecycle: CardLifecycle | None = None
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -148,6 +160,23 @@ AuthorityField = Annotated[
     Field(
         description="How far readers may rely on the source: primary, authoritative, "
         "corroborating or unrated (the default); null keeps it.",
+    ),
+]
+ArchivedOnField = Annotated[
+    date | Literal[""] | None,
+    Field(
+        description="The date the source is archived from: searches label its hits "
+        "archived and name its replacements; '' clears it and null keeps it. Sync continues.",
+    ),
+]
+PreferredSourcesField = Annotated[
+    list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] | None,
+    Field(
+        max_length=PREFERRED_MAX,
+        description="The sources that replace this one, at most 8: a bare name, or this "
+        "namespace's namespace/name, must be an active source of this namespace, an entry "
+        "of another namespace is not checked; [] clears them and null keeps them. Readers "
+        "see only those they can reach.",
     ),
 ]
 
@@ -352,6 +381,9 @@ class CatalogCard(BaseModel):
     # Whether some copies may not carry the card's tags yet; null for a mirrored source or
     # when it could not be read.
     tags_pending: bool | None = None
+    # Whether the source is archived, from when and what replaces it; null when `fields`
+    # leaves `lifecycle` out.
+    lifecycle: CardLifecycle | None = None
     # Findings on the stored card, to a namespace admin who asked with `lint`.
     card_lint: list[CardLintFinding] | None = None
     # Questions the source answers, as the card stores them, less one a refusing lint

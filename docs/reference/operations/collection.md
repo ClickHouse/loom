@@ -128,4 +128,26 @@ Put a collection under another one, or detach it.
 | `parent` | `str` | The collection it now sits in; '' once detached. |
 | `moved` | `bool` | False when it already sat there |
 
+## `collection.settings_set`
+
+Change only a collection's archive: the date it is archived from, the namespaces that replace it and the factor a down-ranked search multiplies its hits by.
+
+`POST /v1/collection.settings_set` · MCP `loom_collection_settings_set` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
+| `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
+| `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `changed` | `bool` | Whether the stored settings differed and a new row was written. |
+| `archived_on` | `date \| None` | The stored archive date; null when none is set. |
+| `preferred_namespaces` | `list[str]` | The stored replacements, only those the caller reaches. |
+| `archived_down_rank_factor` | `float \| None` | The stored down-rank factor; null uses the server's setting. |
+
 <!-- prettier-ignore-end -->

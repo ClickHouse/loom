@@ -326,16 +326,21 @@ def turn_lease_name(org: str, namespace: str, name: str) -> str:
 TURN_LEASE_TTL_S = 120.0  # not a setting: the erasure's wait for sync turns is derived from it
 
 
+# The prefixes of `source_tag` and `source_id_tag`, which a reader of a tag strips.
+SOURCE_TAG_PREFIX = "source:"
+SOURCE_ID_TAG_PREFIX = "source-id:"
+
+
 def source_tag(name: str) -> str:
     """The tag every document a source wrote carries."""
-    return f"source:{name}"
+    return SOURCE_TAG_PREFIX + name
 
 
 def source_id_tag(source_id: str) -> str:
     """The tag that makes a mirrored document its source's: in a mirror, ownership goes
     by the source's id, so a later source of the same name owns none of an earlier
     one's documents."""
-    return f"source-id:{source_id}"
+    return SOURCE_ID_TAG_PREFIX + source_id
 
 
 def mirror_uri(address: str, source_id: str) -> str:
@@ -404,7 +409,7 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
 
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
-    return {t for t in tags if t.startswith("source:")}
+    return {t for t in tags if t.startswith(SOURCE_TAG_PREFIX)}
 
 
 def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:

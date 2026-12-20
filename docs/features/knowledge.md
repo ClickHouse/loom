@@ -306,6 +306,9 @@ operation.
   `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
+  `loom call collection.settings_set`; over MCP, through `loom_op`. Not in the dashboard
+  yet. It sets a collection's archive ([archived sources](#archived-sources)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
@@ -1697,6 +1700,8 @@ questions the source answers, which Loom runs to check the card still holds
 | `item_tags`         | 8 tags each, by item key; only `channel:` items take tags | `[]` removes one item's  |
 | `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`  | `unrated` is the default |
 | `examples`          | 5 examples, each a question with its tags and fields      | `[]` clears them         |
+| `archived_on`       | a date ([archived sources](#archived-sources))            | `''` clears it           |
+| `preferred_sources` | 8 sources, each `name` or `namespace/name`                | `[]` clears them         |
 
 A card holds at most 2,100 item descriptions and 2,100 tagged items. An item key is
 `<type>:<id>`: the type 1-31 of `a-z`, `0-9`, `_` and `-`, starting with a letter, and an
@@ -1970,6 +1975,71 @@ sources' states or catalogue rows could not be read, `cards_unread` when their c
 not be read and the cards answer without a description or tags, and `hits` when the
 catalogue rows passed the bound one read returns and the sources it may have cut answer no
 item and no count.
+
+### Archived sources
+
+A namespace admin marks a source archived from a date when another source replaces it, and
+names the sources that replace it. Archiving stops no sync: the source's copies stay
+current and searchable, and each hit of one says the source is archived. An archive holds
+from its date (UTC) on, so a later date archives nothing until that day: until then the
+hits read `current`, and the card's `lifecycle` has the `status` `current` with the date.
+
+- `knowledge.source.update` (or `.add`) takes `archived_on`, a date (`''` clears it), and
+  `preferred_sources`, up to 8 entries, which replace the stored list (`[]` clears it). A
+  bare `name`, or the source's own `namespace/name`, must be an active source of the same
+  namespace and is stored as the bare name; an entry of another namespace is not checked,
+  since whether it exists depends on who reads it. A list that names the source itself is
+  refused. Both are card fields ([source cards](#source-cards)), and go in a call of their
+  own.
+- A whole namespace is archived through `namespace.register`, or for a collection through
+  `collection.settings_set`, with `archived_on`, `preferred_namespaces` (up to 8) and
+  `archived_down_rank_factor` (0 to 1; null uses the deployment's
+  `search_archived_down_rank_factor`, 0.5 by default). A field left out keeps what is
+  stored. An explicit null clears `archived_on` and `archived_down_rank_factor`, and
+  keeps the stored `preferred_namespaces`, which `[]` clears. These fields are written
+  once every replica runs the migration that adds them: until then the call answers
+  `503 OVERLOADED` with `reason` `rollout_incomplete` and a 30-second retry, and writes
+  nothing.
+
+A hit of an archived source, or of any source of an archived namespace, carries in
+`use_guidance.lifecycle` the `status` `archived`, the `archived_on` date and `preferred`,
+the replacements as `namespace/name` for a source and `namespace` for a namespace, with
+the reason `source_archived` and the next step `recheck_source`. When a source and its
+namespace are both archived, the hit names the earlier date and both lists. A document a
+newer document replaced reads `superseded`, and any other document `current`.
+`preferred` names only what the reader can read: a replacement in a namespace the reader
+does not reach is left out, checked on every call, so a reader who loses access stops
+seeing it at once. The catalogue card (`lifecycle`), the card of `knowledge.source.list`
+and `.inspect`, `namespace.get` and `collection.list` filter the stored list the same way.
+
+`knowledge.search` and `search.query` take `lifecycle`:
+
+| Value              | What the archived hits do                                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `include`          | Keep their rank (the default).                                                                                                                                             |
+| `down_rank`        | Each archived hit's score is multiplied by its namespace's factor after any rerank, so a reranker cannot lift it again; `applied` names the factor and where it came from. |
+| `exclude_archived` | Left out before the rerank and counted, among the ranked hits rather than the page, in `coverage.trimmed.archived`; `coverage.complete` does not change.                   |
+
+Under `namespace_scope: "all_mine"`, `down_rank` and `exclude_archived` search every
+namespace in one pass rather than private first, so a close archived hit never leaves the
+public namespaces that replace it unread.
+A `down_rank` with `order: "recent"` is served as `include` and named in `applied`, as is
+any option other than `include` on a search for another time. When the archives cannot be
+read, the hits are served unlabelled, the option is served as `include` with the reason
+`lifecycle_unread` in `applied`, and the answer is never complete-and-excluded. The
+archives are read on every search, with no cache, so an admin's change shows on the next
+one. `lifecycle` is hidden from the `loom_search` MCP tool's schema and served when sent.
+In the dashboard, a Library search hit of an archived source shows an **Archived** badge
+whose tooltip names the date and the replacements, and the source's details hold an
+**Archive** section that sets both, sending only the field that changed. Its list shows
+only the replacements the admin can read, so saving a changed list drops a replacement
+in a namespace the admin cannot read; changing only the date keeps the stored list. A
+server a release behind that ignored the fields is shown as not applied.
+`loom knowledge source list` notes each archived source as
+`<name>: archived on <date>; use <namespace/name>, ...`, and one whose date is still
+ahead as `<name>: archives on <date>`. `loom knowledge source update --archived-on <date>
+--preferred <name>` sets them and prints the same line; `--archived-on ""` clears the
+date and prints `archived: no`, and `--preferred ""` clears the list.
 
 ### Excluding documents from a source
 
@@ -3347,6 +3417,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `top_k`             | `5`         | 1–100.                                                                                                                                                                                                                                           |
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
 | `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
+| `lifecycle`         | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -3978,6 +4049,8 @@ tools), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000) besides th
 addressed one; the rest come back in `namespaces_skipped`. The addressed namespace and
 the private ones are searched first, whatever the addressed one's visibility; public team
 namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
+A search ordered by date, or with a `lifecycle` other than `include`
+([archived sources](#archived-sources)), reads every namespace in one pass.
 
 **A collection and the collections inside it.** Under `this`, a search addressed to a
 [collection](../architecture/sharing.md) also reads the collections inside it that the

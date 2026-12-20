@@ -19,12 +19,14 @@ from server.code.domain.index.remote import OptionalRepoReference, RepoReference
 from server.core.input_bounds import ClosedModel
 from server.knowledge.api.models_archive_import import KnowledgeSourceArchiveImport
 from server.knowledge.api.models_catalog import (
+    ArchivedOnField,
     AuthorityField,
     CardDescriptionField,
     CardTagsField,
     ExamplesField,
     ItemDescriptionsField,
     ItemTagsField,
+    PreferredSourcesField,
     SourceCardSummary,
 )
 from server.knowledge.api.models_inspect import CascadeCounts
@@ -1507,6 +1509,8 @@ class KnowledgeSourceAddInput(BaseModel):
     item_descriptions: ItemDescriptionsField = None
     item_tags: ItemTagsField = None
     authority: AuthorityField = None
+    archived_on: ArchivedOnField = None
+    preferred_sources: PreferredSourcesField = None
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -1719,6 +1723,8 @@ class KnowledgeSourceUpdateInput(BaseModel):
     item_tags: ItemTagsField = None
     authority: AuthorityField = None
     examples: ExamplesField = None
+    archived_on: ArchivedOnField = None
+    preferred_sources: PreferredSourcesField = None
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):

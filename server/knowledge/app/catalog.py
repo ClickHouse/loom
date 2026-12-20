@@ -32,6 +32,7 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
 from server.core.read_envelope import Cut, LegCoverage, present_coverage
 from server.knowledge.api.models_catalog import (
+    CardLifecycle,
     CatalogCard,
     CatalogField,
     CatalogItem,
@@ -594,6 +595,8 @@ def _card(
             card.data_sets = [DataSetView(name=DOCUMENTS_SET, mode=shown_mode)]
     if want.has("clocks"):
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
+    if want.has("lifecycle"):
+        card.lifecycle = summary.lifecycle or CardLifecycle()
     if lint and want.has("card_lint"):
         card.card_lint = summary.card_lint
     if want.has("probe"):
