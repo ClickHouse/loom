@@ -2531,7 +2531,7 @@ CREATE TABLE IF NOT EXISTS loom.document_parses
     `rules_digest` String DEFAULT '',
     `inputs_sha256` String DEFAULT '',
     `repo_ids` Array(String) DEFAULT [],
-    `scope_via` Enum8('none' = 0, 'trunk' = 1, 'tag' = 2, 'frontmatter' = 3, 'default' = 4) DEFAULT 'none',
+    `scope_via` Enum8('none' = 0, 'trunk' = 1, 'tag' = 2, 'frontmatter' = 3, 'default' = 4, 'placed' = 5) DEFAULT 'none',
     `scope_ref` String DEFAULT '',
     `auto_anchors` UInt8 DEFAULT 0,
     `sections` Array(Tuple(

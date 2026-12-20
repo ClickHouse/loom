@@ -201,6 +201,13 @@ async def test_a_field_list_without_the_newer_row_fields_still_gets_them(plane) 
         "can_enable": True,
         "notice": mark_notes.documents_off_notice("code-clickhouse", can_enable=True),
         "enable_effects": mark_notes.documents_enable_effects("code-clickhouse"),
+        "collection": "",
+        "link_strip_prefix": "",
+        "link_extension": "keep",
+        "link_index_names": [],
+        "path_tag_segments": 0,
+        "unavailable": "",
+        "leaving": False,
     }
 
 

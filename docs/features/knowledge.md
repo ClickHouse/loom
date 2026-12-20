@@ -17,16 +17,41 @@ be allowed to read that namespace. See [document sources](#document-sources) and
 
 A repository's own Markdown files need no source. With
 `code.repo.set_documents` the code ingest pass keeps one document for each selected file
-in the same namespace, at `repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and
-`repo:<id>`, with a link to the code host and the date of the commit that last changed
-the file. `knowledge.search` reads them when `namespaces` names that namespace, beside
-any collection the call names. A [legal hold](memory/retention-and-erasure.md#legal-holds)
+in the same namespace, or in a collection the option names, at
+`repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and `repo:<id>`, with a link
+to the code host or the documentation site, the date of the commit that last changed the
+file and the date of the commit that added it (`source_created_at`). `knowledge.search`
+reads them when `namespaces` names the namespace they are in, beside any collection the
+call names. A [legal hold](memory/retention-and-erasure.md#legal-holds)
 can keep the whole set (a `repository` target). See
 [Markdown files as documents](code-index/repositories.md#markdown-files-as-documents).
 
 This groups the repository's documents for retrieval. The
 [memory-to-symbol links](../concepts/memory.md#memories-linked-to-code) track memories
 against changing definitions; they do not turn every document into a symbol-linked memory.
+
+### Searching a repository's documents
+
+A collection can hold the documents of several repositories beside documents of its own.
+Three filters of `knowledge.search` and `knowledge.list` narrow a call to one
+repository's documents or a part of them:
+
+- `tags: ["repo:<id>"]` keeps one repository's documents, by the id `code.repos` names in
+  `documents.repo_id`.
+- `tags: ["path:<directory>"]` keeps the documents under a directory, when the option
+  writes [path facets](code-index/repositories.md#path-facets-and-creation-dates)
+  (`path_tag_segments`). With `tags_every: true` beside `repo:<id>`, a call keeps one
+  directory of one repository.
+- `uri_prefix: ["repo-doc:<id>:docs/guides/"]` keeps the documents under one path of one
+  repository, as a primary-key range rather than a filter after the read, since a
+  document's address is `repo-doc:<id>:<path>`.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/knowledge.search" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"col-handbook","agent":"docs","query":"rotate the signing key",
+       "namespace_scope":"this","tags":["repo:f60ecdb16e","path:operations"],"tags_every":true}'
+```
 
 ## How do agents connect a memory to a source document?
 

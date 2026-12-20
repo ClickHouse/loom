@@ -1182,7 +1182,8 @@ class KnowledgeOutlineOutput(BaseModel):
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Where the document's repository scope comes from: its namespace's repository
     # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
-    # namespace's default repository (`default`), or none (`none`).
+    # namespace's default repository (`default`), or none (`none`; `placed` for a
+    # repository's own document written into a collection, which anchors nothing).
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)

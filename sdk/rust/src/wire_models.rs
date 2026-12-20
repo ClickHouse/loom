@@ -21772,6 +21772,26 @@ pub struct CodeRepoSetDocumentsOutput {
     pub body_marks: CodeRepoSetDocumentsOutputBodyMarks,
     #[serde(default = "default_code_repo_set_documents_output_previous_body_marks")]
     pub previous_body_marks: CodeRepoSetDocumentsOutputPreviousBodyMarks,
+    #[serde(default = "default_code_repo_set_documents_output_collection")]
+    pub collection: String,
+    #[serde(default = "default_code_repo_set_documents_output_previous_collection")]
+    pub previous_collection: String,
+    #[serde(default = "default_code_repo_set_documents_output_link_strip_prefix")]
+    pub link_strip_prefix: String,
+    #[serde(default = "default_code_repo_set_documents_output_previous_link_strip_prefix")]
+    pub previous_link_strip_prefix: String,
+    #[serde(default = "default_code_repo_set_documents_output_link_extension")]
+    pub link_extension: String,
+    #[serde(default = "default_code_repo_set_documents_output_previous_link_extension")]
+    pub previous_link_extension: String,
+    #[serde(default = "default_code_repo_set_documents_output_link_index_names")]
+    pub link_index_names: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_previous_link_index_names")]
+    pub previous_link_index_names: Vec<String>,
+    #[serde(default = "default_code_repo_set_documents_output_path_tag_segments")]
+    pub path_tag_segments: Integer,
+    #[serde(default = "default_code_repo_set_documents_output_previous_path_tag_segments")]
+    pub previous_path_tag_segments: Integer,
     #[serde(default = "default_code_repo_set_documents_output_card")]
     pub card: Option<SourceCardSummary>,
 }
@@ -21818,6 +21838,36 @@ pub struct CodeRepoSetDocumentsInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub collection: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link_strip_prefix: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link_extension: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub link_index_names: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub path_tag_segments: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub auto_anchors: Option<Option<bool>>,
     #[serde(
         default,
@@ -21858,6 +21908,11 @@ impl CodeRepoSetDocumentsInput {
             enabled,
             paths: None,
             link_template: None,
+            collection: None,
+            link_strip_prefix: None,
+            link_extension: None,
+            link_index_names: None,
+            path_tag_segments: None,
             auto_anchors: None,
             auto_anchor_exclude: None,
             body_marks: None,
@@ -21880,6 +21935,49 @@ impl CodeRepoSetDocumentsInput {
     }
     pub fn link_template(mut self, link_template: impl Into<String>) -> Self {
         self.link_template = Some(link_template.into());
+        self
+    }
+    pub fn collection(mut self, collection: impl Into<String>) -> Self {
+        self.collection = Some(Some(collection.into()));
+        self
+    }
+    pub fn collection_null(mut self) -> Self {
+        self.collection = Some(None);
+        self
+    }
+    pub fn link_strip_prefix(mut self, link_strip_prefix: impl Into<String>) -> Self {
+        self.link_strip_prefix = Some(Some(link_strip_prefix.into()));
+        self
+    }
+    pub fn link_strip_prefix_null(mut self) -> Self {
+        self.link_strip_prefix = Some(None);
+        self
+    }
+    pub fn link_extension(mut self, link_extension: impl Into<String>) -> Self {
+        self.link_extension = Some(Some(link_extension.into()));
+        self
+    }
+    pub fn link_extension_null(mut self) -> Self {
+        self.link_extension = Some(None);
+        self
+    }
+    pub fn link_index_names(
+        mut self,
+        link_index_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.link_index_names = Some(Some(link_index_names.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn link_index_names_null(mut self) -> Self {
+        self.link_index_names = Some(None);
+        self
+    }
+    pub fn path_tag_segments(mut self, path_tag_segments: impl Into<Integer>) -> Self {
+        self.path_tag_segments = Some(Some(path_tag_segments.into()));
+        self
+    }
+    pub fn path_tag_segments_null(mut self) -> Self {
+        self.path_tag_segments = Some(None);
         self
     }
     pub fn auto_anchors(mut self, auto_anchors: bool) -> Self {
@@ -22329,6 +22427,20 @@ pub struct CodeRepoDocuments {
     pub link_template: String,
     #[serde(default = "default_code_repo_documents_namespace")]
     pub namespace: String,
+    #[serde(default = "default_code_repo_documents_collection")]
+    pub collection: String,
+    #[serde(default = "default_code_repo_documents_link_strip_prefix")]
+    pub link_strip_prefix: String,
+    #[serde(default = "default_code_repo_documents_link_extension")]
+    pub link_extension: String,
+    #[serde(default = "default_code_repo_documents_link_index_names")]
+    pub link_index_names: Vec<String>,
+    #[serde(default = "default_code_repo_documents_path_tag_segments")]
+    pub path_tag_segments: Integer,
+    #[serde(default = "default_code_repo_documents_unavailable")]
+    pub unavailable: String,
+    #[serde(default = "default_code_repo_documents_leaving")]
+    pub leaving: bool,
     #[serde(default = "default_code_repo_documents_count")]
     pub count: Integer,
     #[serde(default = "default_code_repo_documents_head")]
@@ -45382,6 +45494,8 @@ pub enum KnowledgeOutlineOutputScopeVia {
     Frontmatter,
     #[serde(rename = "default")]
     Default,
+    #[serde(rename = "placed")]
+    Placed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -109832,6 +109946,36 @@ fn default_code_repo_set_documents_output_previous_body_marks(
 ) -> CodeRepoSetDocumentsOutputPreviousBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
 }
+fn default_code_repo_set_documents_output_collection() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_collection() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_link_strip_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_link_strip_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_link_extension() -> String {
+    serde_json::from_str("\"keep\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_link_extension() -> String {
+    serde_json::from_str("\"keep\"").expect("schema default")
+}
+fn default_code_repo_set_documents_output_link_index_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_link_index_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_set_documents_output_path_tag_segments() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_set_documents_output_previous_path_tag_segments() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_source_card_summary_description() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -109936,6 +110080,27 @@ fn default_code_repo_documents_link_template() -> String {
 }
 fn default_code_repo_documents_namespace() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_collection() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_link_strip_prefix() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_link_extension() -> String {
+    serde_json::from_str("\"keep\"").expect("schema default")
+}
+fn default_code_repo_documents_link_index_names() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_repo_documents_path_tag_segments() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_repo_documents_unavailable() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_leaving() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_code_repo_documents_count() -> Integer {
     serde_json::from_str("0").expect("schema default")

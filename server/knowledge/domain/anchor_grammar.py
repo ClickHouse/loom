@@ -90,7 +90,7 @@ WarningCode = Literal[
     "repository_unknown",
     "symbol_unresolved",
 ]
-ScopeVia = Literal["none", "trunk", "tag", "frontmatter", "default"]
+ScopeVia = Literal["none", "trunk", "tag", "frontmatter", "default", "placed"]
 # the switch that turned a document's automatic anchors off, by level
 AutoOffBy = Literal["repository", "excluded_path", "namespace", "document", "frontmatter"]
 
@@ -280,13 +280,18 @@ def repository_scope(
     frontmatter_repo_id: str,
     document_repo: str = "",
     document_repo_ref: str = "",
+    placed: bool = False,
 ) -> RepoScope:
     """The repositories a document's names live in; the first level that applies wins:
     the trunk the document is a file of, its `repo:` tags (all of them), its `loom-repo:`
     value, its namespace's `document_repo`. `frontmatter_repo_id` is the id the app
     resolved the `loom-repo:` value to ('' none). A well-formed value applies resolved or
     not, so a name the registry lacks and a repository the writer cannot read answer
-    alike, and neither falls through to the default."""
+    alike, and neither falls through to the default. A repository's own document written
+    into a collection (`placed`) has none: the code-linked features stay with the
+    repository's code namespace."""
+    if placed:
+        return RepoScope((), "placed")
     if trunk_repo:
         return RepoScope((trunk_repo,), "trunk")
     if ids := sorted({t.removeprefix("repo:") for t in tags if _REPO_TAG.fullmatch(t)}):
@@ -590,6 +595,7 @@ def parse_document(
     previous_sections: Sequence[DocSection],
     previous_text: str = "",
     hidden: Sequence[tuple[int, int]] = (),
+    placed: bool = False,
 ) -> ParsedDocument:
     """The sections (keys carried from `previous_sections`), the repository scope, the
     explicit anchors, the automatic candidates and the text warnings of one revision.
@@ -598,7 +604,8 @@ def parse_document(
     the passages the original hid (`hidden_text.row_ranges`), the ranges its chunks were
     cut apart at. Headings, markers and names are read with them blanked, so hidden text
     opens no section and declares or anchors nothing; bodies and their hashes come from
-    `text`."""
+    `text`. `placed`: a repository's own document written into a collection, whose
+    names are no anchors (`repository_scope`)."""
     seen = blank_ranges(text, hidden)  # `text` itself when nothing is hidden
     sections = keyed(source_uri, text, previous_sections, previous_text=previous_text, shape=seen)
     fm = frontmatter
@@ -609,6 +616,7 @@ def parse_document(
         frontmatter_repo_id=frontmatter_repo_id,
         document_repo=rules.document_repo,
         document_repo_ref=rules.document_repo_ref,
+        placed=placed,
     )
     decl = _Declarations(sections)
     decl.frontmatter(fm)

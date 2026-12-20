@@ -32,7 +32,11 @@ _COLUMNS = (
 
 
 async def put(invite: Invite, *, ch: _CHClient | None = None) -> None:
-    """The invitation's row, journalled (`governance_journal.governed_write`)."""
+    """The invitation's row, journalled (`governance_journal.governed_write`). Under
+    Postgres one the table cannot store is refused before the journal reads or records
+    anything."""
+    if pg.enabled():
+        pg_invites.refuse(invite)
     await governance_journal.governed_write(TABLE, [invite.row()], lambda: _put(invite, ch=ch))
 
 

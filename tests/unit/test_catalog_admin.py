@@ -580,12 +580,58 @@ async def test_a_move_takes_both_leases_in_name_order_and_needs_a_card(world: Ca
     assert world.leases == ["archive", NS]  # a move within one namespace does nothing
 
 
+async def test_a_move_sent_again_after_it_ended_keeps_the_moved_card(world: CardWorld) -> None:
+    """Fails when a move whose `from` card is already written back blank writes that
+    blank card over the one it moved: a set call sent again after a cut would lose it."""
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    moved, left = world.written()
+    world.store("archive", "repo:r1", "", description=moved["description"])
+    world.store(NS, "repo:r1", "", **catalog_store.blank_changes())
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    assert world.written() == [moved, left]
+
+
 async def test_a_move_waits_for_the_fleet(world: CardWorld) -> None:
     world.store(NS, "repo:r1", "", description="Holds the design notes")
     world.fleet_ready = False
     with pytest.raises(OverloadedError):
         await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
     assert world.written() == [] and world.leases == []
+
+
+async def test_a_repository_set_moved_takes_its_card_and_the_sent_fields_in_one_write(
+    world: CardWorld,
+) -> None:
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    card = await catalog_admin.repository_card(
+        ORG, "col-x", "r1", {"tags": ["team:a"]}, origins=(), moved_from=NS
+    )
+    moved, left = world.written()
+    assert (moved["namespace"], moved["description"], moved["tags"]) == (
+        "col-x",
+        "Holds the design notes",
+        ["team:a"],
+    )
+    assert left["namespace"] == NS and left["description"] == ""
+    assert card.tags == ["team:a"] and world.leases == ["col-x", NS]
+
+
+@pytest.mark.parametrize("refused", ["tag", "items"])
+async def test_a_refused_card_field_moves_no_card(
+    world: CardWorld, monkeypatch: pytest.MonkeyPatch, refused: str
+) -> None:
+    """Fails when a set call whose card fields are refused, by the lint or by the item
+    bound over the card that would move, moves the card to the collection while the
+    option stays: the documents' card would sit where none of them are."""
+    monkeypatch.setattr(catalog_admin.card, "ITEM_CARD_ENTRIES_MAX", 1)
+    world.store(NS, "repo:r1", "", item_descriptions={"a.md": "A page"})
+    sent: dict[str, Any] = (
+        {"tags": ["repo:abc"]} if refused == "tag" else {"item_descriptions": {"b.md": "B"}}
+    )
+    with pytest.raises(ValidationError):
+        await catalog_admin.repository_card(ORG, "col-x", "r1", sent, origins=(), moved_from=NS)
+    assert world.written() == []
 
 
 async def test_a_repository_set_without_card_fields_reads_its_card_only(world: CardWorld) -> None:

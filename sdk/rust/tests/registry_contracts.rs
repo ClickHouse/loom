@@ -17586,6 +17586,56 @@ fn code_repo_set_documents() {
         "code.repo.set_documents:previous_body_marks"
     );
     assert_eq!(
+        encoded["collection"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:collection"
+    );
+    assert_eq!(
+        encoded["previous_collection"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:previous_collection"
+    );
+    assert_eq!(
+        encoded["link_strip_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:link_strip_prefix"
+    );
+    assert_eq!(
+        encoded["previous_link_strip_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:previous_link_strip_prefix"
+    );
+    assert_eq!(
+        encoded["link_extension"],
+        serde_json::from_str::<serde_json::Value>("\"keep\"").unwrap(),
+        "code.repo.set_documents:link_extension"
+    );
+    assert_eq!(
+        encoded["previous_link_extension"],
+        serde_json::from_str::<serde_json::Value>("\"keep\"").unwrap(),
+        "code.repo.set_documents:previous_link_extension"
+    );
+    assert_eq!(
+        encoded["link_index_names"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:link_index_names"
+    );
+    assert_eq!(
+        encoded["previous_link_index_names"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:previous_link_index_names"
+    );
+    assert_eq!(
+        encoded["path_tag_segments"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.repo.set_documents:path_tag_segments"
+    );
+    assert_eq!(
+        encoded["previous_path_tag_segments"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.repo.set_documents:previous_path_tag_segments"
+    );
+    assert_eq!(
         encoded["card"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "code.repo.set_documents:card"
