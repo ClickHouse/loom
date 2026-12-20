@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -745,6 +746,7 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
     rewritten."""
     rewritten, step = 0, current_saga()[1]
+    run = uuid.uuid4().hex[:8]  # names this run's rewrites apart from every other run's
     for rewrites in range(_PEOPLE_PASSES + 1):
         heads = await pg_steps.scrub_pg_document_people(org, spellings)
         named = {*heads.addresses, *await living_steps.documents_naming(org, spellings)}
@@ -755,10 +757,12 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
             # too: no wait follows that rewrite, so a write may still store the name.
             break
         # The rewrite's count gates its mutation: read where the address read was, it
-        # finds the versions that read found. A later rewrite is the same statement
-        # again: under its own step name its mutation has its own tag, so the wait
-        # reads its state, not the finished one's.
-        with sequential_reads(), step_scope(f"{step}#{rewrites}" if rewrites else step):
+        # finds the versions that read found. Every rewrite is the same statement, in
+        # this run and in a run the saga repeats: under a step name of its own its
+        # mutation has its own tag, so the wait reads its state, never that of a
+        # finished one. A run repeated while a rewrite's mutation is pending sends its
+        # own, which ends after the pending one.
+        with sequential_reads(), step_scope(f"{step}#{run}.{rewrites}"):
             rewritten += await living_steps.scrub_document_people(org, spellings)
         await _wait_out_writes(org, named, sleep)
     log.warning(

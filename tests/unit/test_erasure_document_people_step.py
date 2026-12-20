@@ -202,15 +202,36 @@ async def test_each_rewrite_of_a_run_tags_its_own_mutation(
 ) -> None:
     """Fails when a later rewrite of one run carries the tag of the first: the wait for
     a mutation reads the newest command with its tag, and one created in the same second
-    as the finished first would end the wait before the rewrite did. The first keeps the
-    step's own tag, which a run that is repeated finds its pending mutation by."""
+    as the finished first would end the wait before the rewrite did. Fails too when a
+    rewrite carries the step's own tag, which the same rewrite of every run would
+    share."""
     stores = _Stores(monkeypatch)
     stores.found = [[A], [A], [A]]
     with mutations.saga_scope("e1"), mutations.step_scope("documents.tombstone"):
         own = mutations.mutation_tag("loom.documents", "UPDATE", "1", {})
         assert await stores.run() == 6
         assert mutations.current_saga() == ("e1", "documents.tombstone")
-    assert stores.tags[0] == own and len(set(stores.tags)) == 3
+    assert own not in stores.tags and len(set(stores.tags)) == 3
+
+
+async def test_no_rewrite_of_a_repeated_run_carries_a_tag_of_the_run_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rewrite of a run the saga repeats carries the tag of a rewrite of the
+    run before: that run's command is finished, the wait for a mutation reads the newest
+    command listed with its tag, and a store that lists the new command a moment after
+    it took it would end the wait on the finished one, before the rewrite did."""
+    stores = _Stores(monkeypatch)
+    passes = saga_steps._PEOPLE_PASSES
+    stores.found = [[A]] * (passes + 1) + [[A]]
+    with mutations.saga_scope("e1"), mutations.step_scope("documents.tombstone"):
+        with pytest.raises(StepClaimBusy):
+            await stores.run()
+        before = list(stores.tags)
+        assert await stores.run() == 2
+    again = stores.tags[len(before) :]
+    assert len(before) == passes and len(again) == 1
+    assert not set(before) & set(again)
 
 
 async def test_a_name_still_found_after_the_last_rewrite_fails_the_step(
