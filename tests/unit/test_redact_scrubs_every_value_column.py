@@ -604,15 +604,18 @@ def test_the_record_purge_reaches_every_table_that_holds_a_record() -> None:
     record table added without its purge fails here."""
     from tests.unit.schema_ddl import columns, tables
 
-    # The governance outbox's record_id names a governance record, not a kind record.
+    # The governance outbox's record_id names a governance record, not a kind record. A
+    # lineage edge's record_ids name the decision versions it supports, and its quotes are
+    # the source document's words, not a record's fields.
+    named_only = {"governance_outbox", "decision_sources"}
     holding = {
         f"loom.{t}"
         for t in tables()
-        if any("record_id" in c for c in columns(t)) and t != "governance_outbox"
+        if any("record_id" in c for c in columns(t)) and t not in named_only
     }
     scrubs = redaction.kind_record_scrubs("acme", "shop", "customer", [_MID], ["decision"])
     assert {s.table for s in scrubs} == holding
-    assert len(scrubs) == len(holding) == 4
+    assert len(scrubs) == len(holding) == 5
     for s in scrubs:
         assert s.update == f"DELETE FROM {s.table}"
         assert s.where.startswith("org = {org:String} AND namespace = {ns:String} ")

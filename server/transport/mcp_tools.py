@@ -85,6 +85,7 @@ from server.transport.mcp_descriptions import (
     OP_POINTERS,
     UNCONFIRMED_LEADS,
     coding_search_description,
+    every_tag_to_document_search,
 )
 from server.transport.mcp_descriptions import (
     TOOL_DESCRIPTIONS as _TOOL_DESCRIPTIONS,
@@ -176,15 +177,28 @@ def _synthetic_tool_descriptors(
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
             props = d["inputSchema"]["properties"]
             d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
+            if "tags_every" in unlisted:
+                d["description"] = every_tag_to_document_search(d["description"])
     return out
 
 
 # The loom_search fields a tier's listing leaves out, since the listing sits at its
 # ceiling; a call that sends one is still served. The coding and tasks tiers leave out
-# the section options and the live deadline, and the coding tier the date window too.
+# the section options, the live deadline and the every-tag and excluded-tag filters,
+# and the coding tier the date window too.
 _UNLISTED_SEARCH_FIELDS: dict[str, frozenset[str]] = {
-    "coding": frozenset({"since", "until", "sections", "coverage", "live_deadline_ms"}),
-    "tasks": frozenset({"sections", "coverage", "live_deadline_ms"}),
+    "coding": frozenset(
+        {
+            "since",
+            "until",
+            "tags_every",
+            "exclude_tags",
+            "sections",
+            "coverage",
+            "live_deadline_ms",
+        }
+    ),
+    "tasks": frozenset({"tags_every", "exclude_tags", "sections", "coverage", "live_deadline_ms"}),
 }
 
 
@@ -203,6 +217,20 @@ _SECTION_OPTIONS: dict[str, Any] = {
         "enum": list(get_args(CoverageView)),
         "default": "summary",
         "description": "full lists every leg and namespace.",
+    },
+}
+
+
+# loom_search's tag options beside `tags`: every tag, and the tags to leave out.
+_TAG_OPTIONS: dict[str, Any] = {
+    "tags_every": {
+        "type": "boolean",
+        "description": "Require every one of `tags`, not any one.",
+    },
+    "exclude_tags": {
+        "type": "array",
+        "items": {"type": "string"},
+        "description": "Leave out memory and documents carrying any of these.",
     },
 }
 
@@ -255,8 +283,8 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "no namespace argument. Under a code scope, defect reports also "
                 "get a duplicate verdict. Do NOT call for general "
                 "knowledge, arithmetic, or code/syntax help. Documents by line "
-                "(string or regex): knowledge.grep; by date, folder, format, block "
-                "type or every tag: knowledge.search. " + UNCONFIRMED_LEADS
+                "(string or regex): knowledge.grep; by date, folder, format or block "
+                "type: knowledge.search. " + UNCONFIRMED_LEADS
             ),
             "inputSchema": {
                 # `namespace` / `namespace_scope` deliberately omitted: the
@@ -288,6 +316,7 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                             "`project:<folder>` and `repo:<id>` (the id in the session primer)."
                         ),
                     },
+                    **_TAG_OPTIONS,
                     "recipe": {
                         "type": "string",
                         # search.query's own values, so listing and validation agree.

@@ -402,19 +402,24 @@ async def _locate_once(org: str, namespace: str, now: datetime, timeout_s: float
     key = (org, namespace, request_scope())
     running = _locating.get(key)
     if running is None or running.done():
-        running = asyncio.create_task(_bounded_locate(org, namespace, key[2], now, timeout_s))
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        running = asyncio.create_task(_bounded_locate(org, namespace, key[2], now, deadline))
         _locating[key] = running
         running.add_done_callback(lambda ended: _located_ended(key, ended))
     return await asyncio.shield(running)
 
 
 async def _bounded_locate(
-    org: str, namespace: str, scope: ReadFilters, now: datetime, timeout_s: float
+    org: str, namespace: str, scope: ReadFilters, now: datetime, deadline: float
 ) -> _Located:
-    """The statements and the walk of the names both end at the deadline: a locate no
-    caller waits for any more must not hold the next ones."""
-    async with asyncio.timeout(timeout_s):
-        with statement_timeout(timeout_s):
+    """The statements and the walk of the names end, on this side, at `deadline`: the
+    loop time by which the caller that started the locate must answer, however late the
+    task first runs. A locate no caller waits for any more must not hold the next ones,
+    and one that first runs past its deadline sends nothing."""
+    if (left_s := deadline - asyncio.get_running_loop().time()) <= 0:
+        raise TimeoutError
+    async with asyncio.timeout_at(deadline):
+        with statement_timeout(left_s):
             return await _locate_kept(org, namespace, scope, now)
 
 

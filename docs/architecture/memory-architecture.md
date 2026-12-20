@@ -2442,7 +2442,9 @@ lightweight `DELETE` on each of `loom.memory_records`, `loom.memory_record_versi
 `loom.memory_record_fields` and `loom.memory_record_conflicts`, bounded by org, namespace,
 the `decision` schema and, where the sort key has it, the key. A conflict row goes when it
 names a deleted record as its prior or incoming one, since it holds that record's value of
-the field. The purge runs after the version rows are scrubbed and before the key's
+the field, and a proposal of the key in `loom.decision_proposals` when it is built on a
+deleted record (`base_record_id`), since it holds that record with the changes its source
+stated. The purge runs after the version rows are scrubbed and before the key's
 embedding and chunk purges; a failed read or purge fails the redaction, and
 `records_deleted` counts the records. The mirror `loom.memory_record_versions` is purged
 last, because the purge finds a record by its version rows: a repeat reaches what a failed

@@ -767,9 +767,10 @@ flowchart TD
   erasure's `entity_names.prune` step runs before the user's graph links and memory rows
   go. It first waits, at most 15 s in all, for the graph projections recorded in flight
   in the user's namespaces: a projection a write started checks its memory row once and
-  writes its map rows and blocking keys after. A projection with no record, or one still
-  running after those 15 s, can write a removed name's map row or blocking key after the
-  prune, which stays until a namespace erasure deletes it. The step reads the names those rows hold and keeps the ones another writer's row or a
+  writes its map rows and blocking keys after. A projection with no record, or one that
+  runs longer than 15 s, can write a removed name's map row or blocking key after the
+  prune, which stays until a namespace erasure deletes it. The step reads the names the
+  user's graph links and memory rows hold and keeps the ones another writer's row or a
   person's identity decision still names. A row of a user whose own erasure will still
   run holds no name, so two users erased at once do not keep the names only they shared.
   It points each mention mapped onto a removed name back at itself, and deletes every map

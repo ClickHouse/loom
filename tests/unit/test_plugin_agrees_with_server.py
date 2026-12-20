@@ -522,8 +522,10 @@ def test_the_document_search_section_names_what_the_op_takes() -> None:
         assert named <= sent, f"{where}: no argument of {op}: {sorted(named - sent)}"
         assert named == filters, f"{where} does not name {sorted(filters - named)}"
         assert "tags_every: true" in tokens, where
-        # The passage says `loom_search` takes `since`, `until` and `tags` of these.
-        assert named & set(SearchInput.model_fields) == {"since", "until", "tags"}, where
+        # The passage says `loom_search` takes `since`, `until`, `tags` and `tags_every`
+        # of these.
+        taken = {"since", "until", "tags", "tags_every"}
+        assert named & set(SearchInput.model_fields) == taken, where
     assert not mcp_op.is_hidden(op)
     assert mcp_op.reachable(OPERATIONS_BY_NAME[op], "coding")
 

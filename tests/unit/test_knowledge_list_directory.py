@@ -234,12 +234,15 @@ def test_rows_at_read_the_addresses_asked_with_their_chunk_counts() -> None:
     assert [(r["source_uri"], r["chunk_count"]) for r in rows] == [("docs/a.md", 2)]
     rows = asyncio.run(documents_repo.list_rows_at("o", wanted, include_superseded=True, ch=ch))
     assert sorted(r["source_uri"] for r in rows) == ["docs/a.md", "docs/b.md"]
-    # The source listing adds the storage address and format when it serves a copy.
-    copy_fields = {"stored_at", "stored_format"}
+    # The source listing adds the storage address, format and source id when it serves a copy.
+    copy_fields = {"stored_at", "stored_format", "source_id"}
     assert set(rows[0]) == set(documents_repo.DocumentListRow.__annotations__) - copy_fields
     owners = asyncio.run(documents_repo.owner_rows_at("o", wanted, ch=ch))
     assert [r["source_uri"] for r in owners] == ["docs/a.md"]
-    assert set(owners[0]) == set(documents_repo.DocumentOwnerRow.__annotations__) - {"stored_at"}
+    owner_copy_fields = {"stored_at", "source_id"}
+    assert (
+        set(owners[0]) == set(documents_repo.DocumentOwnerRow.__annotations__) - owner_copy_fields
+    )
 
 
 class _Capture:

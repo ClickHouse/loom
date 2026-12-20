@@ -8171,6 +8171,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {
         "contains_whole": "",
+        "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
@@ -8201,10 +8202,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
     "search.query": {
+        "exclude_tags": "",
         "include_turns": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "since": "",
+        "tags_every": "",
         "until": "",
     },
     "session.brief_list": {
@@ -21272,6 +21275,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -21317,6 +21321,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     since_seconds: NotRequired[Optional[int]]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
@@ -35216,6 +35221,8 @@ class SearchQueryInput(TypedDict, total=False):
     phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]
@@ -35250,6 +35257,8 @@ class SearchQueryBody(TypedDict, total=False):
     phrase: NotRequired[Optional[str]]
     top_k: NotRequired[int]
     tags: NotRequired[list[str]]
+    tags_every: NotRequired[bool]
+    exclude_tags: NotRequired[list[str]]
     kinds_first: NotRequired[list[str]]
     namespace_scope: NotRequired[Optional[Literal["this", "all_mine"]]]
     known_as_of: NotRequired[Optional[str]]

@@ -36,7 +36,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { hookClient } from "../lib/hook-client.mjs";
 import {
-  envNumber,
   envSwitch,
   gitToplevel,
   pathUnder,
@@ -45,7 +44,6 @@ import {
   promptRecallMode,
   readStdinJson,
   repoHeader,
-  requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
   resolveToken,
@@ -64,13 +62,14 @@ import {
 } from "../lib/prompt-pack.mjs";
 import {
   acceptedSections,
-  DEFAULT_MAX_CHARS,
   heldCommits,
   leftToFileHook,
   MEMORY_SECTIONS,
   RECALL_SECTIONS,
   recallBody,
+  recallBoundMs,
   recallPayload,
+  recallSettings,
   renderRecall,
 } from "../lib/prompt-recall.mjs";
 import { readCache } from "../lib/repo-due.mjs";
@@ -83,13 +82,7 @@ const MODE = promptRecallMode();
 const ENABLED = planeEnabled("memory") && MODE !== "off";
 // loom-file-context's own switch: off, no read of a file adds a record.
 const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
-const MIN_CONF = envNumber("LOOM_PROMPT_RECALL_MIN_CONF", 0.5, { min: 0, max: 1 });
-const TOP_K = Math.round(envNumber("LOOM_PROMPT_RECALL_TOP_K", 3, { min: 1, max: 5 }));
-const BUDGET = Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000 }));
-const MAX_CHARS = Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200 }));
-
-// context.pack's `deadline_ms` takes no more than a minute.
-const MAX_DEADLINE_MS = 60000;
+const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS } = recallSettings();
 
 // The most prompts of a session that ask for past-session turns.
 const HISTORY_PASSES = 3;
@@ -236,9 +229,7 @@ async function main() {
   const cwd = payload.cwd || process.cwd();
   const scope = resolveScope(cwd);
   const excludeKeys = await rowsInOwnLines(payload.session_id, prompt, token, cwd, scope);
-  // One number for both ends: the hook stops waiting at `bound`, and the server
-  // answers with the sections that finished by three quarters of it (`deadline_ms`).
-  const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
+  const bound = recallBoundMs();
   const res = await postBounded(
     "context.pack",
     recallBody(scope, payload, prompt, {

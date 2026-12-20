@@ -155,9 +155,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole
-    # identifiers answers every chunk that holds the literal anywhere.
+    # identifiers answers every chunk that holds the literal anywhere, and one a release
+    # behind leaves no tag out.
     "knowledge.search": {
         "contains_whole": "",
+        "exclude_tags": "",
         "include_hidden": "",
         "include_turns": "",
         "lifecycle": "",
@@ -203,14 +205,16 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # were the pull request's, and lists no presence of other namespaces' runs; it names
     # `pr_number` and `my_repos` in `ignored_args`.
     "run.active": {"my_repos": "", "pr_number": ""},
-    # A window, as for memory.search; `include_turns` as for knowledge.search. A server a
-    # release behind gives the live sources its own deadline and names `live_deadline_ms`
-    # in `ignored_args`.
+    # A window and the tag fields, as for memory.search; `include_turns` as for
+    # knowledge.search. A server a release behind gives the live sources its own deadline
+    # and names `live_deadline_ms` in `ignored_args`.
     "search.query": {
+        "exclude_tags": "",
         "include_turns": "",
         "lifecycle": "",
         "live_deadline_ms": "",
         "since": "",
+        "tags_every": "",
         "until": "",
     },
     # A server a release behind lists the namespace's briefs unfiltered, closed workstreams

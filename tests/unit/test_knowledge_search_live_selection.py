@@ -34,6 +34,7 @@ _SOURCES = [{"namespace": "team", "name": "drive"}, {"namespace": "home", "name"
 # One value away from the default for every filter on stored chunks.
 _FILTER_VALUES = {
     "tags": ["runbook"],
+    "exclude_tags": ["draft"],
     "since_seconds": 60,
     "since": datetime(2020, 1, 1, tzinfo=UTC),
     "until": datetime(2020, 1, 1, tzinfo=UTC),
