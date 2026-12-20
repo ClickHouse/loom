@@ -14511,3 +14511,147 @@ def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(
     other = send(ben)
     assert other.status_code == 200, other.text[:300]
     assert not replayed(other) and not other.json().get("idempotent_replay"), other.text[:300]
+
+
+@dataclasses.dataclass
+class _PlacedRepo:
+    org: str
+    code_ns: str
+    col: str  # the collection the repository's documents are written into
+    uri: str  # a document of the repository there
+    nonce: str  # in that document's text
+    owner: str  # the person who created the collection, its admin
+
+    def owner_token(self, mint: Any) -> str:
+        return mint(
+            org=self.org,
+            namespaces=[self.code_ns, self.col],
+            roles=["admin"],
+            subject=self.owner,
+            is_service_account=False,
+        )
+
+
+@pytest.fixture
+def placed_repo(control_plane_url: str, mint_test_token) -> typing.Iterator[_PlacedRepo]:
+    """A repository of a fresh org, open to its readers, whose documents option names a
+    collection its owner created, with a document of the repository there and the head row
+    a pass leaves with the documents in the collection; its row is made inactive
+    afterwards."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.remote import repo_tag
+    from server.code.store.index import CodeRepo
+
+    tag = uuid.uuid4().hex[:8]
+    org, code_ns, name = unique_org("leak-placed"), f"code-placed-{tag}", f"acme/placed-{tag}"
+    col, nonce = f"col-placed-{tag}", _canary()
+    rid = repo_tag(repo_registry.remote_for(name)).removeprefix("repo:")
+    head = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=name,
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+        )
+        await CodeRepo().set_state(org, code_ns, "git_head", head)
+
+    async def brought() -> None:
+        row = docs.Brought(head=head, count=1, repo_id=rid, namespace=col, dated=True)
+        await CodeRepo().set_state(org, code_ns, docs.HEAD_KEY, row.head, detail=row.detail())
+
+    async def unregister() -> None:
+        await CodeRepo().deactivate_code_repo(org, code_ns)
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+    placed_at = _PlacedRepo(org, code_ns, col, "", nonce, f"owner-{tag}@example.com")
+    owner = placed_at.owner_token(mint_test_token)
+    made = _post(control_plane_url, owner, "collection.create", {"org": org, "namespace": col})
+    assert made.status_code == 200, made.text[:300]
+    body = {"org": org, "namespace": code_ns, "enabled": True, "collection": col}
+    placed = _post(control_plane_url, owner, "code.repo.set_documents", body)
+    assert placed.status_code == 200 and placed.json()["collection"] == col, placed.text[:300]
+    uri = docs.address(rid, f"docs/{tag}.md")
+    doc = {"org": org, "namespace": col, "agent": "owner", "source_uri": uri, "title": "Guide"}
+    added = _post(
+        control_plane_url,
+        owner,
+        "knowledge.add",
+        {**doc, "content": f"# Guide\n\nRotate the key: {nonce}\n", "tags": [f"repo:{rid}"]},
+    )
+    assert added.status_code == 200, added.text[:300]
+    _in_process.run(brought)
+    yield dataclasses.replace(placed_at, uri=uri)
+    _in_process.run(unregister)
+
+
+def test_a_reader_of_the_repository_learns_nothing_of_a_collection_it_does_not_read(
+    control_plane_url: str, placed_repo: _PlacedRepo, mint_test_token
+) -> None:
+    """A reader of the repository who is no member of the collection its documents are in
+    is told neither the collection's name nor its count by `code.repos`, and finds none of
+    its documents with `knowledge.search` or `knowledge.get`; the owner, a positive
+    control, is told and finds them."""
+    p, base = placed_repo, control_plane_url
+    owner = p.owner_token(mint_test_token)
+    reader = mint_test_token(org=p.org, namespaces=[p.code_ns], roles=["viewer"], subject="reader")
+
+    def documents(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "code.repos", {"org": p.org})
+        assert r.status_code == 200, r.text[:300]
+        (row,) = [row for row in r.json()["repos"] if row["namespace"] == p.code_ns]
+        return row["documents"], r.text
+
+    shown, _ = documents(owner)
+    assert (shown["collection"], shown["namespace"], shown["count"]) == (p.col, p.col, 1)
+    hidden, text = documents(reader)
+    assert (hidden["collection"], hidden["namespace"], hidden["count"]) == ("", "", 0)
+    assert p.col not in text and p.nonce not in text
+
+    found = {"org": p.org, "namespace": p.col, "agent": "a", "query": p.nonce, "top_k": 5}
+    hit = _post(base, owner, "knowledge.search", found)
+    assert hit.status_code == 200 and p.nonce in hit.text, hit.text[:300]
+    for op, body in (
+        ("knowledge.search", found),
+        ("knowledge.search", {**found, "namespace": p.code_ns, "namespaces": [p.col]}),
+        ("knowledge.get", {"org": p.org, "namespace": p.col, "source_uri": p.uri}),
+    ):
+        r = _post(base, reader, op, body)
+        assert r.status_code in (200, 403, 404), (op, r.status_code, r.text[:300])
+        assert p.nonce not in r.text and p.uri not in r.text, (op, r.text[:300])
+
+
+def test_a_maintainer_not_admin_of_the_collection_is_answered_as_for_a_missing_one(
+    control_plane_url: str, placed_repo: _PlacedRepo, mint_test_token
+) -> None:
+    """`code.repo.set_documents` naming a collection its caller does not administer
+    answers as it answers for a name no collection holds, byte for byte but the name and
+    the request's id, and keeps the stored collection."""
+    p, base = placed_repo, control_plane_url
+    maintainer = mint_test_token(
+        org=p.org, namespaces=[p.code_ns], roles=["admin"], subject="maintainer"
+    )
+    unknown = f"col-unknown-{uuid.uuid4().hex[:8]}"
+
+    def answer(collection: str) -> tuple[int, str]:
+        body = {"org": p.org, "namespace": p.code_ns, "enabled": True, "collection": collection}
+        r = _post(base, maintainer, "code.repo.set_documents", body)
+        rid = r.headers.get("X-Request-ID", "")
+        text = r.text.replace(rid, "<id>") if rid else r.text
+        return r.status_code, text.replace(collection, "<name>")
+
+    theirs, missing = answer(p.col), answer(unknown)
+    assert theirs[0] == 404 and "<name>" in theirs[1], theirs
+    assert theirs == missing
+    listed = _post(base, p.owner_token(mint_test_token), "code.repos", {"org": p.org})
+    (row,) = [row for row in listed.json()["repos"] if row["namespace"] == p.code_ns]
+    assert row["documents"]["collection"] == p.col

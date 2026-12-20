@@ -687,7 +687,8 @@ OPERATIONS: list[Operation] = [
         output_model=CodeRepoSetDocumentsOutput,
         handler=handle_code_repo_set_documents,
         # One state read, one card read and one state write; with card fields, the card
-        # read and one card write run under the namespace's sources lease
+        # read and one card write run under the namespace's sources lease; a new
+        # collection adds an admin check, a directory read and the card's move
         idempotent=True,
         required_role=Role.ADMIN,
         audit=True,

@@ -225,7 +225,7 @@ def test_the_row_keeps_the_address_the_upstream_id_and_the_title(
             return SimpleNamespace(marked=False)
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(source_ops, "_source_refusal", accepts)
+            patch.setattr(source_ops, "place_refusal", accepts)
             patch.setattr(source_ops.source_access, "prepare", no_plan)
             with acting_as(principal("viewer", subject="vera", namespaces=(HOME,))):
                 listed = await source_ops.handle_knowledge_source_list(
@@ -613,7 +613,7 @@ def test_a_mirrored_copy_s_title_and_upstream_id_reach_no_reader_of_the_namespac
             return []
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(source_ops, "_source_refusal", accepts)
+            patch.setattr(source_ops, "place_refusal", accepts)
             patch.setattr(source_ops.source_access, "prepare", no_plan)
             patch.setattr(source_ops.source_titles, "collect", no_titles)
             with acting_as(principal("viewer", subject="vera", namespaces=(HOME,))):
@@ -791,7 +791,7 @@ def test_an_undecodable_list_blocks_the_claim(
             return SimpleNamespace(marked=False)
 
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(source_ops, "_source_refusal", accepts)
+            patch.setattr(source_ops, "place_refusal", accepts)
             patch.setattr(source_ops.source_access, "prepare", no_plan)
             with acting_as(principal("viewer", subject="vera", namespaces=(HOME,))):
                 listed = await source_ops.handle_knowledge_source_list(

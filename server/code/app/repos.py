@@ -195,6 +195,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     readable_keys = {(c.org, c.namespace) for c in readable_entries}
     bound = await _bound_trackers()
     can_enable = _enable_checks(auth, state)
+    reads_collection = _collection_checks()
     for cfg, readable in gated:
         key = (cfg.org, cfg.namespace)
         # the class rides every row (readable or not): the view's pill and
@@ -253,11 +254,12 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                 has_maintainer=has_maintainer,
                 docs_namespace=trunk_ns,
                 primary_namespace=trunk_ns,
-                documents=_documents(
-                    trunk_ns,
+                documents=await _documents(
+                    (cfg.org, trunk_ns),
                     trunk_state,
                     repo_id=repo_documents.repo_id(cfg.git_remote, cfg.repo),
                     can_enable=maintains,
+                    reads=reads_collection,
                 ),
                 # The links as they are, said only to the maintainer
                 bound_trackers=bound(cfg.org, cfg.namespace) if my_role == "admin" else None,
@@ -393,29 +395,50 @@ async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
     }
 
 
-def _documents(
-    namespace: str, state: Any, *, repo_id: str, can_enable: bool
+async def _documents(
+    trunk: tuple[str, str],
+    state: Any,
+    *,
+    repo_id: str,
+    can_enable: bool,
+    reads: Callable[[tuple[str, str]], Awaitable[bool]],
 ) -> CodeRepoDocuments | None:
     """The repository's file documents block from its trunk's state rows (None: the
-    caller does not read the trunk): the option, what the last pass that brought the
-    tree over left, whether the caller can turn it on, and the person's text on turning
-    it on, which names the trunk, the name `loom docs enable --repo` takes. No notice
-    offers it for a repository whose files would have no address (`repo_id` ''), which
-    `code.repo.set_documents` refuses to turn on."""
+    caller does not read the trunk): the option, where the documents are and what the
+    last pass that brought the tree over left, whether the caller can turn it on, and the
+    person's text on turning it on, which names the trunk, the name `loom docs enable
+    --repo` takes. No notice offers it for a repository whose files would have no
+    address (`repo_id` ''), which `code.repo.set_documents` refuses to turn on. A reader
+    who cannot read the collection the option names, or the one that holds the
+    documents, is told neither name nor count (`reads`); a maintainer is (`can_enable`),
+    since the option they set names it and they may move the documents out of it."""
     if state is None:
         return None
+    namespace = trunk[1]
     options = (
         repo_documents.parse(_s((state.get(repo_documents.STATE_KEY) or {}).get("detail")))
         or repo_documents.Options()
     )
     row = state.get(repo_documents.HEAD_KEY) or {}
     was = repo_documents.brought(_s(row.get("value")), _s(row.get("detail")))
+    target = options.collection if options.enabled else ""
+    hidden = False
+    for collection in sorted({options.collection, was.namespace} - {""}):
+        hidden = hidden or not (can_enable or await reads((trunk[0], collection)))
+    rules = options.link_rules
     return CodeRepoDocuments(
         enabled=options.enabled,
         paths=list(options.paths),
         link_template=options.link_template,
-        namespace=namespace,
-        count=was.count,
+        namespace="" if hidden else was.namespace or namespace,
+        collection="" if hidden else options.collection,
+        link_strip_prefix=rules.strip_prefix,
+        link_extension=rules.extension,
+        link_index_names=list(rules.index_names),
+        path_tag_segments=options.path_tag_segments,
+        unavailable=was.unavailable,
+        leaving=bool(was.leaving) or bool(was.namespace and was.namespace != target),
+        count=0 if hidden else was.count,
         head=was.head,
         left_out=was.left_out,
         auto_anchors=options.auto_anchors,
@@ -428,6 +451,22 @@ def _documents(
         else mark_notes.documents_off_notice(namespace, can_enable=can_enable),
         enable_effects=mark_notes.documents_enable_effects(namespace),
     )
+
+
+def _collection_checks() -> Callable[[tuple[str, str]], Awaitable[bool]]:
+    """Whether the caller reads a collection, asked once per listing: every repository
+    whose documents are in one asks the same check. A check that could not be verified
+    says no."""
+    from server.auth.authz import row_reach
+
+    known: dict[tuple[str, str], bool] = {}
+
+    async def reads(collection: tuple[str, str]) -> bool:
+        if collection not in known:
+            known[collection] = bool(await row_reach(*collection, Role.VIEWER))
+        return known[collection]
+
+    return reads
 
 
 def _enable_checks(

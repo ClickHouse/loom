@@ -271,6 +271,8 @@ async def test_a_search_scoped_to_the_repository_returns_the_file_with_its_link(
         "media_type": "text/markdown",
         "source_link": link,
         "source_modified_at": changed,
+        # the commit that added the file
+        "source_created_at": changed,
     }
     # The comparison's page reads what the row holds, in address order.
     page = await address_copies.page(ORG, env.trunk, docs.address_prefix(rid), "", 10)
@@ -804,3 +806,164 @@ async def test_the_attached_documents_list_is_unchanged_by_a_thousand_file_docum
     # A search under the repository's scope still finds the file's document.
     hits = await env.search("restart the ingest worker", env.trunk, [])
     assert hits and hits[0].source_uri == docs.address(rid, "docs/runbook.md")
+
+
+async def _collection(env: _Env, name: str) -> str:
+    """A collection of the org, created by an admin of the repository's trunk."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.identity.api.models_collections import CollectionCreateInput
+    from server.identity.app.collections import handle_collection_create
+    from server.operations.base import Role
+
+    col = f"col-{name}-{os.urandom(3).hex()}"
+    set_current_auth(
+        AuthInfo(
+            subject="maintainer@example.com",
+            org=ORG,
+            namespaces=(col, env.trunk),
+            roles=(Role.WRITER, Role.ADMIN),
+            is_service_account=False,
+        )
+    )
+    try:
+        await handle_collection_create(CollectionCreateInput(org=ORG, namespace=col))
+    finally:
+        set_current_auth(None)
+    return col
+
+
+SITE = "https://docs.example.com/{doc_path}"
+SETUP = "# Setup\n\nInstall the ferret scheduler before the first deploy.\n"
+
+
+async def test_documents_written_into_a_collection_are_read_there_and_come_back(
+    env: Any,
+) -> None:
+    """Fails when a collection target leaves a document in the trunk, when the collection's
+    search does not find a file with its site link, path facets and creation date, when
+    clearing the target leaves a document in the collection or none in the trunk, or when
+    either move retires another repository's document in the collection."""
+    from server.code.app.index import repo_documents as leg
+    from server.code.domain.index import repo_documents as docs
+    from server.knowledge.app import address_copies
+
+    rid = docs.repo_id(REMOTE, "acme/handbook")
+    prefix = docs.address_prefix(rid)
+    col = await _collection(env, "handbook")
+    other = docs.address("0123456789", "notes.md")
+    await env.add(col, other, "# Notes\n\nAnother repository's note on the ferret scheduler.\n")
+    env.repository.commit({"README.md": README})
+    head = env.repository.commit({"docs/src/a/README.md": RUNBOOK, "docs/src/a/setup.md": SETUP})
+
+    out = await env.set_documents(
+        enabled=True,
+        link_template=SITE,
+        collection=col,
+        link_strip_prefix="docs/src/",
+        link_extension=".html",
+        link_index_names=["README"],
+        path_tag_segments=2,
+    )
+    assert (out.collection, out.previous_collection, out.path_tag_segments) == (col, "", 2)
+    await env.run_leg(head)
+
+    assert await address_copies.page(ORG, env.trunk, prefix, "", 10) == []
+    placed = await address_copies.page(ORG, col, prefix, "", 10)
+    assert [c.source_uri for c in placed] == [
+        docs.address(rid, "README.md"),
+        docs.address(rid, "docs/src/a/README.md"),
+        docs.address(rid, "docs/src/a/setup.md"),
+    ]
+    hits = await env.search("install the ferret scheduler", col, [])
+    (hit,) = [h for h in hits if h.source_uri == docs.address(rid, "docs/src/a/setup.md")]
+    assert hit.source_link == "https://docs.example.com/a/setup.html"
+    assert set(hit.tags) == {"source-kind:repo_file", f"repo:{rid}", "path:a"}
+    held = await address_copies.held(ORG, col, docs.address(rid, "docs/src/a/README.md"))
+    assert held is not None and held.actor == leg.ACTOR
+    metadata = json.loads(held.metadata)
+    assert metadata["source_link"] == "https://docs.example.com/a/index.html"
+    added = datetime.fromtimestamp(_FIRST_DAY + 86_400, UTC).isoformat()
+    assert (metadata["source_created_at"], metadata["repo_path_segments"]) == (added, "2")
+    brought = await env.brought()
+    assert (brought.namespace, brought.leaving, brought.dated) == (col, (), True)
+
+    # The target cleared: one pass takes the documents out of the collection and writes
+    # them in the trunk, and the other repository's document stays.
+    await env.set_documents(enabled=True, link_template=SITE, collection="")
+    await env.run_leg(head)
+    assert await address_copies.page(ORG, col, prefix, "", 10) == []
+    back = await address_copies.page(ORG, env.trunk, prefix, "", 10)
+    assert [c.source_uri for c in back] == [c.source_uri for c in placed]
+    assert await address_copies.held(ORG, col, other) is not None
+    brought = await env.brought()
+    assert (brought.namespace, brought.leaving) == ("", ())
+
+
+async def test_a_repository_with_documents_in_a_collection_is_removed_only_once_they_left(
+    env: Any,
+) -> None:
+    """Fails when `code.repo.remove` retires a repository whose documents are in a
+    collection, which its erasure would leave behind, or still refuses it once the
+    documents are off and a pass took them out."""
+    from server.code.api.models_repos import CodeRepoRemoveInput
+    from server.code.app import repo_admin
+    from server.code.domain.index import repo_documents as docs
+    from server.core.errors import PreconditionFailedError
+    from server.knowledge.app import address_copies
+
+    rid = docs.repo_id(REMOTE, "acme/handbook")
+    col = await _collection(env, "removal")
+    head = env.repository.commit({"README.md": README})
+    await env.set_documents(enabled=True, collection=col)
+    await env.run_leg(head)
+    assert len(await address_copies.page(ORG, col, docs.address_prefix(rid), "", 10)) == 1
+
+    remove = CodeRepoRemoveInput(org=ORG, namespace=env.trunk, confirm=env.trunk)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await repo_admin.handle_code_repo_remove(remove)
+    assert refused.value.to_detail()["code"] == "DOCUMENTS_PLACED"
+
+    # Off: still refused until a pass takes the documents out of the collection.
+    await env.set_documents(enabled=False)
+    with pytest.raises(PreconditionFailedError):
+        await repo_admin.handle_code_repo_remove(remove)
+    await env.run_leg(head)
+    assert await address_copies.page(ORG, col, docs.address_prefix(rid), "", 10) == []
+    assert (await env.brought()).leaving == ()
+    await repo_admin._require_retirable(env.cfg)
+
+
+async def test_a_collection_the_maintainer_does_not_administer_reads_as_a_missing_one(
+    env: Any,
+) -> None:
+    """Fails when `code.repo.set_documents` answers a maintainer of the repository who is
+    not an admin of a collection otherwise than it answers a name no collection holds,
+    or stores that collection."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core.errors import NotFoundError
+    from server.operations.base import Role
+
+    col = await _collection(env, "restricted")
+    unknown = f"col-unknown-{os.urandom(3).hex()}"
+    set_current_auth(
+        AuthInfo(
+            subject="other-maintainer@example.com",
+            org=ORG,
+            namespaces=(env.trunk,),
+            roles=(Role.WRITER, Role.ADMIN),
+            is_service_account=False,
+        )
+    )
+    answers = []
+    try:
+        for name in (col, unknown):
+            with pytest.raises(NotFoundError) as missing:
+                await env.set_documents(enabled=True, collection=name)
+            answers.append(json.dumps(missing.value.to_detail()).replace(name, "<name>"))
+    finally:
+        set_current_auth(None)
+    assert answers[0] == answers[1]
+    assert "<name>" in answers[0]
+    assert (await env.set_documents(enabled=False)).collection == ""

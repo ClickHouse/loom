@@ -144,6 +144,33 @@ the markers with the table's other rows.
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### A repository's own documents in a collection
+
+A repository's Markdown files are no source: the code ingest pass writes them from the
+mirror it holds ([Markdown files as documents](../features/code-index/repositories.md#markdown-files-as-documents)).
+Its option can name a collection instead of the trunk code namespace, and the pass takes
+the place a source takes:
+
+- The collection is checked as a source's namespace is (`sources.place_refusal`): a
+  personal, inactive or unknown one takes no documents. `code.repo.set_documents` answers
+  such a collection, and one the caller does not administer, as a missing namespace; the
+  pass, finding it so later, writes and retires nothing and records
+  `collection_unavailable`.
+- In a collection the pass reads only its own addresses, `repo-doc:<repo id>:`, under its
+  own actor, so it never retires a source's copies or another repository's documents.
+  In the trunk, which belongs to one repository, it reads every address it wrote.
+- A move between namespaces retires first and writes after, across passes when the
+  budget runs out; the head row's `leaving` lists each (namespace, repository id) still
+  to retire, so a cut pass resumes and the repository's removal waits
+  (`DOCUMENTS_PLACED`). A move keeps no per-document setting: those settings belong to
+  the namespace the document was in.
+- A document in a collection is placed: anchoring reads it as scoping no repository
+  (`scope_via` `placed`), so no anchor, mark or automatic anchor follows it, and the
+  repository's anchor switches keep governing only the documents that scope it.
+- The repository's document set card follows the documents
+  (`catalog_admin.move_card`), so the collection's catalogue describes the set where it
+  is read.
+
 ### A file a required suite holds
 
 A file whose write a [required regression suite](regression-suites.md#every-write-of-a-document)

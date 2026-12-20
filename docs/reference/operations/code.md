@@ -1765,7 +1765,12 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `enabled` | `bool` | required | True keeps one document for each selected Markdown file; false retires the documents the pass wrote. |
 | `paths` | `list[str]` | *(computed)* | Globs relative to the repository root, at most 20; [] (the default) selects every file whose name ends in `.md`. |
-| `link_template` | `str` | `''` | The template of each document's link to the code host, an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link. |
+| `link_template` | `str` | `''` | The template of each document's link, an https URL with `{branch}`, `{path}`, `{commit}` (the commit the file was read at) and `{doc_path}` (the path under the link rules below), such as `https://github.com/owner/name/blob/{commit}/{path}`… |
+| `collection` | `str \| None` | `None` | A collection of this org (`col-...`) the documents are written into instead of the repository's own code namespace, which needs admin on it; '' moves them back there. |
+| `link_strip_prefix` | `str \| None` | `None` | Removed from the start of each path before `{doc_path}` is built, such as `docs/src/`. |
+| `link_extension` | `str \| None` | `None` | `keep` (each file's own extension), '' (none) or `.ext`, replacing `.md` or `.markdown` in `{doc_path}`, such as `.html`. |
+| `link_index_names` | `list[str] \| None` | `None` | Basenames, without their extension, written as `index` in `{doc_path}`, such as `README`; at most 8. |
+| `path_tag_segments` | `int \| None` | `None` | How many directory levels under the strip prefix become `path:` tags, 0 to 8. |
 | `auto_anchors` | `bool \| None` | `None` | Whether names written as code in the documents this repository scopes become anchors, in its own documents and in every namespace's; None keeps the stored value. |
 | `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. |
 | `body_marks` | `Literal['demote', 'label'] \| None` | `None` | How a body-only change of the code marks a section: `demote` ranks it below fresh ones, `label` lists and labels it and sorts it last. |
@@ -1789,6 +1794,16 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `previous_auto_anchor_exclude` | `list[str]` |  |
 | `body_marks` | `Literal['demote', 'label']` | How a body-only change marks a section, as stored and before this call. |
 | `previous_body_marks` | `Literal['demote', 'label']` |  |
+| `collection` | `str` | The collection the documents are written into, as stored and before this call; '' for the trunk code namespace. |
+| `previous_collection` | `str` |  |
+| `link_strip_prefix` | `str` | The link rules as stored, and before this call. |
+| `previous_link_strip_prefix` | `str` |  |
+| `link_extension` | `str` |  |
+| `previous_link_extension` | `str` |  |
+| `link_index_names` | `list[str]` |  |
+| `previous_link_index_names` | `list[str]` |  |
+| `path_tag_segments` | `int` | The `path:` facet levels as stored, and before this call. |
+| `previous_path_tag_segments` | `int` |  |
 | `card` | `SourceCardSummary \| None` | The document set's card as stored, with this call's lint advice; an older server answers none. |
 
 ## `code.repo.set_pr_decisions`

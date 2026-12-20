@@ -9,7 +9,12 @@ from pydantic import BaseModel, Field, field_validator
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
 from server.code.domain.index.remote import RepoReference
-from server.code.domain.index.repo_documents import BodyMarks
+from server.code.domain.index.repo_documents import (
+    MAX_INDEX_NAMES,
+    MAX_PATH_TAG_SEGMENTS,
+    MAX_STRIP_PREFIX_CHARS,
+    BodyMarks,
+)
 from server.code.domain.pr_decisions import ReadBackCause
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.erasure.api.erasure import NAMESPACE_LIST_MAX
@@ -73,9 +78,29 @@ class CodeRepoDocuments(BaseModel):
     paths: list[str] = Field(default_factory=list)
     # The template of each document's link; '' writes documents with no link.
     link_template: str = ""
-    # The namespace the documents are in: the repository's trunk code namespace.
-    # `knowledge.search` reads them with this namespace in `namespaces`.
+    # The namespace the documents are in: the repository's trunk code namespace, or the
+    # collection the last pass wrote them into. `knowledge.search` reads them with this
+    # namespace in `namespaces`. '' when they are in a collection you cannot read.
     namespace: str = ""
+    # The collection the option writes the documents into; '' for the trunk code
+    # namespace, and when it is a collection you cannot read.
+    collection: str = ""
+    # Removed from the start of each path before the link's `{doc_path}` is built.
+    link_strip_prefix: str = ""
+    # What replaces `.md` or `.markdown` in `{doc_path}`: `keep` (each file's own), ''
+    # (none) or `.ext`.
+    link_extension: str = "keep"
+    # Basenames, without their extension, written as `index` in `{doc_path}`.
+    link_index_names: list[str] = Field(default_factory=list)
+    # How many directory levels under the strip prefix become `path:` tags; 0 for none.
+    path_tag_segments: int = 0
+    # `collection_unavailable` when the last pass found the collection deleted, inactive
+    # or a person's own, and wrote and retired nothing; '' otherwise.
+    unavailable: str = ""
+    # Whether a collection the option no longer names may still hold documents the pass
+    # wrote there, which the next passes retire. The repository can be removed once its
+    # documents are off and this is false.
+    leaving: bool = False
     # How many file documents the last pass that brought the tree over left.
     count: int = 0
     # The commit the documents were brought to; '' before the first such pass, and
@@ -392,7 +417,10 @@ class CodeRepoRemoveInput(BaseModel):
     operator entry whose namespace is not a code namespace is refused
     (REPO_NAMESPACE_SHARED). An operator-configured entry is retired the same way and stays
     retired on every replica while the configuration still lists it, until the repository is
-    added again; with self-service off it is refused (REPO_FROM_CONFIG)."""
+    added again; with self-service off it is refused (REPO_FROM_CONFIG). An index whose
+    Markdown documents are in a collection, or still leave one, is refused
+    (DOCUMENTS_PLACED, 409): turn them off with `code.repo.set_documents`, then remove it
+    once `code.repos` shows `documents.leaving` false."""
 
     org: str
     namespace: str
@@ -474,10 +502,11 @@ class CodeRepoSetSourceOutput(BaseModel):
 class CodeRepoSetDocumentsInput(BaseModel):
     """A maintainer turns a repository's Markdown files into documents, or off again.
     `namespace` is the repository's trunk code namespace, where the documents are
-    written; `code.repos` names it in `documents.namespace`. The ingest pass then keeps
-    one document a selected file, with the date of the commit that last changed it,
-    and retires the document of a file that left the tree or the selection. Off
-    retires the documents the pass wrote."""
+    written unless `collection` names a collection; `code.repos` names where they are in
+    `documents.namespace`. The ingest pass then keeps one document a selected file, with
+    the date of the commit that last changed it and of the one that added it, and
+    retires the document of a file that left the tree or the selection. Off retires the
+    documents the pass wrote."""
 
     org: str
     namespace: str
@@ -489,10 +518,27 @@ class CodeRepoSetDocumentsInput(BaseModel):
     # of directories, `*` and `?` stay inside one path segment. Only Markdown files (`.md`,
     # `.markdown`) become documents.
     paths: list[str] = Field(default_factory=list, max_length=20)
-    # The template of each document's link to the code host, an https URL with
-    # `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as
-    # `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link.
+    # The template of each document's link, an https URL with `{branch}`, `{path}`,
+    # `{commit}` (the commit the file was read at) and `{doc_path}` (the path under the
+    # link rules below), such as `https://github.com/owner/name/blob/{commit}/{path}` or
+    # `https://docs.example.com/{doc_path}`. '' writes no link.
     link_template: str = Field(default="", max_length=2048)
+    # A collection of this org (`col-...`) the documents are written into instead of the
+    # repository's own code namespace, which needs admin on it; '' moves them back there.
+    # None keeps the stored value.
+    collection: str | None = Field(default=None, max_length=NAMESPACE_MAX_LEN)
+    # Removed from the start of each path before `{doc_path}` is built, such as
+    # `docs/src/`. None keeps the stored value.
+    link_strip_prefix: str | None = Field(default=None, max_length=MAX_STRIP_PREFIX_CHARS)
+    # `keep` (each file's own extension), '' (none) or `.ext`, replacing `.md` or
+    # `.markdown` in `{doc_path}`, such as `.html`. None keeps the stored value.
+    link_extension: str | None = Field(default=None, max_length=17)
+    # Basenames, without their extension, written as `index` in `{doc_path}`, such as
+    # `README`; at most 8. None keeps the stored list.
+    link_index_names: list[str] | None = Field(default=None, max_length=MAX_INDEX_NAMES)
+    # How many directory levels under the strip prefix become `path:` tags, 0 to 8. None
+    # keeps the stored value.
+    path_tag_segments: int | None = Field(default=None, ge=0, le=MAX_PATH_TAG_SEGMENTS)
     # Whether names written as code in the documents this repository scopes become
     # anchors, in its own documents and in every namespace's; None keeps the stored value.
     auto_anchors: bool | None = None
@@ -544,6 +590,20 @@ class CodeRepoSetDocumentsOutput(BaseModel):
     # How a body-only change marks a section, as stored and before this call.
     body_marks: BodyMarks = "demote"
     previous_body_marks: BodyMarks = "demote"
+    # The collection the documents are written into, as stored and before this call; ''
+    # for the trunk code namespace.
+    collection: str = ""
+    previous_collection: str = ""
+    # The link rules as stored, and before this call.
+    link_strip_prefix: str = ""
+    previous_link_strip_prefix: str = ""
+    link_extension: str = "keep"
+    previous_link_extension: str = "keep"
+    link_index_names: list[str] = Field(default_factory=list)
+    previous_link_index_names: list[str] = Field(default_factory=list)
+    # The `path:` facet levels as stored, and before this call.
+    path_tag_segments: int = 0
+    previous_path_tag_segments: int = 0
     # The document set's card as stored, with this call's lint advice; an older server
     # answers none.
     card: SourceCardSummary | None = None
@@ -624,7 +684,8 @@ class CodeRepoRemoveAllInput(BaseModel):
     `confirm` must equal the repository's name as `code.repos` lists it. A listed
     namespace that is not a branch of the repository, or that the caller does not
     administer, is reported in `refused` as NOT_A_REPO; an unlisted branch is left
-    alone."""
+    alone. A branch whose Markdown documents are in a collection, or still leave one, is
+    reported in `refused` as DOCUMENTS_PLACED, as `code.repo.remove` refuses it."""
 
     org: str
     # Any branch of the repository: the ADMIN check runs on it first, and when it is listed

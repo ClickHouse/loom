@@ -21,7 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import authz, namespace_rows
+from server.auth import authz, machines, namespace_rows
 from server.auth.context import current_auth, current_caller
 from server.auth.grant_claims import (
     NotClaimed,
@@ -68,7 +68,9 @@ from server.core.errors import (
     GrantBusyError,
     LegalHoldError,
     LoomServerError,
+    NotFoundError,
     OverloadedError,
+    PreconditionFailedError,
     RepoQuotaError,
     RequestDeadlineError,
     ValidationError,
@@ -831,9 +833,11 @@ async def _require_retirable(cfg: Any) -> None:
     code plane writes that row only for a name with none, so a namespace that had another
     directory row first keeps it and is refused. An operator entry's retirement is a
     registry row (`reg.retire_operator_entry`): with self-service off no registry is read,
-    so nothing would keep it retired."""
+    so nothing would keep it retired. An entry whose documents are in a collection is
+    refused too (`_require_no_placed_documents`)."""
     from server.core.ch import get_client
 
+    await _require_no_placed_documents(cfg)
     if cfg.source == "registry":
         return
     if not settings.code_self_service_enabled:
@@ -848,6 +852,29 @@ async def _require_retirable(cfg: Any) -> None:
             f"{cfg.namespace} is not a namespace of its own for the index: retiring it would "
             "erase what else it holds; remove the entry from the configuration",
             code="REPO_NAMESPACE_SHARED",
+        )
+
+
+async def _require_no_placed_documents(cfg: Any) -> None:
+    """Refuse an entry whose Markdown documents are in a collection, or still leave one:
+    a retirement erases the entry's own namespace alone, and once it is retired no pass
+    is left to retire them there. Turning the documents off moves them out over the next
+    passes; `code.repos` says when none is left (`documents.leaving`)."""
+    from server.code.store.index import CodeRepo
+
+    with own_write_reads():  # an option turned off a moment ago on another replica counts
+        state = await CodeRepo().all_state(cfg.org, cfg.namespace)
+    options = docs.parse((state.get(docs.STATE_KEY) or {}).get("detail"))
+    row = state.get(docs.HEAD_KEY) or {}
+    was = docs.brought(row.get("value"), row.get("detail"))
+    if (options is not None and options.enabled and options.collection) or (
+        was.namespace or was.leaving
+    ):
+        raise PreconditionFailedError(
+            "this repository's documents are in a collection: turn them off with "
+            "code.repo.set_documents (enabled false), then remove the repository once "
+            "code.repos no longer shows them leaving (documents.leaving false)",
+            code="DOCUMENTS_PLACED",
         )
 
 
@@ -1402,7 +1429,12 @@ async def handle_code_repo_set_documents(
     of the repository's trunk code namespace (`repo_documents.Options`). The ingest pass
     reads it (`index.repo_documents`): it brings the files over at its next pass, and
     retires the documents it wrote once the option is off. A changed switch or exclusion
-    has the anchor worker bring the documents in the repository's scope to it."""
+    has the anchor worker bring the documents in the repository's scope to it.
+
+    A collection the documents go to needs the caller's admin on it; one the caller cannot
+    administer, and one deleted, inactive or a person's own, reads as a namespace that
+    does not exist. The set's card follows the documents to it. A collection, link rules,
+    path facets or `{doc_path}` wait until every live process reads them."""
     require_code_intel()
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo
@@ -1444,12 +1476,30 @@ async def handle_code_repo_set_documents(
         exclude=exclude,
         body_marks=input.body_marks,
     )
+    wanted = _placement(wanted, input)
+    if problem := docs.link_rules_problem(wanted.link_rules):
+        raise ValidationError(problem, code="INVALID_LINK_RULES")
+    if wanted.collection and (problem := docs.collection_problem(wanted.collection)):
+        raise ValidationError(problem, code="INVALID_COLLECTION")
+    if input.collection:
+        # Named in the call, kept or new, so the answer tells no caller which collection
+        # the option names; one left out keeps it unasked.
+        await _require_collection(input.org, input.collection)
+    if wanted.gated():
+        # An older build would drop the fields and leave `{doc_path}` in the links.
+        from server.core.ch import get_client
+
+        await machines.require_fleet(get_client(), docs.REPO_DOCUMENTS_COLLECTION_MIGRATION)
     await _judge_anchor_switches(input.org, input.namespace, previous, wanted)
     # After every refusal of the option and before its write: a refused call writes
-    # neither the card nor the option.
+    # neither the card nor the option. The card follows the documents first, so a call
+    # sent again after one cut before the option's write finds it where it goes.
+    held_at = previous.collection or input.namespace
+    card_at = wanted.collection or input.namespace
+    await catalog_admin.move_card(input.org, f"repo:{repo_id}", held_at, card_at)
     card = await catalog_admin.repository_card(
         input.org,
-        input.namespace,
+        card_at,
         repo_id,
         catalog_admin.card_fields_sent(input, catalog_admin.REPO_CARD_FIELDS),
         origins=catalog_admin.origins_for_repository(cfg.git_remote, template),
@@ -1478,8 +1528,56 @@ async def handle_code_repo_set_documents(
         previous_auto_anchor_exclude=list(previous.auto_anchor_exclude),
         body_marks=wanted.body_marks,
         previous_body_marks=previous.body_marks,
+        collection=wanted.collection,
+        previous_collection=previous.collection,
+        link_strip_prefix=wanted.link_rules.strip_prefix,
+        previous_link_strip_prefix=previous.link_rules.strip_prefix,
+        link_extension=wanted.link_rules.extension,
+        previous_link_extension=previous.link_rules.extension,
+        link_index_names=list(wanted.link_rules.index_names),
+        previous_link_index_names=list(previous.link_rules.index_names),
+        path_tag_segments=wanted.path_tag_segments,
+        previous_path_tag_segments=previous.path_tag_segments,
         card=card,
     )
+
+
+def _placement(options: docs.Options, input: CodeRepoSetDocumentsInput) -> docs.Options:
+    """`options` with the collection, link rules and path facet levels the call names,
+    keeping each one it sends as None."""
+    rules = options.link_rules
+    return replace(
+        options,
+        collection=options.collection if input.collection is None else input.collection,
+        link_rules=docs.LinkRules(
+            strip_prefix=(
+                rules.strip_prefix if input.link_strip_prefix is None else input.link_strip_prefix
+            ),
+            extension=rules.extension if input.link_extension is None else input.link_extension,
+            index_names=(
+                rules.index_names
+                if input.link_index_names is None
+                else tuple(input.link_index_names)
+            ),
+        ),
+        path_tag_segments=(
+            options.path_tag_segments
+            if input.path_tag_segments is None
+            else input.path_tag_segments
+        ),
+    )
+
+
+async def _require_collection(org: str, collection: str) -> None:
+    """Refuse a collection the caller does not administer, or that takes no documents
+    (deleted, inactive, a person's own), with the answer for a namespace that does not
+    exist: a caller learns nothing of a collection it cannot administer."""
+    from server.knowledge.app.sources import place_refusal  # it imports server.code.app
+
+    if await authz.row_in_scope(org, collection, Role.ADMIN):
+        if await place_refusal(org, collection) is None:
+            return
+    raise NotFoundError(f"namespace {collection!r} does not exist in org {org!r}")
 
 
 async def handle_code_repo_set_pr_decisions(

@@ -580,6 +580,18 @@ async def test_a_move_takes_both_leases_in_name_order_and_needs_a_card(world: Ca
     assert world.leases == ["archive", NS]  # a move within one namespace does nothing
 
 
+async def test_a_move_sent_again_after_it_ended_keeps_the_moved_card(world: CardWorld) -> None:
+    """Fails when a move whose `from` card is already written back blank writes that
+    blank card over the one it moved: a set call sent again after a cut would lose it."""
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    moved, left = world.written()
+    world.store("archive", "repo:r1", "", description=moved["description"])
+    world.store(NS, "repo:r1", "", **catalog_store.blank_changes())
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    assert world.written() == [moved, left]
+
+
 async def test_a_move_waits_for_the_fleet(world: CardWorld) -> None:
     world.store(NS, "repo:r1", "", description="Holds the design notes")
     world.fleet_ready = False

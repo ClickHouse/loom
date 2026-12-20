@@ -587,7 +587,8 @@ async def move_card(org: str, card_key: str, from_ns: str, to_ns: str) -> None:
     every registered column of the `from_ns` card, a later change's included, and the
     `from_ns` card is written back blank. Under both namespaces' sources leases, taken in
     name order so two moves that cross never each hold one and wait for the other;
-    nothing when `from_ns` holds no card."""
+    nothing when `from_ns` holds no card or a blank one, so a move sent again after it
+    ended keeps the card it moved."""
     from server.knowledge.app.sources import sources_lease  # it imports this module
 
     if from_ns == to_ns:
@@ -602,6 +603,8 @@ async def move_card(org: str, card_key: str, from_ns: str, to_ns: str) -> None:
         if moved is None:
             return
         changes = {column: value for column, value in moved.items() if column in CARD_DEFAULTS}
+        if changes == catalog_store.blank_changes():
+            return
         await _write_card(org, to_ns, card_key, "", held.get(there), changes)
         await _write_card(org, from_ns, card_key, "", moved, catalog_store.blank_changes())
 

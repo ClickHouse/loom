@@ -49,7 +49,7 @@ from server.code.domain.anchor import Definition, bare_name, names_symbol, resol
 from server.code.domain.anchor_globs import stored_name
 from server.code.domain.declaration import CONTAINER_KINDS
 from server.code.domain.index.remote import repo_id_of
-from server.code.domain.index.repo_documents import repo_path_of
+from server.code.domain.index.repo_documents import placed, repo_path_of
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.core.tombstone_purge import TOMBSTONE_DAYS
@@ -261,6 +261,7 @@ class _ScopeInputs:
                 frontmatter_repo_id=self.frontmatter_repo_id,
                 document_repo=self.rules.document_repo,
                 document_repo_ref=self.rules.document_repo_ref,
+                placed=placed(row.source_uri, row.tags, self.trunk_repo, row.actor),
             )
         )
 
@@ -775,6 +776,7 @@ async def _parse(
         "previous_sections": previous,
         "previous_text": prior.content if same_text and prior is not None else "",
         "hidden": hidden,
+        "placed": placed(row.source_uri, row.tags, inputs.trunk_repo, row.actor),
     }
     owner = text_owner_of(row, uri=row.source_uri)
 
