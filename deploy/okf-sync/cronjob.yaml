@@ -11,9 +11,9 @@
 #   203.0.113.10/32                     the public Loom's address(es), for egress
 #   app.kubernetes.io/instance: loom    the private Loom's Helm release name
 #   kubernetes.io/metadata.name: loom   the namespace the private Loom runs in
-#   ghcr.io/clickhouse/loom:1.4.1       the Loom image (pin a digest): a release after 1.4.1,
-#                                       which has the `loom export` and `loom import` the
-#                                       commands below run (1.4.1 and older: export-okf and
+#   ghcr.io/clickhouse/loom:1.4.1       the Loom image (pin a digest): a release that has
+#                                       the `loom export` and `loom import` the commands
+#                                       below run (older ones name them export-okf and
 #                                       import-okf)
 #
 # The Secret `okf-sync` holds the two tokens (see the runbook):

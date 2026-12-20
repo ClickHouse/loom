@@ -133,55 +133,52 @@ import to stable keys and memory types, then [preview the import in an empty tes
 
 ## Import
 
-`loom import DIR --namespace NS` lints first and refuses a bundle with critical
-findings unless `--force-import` (`--no-lint` skips the gate). It then writes each concept
-through `memory.set`, subject to conflict detection, the blacklist and the audit log.
-Without `--agent`, each row comes back under the agent, user and session the concept
-records (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that
-names no agent). With `--agent`, every row is written under that agent, and under
-`--user-id` and `--session-id`, or each concept's own session with `--keep-sessions`;
-those three flags need `--agent`. The actor is always
-the token's subject. Afterwards it re-creates `relates_to` edges with `memory.link`
-(`--no-links` skips this).
+`loom import DIR --namespace NS` lints first and refuses a bundle with critical findings
+unless `--force-import` (`--no-lint` skips the gate). It then writes each concept through
+`memory.set`, subject to conflict detection, the blacklist and the audit log. Without
+`--agent`, each row comes back under the agent, user and session the concept records
+(`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that names
+no agent). With `--agent`, every row is written under that agent, and under `--user-id`
+and `--session-id`, or each concept's own session with `--keep-sessions`; those three
+flags need `--agent`. The actor is always the token's subject. Afterwards it re-creates
+`relates_to` edges with `memory.link` (`--no-links` skips this).
 
 A folder whose own `index.md`, if any, declares no `okf_version`, but whose folders have
-an `index.md` that does, is read as one bundle per folder: `loom import DIR` writes each into the namespace the folder is named for, and
-`--namespace NS` imports only `DIR/NS`. With `--prune`, an empty namespace folder is
-pruned like any other: its name is one the export listed, so it is a namespace with no
-rows left. That is the layout `loom export` without
-`--namespace` writes, and `loom lint DIR` checks each folder of it (with `--json`, one
-document keyed by namespace).
+an `index.md` that does, is read as one bundle per folder: `loom import DIR` writes each
+into the namespace the folder is named for, and `--namespace NS` imports only `DIR/NS`.
+With `--prune`, an empty namespace folder is pruned like any other: its name is one the
+export listed, so it is a namespace with no rows left. That is the layout `loom export`
+without `--namespace` writes, and `loom lint DIR` checks each folder of it (with
+`--json`, one document keyed by namespace).
 
 Before writing, the import reads the live rows it may write (the `--agent` identity's, or
-every writer's without it) and skips every concept
-whose row already holds what the write would send: the value (`content_sha256`), type,
-tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the declared
-class, else `imported`), and the entities when the bundle carries them. A row no import
-wrote (its `source_trace` is not `okf:`), such as the source row when a bundle comes back
-to the namespace it was exported from, is compared without the import's own marks: its
-trace, the `imported` class that trace implies and the `okf:` tags, and its value also
-counts as unchanged when the file's body is the one the export wrote, though it could not
-carry the value exactly (outer whitespace, the value's own `# <title>` line). So an
-unedited round trip writes nothing, and an edited concept rewrites its row, as `imported`
-with the importer as actor, with the value as the file reads (without the outer
-whitespace, the leading `# <title>` line or a `# Related` section the value held; the
-earlier version stays in `memory.history`). Edits that travel only as `okf:` tags or a removed class (a
-changed `status` or `stale_after`, dropping a declared `source_class`) are not compared on
-such a row, and a concept with `sources:` rewrites it on every run, as below. It skips
-edges
-that are already live, and counts and skips a self link (both ends one key), which
-`memory.link` refuses (422 `SELF_LINK`). Concepts that land on the same row (with
-`--agent`, one key exported for several writers) are written once: the most recently updated wins. Re-sending
-an identical row would count as a reinforcement, so importing the same bundle twice writes
-no concept or edge the second time, except a concept with `sources:`, which is written on
-every run because the reads the import makes do not return its source, and a concept the
-target merges into another key, which is sent again on every run and reinforces that row
-(counted as merged). The last line counts the target rows written, unchanged, merged and
-failed.
-A concept the target refuses because a
-[required regression suite](../../architecture/regression-suites.md#a-batch-write) covers
-its key prints its path, the suite and the content hash to record results under; it is
-counted as failed, and the last line adds how many were "refused by a required suite".
+every writer's without it) and skips every concept whose row already holds what the write
+would send: the value (`content_sha256`), type, tags, confidence, `valid_at`, `valid_to`,
+`source_trace` and `source_class` (the declared class, else `imported`), and the entities
+when the bundle carries them. A row no import wrote (its `source_trace` is not `okf:`),
+such as the source row when a bundle comes back to the namespace it was exported from, is
+compared without the import's own marks: its trace, the `imported` class that trace
+implies and the `okf:` tags, and its value also counts as unchanged when the file's body
+is the one the export wrote, though it could not carry the value exactly (outer
+whitespace, the value's own `# <title>` line). So an unedited round trip writes nothing,
+and an edited concept rewrites its row, as `imported` with the importer as actor, with
+the value as the file reads (without the outer whitespace, the leading `# <title>` line
+or a `# Related` section the value held; the earlier version stays in `memory.history`).
+Edits that travel only as `okf:` tags or a removed class (a changed `status` or
+`stale_after`, dropping a declared `source_class`) are not compared on such a row, and a
+concept with `sources:` rewrites it on every run, as below. It skips edges that are
+already live, and counts and skips a self link (both ends one key), which `memory.link`
+refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
+exported for several writers) are written once: the most recently updated wins.
+Re-sending an identical row would count as a reinforcement, so importing the same bundle
+twice writes no concept or edge the second time, except a concept with `sources:`, which
+is written on every run because the reads the import makes do not return its source, and
+a concept the target merges into another key, which is sent again on every run and
+reinforces that row (counted as merged). The last line counts the target rows written,
+unchanged, merged and failed. A concept the target refuses because a [required regression
+suite](../../architecture/regression-suites.md#a-batch-write) covers its key prints its
+path, the suite and the content hash to record results under; it is counted as failed,
+and the last line adds how many were "refused by a required suite".
 
 `source_trace` is `okf:<path inside the bundle>`, so where the bundle sits on disk does
 not change it: each run can export to a fresh directory.
@@ -304,7 +301,9 @@ folder of its name under `--out`: for an org admin, every namespace of the org b
 restricted one it holds no grant on; else the namespaces the caller holds an active role
 on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
 exports its granted namespaces). For an org admin that includes every member's private
-namespaces, so check who can read the repository first. Only namespaces
+namespaces, so check who can read the repository first. A listing that says it left
+namespaces out (a restricted namespace whose gate could not be read, a token's inherited
+namespaces) ends the export with exit 1 before any folder is written. Only namespaces
 of kind `memory` are exported; code-index, collection, tracker and benchmark namespaces
 are left out. Start from an empty directory: one that holds a single namespace's export
 (a root `index.md`) is read as that one bundle. A private git repository can then hold a

@@ -222,10 +222,10 @@ class _Deployment:
     namespace the token holds no role on (`unheld`): a member's claimed one (`jwt`), or
     for a token scoped per namespace or delegated, one its subject holds."""
 
-    def __init__(self, *, caller: str = "admin", listing_fails: str = "") -> None:
+    def __init__(self, *, caller: str = "admin", listing: str = "") -> None:
         self.by_namespace: dict[str, _FakeLoom] = {}
         self.caller = caller
-        self.listing_fails = listing_fails
+        self.listing = listing
 
     def __getitem__(self, namespace: str) -> _FakeLoom:
         return self.by_namespace.setdefault(namespace, _FakeLoom())
@@ -233,10 +233,14 @@ class _Deployment:
     async def post(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
         rows = [{"namespace": ns, "kind": "memory"} for ns in sorted(self.by_namespace)]
         if op == "namespace.list":
-            if self.listing_fails == "refused":
+            if self.listing == "refused":
                 raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
-            if self.listing_fails == "degraded":  # the restricted set could not be read
-                return {"rows": [], "degraded": ["identity:restricted_unread"]}
+            note = {
+                "narrowed": "identity: restricted_unverified",  # a restricted one left out
+                "noted": "identity: metadata_defaulted",  # leaves no namespace out
+            }.get(self.listing)
+            if note:
+                return {"rows": rows, "degraded": [note]}
             code = {
                 "member": "AUTH_INSUFFICIENT",
                 "delegated": "AUTH_INSUFFICIENT",  # _check_creator refuses first
@@ -1000,20 +1004,33 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert follow["work"].rows == {}
 
 
-@pytest.mark.parametrize("fails", ["refused", "degraded"])
+@pytest.mark.parametrize(("listing", "rc"), [("refused", 1), ("narrowed", 1), ("noted", 0)])
 def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listing: str, rc: int
 ) -> None:
-    broken = _Deployment(listing_fails=fails)
-    broken["work"].put("claude", "deploy")
-    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: broken)
+    deployment = _Deployment(listing=listing)
+    deployment["work"].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
         ["export", "--token", _TOKEN, "--org", "acme", "--out", str(tmp_path / "repo")]
     )
-    assert int(args.func(args)) == 1
-    assert not (tmp_path / "repo").exists()
+    assert int(args.func(args)) == rc
+    assert (tmp_path / "repo" / "work").exists() == (rc == 0)
+
+
+def test_an_export_of_an_org_with_no_memory_namespace_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: _Deployment())
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--out", str(tmp_path / "repo")]
+    )
+    assert int(args.func(args)) == 0
+    assert "nothing exported" in capsys.readouterr().out
 
 
 def test_a_bundle_without_its_root_index_is_one_bundle_not_one_per_type_folder(

@@ -1,7 +1,9 @@
-"""`loom export` / `loom import` — a namespace as a git-native OKF bundle.
+"""`loom export` / `loom import` — a namespace, or every one, as git-native OKF bundles.
 
   loom export --namespace NS --out ./knowledge      # rows → Markdown files
   loom import ./knowledge --namespace NS [--verify]  # Markdown files → rows
+  loom export --out ./memory                         # every namespace, ./memory/<ns>/
+  loom import ./memory                               # each folder into its namespace
 
 Both talk to a running Loom over HTTP with the caller's JWT, so they work
 against any deployment and go through the same authz, conflict detection
@@ -829,8 +831,7 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
                 page = await client.post(
                     "namespace.list", {"org": org, "limit": 2000, "cursor": cursor}
                 )
-                if page.get("degraded") and not page.get("rows"):
-                    raise RuntimeError(f"namespace.list listed none: {page['degraded']}")
+                _refuse_partial("namespace.list", page)
                 names |= {r["namespace"] for r in page.get("rows") or [] if _memory_kind(r)}
                 cursor = page.get("next_cursor")
                 if not cursor:
@@ -842,6 +843,7 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
             if e.code not in ("AUTH_INSUFFICIENT", "IDENTITY_INCOMPLETE"):
                 raise
             mine = await client.post("namespace.list_mine", {"org": org})
+            _refuse_partial("namespace.list_mine", mine)
             claims = jwt_claims(token)
             # As the server's asks_token_role: such a token's role is asked on every row.
             every_row = bool(claims.get("ns_roles") or claims.get("creator"))
@@ -852,6 +854,18 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
                 and _memory_kind(r)
                 and not _unreadable(r, every_row, bool(mine.get("token_roles_read")))
             )
+
+
+# The listing notes that mean namespaces were left out: a restricted one whose gate was
+# not read, a token's inherited ones. Other notes (owners, metadata) do not narrow it.
+_NARROWED = ("restricted_unread", "restricted_unverified", "inherited_rows_unread")
+
+
+def _refuse_partial(op: str, page: dict[str, Any]) -> None:
+    """Stops an export of every namespace whose listing left some out."""
+    notes = [str(n) for n in page.get("degraded") or [] if any(k in str(n) for k in _NARROWED)]
+    if notes:
+        raise RuntimeError(f"{op} may leave out namespaces: {', '.join(notes)}")
 
 
 def _memory_kind(row: dict[str, Any]) -> bool:
@@ -1662,13 +1676,14 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = Fa
 
     async def _go() -> int:
         planned = _one_per_row(concepts, org, args)
+        keep = {_row_of(p) for _, p in planned}
         links, unresolved = okf.resolve_relates_to(concepts)
         n: Counter[str] = Counter()
         waiting: list[str] = []
         async with _Client(args.server_url, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
-                live = await _live_rows(client, org, args, {_row_of(p) for _, p in planned})
+                live = await _live_rows(client, org, args, keep)
                 if links and not args.no_links:
                     edges = await _fetch_edges(client, org, args.namespace)
                     live_edges = {_edge_key(e) for e in edges}
@@ -1678,7 +1693,6 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = Fa
             if prunes:
                 # Before the writes: a key renamed in the source would otherwise merge into
                 # its stale row, which prune then deletes.
-                keep = {_row_of(p) for _, p in planned}
                 claims = jwt_claims(token)
                 # The writer the server stamped on our rows; the agent name is the client's.
                 actor = actor_for(
@@ -1762,9 +1776,10 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_exp.add_argument(
         "--out",
         required=True,
-        help="Bundle directory (created if missing); without --namespace, the folder of one "
-        "per namespace. A complete export also removes the files an earlier export wrote "
-        "there that this one no longer writes; a namespace no longer listed keeps its folder",
+        help="Bundle directory (created if missing); without --namespace, the folder that "
+        "holds one bundle per namespace. A complete export also removes the files an "
+        "earlier export wrote there that this one no longer writes; a namespace no longer "
+        "listed keeps its folder",
     )
     p_exp.add_argument(
         "--title", default=None, help="Root index title (default: the namespace); needs --namespace"

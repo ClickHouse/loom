@@ -53927,7 +53927,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing); without --namespace, the folder of one per namespace. A complete export also removes the files an earlier export wrote there that this one no longer writes; a namespace no longer listed keeps its folder",
+       "help": "Bundle directory (created if missing); without --namespace, the folder that holds one bundle per namespace. A complete export also removes the files an earlier export wrote there that this one no longer writes; a namespace no longer listed keeps its folder",
        "metavar": null
       },
       {
