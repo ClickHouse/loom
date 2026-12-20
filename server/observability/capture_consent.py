@@ -21,6 +21,11 @@ Two design constraints drive the shape of this module:
   because losing telemetry is better than failing a request. This one is the
   exception: if we cannot determine consent, we do not capture. A privacy control
   that fails open is not a privacy control.
+
+Under the Postgres authority the flag is read from the registry's Postgres head by key, a
+search reads all its misses of an org in one statement, the traffic class read fills this
+cache from its own read of the row (`keep_row`), and a registry notice drops the entry it
+names, or every entry of the org for a move that names none (`grant_cache.on_namespace`).
 """
 
 from __future__ import annotations
@@ -29,7 +34,8 @@ import logging
 import time
 from typing import Any
 
-from server.core import pg_mirrors
+from server.core import pg, pg_registry
+from server.core.registry_snapshots import NamedEntries
 from server.core.ttl_cache import MISS, TtlCache
 from server.settings import settings
 
@@ -42,8 +48,8 @@ log = logging.getLogger(__name__)
 _TTL_S = 60.0
 
 # (org, namespace) -> consent or None, kept _TTL_S from its read's start
-_cache: TtlCache[tuple[str, str], bool | None] = TtlCache(
-    _TTL_S, name="observability.capture_consent", maxsize=5000
+_cache: NamedEntries[bool | None] = NamedEntries(
+    TtlCache(_TTL_S, name="observability.capture_consent", maxsize=5000)
 )
 
 
@@ -80,10 +86,29 @@ async def resolve(org: str, namespace: str) -> str:
     if hit is not MISS:
         return _level_for(hit)
 
-    started = time.monotonic()
+    before = before_read(org)
     override = await _load(org, namespace)
-    _cache.put(key, override, started=started)
+    _keep(key, override, before)
     return _level_for(override)
+
+
+def before_read(org: str) -> tuple[int, float]:
+    """What a read of `org`'s head rows takes before it starts, for `keep_row`: the count of
+    the org's notices and the read's start."""
+    return _cache.heard(org), time.monotonic()
+
+
+def keep_row(
+    org: str, namespace: str, row: dict[str, Any] | None, before: tuple[int, float]
+) -> None:
+    """Keep the consent of a head row another reader read (`registry_class`), unless a
+    notice of its org arrived since `before`; it lives the TTL from that read's start."""
+    _keep((org, namespace), _override(row), before)
+
+
+def _keep(key: tuple[str, str], override: bool | None, before: tuple[int, float]) -> None:
+    heard, started = before
+    _cache.put(key, override, heard, started=started)
 
 
 async def resolve_or_off(org: str, namespace: str) -> str:
@@ -104,10 +129,22 @@ async def resolve_most_restrictive(org: str, namespaces: list[str]) -> str:
     import asyncio
 
     unique = [ns for ns in dict.fromkeys(namespaces) if ns]
-    if not unique:
+    if not org or not unique:
         return global_default()
-    levels = await asyncio.gather(*(resolve(org, ns) for ns in unique))
-    return min(levels, key=LEVELS.index)
+    if not pg.enabled():
+        levels = await asyncio.gather(*(resolve(org, ns) for ns in unique))
+        return min(levels, key=LEVELS.index)
+    found: dict[str, bool | None] = {}
+    missing = []
+    for ns in unique:
+        hit = _cache.get((org, ns), MISS)
+        if hit is MISS:
+            missing.append(ns)
+        else:
+            found[ns] = hit
+    if missing:
+        found.update(await _load_many(org, missing))
+    return min((_level_for(v) for v in found.values()), key=LEVELS.index)
 
 
 async def narrow_to(org: str, namespaces: list[str]) -> None:
@@ -130,18 +167,24 @@ async def level_uncached(org: str, namespace: str) -> str:
 
 
 async def _read(org: str, namespace: str) -> bool | None:
+    if pg.enabled():
+        return _override(await pg_registry.row(org, namespace, ("capture_generation_io",)))
     from server.core.ch import get_client
 
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        row = await get_client().query_one(
-            """
-            SELECT capture_generation_io
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
+    row = await get_client().query_one(
+        """
+        SELECT capture_generation_io
+        FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return _override(row)
+
+
+def _override(row: dict[str, Any] | None) -> bool | None:
+    """A registry row's stored answer, None to inherit."""
     if not row:
         # An unregistered namespace has expressed no preference; inherit.
         return None
@@ -149,10 +192,32 @@ async def _read(org: str, namespace: str) -> bool | None:
     return None if value is None else bool(value)
 
 
+async def _load_many(org: str, namespaces: list[str]) -> dict[str, bool | None]:
+    """Under Postgres, the stored answers of `namespaces` in one read of the head, each kept
+    as `resolve` keeps its own; all False when the read fails, as `_load` fails."""
+    before = before_read(org)
+    try:
+        rows = await pg_registry.select(
+            ("namespace", "capture_generation_io"),
+            "org = $1 AND namespace = ANY($2::text[])",
+            org,
+            namespaces,
+        )
+    except Exception as e:  # noqa: BLE001 — fail CLOSED: an unreadable consent reads as off
+        log.warning("capture-consent lookup failed for %s (%s); NOT capturing", org, e)
+        found: dict[str, bool | None] = dict.fromkeys(namespaces, False)
+    else:
+        stored = {str(r["namespace"]): _override(r) for r in rows}
+        found = {ns: stored.get(ns) for ns in namespaces}
+    for ns, override in found.items():
+        _keep((org, ns), override, before)
+    return found
+
+
 async def _load(org: str, namespace: str) -> bool | None:
     """The namespace's stored override, or None to inherit.
 
-    A lookup failure returns False — not None — so an unreachable ClickHouse means
+    A lookup failure returns False — not None — so an unreachable store means
     "do not capture" rather than "fall back to the permissive global". This is the
     one place in this package that fails closed, and the reason is that the cost of
     the two failure directions is not symmetric: failing closed loses some
@@ -167,8 +232,8 @@ async def _load(org: str, namespace: str) -> bool | None:
             namespace,
             e,
         )
-        # False, not None: an unreachable ClickHouse must resolve to "off", never
-        # fall back to the operator's (possibly permissive) level.
+        # False, not None: an unreachable store must resolve to "off", never fall back to
+        # the operator's (possibly permissive) level.
         return False
 
 
@@ -179,7 +244,7 @@ def invalidate(org: str = "", namespace: str = "") -> None:
     toggles the switch does not have to wait out the TTL.
     """
     if org and namespace:
-        _cache.pop((org, namespace), None)
+        _cache.pop((org, namespace))
     else:
         _cache.clear()
 
@@ -190,8 +255,10 @@ def status() -> dict[str, Any]:
 
 __all__ = [
     "LEVELS",
+    "before_read",
     "global_default",
     "invalidate",
+    "keep_row",
     "resolve",
     "resolve_most_restrictive",
     "resolve_or_off",

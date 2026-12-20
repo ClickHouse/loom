@@ -40,13 +40,10 @@ TABLE = "loom.namespaces"
 
 # The mirror reads kept off the head for a reason other than the ClickHouse tables they read
 # beside, and the reason each entry gives.
-_POINT_READ = "a request-path identity read, on the mirror until it is a cached Postgres point read"
 _NO_HEAD_INDEX = (
     "a count over every org's rows that no head index serves, so it stays on the column store"
 )
 OWN_REASON = {
-    "server/identity/app/traffic_class_registry.py::registry_class": _POINT_READ,
-    "server/observability/capture_consent.py::_read": _POINT_READ,
     "server/observability/otel_probes.py::_agent_marks": _NO_HEAD_INDEX,
 }
 
@@ -210,7 +207,7 @@ SITES = {
     "server/identity/app/namespace_membership.py::_namespace_meta": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/namespace_visibility.py::visibility_map": "ch_only: the head's writer or reader under Postgres",
     "server/identity/app/password_link.py::sso_accounts": "ch_only: the head's writer or reader under Postgres",
-    "server/identity/app/traffic_class_registry.py::registry_class": f"orgs: no class (a hint); {_POINT_READ}",
+    "server/identity/app/traffic_class_registry.py::registry_class": "ch_only: the head's writer or reader under Postgres",
     "server/identity/store/grants.py::_persons": "pg: the heads joined",
     "server/identity/store/grants.py::member_count": "ch_only: _persons and the grants head under Postgres",
     "server/identity/store/grants.py::pending_to_decide": "ch_only: _PG_PENDING reads the heads under Postgres",
@@ -277,7 +274,7 @@ SITES = {
     "server/memory/workers/profile_consolidation.py::run_pass": "skip: waits for a later pass; beside memory",
     "server/observability/budget.py::_spend": "builder: spend_sql",
     "server/observability/budget.py::spend_sql": "ch_only: the head's caps and the spend apart under Postgres (_read)",
-    "server/observability/capture_consent.py::_read": f"orgs: consent read as off; {_POINT_READ}",
+    "server/observability/capture_consent.py::_read": "ch_only: the head's writer or reader under Postgres",
     "server/observability/integrity_census.py::slice_sql": "gauge: the census reads it twice (_registered_again)",
     "server/observability/otel_probes.py::_agent_marks": f"patch: read again the next period; {_NO_HEAD_INDEX}",
     "server/observability/otel_probes.py::_probe_agent_trusts": "gauge: a deployment total",
