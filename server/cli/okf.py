@@ -1588,13 +1588,11 @@ def _print_import_summary(
     """The keys of the writes stored as proposals, then the summary as the last line."""
     destination = _import_destination(args)
     would = " would be" if args.dry_run else ""
+    moved = f", {n['moved_on']} changed in Loom since the export" if n["moved_on"] else ""
     if args.dry_run:
         head = (
-            f"dry run: {n['written']} of {rows} rows ({n['unchanged']} unchanged"
-            + (f", {n['moved_on']} changed in Loom since the export" if n["moved_on"] else "")
-            + "), "
-            f"{chunks} raw chunks and {digests} session digests would be "
-            f"written to {destination}"
+            f"dry run: {n['written']} of {rows} rows ({n['unchanged']} unchanged{moved}), "
+            f"{chunks} raw chunks and {digests} session digests would be written to {destination}"
         )
     else:
         stored = n["proposed"]
@@ -1611,8 +1609,7 @@ def _print_import_summary(
             head += f" ({', '.join(refused)})"
         if n["merged"]:
             head += f", {n['merged']} merged into another key"
-        if n["moved_on"]:
-            head += f", {n['moved_on']} changed in Loom since the export"
+        head += moved
         head += (
             f" ({n['conflict']} flagged conflicted, {n['pending']} awaiting a conflict verdict, "
             f"{n['verified']} re-attested as caller"

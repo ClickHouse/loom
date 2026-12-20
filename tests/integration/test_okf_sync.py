@@ -1,8 +1,10 @@
-"""`loom export` → `loom import` from one tenant to another, as the scheduled private → public
-copy runs it, with a viewer token on the source and a writer token on the target: a second
-import of the same bundle writes no version and no audit row, a `high` row stays home, and
-`--prune` removes a copy whose source was deleted while rows other writers put in the
-target, under another agent or under the import's own agent name, stay."""
+"""`loom export` → `loom import` against a server: from one tenant to another, as the
+scheduled private → public copy runs it, with a viewer token on the source and a writer
+token on the target (a second import of the same bundle writes no version and no audit row,
+a `high` row stays home, and `--prune` removes a copy whose source was deleted while rows
+other writers put in the target, under another agent or under the import's own agent name,
+stay); every namespace into one folder and back under each row's writer; and a bundle
+coming home to the namespace it was exported from."""
 
 from __future__ import annotations
 
@@ -311,5 +313,7 @@ def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
     assert "semantic/revised.md: changed in Loom since the export" in out
     assert row("revised")["value"] == "revised again"
     got = row("edited")
-    assert (got["value"], got["agent"], got["user_id"]) == ("edited holds twice", "claude", "alice")
+    written = (got["value"], got["agent"], got["user_id"], got["session_id"])
+    assert written == ("edited holds twice", "claude", "alice", "-")
+    assert (got["source_class"], got["source_trace"]) == ("imported", "okf:semantic/edited.md")
     assert versions("kept") == before["kept"]

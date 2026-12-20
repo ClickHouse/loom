@@ -160,22 +160,28 @@ such as the source row when a bundle comes back to the namespace it was exported
 compared without the import's own marks: its trace, the `imported` class that trace
 implies and the `okf:` tags, and its value also counts as unchanged when the file's body
 is the one the export wrote, though it could not carry the value exactly (outer
-whitespace, the value's own `# <title>` line). Such a row that Loom changed after the
-export (its `updated_at` later than the file's `loom.updated_at`) is not written, so the
-import does not undo that change: it names the file and exits 1. Keep any edit of that
-file, export again (the export rewrites it) and re-apply the edit. A retirement, a
-conflict flag or a verification leaves `updated_at` as it was, so it does not count, and
-a row deleted after the export is written again. A row an import wrote (an `okf:` trace)
-is the bundle's copy: the next import puts the file back over an edit made to it in Loom
-that keeps the trace (the dashboard's edit, `memory.apply`), while a `memory.set` gives
-it the writer's trace, after which it counts as changed here. So an
-unedited round trip writes nothing, and an edited concept rewrites its row, as
-`imported` with the importer as actor, with the value as the file reads (without the
-outer whitespace, the leading `# <title>` line or a `# Related` section the value held;
-the earlier version stays in `memory.history`).
+whitespace, the value's own `# <title>` line). So an unedited round trip writes nothing,
+and an edited concept rewrites its row, as `imported` with the importer as actor, with
+the value as the file reads (without the outer whitespace, the leading `# <title>` line
+or a `# Related` section the value held; the earlier version stays in `memory.history`).
 Edits that travel only as `okf:` tags or a removed class (a changed `status` or
 `stale_after`, dropping a declared `source_class`) are not compared on such a row, and a
-concept with `sources:` rewrites it on every run, as below. It skips edges that are
+concept with `sources:` rewrites it on every run, as below.
+
+A row no import wrote that Loom changed after the export (its `updated_at` later than the
+file's `loom.updated_at`) is not written, so the import does not undo that change: it
+names the file and exits 1. Keep any edit of that file, export again (the export rewrites
+it) and re-apply the edit. A supersession, a conflict flag or a verification leaves
+`updated_at` as it was, so it does not count. A row deleted or rejected after the export
+is not among the live rows, so the import writes it again, active: delete or reject it
+where the bundle comes from too, or remove its file.
+
+A row an import wrote (an `okf:` trace) is the bundle's copy: the next import puts the
+file back over an edit made to it in Loom that keeps the trace (the dashboard's edit,
+`memory.apply`). A `memory.set` gives the row the writer's trace, after which it is a row
+no import wrote.
+
+The import skips edges that are
 already live, and counts and skips a self link (both ends one key), which `memory.link`
 refuses (422 `SELF_LINK`). Concepts that land on the same row (with `--agent`, one key
 exported for several writers) are written once: the most recently updated wins.
@@ -277,15 +283,18 @@ $ loom export --namespace local --out memory-bundle
 
 A concept file has YAML frontmatter (`type`, `loom.memory_key`) and the fact as the
 body. Edit or delete files in the branch, then import. A dry run writes nothing.
-`--no-evidence` skips raw chunks and session digests. The first import of one such
-bundle wrote every row; the next dry run wrote none:
+`--no-evidence` skips raw chunks and session digests. With one file of such a bundle
+edited, the import writes that row back under its writer and leaves the rest:
 
 ```console
-$ loom import memory-bundle --namespace local --no-evidence
-8 rows from the bundle into namespace local: 8 written, 0 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
 $ loom import memory-bundle --namespace local --dry-run --no-evidence
-dry run: 0 of 8 rows (8 unchanged), 0 raw chunks and 0 session digests would be written to namespace local, 0 typed edges would be linked (0 unchanged)
+dry run: 1 of 8 rows (7 unchanged), 0 raw chunks and 0 session digests would be written to namespace local, 0 typed edges would be linked (0 unchanged)
+$ loom import memory-bundle --namespace local --no-evidence
+8 rows from the bundle into namespace local: 1 written, 7 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
 ```
+
+The row written is then the bundle's copy: a later import puts its file back over an
+edit made to it in the dashboard ([Import](#import)).
 
 `--prune` deletes rows an earlier import with the same `--agent` wrote whose key has
 left the bundle. It needs `--agent`, and a bundle whose root index is not marked
@@ -352,7 +361,9 @@ written. Raw chunks and session digests travel too, under the agent `okf-import`
 `--agent`) rather than their facts' writer, so search does not link a chunk to its fact
 and deleting a restored fact leaves its chunks. The importing Loom embeds them again on
 every import: pass `--no-evidence` to later imports to skip that cost. An import after a
-later pull writes the new and changed rows, and nothing for a row that has not changed.
+later pull writes the new and changed rows, and nothing for a row that has not changed. A
+restored row is the bundle's copy (an `okf:` trace), so that import also puts its file
+back over an edit made to it on this machine that keeps the trace ([Import](#import)).
 
 Deletes reach the other machine only through `--prune`, which needs `--agent`: a machine
 that follows another imports every run, its first included, with the same agent, such as

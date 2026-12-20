@@ -1174,6 +1174,9 @@ def test_a_bundle_coming_home_leaves_a_row_changed_since_the_export(
     edited = repo / "semantic" / "a.md"
     edited.write_text(edited.read_text().replace("a holds", "a holds twice"))
     loom.calls.clear()
+    assert _run(repo, "--dry-run", agent=None) == 1
+    assert "(0 unchanged, 1 changed in Loom since the export)" in capsys.readouterr().out
+    assert loom.writes() == []
     assert _run(repo, agent=None) == 1
     assert [b["memory_key"] for op, b in loom.calls if op == "memory.set"] == ["a"]
     assert loom.rows[("claude", "-", "b")]["tags"] == ["lesson", "revised"]
