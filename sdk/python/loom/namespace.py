@@ -72,14 +72,11 @@ class NamespaceClient:
         conflict_threshold=None)`. The settings this
         method does not take (consolidation_enabled, daily_cost_cap_usd,
         requires_approval, join_policy, conversation logging) go through
-        `agent.call("namespace.register", ...)` the same way. So does the
-        attribution opt-out list: a call that sends `attribution_opt_out_add`
-        or `attribution_opt_out_remove` without `preview_sha256`, or with
-        `dry_run=True`, writes nothing and answers `attribution_preview`; the
-        same call without `dry_run`, with that answer's `preview_sha256`,
-        writes the list. An answer without `attribution_preview` comes from a
-        server that ignores these fields: it names them in `ignored_args`
-        and changed no list.
+        `agent.call("namespace.register", ...)` the same way, and so does
+        the attribution opt-out change (`attribution_opt_out_add`,
+        `attribution_opt_out_remove`, `dry_run`, `preview_sha256`): a
+        preview, then a confirm, as the op's field descriptions say and
+        `loom namespace set` drives.
 
         `retrieval_defaults` — what an unpinned memory.search on this
         namespace runs ({search_mode, top_k, auto_touch, include_tags,
