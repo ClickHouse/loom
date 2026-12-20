@@ -1,11 +1,12 @@
 """scripts/ops/materialize_partitions.py over a fake ClickHouse: one mutation
 per partition, in partition order, checked, retried once, and nothing issued
 without --yes. A replica that lists the mutation or its parts late gets no
-second mutation."""
+second mutation, and neither does a partition whose mutation still runs."""
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -29,31 +30,36 @@ def _plan(index: str, kept: int) -> str:
     return json.dumps([{"Plan": {"Node Type": "Expression", "Plans": [read]}}])
 
 
+@dataclass
+class Mutation:
+    id: str
+    command: str
+    reads: str  # see FakeCH
+    times_read: int = 0
+    ran: bool = False
+
+
 class FakeCH:
     """A table whose partitions each hold one part; `built` maps a partition to
-    the names its part stores. A mutation builds what it names, unless the
-    partition is in `deaf` (Cloud's build-nothing case), and is done once it
-    is listed; in a partition of `failing` it reports a failure instead.
-    Two lags of a replicated table: the first `unlisted` reads of
-    system.mutations after an ALTER neither list nor run its mutation, and the
-    first `stale` checks of the parts after it runs see the parts before it."""
+    the names its part stores. `reads` spells what successive reads of
+    system.mutations show of each mutation the script issues, its last letter
+    repeating: '-' not listed (a replica that has not fetched it, or a killed
+    one), 'r' running, 'd' done, 'f' failing. A mutation builds what it names
+    when a read first lists it as done, unless the partition is in `deaf`
+    (Cloud's build-nothing case); the first `stale` checks of the parts after
+    that see the parts before it."""
 
     def __init__(
         self,
         built: dict[str, set[str]],
         deaf: set[str] | None = None,
-        failing: set[str] | None = None,
-        unlisted: int = 0,
+        reads: str = "d",
         stale: int = 0,
     ) -> None:
-        self.built, self.deaf, self.failing = built, deaf or set(), failing or set()
-        self.unlisted, self.stale = unlisted, stale
+        self.built, self.deaf, self.reads, self.stale = built, deaf or set(), reads, stale
         self.alters: list[str] = []
-        self.mutations: list[str] = []
-        self.failed: set[str] = set()
+        self.mutations: list[Mutation] = []
         self.probes: list[str] = []
-        self.queued = ""  # the ALTER whose mutation is not listed yet
-        self.hidden = 0
         self.old_parts: dict[str, set[str]] = {}
         self.old_checks = 0
         self.view = built
@@ -91,40 +97,42 @@ class FakeCH:
             kept = 0 if "content_excerpt_cased_text" in self.view[p] else 1
             return self._Result([(_plan("content_excerpt_cased_text", kept),)])
         if "system.mutations" in sql:
-            if self.hidden:
-                self.hidden -= 1
-            elif self.queued:
-                self._run(self.queued)
-                self.queued = ""
-            listed = self.mutations[:-1] if self.queued else self.mutations
-            if "mutation_id IN" in sql:
-                return self._Result(
-                    [
-                        (m, 0, "Code: 241. MEMORY_LIMIT_EXCEEDED")
-                        if m in self.failed
-                        else (m, 1, "")
-                        for m in listed
-                        if m in parameters["ids"]
-                    ]
-                )
-            return self._Result([(m,) for m in listed])
+            rows = []
+            for m in self.mutations:
+                if "position(command" in sql and parameters["tag"] not in m.command:
+                    continue
+                shown = m.reads[min(m.times_read, len(m.reads) - 1)]
+                m.times_read += 1
+                if shown == "d" and not m.ran:
+                    m.ran = True
+                    self._run(m.command)
+                if shown != "-":
+                    fail = "Code: 241. MEMORY_LIMIT_EXCEEDED" if shown == "f" else ""
+                    rows.append((m.id, int(shown == "d"), fail))
+            return self._Result(rows)
         raise AssertionError(sql)
 
     def command(self, sql: str) -> None:
         self.alters.append(sql)
-        self.mutations.append(f"m{len(self.mutations)}")
-        self.queued, self.hidden = sql, self.unlisted
+        self.add(sql, self.reads)
 
-    def _run(self, sql: str) -> None:
+    def add(self, command: str, reads: str) -> None:
+        self.mutations.append(Mutation(f"m{len(self.mutations)}", command, reads))
+
+    def _run(self, command: str) -> None:
+        if "IN PARTITION ID '" not in command:
+            return
         self.old_parts = {p: set(names) for p, names in self.built.items()}
         self.old_checks = self.stale
-        partition = sql.split("IN PARTITION ID '")[1].split("'")[0]
-        if partition in self.failing:
-            self.failed.add(self.mutations[-1])
-        elif partition not in self.deaf:
+        partition = command.split("IN PARTITION ID '")[1].split("'")[0]
+        if partition in self.built and partition not in self.deaf:
             for name in ("content_excerpt_cased_text", "content_excerpt_cased"):
-                if f" {name} IN PARTITION" in sql:
+                if f" {name} IN PARTITION" in command:
                     self.built[partition].add(name)
+
+
+def _partitions(alters: list[str]) -> list[str]:
+    return [a.split("IN PARTITION ID '")[1][:6] for a in alters]
 
 
 ARGS = [
@@ -147,11 +155,7 @@ def test_without_yes_nothing_is_issued():
 def test_partitions_are_built_oldest_first_one_mutation_each():
     ch = FakeCH({"202403": set(), "202401": set(), "202402": {"content_excerpt_cased"}})
     assert mp.main([*ARGS, "--yes"], ch=ch) == 0
-    assert [a.split("IN PARTITION ID '")[1][:6] for a in ch.alters] == [
-        "202401",
-        "202402",
-        "202403",
-    ]
+    assert _partitions(ch.alters) == ["202401", "202402", "202403"]
     assert ch.alters[0] == (
         "ALTER TABLE loom.memory_embeddings "
         "MATERIALIZE COLUMN content_excerpt_cased IN PARTITION ID '202401', "
@@ -179,33 +183,68 @@ def test_a_build_that_writes_nothing_is_issued_once_more_then_fails():
 
 
 def test_a_mutation_that_reports_a_failure_stops_the_run():
-    ch = FakeCH({"202401": set(), "202402": set()}, failing={"202401"})
+    ch = FakeCH({"202401": set(), "202402": set()}, reads="rf")
     assert mp.main([*ARGS, "--yes"], ch=ch) == 8
     assert len(ch.alters) == 1
 
 
-def test_a_mutation_listed_late_is_waited_for_not_issued_again():
-    # The replica that answers the reads after the ALTER lists the mutation on
-    # the third read; until then nothing is built.
-    ch = FakeCH({"202401": set(), "202402": set()}, unlisted=2)
+# A replica of a replicated table can list a mutation late, drop it from a
+# later read, or serve the parts from before it; none of that is a reason for
+# a second mutation.
+@pytest.mark.parametrize(
+    ("reads", "stale"),
+    [
+        ("--d", 0),  # listed on the third read after the ALTER
+        ("r-d", 0),  # listed running, missing from the next read, then done
+        ("d", 1),  # done, and the next check of the parts sees the old ones
+    ],
+)
+def test_a_replica_that_lags_gets_one_mutation_per_partition(reads, stale):
+    ch = FakeCH({"202401": set(), "202402": set()}, reads=reads, stale=stale)
     assert mp.main([*ARGS, "--yes"], ch=ch) == 0
-    assert len(ch.alters) == 2  # one per partition
+    assert _partitions(ch.alters) == ["202401", "202402"]
     assert all(names == BOTH for names in ch.built.values())
 
 
-def test_rewritten_parts_served_late_get_no_second_mutation():
-    # The mutation is done, and the next check still sees the old parts.
-    ch = FakeCH({"202401": set(), "202402": set()}, stale=1)
+def test_a_mutation_the_run_did_not_issue_is_not_taken_for_its_own():
+    # The run's own mutation is listed from the third read after its ALTER.
+    # An erasure's DELETE and another partition's build are listed from the
+    # read after the ALTER on, and an earlier build of the partition all along.
+    ch = FakeCH({"202401": set(), "202402": set()}, reads="--d")
+    ch.add("DELETE WHERE org = 'o'", reads="-d")
+    ch.add("MATERIALIZE INDEX content_excerpt_cased_text IN PARTITION ID '202312'", reads="-d")
+    ch.add("MATERIALIZE INDEX other_text IN PARTITION ID '202401'", reads="d")
     assert mp.main([*ARGS, "--yes"], ch=ch) == 0
-    assert len(ch.alters) == 2  # one per partition
+    assert _partitions(ch.alters) == ["202401", "202402"]
+    assert all(names == BOTH for names in ch.built.values())
+
+
+def test_a_rerun_waits_for_the_mutation_a_stopped_run_left_running():
+    ch = FakeCH({"202401": set(), "202402": set()})
+    ch.add(
+        "ALTER TABLE loom.memory_embeddings "
+        "MATERIALIZE COLUMN content_excerpt_cased IN PARTITION ID '202401', "
+        "MATERIALIZE INDEX content_excerpt_cased_text IN PARTITION ID '202401'",
+        reads="rrd",
+    )
+    assert mp.main([*ARGS, "--yes"], ch=ch) == 0
+    assert _partitions(ch.alters) == ["202402"]
     assert all(names == BOTH for names in ch.built.values())
 
 
 def test_a_mutation_never_listed_stops_the_run(clock):
-    ch = FakeCH({"202401": set(), "202402": set()}, unlisted=1000)
-    assert mp.main([*ARGS, "--yes", "--settle-s", "60"], ch=ch) == 8
+    ch = FakeCH({"202401": set(), "202402": set()}, reads="-")
+    assert mp.main([*ARGS, "--yes", "--settle-s", "30"], ch=ch) == 8
     assert len(ch.alters) == 1
-    assert clock.t == 60
+    assert clock.t == 30
+
+
+def test_a_mutation_no_longer_listed_stops_the_run(clock):
+    # Listed running until the read at 5 s, then gone, as after a KILL MUTATION.
+    ch = FakeCH({"202401": set(), "202402": set()}, reads="rrr-")
+    assert mp.main([*ARGS, "--yes", "--settle-s", "30"], ch=ch) == 8
+    assert len(ch.alters) == 1
+    assert clock.t == 35
 
 
 def test_an_unknown_column_is_refused():
