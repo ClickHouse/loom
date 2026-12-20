@@ -295,10 +295,11 @@ def _synthetic_tool_descriptors_core() -> list[dict[str, Any]]:
                 "type": "object",
                 "properties": {
                     "query": {"type": "string"},
-                    "phrase": {
+                    "contains": {
                         "type": "string",
                         "description": (
-                            "Exact phrase past-session turns must hold (an error string, a flag)."
+                            "Exact text every hit must hold (an error string, a flag); "
+                            "sections that cannot match text are skipped."
                         ),
                     },
                     "top_k": {
@@ -1359,7 +1360,7 @@ def _conversation_lines(
 ) -> list[str]:
     """The past-session turns of the text: one line per hit under the header every surface
     shows, then the call that reads more. With no hit, the section's `empty_note` when the
-    call asked for exact text (a `phrase` or the `verbatim` recipe), or when the note says
+    call asked for exact text (a `contains` or the `verbatim` recipe), or when the note says
     the caller's writer list limited the search: the agent could not tell either from an
     empty answer. Otherwise nothing."""
     if hits:
@@ -1369,7 +1370,7 @@ def _conversation_lines(
             "  " + MORE_TURNS,
         ]
     note = str(section.get("empty_note") or "")
-    asked_exact = bool(arguments.get("phrase")) or arguments.get("recipe") == "verbatim"
+    asked_exact = bool(arguments.get("contains")) or arguments.get("recipe") == "verbatim"
     if note and (asked_exact or reach_note(note)):
         return [f"\nPast-session turns: {note}"]
     return []

@@ -389,7 +389,14 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
     of the three columns, lists one that names another person or holds `<erased>`,
     reads another org, or leaves the block's legal-hold filter out: under a release
     leg's include filter it answers the filter's addresses alone."""
-    ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        clickhouse_local.ddl("documents"),
+        # A table setting, since `SYSTEM STOP MERGES` ends with its clickhouse-local
+        # process and each statement is one: a background merge in any of them would
+        # fold an address's versions into its newest.
+        "ALTER TABLE loom.documents MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1",
+    )
     ana = "human:Ana@Example.com"
 
     def version(namespace: str, uri: str, version: int, org: str = "acme", **named: str) -> Any:
@@ -415,7 +422,8 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
             version("team", "kb://a.md", 1, published_by="human:user:ana@example.com"),
             version("docs", "kb://erased.md", 1, protected_by="<erased>"),
             version("docs", "kb://bo.md", 1, protected_by="human:bo@example.com"),
-            version("docs", "kb://a.md", 1, org="other", protected_by=ana),
+            # An address `acme` has no document at: a read across orgs would list it.
+            version("docs", "kb://elsewhere.md", 1, org="other", protected_by=ana),
         ],
         [
             version("docs", "kb://a.md", 2, protected_by=ana, published_by=ana),
@@ -424,6 +432,8 @@ async def test_the_documents_naming_the_user_are_read_once_each_under_the_filter
         [version("docs", "kb://a.md", 3, protected_by=ana)],
     ):
         await ch.insert("loom.documents", rows)
+    # An unforced merge: without the setting it folds the versions, and the count says so.
+    await ch.execute("OPTIMIZE TABLE loom.documents")
     stored = await ch.query_one("SELECT count() AS n FROM loom.documents")
     assert int(stored["n"]) == 9  # every version is a row of its own
     spellings = ["ana@example.com"]

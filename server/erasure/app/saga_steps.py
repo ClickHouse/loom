@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -61,6 +62,7 @@ from server.erasure.store.mutations import (
     recorded,
     recorded_at,
     step_scope,
+    wait_for_saga_mutations,
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app import source_claims
@@ -213,6 +215,12 @@ async def _step_delete_knowledge_reports_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.delete_knowledge_reports_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+async def _step_delete_pg_reports_by_user(org: str, user_id: str) -> int:
+    """Under the Postgres authority, the reports the user filed, and the user's name and
+    words on those they maintained, under any of the user's spellings."""
+    return await pg_steps.delete_pg_reports_by_user(org, await folded_spellings(org, user_id))
 
 
 async def _step_delete_corrections_by_user(org: str, user_id: str) -> int:
@@ -755,6 +763,7 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
     `loom erasure-re-verify --completed-since` with `--resume` rewrites it. The versions
     rewritten."""
     rewritten, step = 0, current_saga()[1]
+    run = uuid.uuid4().hex[:8]  # names this run's rewrites apart from every other run's
     for rewrites in range(_PEOPLE_PASSES + 1):
         heads = await pg_steps.scrub_pg_document_people(org, spellings)
         named = {*heads.addresses, *await living_steps.documents_naming(org, spellings)}
@@ -764,11 +773,17 @@ async def _scrub_document_people(org: str, spellings: Sequence[str], sleep: _Sle
             # A name found on the last pass fails the step, the heads just rewritten
             # too: no wait follows that rewrite, so a write may still store the name.
             break
+        if not rewrites:
+            # No run finds the rewrite of a run before it by its own tag. One left
+            # pending is waited on here, by the saga's tags: while it keeps failing
+            # this run fails with its reason, and a slow one is not sent again.
+            await wait_for_saga_mutations(living_steps.DOCUMENTS)
         # The rewrite's count gates its mutation: read where the address read was, it
-        # finds the versions that read found. A later rewrite is the same statement
-        # again: under its own step name its mutation has its own tag, so the wait
-        # reads its state, not the finished one's.
-        with sequential_reads(), step_scope(f"{step}#{rewrites}" if rewrites else step):
+        # finds the versions that read found. Every rewrite is the same statement, in
+        # this run and in a run the saga repeats: under a step name of its own its
+        # mutation has its own tag, so the wait reads its state, never that of a
+        # finished one.
+        with sequential_reads(), step_scope(f"{step}#{run}.{rewrites}"):
             rewritten += await living_steps.scrub_document_people(org, spellings)
         await _wait_out_writes(org, named, sleep)
     log.warning(
@@ -1368,6 +1383,8 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("knowledge_reports.delete", ledger_steps.delete_knowledge_reports_by_namespace),
     ("speaker_suppressions.delete", speaker_suppressions.delete_entries_by_namespace),
     ("corrections.delete", ledger_steps.delete_corrections_by_namespace),
+    # Under the Postgres authority, the reports' heads.
+    ("pg_reports.delete", pg_steps.delete_pg_reports_by_namespace),
     ("events.delete", ledger_steps.delete_events_by_namespace),
     ("memory_drops.delete", ledger_steps.delete_memory_drops_by_namespace),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_namespace),
@@ -1403,6 +1420,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("search_misses.delete", _step_delete_search_misses_by_user),
     ("knowledge_reports.delete", _step_delete_knowledge_reports_by_user),
     ("corrections.delete", _step_delete_corrections_by_user),
+    ("pg_reports.delete", _step_delete_pg_reports_by_user),
     ("events.delete", ledger_steps.delete_events_by_user),
     ("delete_version_checks.delete", ledger_steps.delete_delete_version_checks_by_user),
     ("memory_webhook_outbox.delete", ledger_steps.delete_memory_webhook_outbox_by_user),
@@ -1451,6 +1469,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_groups.remove_member",
         "pg_personal.retire",
         "pg_collections.forget_owner",
+        "pg_reports.delete",
     }
 )
 

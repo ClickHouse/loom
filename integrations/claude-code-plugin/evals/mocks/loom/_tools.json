@@ -521,9 +521,9 @@
           "query": {
             "type": "string"
           },
-          "phrase": {
+          "contains": {
             "type": "string",
-            "description": "Exact phrase past-session turns must hold (an error string, a flag)."
+            "description": "Exact text every hit must hold (an error string, a flag); sections that cannot match text are skipped."
           },
           "top_k": {
             "anyOf": [

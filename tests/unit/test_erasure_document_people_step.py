@@ -30,6 +30,21 @@ STEP = "document_people.scrub"  # stored in the ledger's `steps_completed`
 COPY = "authority_copy.forget"  # the removal from a pre-copy, which follows the rewrite
 A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
+# Every tag of saga e1's mutations, as a read of system.mutations matches it.
+E1_COMMANDS = "%erasure:e1:%"
+
+
+def _command(reason: str = "", *, done: bool = False) -> dict[str, Any]:
+    """A row of system.mutations: a command of the saga on loom.documents."""
+    return {
+        "mutation_id": "m7",
+        "is_done": int(done),
+        "parts_to_do": 0 if done else 1,
+        "latest_fail_reason": reason,
+    }
+
+
+_CANNOT_APPLY = "Code: 53. DB::Exception: Type mismatch in IN or VALUES section. (TYPE_MISMATCH)"
 
 
 class _Stores:
@@ -37,7 +52,11 @@ class _Stores:
     each rewrite of the Postgres heads finds, in order (past a list, nothing), and the
     claims live at each read of them. `log` holds what the step did, in order. A read
     answers the addresses the legal-hold filter in scope does not exclude, as its
-    statement does."""
+    statement does.
+    `commands` is what each read of system.mutations lists of the saga's commands on
+    loom.documents, in order (past the list, none): a row read is logged as `command`.
+    `finished` is a command of the saga that is done and was created in the second of
+    those: a read of the commands in any state lists it in place of them."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.found: list[list[tuple[str, str]]] = []
@@ -52,8 +71,30 @@ class _Stores:
         self.filters: list[Any] = []  # the legal-hold filter at each read and rewrite
         self.bounds: list[datetime | None] = []  # the time bound of each rewrite, heads first
         self.claims_read_at: list[float] = []  # the clock at each read of the claims
+        self.commands: list[dict[str, Any]] = []
+        self.finished: dict[str, Any] | None = None
+        self.command_reads: list[str] = []  # the tags each read of system.mutations asked for
         self.clock = ManualClock()
         steps = saga_steps
+        stores = self
+
+        class _Listed:
+            """The ClickHouse the step's own reads reach: system.mutations alone."""
+
+            async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+                assert "FROM system.mutations" in sql and params["t"] == "documents"
+                stores.command_reads.append(params["pat"])
+                pending_only = "is_done = 0" in sql
+                if stores.finished is not None and not pending_only:
+                    return [stores.finished]
+                if not stores.commands:
+                    return []
+                stores.log.append("command")
+                row = stores.commands.pop(0)
+                return [] if pending_only and row["is_done"] else [row]
+
+        async def poll_sleep(seconds: float) -> None:  # a poll of a command waits no time
+            self.clock.advance(seconds)
 
         async def nothing(org: str, user_id: str) -> int:
             return 0
@@ -104,6 +145,8 @@ class _Stores:
         monkeypatch.setattr(steps.living_steps, "scrub_document_people", rewrite)
         monkeypatch.setattr(steps.leases, "any_live", any_live)
         monkeypatch.setattr(steps.time, "monotonic", self.clock.monotonic)
+        monkeypatch.setattr("server.core.ch.get_client", _Listed)
+        monkeypatch.setattr(mutations.asyncio, "sleep", poll_sleep)
 
     async def run(self) -> int:
         return await saga_steps._step_scrub_document_people_by_user(
@@ -239,15 +282,113 @@ async def test_each_rewrite_of_a_run_tags_its_own_mutation(
 ) -> None:
     """Fails when a later rewrite of one run carries the tag of the first: the wait for
     a mutation reads the newest command with its tag, and one created in the same second
-    as the finished first would end the wait before the rewrite did. The first keeps the
-    step's own tag, which a run that is repeated finds its pending mutation by."""
+    as the finished first would end the wait before the rewrite did. Fails too when a
+    rewrite carries the step's own tag, which the same rewrite of every run would
+    share."""
     stores = _Stores(monkeypatch)
     stores.found = [[A], [A], [A]]
     with mutations.saga_scope("e1"), mutations.step_scope(STEP):
         own = mutations.mutation_tag("loom.documents", "UPDATE", "1", {})
         assert await stores.run() == 6
         assert mutations.current_saga() == ("e1", STEP)
-    assert stores.tags[0] == own and len(set(stores.tags)) == 3
+    assert own not in stores.tags and len(set(stores.tags)) == 3
+
+
+async def test_no_rewrite_of_a_repeated_run_carries_a_tag_of_the_run_before(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a rewrite of a run the saga repeats carries the tag of a rewrite of the
+    run before: that run's command is finished, the wait for a mutation reads the newest
+    command listed with its tag, and a store that lists the new command a moment after
+    it took it would end the wait on the finished one, before the rewrite did."""
+    stores = _Stores(monkeypatch)
+    passes = saga_steps._PEOPLE_PASSES
+    stores.found = [[A]] * (passes + 1) + [[A]]
+    with mutations.saga_scope("e1"), mutations.step_scope(STEP):
+        with pytest.raises(StepClaimBusy):
+            await stores.run()
+        before = list(stores.tags)
+        assert await stores.run() == 2
+    again = stores.tags[len(before) :]
+    assert len(before) == passes and len(again) == 1
+    assert not set(before) & set(again)
+
+
+async def test_a_repeated_run_fails_on_the_rewrite_that_keeps_failing_and_sends_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run the saga repeats sends a rewrite behind the one a run before it
+    left pending: no run finds another's command by its own tag, and the wait for a
+    mutation fails on the reason of the command that carries its tag alone, so the run
+    would wait on its own command, queued behind the failing one, and every run would
+    queue one more. The run waits on the pending command, found by the saga's tags, and
+    fails with its reason at the third poll that reports one."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    stores.commands = [_command(_CANNOT_APPLY)] * 5
+    with (
+        mutations.saga_scope("e1"),
+        mutations.step_scope(STEP),
+        pytest.raises(mutations.MutationFailed, match="TYPE_MISMATCH"),
+    ):
+        await stores.run()
+    # Three polls of the pending commands: the first is the look that finds one.
+    assert stores.log == ["read"] + ["command"] * 3
+    assert stores.tags == [] and stores.command_reads == [E1_COMMANDS] * 3
+
+
+async def test_a_finished_command_of_the_same_second_does_not_end_the_wait_on_a_pending_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the wait on the saga's pending command reads the saga's newest command
+    in any state: the commands the step sent on the table before its rewrite carry the
+    saga's tags too, system.mutations times a command to the second, and a finished one
+    of the pending command's second, read first, would end the wait, so the run would
+    send its rewrite behind the failing one."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    stores.commands = [_command(_CANNOT_APPLY)] * 5
+    stores.finished = _command(done=True)
+    with (
+        mutations.saga_scope("e1"),
+        mutations.step_scope(STEP),
+        pytest.raises(mutations.MutationFailed, match="TYPE_MISMATCH"),
+    ):
+        await stores.run()
+    assert stores.tags == []
+
+
+async def test_a_repeated_run_waits_for_a_pending_rewrite_before_it_sends_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run the saga repeats rewrites while the rewrite of a run before it is
+    still pending, a second command over the same rows, or does not go on once that
+    command is done: the names a write stored since are this run's to rewrite."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    stores.commands = [_command(), _command(), _command(done=True)]
+    with mutations.saga_scope("e1"), mutations.step_scope(STEP):
+        assert await stores.run() == 2
+    assert stores.did() == ["read", "command", "command", "command", "rewrite", "free", "read"]
+    assert stores.command_reads == [E1_COMMANDS] * 3
+
+
+async def test_a_run_looks_for_a_pending_command_once_and_only_when_it_rewrites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run reads system.mutations for a user no document names, before a
+    rewrite after its first (the run waited on each of its own), or outside a saga,
+    where no tag ties a command to a run before."""
+    stores = _Stores(monkeypatch)
+    with mutations.saga_scope("e1"):
+        assert await stores.run() == 0
+        assert stores.command_reads == []
+        stores.found = [[A], [A], [A]]
+        assert await stores.run() == 6
+        assert stores.command_reads == [E1_COMMANDS]
+    stores.found = [[A]]
+    assert await stores.run() == 2
+    assert stores.command_reads == [E1_COMMANDS]
 
 
 async def test_a_name_still_found_after_the_last_rewrite_fails_the_step(

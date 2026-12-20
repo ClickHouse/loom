@@ -869,11 +869,12 @@ its own; a caller that sets a status serialises its writes of the key. Under the
 memory authority the key's held head and the pending `record.publish` rows of the records
 are rewritten first, under the key's record lock, and a record the authority holds at
 another version than the one read, or one made active while the head is a record the call
-leaves, is left for its caller to read again. `decision_sources.stamp_versions` empties
-the quotes that support only some versions (a quote naming no version supports its edge's
-versions, or the key's active record on an edge that names none) and, on an edge left
-with no quote or supporting no other version, the speaker and its person keys; an edge
-the stamp would not change is not rewritten.
+leaves, is left for its caller to read again; a record made active on a key that holds no
+head becomes its head. `decision_sources.stamp_versions` empties the quotes that support
+only some versions (a quote naming no version supports its edge's versions, or the key's
+active record on an edge that names none) and, on an edge left with no quote or supporting
+no other version, the speaker and its person keys; an edge the stamp would not change is not
+rewritten.
 
 ## Storage and rolling upgrades
 

@@ -72,6 +72,7 @@ LABELS: Final[Mapping[str, str]] = {
 REWRITE_LABELS: Final[Mapping[str, str]] = {
     "erasure": "Rewritten by a speaker erasure",
     "retention": "Older messages removed for retention",
+    "attribution_opt_out": f"Names removed {cause_by('attribution_opt_out')}",
 }
 
 Row = Mapping[str, Any]
@@ -194,7 +195,7 @@ def _kind_of(row: Row, rows: Sequence[Row], kinds: Mapping[str, str]) -> str:
 
 
 def _rewrite_counts(row: Row) -> tuple[int, int]:
-    """(turns, participants) of a speaker erasure's rewrite; a missing or non-integer
+    """(turns, participants) of a rewrite; a missing or non-integer
     value reads 0."""
     s = subject_of(row)
 
@@ -240,6 +241,10 @@ def _sentence(
     event, s, at = row.get("event_type"), subject_of(row), when(row.get("ts"))
     passed = f", pass {_line(s['pass_id'])}" if _text(s.get("pass_id")) else ""
     kind = _kind_of(row, rows, kinds)
+    if event == PURGED and _cause_of(row) == "attribution_opt_out":
+        # The opt-out purges only the versions below a meeting's head; the meeting stays.
+        by = cause_by(_cause_of(row), kind)
+        return f"Older versions of it were deleted for good {by} on {at}{passed}."
     if event in (PURGED, REMOVED):
         return f"Deleted for good {cause_by(_cause_of(row), kind)} on {at}{passed}."
     if event == DEFERRED:
@@ -250,6 +255,11 @@ def _sentence(
         turns, participants = _rewrite_counts(row)
         if s.get("cause") == "retention":
             return f"Older messages were removed from it by its source's retention on {at}{passed}."
+        if s.get("cause") == "attribution_opt_out":
+            listed = f"People on the {cause_words('attribution_opt_out')} list"
+            if turns == 0 and participants > 0:
+                return f"{listed} were removed from its participant list on {at}."
+            return f"{listed} were renamed Participant in it on {at}; their words stay."
         if turns == 0 and participants > 0:
             return f"A person was removed from its participant list by a speaker erasure on {at}."
         return f"A person's words were removed from it by a speaker erasure on {at}."
@@ -313,8 +323,7 @@ def _label(row: Row, known: Known) -> str:
     if event == RESTORE and subject_of(row).get("restored") is False:
         return "Restore refused"
     if event == REWRITTEN:
-        cause = "retention" if subject_of(row).get("cause") == "retention" else "erasure"
-        return REWRITE_LABELS[cause]
+        return REWRITE_LABELS.get(_text(subject_of(row).get("cause")), REWRITE_LABELS["erasure"])
     return LABELS.get(event, event)
 
 

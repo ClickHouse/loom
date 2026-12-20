@@ -252,7 +252,7 @@ def _stub_handler(
             return [1.0]
 
     def _search(
-        input: Any, embedder: Any, vec: Any, pool: int, dropped: Any, *, checked: Any, after: Any
+        input: Any, embedder: Any, vec: Any, pool: int, dropped: Any, *, checked: Any, **_kw: Any
     ):
         assert checked is None
         if pools is not None:
@@ -263,7 +263,7 @@ def _stub_handler(
 
         return _run
 
-    async def _first(input: Any, namespaces: list[str], search: Any) -> Any:
+    async def _first(input: Any, namespaces: list[str], search: Any, **_kw: Any) -> Any:
         return await search(namespaces)
 
     async def _named(org: str, namespace: str, names: list[str]) -> list[str]:
@@ -323,7 +323,7 @@ async def test_each_chunk_shows_its_own_namespaces_context(monkeypatch) -> None:
     ]
 
     def _search(
-        input: Any, embedder: Any, vec: Any, pool: int, dropped: Any, *, checked: Any, after: Any
+        input: Any, embedder: Any, vec: Any, pool: int, dropped: Any, *, checked: Any, **_kw: Any
     ):
         assert checked is None
 
