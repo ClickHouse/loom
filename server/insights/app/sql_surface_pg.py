@@ -263,14 +263,10 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     """The password the collection carries. An admin's role keeps the admin's
     (LOOM_SQL_SURFACE_PG_PASSWORD) and is never altered. A role Loom owns gets a new one, as
     its SCRAM verifier, and its limit, bounds and grants in schema loom set again, unless
-    `_role_finding` says an admin acts first: then it is refused before it is altered, as
-    Postgres lets only a superuser alter a superuser."""
+    `_role_finding` says an admin acts first."""
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
     state = await store.role_state(conn, role)
-    finding, admin = await _role_finding(conn, role, state, limit, version)
-    if admin:
-        raise Unprovisioned(finding)
     password = surface_pg.draw_password()
     verifier = surface_pg.scram_verifier(password)
     first = (
@@ -278,27 +274,36 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
         if state.exists
         else surface_pg.create_role_sql(role, verifier, limit)
     )
-    await store.run_pg(conn, [first, *surface_pg.role_spec_sql(role, limit, version)])
+    finding, admin = await _role_finding(conn, role, state, limit, version, first=first)
+    if admin:
+        raise Unprovisioned(finding)
     return password
 
 
 async def _role_finding(
-    conn: Any, role: str, state: surface_pg.RoleState, limit: int, version: int
+    conn: Any,
+    role: str,
+    state: surface_pg.RoleState,
+    limit: int,
+    version: int,
+    *,
+    first: str = "",
 ) -> tuple[str, bool]:
     """What the setup refuses in the role as Postgres holds it, with the next step, or '';
     and whether an admin acts before `loom migrate` can open the surface. The setup and
-    `loom doctor` both say it. `loom migrate` resets a role Loom owns when its revokes take
-    back every entry beyond the setup's and Loom's Postgres role may set the role up; an
-    admin fixes an admin's role."""
+    `loom doctor` both say it. For a role Loom owns and may set up, the setup's statements
+    run in one transaction and the role is read again: the step is `loom migrate` when they
+    leave nothing beyond the setup's grants, and an admin removes what they leave otherwise.
+    The setup sends its password statement `first` and commits only when nothing is left;
+    the doctor's transaction, which runs only for a role holding more than the setup's
+    grants, always rolls back. A superuser role gets no statement, as Postgres lets only a
+    superuser alter it. An admin fixes an admin's role."""
     problem = surface_pg.role_problem(role, state, limit, version)
     found = f"the Postgres role {role}: {problem}" if problem else ""
     if settings.sql_surface_pg_password:
         if not found:
             return "", False
         return f"{found}: an admin fixes it, then run `loom migrate`", True
-    step = surface_pg.admin_step(role, state)
-    if step:
-        found = f"{found}: {step}"
     why, steps = await _setup_problem(conn, role, state, limit, version)
     if why:
         lead = f"{found}; " if found else ""
@@ -307,8 +312,14 @@ async def _role_finding(
             f"role and closes the surface: {steps}",
             True,
         )
-    if step:
-        return f"{found}, then run `loom migrate`", True
+    left = surface_pg.superuser_attribute(state)
+    if not left and (first or surface_pg.beyond(role, state)):
+        spec = surface_pg.role_spec_sql(role, limit, version)
+        statements = [first, *spec] if first else spec
+        after = await store.role_after(conn, role, statements, commit=bool(first))
+        left = surface_pg.beyond(role, after)
+    if step := surface_pg.admin_step(role, state, left):
+        return f"{found}: {step}, then run `loom migrate`", True
     return (f"{found}: run `loom migrate`" if found else ""), False
 
 
@@ -508,7 +519,10 @@ async def _role_now(conn: Any, deployment: str, limit: int) -> str:
     role = surface_pg.role_name(deployment)
     state = await store.role_state(conn, role)
     version = await store.version_num(conn)
-    return (await _role_finding(conn, role, state, limit, version))[0]
+    try:
+        return (await _role_finding(conn, role, state, limit, version))[0]
+    except Exception as e:  # noqa: BLE001 — a statement Postgres refuses is the finding
+        return f"the Postgres role {role} was not checked: {error_line(e, 300)}"
 
 
 def link_check(rows: list[dict[str, Any]], sslmode: str) -> tuple[str, str, str]:

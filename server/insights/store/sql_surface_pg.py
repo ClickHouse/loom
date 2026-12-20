@@ -22,87 +22,31 @@ SELECT rolconnlimit AS conn_limit, coalesce(rolconfig, '{}') AS config,
 FROM pg_roles WHERE rolname = $1
 """
 # `RoleState.entries` for the role $1, the surface's relations named in $2: the entries
-# `Entry` describes. Per ACL and privilege, `passed` is each role the role passed a grant
-# option on to, down the chain; `held` is each of those the setup's cascade leaves the
-# option; `lost` is the rest. As Postgres's aclmask() counts an option, a role in `passed`
-# keeps it when it has the privileges of the owner, or of a role, itself included, that
-# holds the option from a grantor outside the chain or from a held role; the role $1 loses
-# its own option first, so it does not count. A lost role that has the privileges of
-# another lost role holding the option is `unsure`: the other may still hold it when the
-# cascade checks the first, by the order of the ACL or because it holds the option from the
-# first, so the first's grants are marked held, which leaves them to an admin. `kept` is
-# each role but $1 holding an option the cascade leaves it. The cascade runs in each ACL
-# alone, so it leaves the column grants of a role that loses the option on the table and
-# holds none on the column. Such a grant is an entry unless the role has the privileges of
-# a role in `kept` on the column. An object is named by pg_identify_object's identity,
-# which qualifies a name whatever the search_path.
+# `Entry` describes. An object is named by pg_identify_object's identity, which qualifies a
+# name whatever the search_path.
 _ENTRIES = """
-WITH RECURSIVE me AS (
+WITH me AS (
   SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
   FROM pg_roles WHERE rolname = $1
 ), here AS (
   SELECT oid FROM pg_database WHERE datname = current_database()
 ), objects AS (
   SELECT 'pg_class'::regclass AS classid, c.oid AS objid, 0 AS objsubid, c.relowner AS owner,
-         c.relacl AS acl, n.nspname = 'loom' AS in_loom,
-         n.nspname = 'loom' AND c.relname = ANY($2::text[]) AS surface
+         c.relacl AS acl, n.nspname = 'loom' AND c.relname = ANY($2::text[]) AS surface
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   UNION ALL
-  SELECT 'pg_class'::regclass, c.oid, t.attnum, c.relowner, t.attacl, n.nspname = 'loom',
+  SELECT 'pg_class'::regclass, c.oid, t.attnum, c.relowner, t.attacl,
          n.nspname = 'loom' AND c.relname = ANY($2::text[])
   FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
        JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE t.attacl IS NOT NULL AND NOT t.attisdropped
   UNION ALL
-  SELECT 'pg_namespace'::regclass, oid, 0, nspowner, nspacl, nspname = 'loom', false
-  FROM pg_namespace
+  SELECT 'pg_namespace'::regclass, oid, 0, nspowner, nspacl, false FROM pg_namespace
   UNION ALL
-  SELECT 'pg_database'::regclass, oid, 0, datdba, datacl, false, false FROM pg_database
+  SELECT 'pg_database'::regclass, oid, 0, datdba, datacl, false FROM pg_database
 ), acl AS (
   SELECT o.*, a.privilege_type, a.is_grantable, a.grantee, a.grantor
   FROM objects o, aclexplode(o.acl) a WHERE a.grantee <> o.owner
-), passed AS (
-  SELECT classid, objid, objsubid, privilege_type, grantee FROM acl, me
-  WHERE grantor = me.oid AND is_grantable
-  UNION
-  SELECT classid, objid, objsubid, privilege_type, a.grantee
-  FROM acl a JOIN passed p USING (classid, objid, objsubid, privilege_type)
-  WHERE a.grantor = p.grantee AND a.is_grantable
-), held AS (
-  SELECT p.* FROM passed p JOIN objects o USING (classid, objid, objsubid)
-  WHERE pg_has_role(p.grantee, o.owner, 'USAGE')
-  UNION
-  SELECT p.* FROM passed p JOIN acl a USING (classid, objid, objsubid, privilege_type), me
-  WHERE a.is_grantable AND pg_has_role(p.grantee, a.grantee, 'USAGE')
-    AND me.oid NOT IN (a.grantee, a.grantor)
-    AND (classid, objid, objsubid, privilege_type, a.grantor) NOT IN (SELECT * FROM passed)
-  UNION
-  SELECT p.* FROM passed p JOIN acl a USING (classid, objid, objsubid, privilege_type)
-       JOIN held h USING (classid, objid, objsubid, privilege_type)
-  WHERE a.grantor = h.grantee AND a.is_grantable AND pg_has_role(p.grantee, a.grantee, 'USAGE')
-), lost AS (
-  SELECT * FROM passed EXCEPT SELECT * FROM held
-), unsure AS (
-  SELECT p.* FROM lost p JOIN acl a USING (classid, objid, objsubid, privilege_type)
-  WHERE a.is_grantable AND a.grantee <> p.grantee AND pg_has_role(p.grantee, a.grantee, 'USAGE')
-    AND (classid, objid, objsubid, privilege_type, a.grantee) IN (SELECT * FROM lost)
-), kept AS (
-  SELECT classid, objid, objsubid, privilege_type, grantee FROM acl, me
-  WHERE is_grantable AND grantee <> me.oid
-  EXCEPT SELECT * FROM lost
-), chosen AS (
-  SELECT acl.* FROM acl, me, here
-  WHERE (me.oid IN (grantee, grantor)
-         OR (surface AND (grantee = 0 OR grantor <> owner))
-         OR (classid, objid, objsubid, privilege_type, grantor) IN (SELECT * FROM lost)
-         OR (objsubid > 0 AND (classid, objid, 0, privilege_type, grantor) IN (SELECT * FROM lost)
-             AND NOT EXISTS (
-               SELECT FROM kept k
-               WHERE (k.classid, k.objid, k.objsubid, k.privilege_type)
-                     = (acl.classid, acl.objid, acl.objsubid, acl.privilege_type)
-                 AND pg_has_role(acl.grantor, k.grantee, 'USAGE'))))
-    AND NOT (classid = 'pg_database'::regclass AND objid = here.oid
-             AND grantee = me.oid AND privilege_type = 'CONNECT' AND NOT is_grantable)
 )
 SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, objsubid))
          AS object,
@@ -111,21 +55,20 @@ SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, o
        CASE grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(grantee)) END
          AS grantee,
        quote_ident(pg_get_userbyid(grantor)) AS grantor,
-       in_loom AND pg_has_role(current_user, owner, 'USAGE') AS ours,
-       grantor = owner AS by_owner,
        CASE WHEN objsubid > 0 AND grantor <> owner THEN NOT has_column_privilege(
          grantor, objid, objsubid::int2, privilege_type || ' WITH GRANT OPTION') ELSE false END
-         AS orphan,
-       (classid, objid, objsubid, privilege_type, grantor)
-         IN (SELECT * FROM held UNION SELECT * FROM unsure) AS held
-FROM chosen
+         AS orphan
+FROM acl, me, here
+WHERE (me.oid IN (grantee, grantor) OR (surface AND (grantee = 0 OR grantor <> owner)))
+  AND NOT (classid = 'pg_database'::regclass AND objid = here.oid
+           AND grantee = me.oid AND privilege_type = 'CONNECT' AND NOT is_grantable)
 UNION ALL
 SELECT 'role ' || quote_ident(g.rolname), 'membership', quote_ident(me.rolname),
-       quote_ident(pg_get_userbyid(m.grantor)), false, false, false, false
+       quote_ident(pg_get_userbyid(m.grantor)), false
 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN me ON me.oid = m.member
 UNION ALL
 SELECT 'role ' || quote_ident(me.rolname), 'membership', quote_ident(pg_get_userbyid(m.member)),
-       quote_ident(pg_get_userbyid(m.grantor)), false, false, false, false
+       quote_ident(pg_get_userbyid(m.grantor)), false
 FROM pg_auth_members m JOIN me ON me.oid = m.roleid
 WHERE (m.inherit_option OR m.set_option)
   AND m.member <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
@@ -136,13 +79,13 @@ SELECT CASE WHEN s.dbid IN (0, here.oid) THEN (
            || (SELECT quote_ident(datname) FROM pg_database WHERE oid = s.dbid) END,
        CASE s.deptype WHEN 'o' THEN 'owned by ' || quote_ident(me.rolname) ELSE 'privileges' END,
        CASE s.deptype WHEN 'o' THEN '' ELSE quote_ident(me.rolname) END,
-       CASE s.deptype WHEN 'o' THEN '' ELSE 'unknown' END, false, false, false, false
+       CASE s.deptype WHEN 'o' THEN '' ELSE 'unknown' END, false
 FROM pg_shdepend s, me, here
 WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid = me.oid AND s.deptype IN ('o', 'a')
   AND NOT (s.deptype = 'a' AND (s.classid = 'pg_database'::regclass
            OR s.dbid = here.oid AND s.classid IN ('pg_class'::regclass, 'pg_namespace'::regclass)))
 UNION ALL
-SELECT 'role ' || quote_ident(me.rolname), a, '', '', false, false, false, false
+SELECT 'role ' || quote_ident(me.rolname), a, '', '', false
 FROM me, unnest(ARRAY[
   CASE WHEN me.rolsuper THEN 'SUPERUSER' END, CASE WHEN me.rolcreaterole THEN 'CREATEROLE' END,
   CASE WHEN me.rolcreatedb THEN 'CREATEDB' END, CASE WHEN me.rolreplication THEN 'REPLICATION' END,
@@ -342,8 +285,23 @@ async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
     )
 
 
-async def run_pg(conn: Any, statements: list[str]) -> None:
-    """The role's statements, in one transaction. A password goes as its SCRAM verifier."""
-    async with conn.transaction():
+async def role_after(
+    conn: Any, role: str, statements: list[str], *, commit: bool
+) -> surface_pg.RoleState:
+    """The role as `statements`, sent in one transaction, leave it. With `commit` the
+    transaction commits when they leave nothing beyond the setup's grants; otherwise it
+    rolls back, and no other session sees them. A password goes as its SCRAM verifier."""
+    tx = conn.transaction()
+    await tx.start()
+    try:
         for sql in statements:
             await conn.execute(sql)
+        state = await role_state(conn, role)
+    except BaseException:
+        await tx.rollback()
+        raise
+    if commit and not surface_pg.beyond(role, state):
+        await tx.commit()
+    else:
+        await tx.rollback()
+    return state
