@@ -966,8 +966,8 @@ legal hold whose repository target names none, and that of
 `loom decisions extract --repo` for a repository that is not configured, that the
 caller cannot read or that has no remote, names a value
 that holds neither `://` nor an `@` as written and any other as `host/owner/name`, or as
-much of that as the value holds. Of the others it names no reference for one with no
-identity, a `file` URL and an `@` in a part past the three shown included; and it names
+much of that as the value holds. It names no reference for a value with no identity, a
+path on the machine and an `@` in a part past the three shown included; and it names
 no reference that holds a `?` or a `#`, or any of the three percent-encoded, wherever
 in the value it stands.
 A reference of more than 1,024 characters is refused, and so is one that may still hold
