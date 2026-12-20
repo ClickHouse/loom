@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,11 +21,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import slack_sources, source_sync_slack
+from server.knowledge.app import slack_sources, source_sync, source_sync_slack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import SLACK_FOLLOW_MIGRATION, KnowledgeSource
+from server.knowledge.store import sources as sources_store
 from server.settings import settings
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.slack_fake import refused
 from tests.unit.test_knowledge_source_slack import (
     DESIGN,
@@ -34,6 +37,7 @@ from tests.unit.test_knowledge_source_slack import (
     _added,
     _detail,
     _notice,
+    _ran,
     _refusal,
     _stored,
     _turn,
@@ -164,11 +168,13 @@ def test_an_add_or_update_with_a_follow_item_waits_for_every_process_to_know_it(
 def test_removing_the_follow_item_opens_no_gate(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a removal of the follow item waits for the follow gate: rolling a fleet
+    """Fails when a removal of the follow item waits for the follow gate (rolling a fleet
     back below it starts by removing the follow items, on a fleet that no longer reaches
-    the gate."""
+    the gate), or leaves the waiting count behind."""
+    world.slack.channel(ENG_API, "eng-api")
     src = _added(world, items=[FOLLOW])
     _turn(world, src, monkeypatch)
+    assert _detail(world)["follow_pending_count"] == 1
     world.fleet.update(ready=False, runs=SLACK_FOLLOW_MIGRATION - 1, asked=[])
     asyncio.run(app.handle_knowledge_source_update(_update(remove_items=[{"type": "follow"}])))
     read_from = slack_domain.iso_second(T0)
@@ -176,6 +182,105 @@ def test_removing_the_follow_item_opens_no_gate(
     assert SLACK_FOLLOW_MIGRATION not in world.fleet["asked"]
     detail = _detail(world)
     assert (detail["follow_confirmed"], detail["follow_read"]) == ({}, "")
+    assert (detail["follow_pending_count"], detail["follow_pending_oldest"]) == (0, {})
+
+
+def _record(
+    world: _World,
+    src: KnowledgeSource,
+    read: dict[str, str],
+    result: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Record `result`, a turn of `src` that started from the sync state `read`, as the
+    sync records a turn (`_write_state`)."""
+    monkeypatch.setattr(source_sync, "store", world.store)
+    asyncio.run(source_sync._write_state(src, read, result))
+
+
+def _removed_during_a_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The sync state a turn stored with #eng-api waiting for its notice, then the one
+    recorded for the next turn, which resolved the follow item before an update removed it
+    and ended after the removal."""
+    world.slack.channel(ENG_API, "eng-api")
+    src = _added(world, items=[FOLLOW])
+    _turn(world, src, monkeypatch)
+    before = _detail(world)
+    read = world.store.states["eng-slack"]
+    world.advance(900)
+    result = _ran(world, src, monkeypatch)
+    asyncio.run(app.handle_knowledge_source_update(_update(remove_items=[{"type": "follow"}])))
+    _record(world, src, read, result, monkeypatch)
+    return before, _detail(world)
+
+
+def test_a_turn_that_ends_after_its_follow_item_is_removed_leaves_no_waiting_count(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a turn writes back the waiting count of a follow item removed while it
+    ran: no later turn writes the follow keys, so the source would stay waiting."""
+    before, after = _removed_during_a_turn(world, monkeypatch)
+    assert before["follow_pending_count"] == 1
+    assert (after["status"], after["follow_read"]) == ("ok", "")
+    assert (after["follow_pending_count"], after["follow_pending_oldest"]) == (0, {})
+
+
+def test_the_next_turn_clears_a_waiting_count_an_earlier_build_wrote_back(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An earlier build records a turn that ended after its follow item's removal with the
+    turn's keys over the stored ones: fails when the next turn recorded keeps that count."""
+    world.slack.channel(ENG_API, "eng-api")
+    src = _added(world, items=[FOLLOW])
+    result = _ran(world, src, monkeypatch)
+    asyncio.run(app.handle_knowledge_source_update(_update(remove_items=[{"type": "follow"}])))
+    state = world.store.states["eng-slack"]
+    state["detail"] = json.dumps(_detail(world) | result.kind_state)
+    assert _detail(world)["follow_pending_count"] == 1
+    src = _stored(world)
+    _record(world, src, state, _ran(world, src, monkeypatch), monkeypatch)
+    detail = _detail(world)
+    assert (detail["follow_pending_count"], detail["follow_pending_oldest"]) == (0, {})
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_ops_incidents_names_no_source_whose_follow_item_was_removed_during_a_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The notice_waiting read of ops.incidents over the source's stored sync state: fails
+    when it names the source once the turn that ended after the removal is recorded."""
+    before, after = _removed_during_a_turn(world, monkeypatch)
+    src, cutoff = _stored(world), slack_domain.iso_second(world.now[0])
+    assert _waiting(src, before, cutoff, tmp_path / "before") == (1, [("eng-slack", ENG_API)])
+    assert _waiting(src, after, cutoff, tmp_path / "after") == (0, [])
+
+
+def _waiting(
+    src: KnowledgeSource, detail: dict[str, Any], cutoff: str, path: Path
+) -> tuple[int, list[tuple[str, str]]]:
+    """How many sources the notice_waiting read names past `cutoff`, and each one's name
+    and channel, over ClickHouse holding `src` and its sync state `detail`."""
+    ch = KeptCH(
+        path,
+        ddl("knowledge_sources"),
+        ddl("code_index_state"),
+        ddl("namespaces"),
+        "INSERT INTO loom.knowledge_sources (org, namespace, name, source_id, access, "
+        "credential_mode, source_kind, active, version) VALUES "
+        f"('{ORG}', '{NS}', '{src.name}', '{src.source_id}', 'namespace', 'shared', 'slack', "
+        "true, 1)",
+    )
+    write = sources_store.write_state(
+        ORG, NS, src.name, source_id=src.source_id, state_value="", detail=detail, ch=ch
+    )
+    asyncio.run(write)
+    read = sources_store.notice_waiting_sources(
+        ORG, sample=5, cutoff=cutoff, scope="", scope_params={}, ch=ch
+    )
+    waiting, sample = asyncio.run(read)
+    return waiting, [(s["name"], s["channel_id"]) for s in sample]
 
 
 def test_an_update_sets_replaces_and_removes_the_follow_item(

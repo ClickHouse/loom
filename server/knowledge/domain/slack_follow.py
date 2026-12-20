@@ -49,6 +49,18 @@ UNREAD: Final = "unread"  # nothing settled: it is not counted missing
 # the ones back after they stopped, then new ones. A lower limit leaves out a waiting
 # channel, which reads nothing yet, before a read one.
 _PLACE_GROUP: Final = {"reading": 0, "pending_notice": 1, "stopped": 2, "overlap": 2}
+# The sync-state keys of a follow item as a source that holds none keeps them: written by
+# the update that removes it, and again by each turn recorded after (`unfollowed`).
+CLEARED_STATE: Final[dict[str, Any]] = {
+    "follow_confirmed": {},
+    "follow_resolved_at": "",
+    "follow_read": "",
+    "follow_skipped": [],
+    "follow_skipped_count": 0,
+    "follow_pending_count": 0,
+    "follow_pending_oldest": {},
+    "follow_lookup_cursor": "",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,6 +215,13 @@ def pending_summary(
         return 0, {}
     since, cid, name = min(found)
     return len(found), {"id": cid, "name": name, "since": since}
+
+
+def unfollowed(detail: dict[str, Any]) -> None:
+    """Clear the follow keys a sync state's `detail` holds, for a source that holds no
+    follow item: a turn that resolved the item before an update removed it, and ended
+    after, writes its own keys back over the cleared ones, and no later turn writes them."""
+    detail.update((key, value) for key, value in CLEARED_STATE.items() if key in detail)
 
 
 def confirmed_waiting(detail: Mapping[str, Any]) -> bool:

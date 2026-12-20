@@ -115,17 +115,6 @@ _NAMED = 10  # not a setting: channels one message names
 _FOLLOW_FIELDS = ("follow", "followed_since", "pending_since", "confirmed_at")
 CONFIRM_ALONE = "confirm_channels goes alone: send the other changes in their own call"
 NOTICE_CHANGED = "the source's notice changed; post the new notice, then confirm"
-# The sync-state keys of a follow item, cleared when it is removed.
-_FOLLOW_STATE = {
-    "follow_confirmed": {},
-    "follow_resolved_at": "",
-    "follow_read": "",
-    "follow_skipped": [],
-    "follow_skipped_count": 0,
-    "follow_pending_count": 0,
-    "follow_pending_oldest": {},
-    "follow_lookup_cursor": "",
-}
 # The sources whose lost config was logged by this process, by source id: once each.
 _CONFIG_LOST: TtlCache[str, bool] = TtlCache(math.inf, name="slack.config_lost", maxsize=10_000)
 
@@ -1049,7 +1038,7 @@ async def _write(
         if change.backfill_changed:
             keys["slack_config"] = config_copy(updated.config)
         if change.follow_changed and change.follow is None:
-            keys |= _FOLLOW_STATE
+            keys |= slack_follow.CLEARED_STATE
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
         if asked:
             # A full pass when a floor moved down: each channel's walk lists down to it. A
