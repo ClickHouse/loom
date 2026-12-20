@@ -184,27 +184,41 @@ def _plain_search(
     org: str,
     *,
     marked: bool,
+    private: list[bool],
     namespace: str = "team",
     embedder: Any = None,
 ) -> Any:
     """A knowledge.search of `org`'s `namespace` over two ordinary documents, reranked by
     Cohere, its query embedded by `embedder`, by default the fake embedder (which checks
-    the call's customer).
+    the call's customer); `private` gets whether each query embedding ran under private
+    work.
     `marked` is the plan `source_access.prepare` binds when a searched namespace holds an
-    active mirrored source, whatever the hits: the whole search then runs under private
-    work (`run_checked_search`)."""
+    active mirrored source, whatever the hits: the search then runs under private work
+    (`run_checked_search`)."""
     from server.embedding.fake import FakeNGramEmbedder
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
     from server.knowledge.app import knowledge_search as app
     from server.knowledge.app import source_access, source_search_passes
     from server.knowledge.app.search import ChunkHit
 
+    class _Noted:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+        async def embed(self, text: str) -> list[float]:
+            private.append(codes_only())
+            return await self._inner.embed(text)
+
     hits = [(namespace, [ChunkHit(namespace, f"doc:{n}", 0, n, [], 0.1, score=0.9) for n in "ab"])]
     proofs = SimpleNamespace(mirrored=False)
     monkeypatch.setattr(
         source_search_passes, "SearchPasses", lambda _plan: SimpleNamespace(proofs=proofs)
     )
-    monkeypatch.setattr(app, "get_embedder", lambda: embedder or FakeNGramEmbedder(dim=8))
+    queries = _Noted(embedder or FakeNGramEmbedder(dim=8))
+    monkeypatch.setattr(app, "get_embedder", lambda: queries)
     monkeypatch.setattr(app, "_rerank_endpoint", lambda _input: "builtin:cohere")
     monkeypatch.setattr(app, "_namespaces_search", lambda *_a, **_k: None)
     monkeypatch.setattr(app, "_search_marked", AsyncMock(return_value=(hits, hits, 0)))
@@ -226,8 +240,10 @@ async def test_a_knowledge_search_beside_a_mirrored_source_is_refused_when_switc
     monkeypatch: pytest.MonkeyPatch, rerankers: list[Any], marked: bool
 ) -> None:
     switch_off(OFF)
+    private: list[bool] = []
     with pytest.raises(customer.ModelCallsDisabled):
-        await _plain_search(monkeypatch, OFF, marked=marked)
+        await _plain_search(monkeypatch, OFF, marked=marked, private=private)
+    assert private == [marked]
     assert rerankers == []
 
 
@@ -235,7 +251,9 @@ async def test_a_knowledge_search_beside_a_mirrored_source_is_refused_when_switc
 async def test_a_metered_knowledge_search_beside_a_mirrored_source_names_its_customer(
     monkeypatch: pytest.MonkeyPatch, rerankers: list[Any], metered: None, marked: bool
 ) -> None:
-    checked = await _plain_search(monkeypatch, ORG, marked=marked)
+    private: list[bool] = []
+    checked = await _plain_search(monkeypatch, ORG, marked=marked, private=private)
+    assert private == [marked]
     assert [h.source_uri for h in checked.output.results] == ["doc:a", "doc:b"]
     [(_, headers)] = rerankers
     assert (headers["X-Customer"], headers["X-Feature"]) == (ORG, "knowledge.search")
@@ -399,11 +417,18 @@ async def test_a_query_embedding_for_a_restricted_namespace_is_held_from_an_inse
 ) -> None:
     """A knowledge.search of restricted `secret` embeds its query for that namespace, marked
     or not: held from a keyless plain-HTTP embedder, it answers 503 and sends nothing."""
+    private: list[bool] = []
     search = _plain_search(
-        monkeypatch, ORG, marked=marked, namespace="secret", embedder=_WireEmbedder()
+        monkeypatch,
+        ORG,
+        marked=marked,
+        private=private,
+        namespace="secret",
+        embedder=_WireEmbedder(),
     )
     with pytest.raises(ModelEndpointInsecure) as held:
         await search
+    assert private == [marked]
     assert held.value.status_code == 503
     assert plain_http_wire == []
 

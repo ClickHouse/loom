@@ -258,15 +258,21 @@ mirror](document-sources.md#the-mirror)). This is all of it
 (`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
 source's sync turn and backfill, the retirement pass and `loom rechunk` over a mirror):
 
+- source access's own reads of a namespace's mirrored registrations and access evidence
+  (`source_access.prepare` and its checks), and of the mirrors and their publication
+  checks, for every read that prepares a plan on a namespace that holds an active
+  mirrored source; for some, such as `knowledge.corrections.open`,
+  `knowledge.reports.request_removal` and `knowledge.inspect`'s `finding` form, they are
+  the only private part;
 - a read whose plan source access marks, because a namespace it reads holds an active
-  mirrored source or its registrations cannot be read, from the plan on: `synthesize`,
-  `knowledge.inspect`'s namespace report, `knowledge.source.inspect`, the whole
-  `memory.ask` answer, `memory.stack`, `context.pack` and the repository docs; the
-  `search.query` sections; `knowledge.search`'s search and the page it renders, while
-  the read of its sources' states beside it, its coverage and its metrics run outside
-  it; and `knowledge.list` from its row reads on, its copy-freshness stamps and its
-  `stale` and `mine` selection read first, outside it; with source access's own reads of
-  the mirrors and their publication checks;
+  mirrored source or its registrations cannot be read, from the plan on:
+  `knowledge.synthesize`, `knowledge.inspect`'s namespace report,
+  `knowledge.source.inspect`, the whole `memory.ask` answer, `memory.stack`,
+  `context.pack` and the repository docs; the `search.query` sections;
+  `knowledge.search`'s search and the page it renders, while the read of its sources'
+  states beside it, its coverage and its metrics run outside it; and `knowledge.list`
+  from its row reads on, its copy-freshness stamps and its `stale` and `mine` selection
+  read first, outside it;
 - the response of a mirror-marked `search.query`, built from its sections: one whose plan
   is marked, or a session-protected `live: true` search, which its live leg marks;
 - a read that reaches a mirror's copy or counts runs that part alone: `knowledge.get`,
