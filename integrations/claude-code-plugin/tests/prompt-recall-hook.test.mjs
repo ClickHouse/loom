@@ -7,10 +7,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { durablePath, writeDurable } from "../lib/durable-state.mjs";
 import { cachePathFor } from "../lib/repo-scope.mjs";
 import { repoIdentity } from "../lib/loom-client.mjs";
 import { MEMORY_SECTIONS, RECALL_SECTIONS } from "../lib/prompt-recall.mjs";
 import { changeCommit } from "../lib/session-memory.mjs";
+import { newRecord } from "../lib/session-lineage.mjs";
 import { sessionStatePath } from "../lib/tmp-state.mjs";
 import { hostEnv } from "./host-env.mjs";
 
@@ -764,7 +766,7 @@ test("a subagent starts with the recall of its pending task, every start, and le
   );
 });
 
-test("a subagent asks for nothing with no pending call of its type, off the record or with recall off", async (t) => {
+test("a subagent asks for nothing with no pending call of its type, off the record, under no-recall or with recall off", async (t) => {
   const lines = [
     agentCall("t1", "Review the diff", "loom-reviewer"),
     agentCall("t2", "Explore the parser"),
@@ -772,12 +774,41 @@ test("a subagent asks for nothing with no pending call of its type, off the reco
   ];
   const on = await fixture(t, PACK);
   const transcript_path = parentTranscript(on.tmp, lines);
-  const ask = (box, payload) => box.start(SUBAGENT_HOOK, "SubagentStart", { transcript_path, ...payload });
+  const ask = (box, payload = {}) =>
+    box.start(SUBAGENT_HOOK, "SubagentStart", { transcript_path, agent_type: "loom-reviewer", ...payload });
   assert.deepEqual(await ask(on, { agent_type: "general-purpose" }), SILENT);
-  assert.deepEqual(await ask(on, { agent_type: "loom-reviewer", loom_off_record: true }), SILENT);
-  assert.deepEqual(await ask(on, { agent_type: "loom-reviewer", transcript_path: path.join(on.tmp, "none") }), SILENT);
+  assert.deepEqual(await ask(on, { transcript_path: path.join(on.tmp, "none") }), SILENT);
   assert.equal(on.requests.length, 0);
-  const off = await fixture(t, PACK, "off");
-  assert.deepEqual(await ask(off, { agent_type: "loom-reviewer" }), SILENT);
-  assert.equal(off.requests.length, 0);
+  assert.match(JSON.parse((await ask(on)).out).hookSpecificOutput.additionalContext, /use the unit suite/);
+  // The session record a `loom: off-record` or a `loom: no-recall` prompt wrote.
+  for (const state of [
+    { off: true, ever_off: true, spans: [[1, null]] },
+    { no_recall: { turn: "prompt-1", at_ms: 1 } },
+  ]) {
+    writeDurable(durablePath("sessions", "session", { env: { HOME: on.tmp } }), {
+      ...newRecord({ session_id: "session" }, 1, "claude-code"),
+      ...state,
+    });
+    assert.deepEqual(await ask(on), SILENT, JSON.stringify(state));
+  }
+  assert.equal(on.requests.length, 1);
+  for (const switches of [{ LOOM_PROMPT_RECALL: "off" }, { LOOM_PROMPT_CONTEXT: "off" }]) {
+    const box = await fixture(t, PACK, "first", switches);
+    assert.deepEqual(await ask(box), SILENT, JSON.stringify(switches));
+    assert.equal(box.requests.length, 0);
+  }
+});
+
+test("a record a subagent got whole is not added again at its read of the file; the main thread's read adds it", async (t) => {
+  const { start, tmp } = await checkoutFixture(t);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);
+  const started = { transcript_path, agent_type: "general-purpose", agent_id: "agent-7" };
+  assert.match(recalled(await start(SUBAGENT_HOOK, "SubagentStart", started)), /dropped the last row of a file/);
+  const read = {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+  };
+  assert.deepEqual(await start(FILE_HOOK, "PostToolUse", { ...read, agent_id: "agent-7" }), SILENT);
+  assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
 });

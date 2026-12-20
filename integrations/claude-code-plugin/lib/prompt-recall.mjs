@@ -53,7 +53,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { envNumber, redactHead } from "./loom-client.mjs";
+import { envNumber, redactHead, requestTimeoutMs } from "./loom-client.mjs";
 import { COMMIT_ID, sessionRunId } from "./run-hook.mjs";
 import { gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
@@ -79,6 +79,13 @@ export function recallSettings(env = process.env) {
     budget: Math.round(envNumber("LOOM_PROMPT_RECALL_BUDGET", 600, { min: 200, max: 2000, env })),
     maxChars: Math.round(envNumber("LOOM_PROMPT_RECALL_MAX_CHARS", DEFAULT_MAX_CHARS, { min: 200, env })),
   };
+}
+
+/** One number for both ends of a recall: the hook stops waiting at it, and the
+ *  server answers with the sections that finished by three quarters of it
+ *  (`deadline_ms`, which takes no more than a minute). */
+export function recallBoundMs() {
+  return Math.min(60000, Math.max(1, Math.round(requestTimeoutMs())));
 }
 // The line the recall opens with. The server knows a transcript that quotes a
 // recall back by it (server/memory/domain/loom_output.py), so it stays as written.
@@ -871,8 +878,8 @@ export function recallPayload(text, event = "UserPromptSubmit") {
  *  (or Task) calls of `agentType` that have no result yet, in the parent
  *  transcript's `objs`. The host starts a subagent after its call is written
  *  and writes the result after the start. Calls started together share the
- *  query, each cut to an equal part of the 2000 characters context.pack
- *  takes: the event does not say which call the subagent runs. "" for none. */
+ *  query, each redacted and cut to an equal part of the 2000 characters
+ *  context.pack takes: the event does not say which call the subagent runs. "" for none. */
 export function subagentQuery(objs, agentType) {
   const pending = new Map();
   for (const obj of objs) {
@@ -884,6 +891,7 @@ export function subagentQuery(objs, agentType) {
       } else if (b?.type === "tool_result") pending.delete(b.tool_use_id);
     }
   }
-  const each = Math.floor(2000 / Math.max(1, pending.size));
-  return [...pending.values()].map((prompt) => prompt.slice(0, each)).join("\n");
+  // Redacted before the cut, so a secret the cut splits is still matched whole.
+  const each = Math.floor((2000 - Math.max(0, pending.size - 1)) / Math.max(1, pending.size));
+  return [...pending.values()].map((prompt) => redactHead(prompt, each).slice(0, each)).join("\n");
 }

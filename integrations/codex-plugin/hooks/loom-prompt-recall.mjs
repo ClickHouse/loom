@@ -44,7 +44,6 @@ import {
   promptRecallMode,
   readStdinJson,
   repoHeader,
-  requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
   resolveToken,
@@ -68,6 +67,7 @@ import {
   MEMORY_SECTIONS,
   RECALL_SECTIONS,
   recallBody,
+  recallBoundMs,
   recallPayload,
   recallSettings,
   renderRecall,
@@ -83,9 +83,6 @@ const ENABLED = planeEnabled("memory") && MODE !== "off";
 // loom-file-context's own switch: off, no read of a file adds a record.
 const FILE_HOOK = envSwitch("LOOM_FILE_CONTEXT", true);
 const { minConf: MIN_CONF, topK: TOP_K, budget: BUDGET, maxChars: MAX_CHARS } = recallSettings();
-
-// context.pack's `deadline_ms` takes no more than a minute.
-const MAX_DEADLINE_MS = 60000;
 
 // The most prompts of a session that ask for past-session turns.
 const HISTORY_PASSES = 3;
@@ -232,9 +229,7 @@ async function main() {
   const cwd = payload.cwd || process.cwd();
   const scope = resolveScope(cwd);
   const excludeKeys = await rowsInOwnLines(payload.session_id, prompt, token, cwd, scope);
-  // One number for both ends: the hook stops waiting at `bound`, and the server
-  // answers with the sections that finished by three quarters of it (`deadline_ms`).
-  const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
+  const bound = recallBoundMs();
   const res = await postBounded(
     "context.pack",
     recallBody(scope, payload, prompt, {

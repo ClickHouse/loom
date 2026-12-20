@@ -8,15 +8,18 @@
 // lib/prompt-recall.mjs). The recall is the prompt's (hooks/loom-prompt-recall.mjs),
 // under its switches and LOOM_PROMPT_RECALL_* bounds, with nothing taken as
 // seen: the subagent has seen none of it. Under `first` a subagent's task is
-// its own first prompt, so every start asks; `off` asks at none.
+// its own first prompt, so every start asks; `off` asks at none. A record given
+// whole is held for the subagent, so its read of the record's file does not
+// print it again (loom-file-context).
 
+import { holdPromptRecords } from "../lib/file-context.mjs";
 import {
+  envSwitch,
   planeEnabled,
   postBounded,
   promptRecallMode,
   readStdinJson,
   repoHeader,
-  requestTimeoutMs,
   resolveScope,
   resolveServerUrl,
   resolveToken,
@@ -27,6 +30,7 @@ import {
   acceptedSections,
   heldCommits,
   recallBody,
+  recallBoundMs,
   recallPayload,
   recallSettings,
   renderRecall,
@@ -34,9 +38,6 @@ import {
 } from "../lib/prompt-recall.mjs";
 import { noRecallNow, offView } from "../lib/session-switches.mjs";
 import { parseLines, readTail } from "../lib/transcript.mjs";
-
-// context.pack's `deadline_ms` takes no more than a minute.
-const MAX_DEADLINE_MS = 60000;
 
 async function recall() {
   if (!planeEnabled("memory") || promptRecallMode() === "off") return undefined;
@@ -51,7 +52,7 @@ async function recall() {
   const cwd = payload.cwd || process.cwd();
   const scope = resolveScope(cwd);
   const { minConf, topK, budget, maxChars } = recallSettings();
-  const bound = Math.min(MAX_DEADLINE_MS, Math.max(1, Math.round(requestTimeoutMs())));
+  const bound = recallBoundMs();
   const res = await postBounded(
     "context.pack",
     recallBody(scope, payload, query, { budget, topK, deadlineMs: bound }),
@@ -60,7 +61,9 @@ async function recall() {
   const accepted = acceptedSections(res, minConf);
   if (!accepted.size) return undefined;
   const held = await heldCommits(res, cwd);
-  const { text } = renderRecall(res, [], { cap: 3, maxChars, holds: (commit) => held.has(commit), accepted });
+  const { text, whole } = renderRecall(res, [], { cap: 3, maxChars, holds: (commit) => held.has(commit), accepted });
+  if (payload.agent_id && envSwitch("LOOM_FILE_CONTEXT", true))
+    holdPromptRecords(payload.session_id, whole, { agentId: payload.agent_id });
   return text ? recallPayload(text, "SubagentStart") : undefined;
 }
 
