@@ -124,7 +124,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 | `min_co_occur` | `int` | `1` | Ignore edges whose summed observation count is below this. |
 | `max_nodes` | `int` | `400` | Hard ceiling on returned nodes across all hops. |
 | `as_of` | `datetime \| None` | `None` | Only edges valid at this time; `None` keeps the edges still valid now. |
-| `relations` | `list[str]` | *(computed)* | Walk only these labels (canonical, lower_snake) of the TYPED graph (loom.entity_triples: subject -relation-> object) instead of the co-occurrence table; a blank entry is ignored, so a list of only blanks walks as no list does. |
+| `relations` | `list[str]` | *(computed)* | Walk only these labels of the TYPED graph (loom.entity_triples: subject -relation-> object) instead of the co-occurrence table; a blank entry is ignored, so a list of only blanks walks as no list does. |
 | `labeled` | `bool` | `False` | True walks every typed edge a live memory states (see `relations` above); False walks co-occurrence. |
 | `hub_degree` | `int \| None` | `None` | Hub-expansion policy. |
 | `hub_share` | `float \| None` | `None` | Relative hub rule: a reached node is a hub when the edge that reached it explains at most this share of the node's own degree — `via_co_occur / degree`, the probability of the parent given the node. |

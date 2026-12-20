@@ -210,14 +210,13 @@ class FactsTraverseInput(BaseModel):
     max_nodes: int = Field(default=400, ge=1, le=5000)
     # Only edges valid at this time; `None` keeps the edges still valid now.
     as_of: datetime | None = None
-    # Walk only these labels (canonical, lower_snake) of the TYPED graph
-    # (loom.entity_triples: subject -relation-> object) instead of the co-occurrence
-    # table; a blank entry is ignored, so a list of only blanks walks as no list does.
-    # Each edge's provenance is in entity_triple_memories, and `labeled=True` walks every
-    # typed edge. Either switches the edge set; each returned node then carries
-    # `via_relation`, the label of the edge that reached it, and `via_direction` ("out" =
-    # seed side is the subject, "in" = seed side is the object). Default off: the
-    # co-occurrence walk.
+    # Walk only these labels of the TYPED graph (loom.entity_triples: subject -relation->
+    # object) instead of the co-occurrence table; a blank entry is ignored, so a list of
+    # only blanks walks as no list does. Each edge's provenance is in
+    # entity_triple_memories, and `labeled=True` walks every typed edge. Either switches
+    # the edge set; each returned node then carries `via_relation`, the label of the edge
+    # that reached it, and `via_direction` ("out" = seed side is the subject, "in" = seed
+    # side is the object). Default off: the co-occurrence walk.
     relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge a live memory states (see `relations` above); False
     # walks co-occurrence.
