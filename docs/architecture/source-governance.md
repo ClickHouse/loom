@@ -338,9 +338,10 @@ removal through the document funnel.
 
 The `knowledge_source_governance` worker (every 15 minutes, a pass of at most 10 minutes)
 runs the sources leg first, then the release leg (what released legal holds let go), then
-the catalogue leg ([card tags](#card-tags)). A failed sources leg is noted on the pass and
-the release leg still runs; a failed catalogue leg is noted and the other legs' counts
-stand. Five deployment-wide reads (the active sources, the governance rows, the controls
+the catalogue leg ([card tags](#card-tags)), then the opt-out leg
+([attribution opt-out](#attribution-opt-out-leg)). A failed sources leg is noted on the pass and
+the release leg still runs; a failed catalogue or opt-out leg is noted and the other legs'
+counts stand. Five deployment-wide reads (the active sources, the governance rows, the controls
 that can delete, the sources with an active exclusion rule, the due changes) decide which
 sources a pass takes, and why:
 
@@ -431,7 +432,8 @@ For each source, under its turn lease:
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
 `sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending`,
-`cards_refreshed` and `cards_probed`;
+`cards_refreshed` and `cards_probed`, and the opt-out leg's `optout_namespaces` and
+`optout_rewritten`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -590,6 +592,20 @@ probe outlives the pass. The pass counts the cards it probed as `cards_probed`, 
 gauge `loom.catalog.cards_probe_failing` counts the active sources whose newest probe
 flags their card ([telemetry](../features/observability/telemetry.md)).
 
+### Attribution opt-out leg
+
+A namespace's attribution opt-out list
+([namespaces and sharing](../features/namespaces-and-sharing.md#attribution-opt-out))
+rewrites its stored meeting maps right after the change is confirmed, for up to 60
+seconds. The leg finishes what that left: it reads the namespaces whose list is not
+empty with a digest of each list (at most 5,000, in key order), and runs the rewrite
+(`attribution_optout.rewrite_namespace`) of each whose digest differs from the one it
+last recorded, or that it last ran 24 hours ago, which catches maps a released hold let
+go and a confirm whose rewrite stopped. It records the digest and the time in a
+`loom.code_index_state` row of the namespace, `attribution_opt_out`, under either memory
+authority. It starts no namespace once the pass's deadline has passed, and a namespace it
+leaves with maps to rewrite marks the pass behind.
+
 ### Audit rows and pass ids
 
 Each document a pass removes or defers leaves one `knowledge.document.removed` or
@@ -624,12 +640,13 @@ A served source whose governed state cannot be read is `blocked`: its sync state
 as `sync.reason`. Nothing is listed, fetched, written or deleted for it until the state
 reads again.
 
-| Reason                       | Cause                                                      | Remedy                                                               |
-| ---------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------- |
-| `retention_unreadable`       | the controls row, or an acting change row, does not decode | set the retention again, on or off, or cancel each unreadable change |
-| `holds_unreadable`           | the namespace's legal holds could not be read              | check again (a sync request)                                         |
-| `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read | remove the unreadable rules, named with `confirm`; check again       |
-| `suppression_unreadable`     | reserved for the words kept out after erasures             | —                                                                    |
+| Reason                       | Cause                                                                                | Remedy                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `retention_unreadable`       | the controls row, or an acting change row, does not decode                           | set the retention again, on or off, or cancel each unreadable change |
+| `holds_unreadable`           | the namespace's legal holds could not be read                                        | check again (a sync request)                                         |
+| `exclusion_rules_unreadable` | a rule row does not decode, or the rules could not be read                           | remove the unreadable rules, named with `confirm`; check again       |
+| `suppression_unreadable`     | reserved for the words kept out after erasures                                       | —                                                                    |
+| `optout_unreadable`          | a recording or Drive source's namespace's attribution opt-out list could not be read | check again (a sync request)                                         |
 
 A sync turn and a pass both write the reasons they checked and found, so a reason clears
 at the first turn or pass that reads the state.

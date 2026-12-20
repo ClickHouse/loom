@@ -115,6 +115,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("archived_on", "Nullable(Date)"),
     ("preferred_namespaces", "Array(String)"),
     ("archived_down_rank_factor", "Nullable(Float32)"),
+    ("attribution_opt_out", "String"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)

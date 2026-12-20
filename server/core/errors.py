@@ -1344,7 +1344,8 @@ class OverloadedError(LoomServerError):
     repository's documents, a repository documents option with a collection, link rules,
     path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`), a
+    `preferred_namespaces`, `archived_down_rank_factor`) or changes the attribution
+    opt-out list (its dry run too), a
     `namespace.register_ontology` that sends a relation field,
     an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
     or remove while a live replica lacks the live source tables; a live source's add,
@@ -1477,6 +1478,9 @@ class BackendUnavailableError(LoomServerError):
     call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
+    `namespace.register` and `collection.settings_set` answer it with `reason:
+    "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
+    finds the stored list unreadable: nothing was changed, so resend the call.
     A call sent with an idempotency key answers it with `reason: "idempotency_unavailable"`
     when the store of stored answers or of in-progress claims did not answer: nothing
     ran, so resend the same call with the same key.

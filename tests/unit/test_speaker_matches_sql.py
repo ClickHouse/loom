@@ -25,16 +25,22 @@ _META = '{"ingested_format":"transcript"}'
 
 
 def _map(
-    ns: str, uri: str, revision: int, version: int, keys: list[str], speakers: list[str] = ()
+    ns: str,
+    uri: str,
+    revision: int,
+    version: int,
+    keys: list[str],
+    speakers: list[str] = (),
+    kind: str = "meeting",
 ) -> str:
-    """A map whose turns are spoken by `speakers`, one turn each."""
+    """A `kind` map whose turns are spoken by `speakers`, one turn each."""
     n = len(speakers)
     return (
         "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
         "item_type, time_precision, speaker_keys, turn_speaker, turn_speaker_ref, turn_start_ms, "
         "turn_end_ms, turn_file, turn_said_at, turn_char_start, turn_char_end, turn_permalink, "
         f"turn_confidence, low_confidence, version) VALUES ('acme', '{ns}', '{uri}', {revision}, "
-        f"'{_DOC_ID}', 'meeting', 'meeting_transcript', 'turn', {keys!r}, {list(speakers)!r}, "
+        f"'{_DOC_ID}', '{kind}', 'meeting_transcript', 'turn', {keys!r}, {list(speakers)!r}, "
         f"{[-1] * n}, {[0] * n}, {[0] * n}, {[1] * n}, {['2026-11-03 14:00:00'] * n}, {[0] * n}, "
         f"{[1] * n}, {[''] * n}, {[0.0] * n}, [], {version})"
     )
@@ -237,8 +243,8 @@ _ANA = "email:ana@acme.com"
 _BEN = "email:ben@acme.com"
 
 
-def _s6(setup: list[str]) -> list[tuple[str, int]]:
-    """S6's email and Slack hits for Ana over `setup`, live heads only."""
+def _s6(setup: list[str], kind: str = "") -> list[tuple[str, int]]:
+    """S6's email and Slack hits for Ana over `setup`, live heads only, maps of `kind`."""
     p = key_prefix("acme")
     params = {
         "org": "acme",
@@ -250,6 +256,8 @@ def _s6(setup: list[str]) -> list[tuple[str, int]]:
         "name_only": False,
         "deleted": False,
         "limit": 10,
+        "after": "",
+        "kind": kind,
     }
     return [
         (r["source_uri"], int(r["revision"])) for r in _rows(setup, sm.MATCHING_BY_HASH, params)
@@ -282,3 +290,16 @@ def test_s6_reads_the_head_revision_over_a_higher_version_of_an_older_one(
         _doc("eng", "zoom://a", 2),
     ]
     assert _s6(setup) == ([("zoom://a", 2)] if matched else [])
+
+
+@pytest.mark.parametrize(
+    ("kind", "matched"), [("", ["zoom://a", "zoom://b"]), ("meeting", ["zoom://a"])]
+)
+def test_s6_with_a_kind_keeps_the_maps_of_that_kind(kind: str, matched: list[str]) -> None:
+    setup = [
+        _map("eng", "zoom://a", 1, 1, [_ANA]),
+        _map("eng", "zoom://b", 1, 1, [_ANA], kind="chat"),
+        _doc("eng", "zoom://a", 1),
+        _doc("eng", "zoom://b", 1),
+    ]
+    assert _s6(setup, kind) == [(u, 1) for u in matched]

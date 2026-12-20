@@ -560,6 +560,28 @@ it sends are not waited for, so a decision with history takes two or three purge
 the keys left, for up to `PURGE_SETTLE_S` (30 seconds), then answers those still
 unconfirmed (a mutation backlog, a busy fence, a content send that may land).
 
+## Attribution opt-out
+
+A namespace's attribution opt-out list
+([namespaces and sharing](../features/namespaces-and-sharing.md#attribution-opt-out))
+uses the same matching as an erasure (`speaker_match.match_turn_map` over the list's
+hashes as one person, `server/knowledge/domain/attribution_optout.py`), and a different
+rewrite: `speaker_text.relabel_turns` reads each matched turn's speaker as `Participant`
+with `speaker_ref` -1, and removes the matched participants, renumbering the others'
+refs and dropping their names from a Drive export's attendee line. No word, title or topic
+changes, and a real participant named `Participant` is never tied to a ref.
+
+| Write path                                            | Applies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A sync turn (`discussion_writes.write_item`)          | After the suppression, to a meeting map: the list the gate read for a recording or Drive source (`source_gate.open_gate`), else one read once a turn (`discussion_writes.turn_optout`). An unreadable list blocks a gated turn (`optout_unreadable`) and fails an ungated write, its item waiting.                                                                                                                                                                                                                              |
+| A transcript upload (`ingest_run`)                    | After the suppression, at conversion. An unreadable list fails the try, which is retried.                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| A stored map (`attribution_optout.rewrite_namespace`) | Right after the change is confirmed, for 60 seconds, then by the source governance worker's opt-out leg: each free map of the namespace and its mirrors that names a listed person is stored again through `speaker_documents.store_rewrite` (audit cause `attribution_opt_out`, review route `internal:attribution-opt-out`, which no review policy refuses), and the versions below it are purged, a removal the governance journal records first (`namespace.attribution_opt_out`). A held map waits for its hold's release. |
+
+The order matters: suppression runs first, so a person both erased and opted out loses
+their turns; relabelled first, their turns would no longer match the suppressor. The
+list's read uses sequential consistency, so a write right after a confirm applies it on
+any replica. Removing a person from the list changes no stored map.
+
 ## Rolling upgrade
 
 A speaker scope is written only once every live replica runs migration 276

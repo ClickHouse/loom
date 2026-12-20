@@ -72,8 +72,9 @@ log = logging.getLogger(__name__)
 REWRITTEN_EVENT = "knowledge.document.rewritten"
 
 SlackMissReason = Literal["slack_email_scope_missing", "slack_unreachable"]
-# Why a document was rewritten: a person's erasure, or its source's retention.
-RewriteCause = Literal["erasure", "retention"]
+# Why a document was rewritten: a person's erasure, its source's retention, or its
+# namespace's attribution opt-out list.
+RewriteCause = Literal["erasure", "retention", "attribution_opt_out"]
 
 MAX_OWED_HEADS = 1000  # not a setting: past it a namespace's owed heads are not read in part
 _EMAIL_SCOPE = "users:read.email"
@@ -516,9 +517,11 @@ async def matching_by_hash(
     deleted: bool = False,
     limit: int,
     after: str = "",
+    kind: str = "",
 ) -> list[str]:
     """S6: the heads of `ns` whose map names the person by email or Slack id, or
-    (`name_only`) by a name alone, by address after `after`."""
+    (`name_only`) by a name alone, by address after `after`; with `kind`, only maps of
+    that kind."""
     found = await store.matching_by_hash(
         org,
         ns,
@@ -530,6 +533,7 @@ async def matching_by_hash(
         deleted=deleted,
         limit=limit,
         after=after,
+        kind=kind,
     )
     return [u for u, _ in found]
 
@@ -707,8 +711,8 @@ async def audit_rewritten(
     actor: str,
 ) -> None:
     """One `knowledge.document.rewritten` row for a stored rewrite, naming its erasure
-    (`erasure_id`) or its retention pass (`pass_id`); never a title or a word of the
-    text."""
+    (`erasure_id`) or its retention or opt-out pass (`pass_id`); never a title or a word
+    of the text."""
     id_key = "erasure_id" if cause == "erasure" else "pass_id"
     await audit.emit_many(
         REWRITTEN_EVENT,
@@ -729,17 +733,23 @@ async def audit_rewritten(
 
 
 async def purge_older_versions(
-    org: str, ns: str, below: Mapping[str, int], *, erasure_id: str, actor: str
+    org: str,
+    ns: str,
+    below: Mapping[str, int],
+    *,
+    erasure_id: str,
+    actor: str,
+    cause: RewriteCause = "erasure",
 ) -> PurgeResult:
     """Every version below each address's head (`below`), clean later ones included, and
-    a `knowledge.document.purged` row for each address done."""
+    a `knowledge.document.purged` row naming `cause` for each address done."""
     if not below:
         return PurgeResult(done=[], left=[], statements=0)
     res = await document_purge.purge_documents(
         org, ns, sorted(below), below_revision=dict(below), vectors="now"
     )
     await removal_audit.audit_removed(
-        [_removed_row(org, ns, u) for u in res.done],
+        [_removed_row(org, ns, u, cause) for u in res.done],
         event_type=removal_audit.PURGED,
         pass_id=erasure_id,
         actor=actor,
@@ -754,16 +764,18 @@ async def version_residue(org: str, ns: str, below: Mapping[str, int]) -> dict[s
     return await document_purge.residue(org, ns, sorted(below), below_revision=dict(below))
 
 
-def _removed_row(org: str, ns: str, uri: str) -> removal_audit.RemovedRow:
+def _removed_row(
+    org: str, ns: str, uri: str, cause: RewriteCause = "erasure"
+) -> removal_audit.RemovedRow:
     return removal_audit.RemovedRow(
         org=org,
         namespace=ns,
         source_uri=uri,
         item_type="",
         item_time=None,
-        cause="erasure",
+        cause=cause,
         source_name="",
-        mechanism="erasure",
+        mechanism=cause,
     )
 
 

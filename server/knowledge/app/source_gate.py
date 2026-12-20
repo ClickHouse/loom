@@ -25,6 +25,7 @@ from typing import Any
 from server.core.ch import sequential_reads
 from server.core.datetimes import utc_now
 from server.knowledge.app import (
+    attribution_optout,
     document_state,
     legal_holds,
     source_controls,
@@ -32,11 +33,13 @@ from server.knowledge.app import (
     suppression,
 )
 from server.knowledge.domain import sources as domain
+from server.knowledge.domain.attribution_optout import MEETING_MAP_KINDS, OptOut
 from server.knowledge.domain.discussion import ItemMeta
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
 from server.knowledge.domain.source_controls import (
     BLOCK_REASONS,
     HOLDS_UNREADABLE,
+    OPTOUT_UNREADABLE,
     RETENTION_UNREADABLE,
     RULES_UNREADABLE,
     SUPPRESSION_UNREADABLE,
@@ -96,6 +99,9 @@ class Gate:
     # The namespace's speaker suppression, read at turn start; None for a gate built
     # without it.
     suppressor: suppression.Suppressor | None = None
+    # The namespace's attribution opt-out list, read at turn start by a source that writes
+    # meeting maps; None for one that does not, or a gate built without it.
+    optout: OptOut | None = None
     unchecked_now: dict[str, int] = field(default_factory=dict)  # rule id -> items written
     counted: set[str] = field(default_factory=set)  # item ids counted unchecked this turn
     # Item ids whose rules decided at write were counted unchecked this turn.
@@ -314,7 +320,20 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
     except suppression.SuppressionUnreadable as e:
         log.warning("source %s: speaker suppression unread: %s", src.source_id, e)
         found.append(SUPPRESSION_UNREADABLE)
-    checked = (RETENTION_UNREADABLE, HOLDS_UNREADABLE, RULES_UNREADABLE, SUPPRESSION_UNREADABLE)
+    checked: tuple[str, ...] = (
+        RETENTION_UNREADABLE,
+        HOLDS_UNREADABLE,
+        RULES_UNREADABLE,
+        SUPPRESSION_UNREADABLE,
+    )
+    optout: OptOut | None = None
+    if src.kind in MEETING_MAP_KINDS:
+        checked += (OPTOUT_UNREADABLE,)
+        try:
+            optout = await attribution_optout.read(src.org, src.namespace)
+        except attribution_optout.OptOutUnreadable as e:
+            log.warning("source %s: attribution opt-out unread: %s", src.source_id, e)
+            found.append(OPTOUT_UNREADABLE)
     if found:
         raise Blocked(tuple(found), checked)
     assert controls is not None and held is not None and rules is not None  # else found
@@ -333,6 +352,7 @@ async def open_gate(src: KnowledgeSource, state: Mapping[str, str]) -> Gate:
         rules=rules,
         rules_version=version,
         suppressor=suppressor,
+        optout=optout,
         stale_before=rule_stale_of(detail.get("rule_stale")),
     )
 

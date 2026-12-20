@@ -13,6 +13,14 @@ from server.code.domain.index.remote import OptionalRepoReference
 from server.core.input_bounds import ClosedModel
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import Coverage
+from server.identity.api.models_attribution import (
+    AttributionPreviewField,
+    DryRunField,
+    OptOutAddField,
+    OptOutReadField,
+    OptOutRemoveField,
+    PreviewShaField,
+)
 from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.memory.api.models_common import ChecksHeld
@@ -330,6 +338,12 @@ class NamespaceRegisterInput(BaseModel):
     archived_on: ArchivedOnField = None
     preferred_namespaces: PreferredNamespacesField = None
     archived_down_rank_factor: DownRankFactorField = None
+    # The attribution opt-out list's change, previewed then confirmed by `preview_sha256`;
+    # each written once every replica runs its migration (503 `OVERLOADED` until then).
+    attribution_opt_out_add: OptOutAddField = None
+    attribution_opt_out_remove: OptOutRemoveField = None
+    dry_run: DryRunField = False
+    preview_sha256: PreviewShaField = None
 
 
 class NamespaceRegisterOutput(BaseModel):
@@ -349,6 +363,7 @@ class NamespaceRegisterOutput(BaseModel):
     # The namespace's document rules as stored, when the call named `document_repo`,
     # `document_auto_anchors`, `protected_prefixes` or `document_review`; None otherwise.
     document_rules: DocumentRulesOut | None = None
+    attribution_preview: AttributionPreviewField = None
 
 
 class NamespaceListInput(BaseModel):
@@ -540,6 +555,7 @@ class NamespaceGetOutput(BaseModel):
     # The factor a search's lifecycle down_rank multiplies its archived hits by; None
     # when the server's search_archived_down_rank_factor applies.
     archived_down_rank_factor: float | None = None
+    attribution_opt_out: OptOutReadField = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).
