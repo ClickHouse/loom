@@ -3278,6 +3278,14 @@ A write checks the write deadline once before its statement, and `mutate` calls 
 (a seeder's entry lease) once before each write.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
-races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
-with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`
-classes the table empty by design) nor the new table until its feature writes them again.
+races two writers on each.
+
+The mover's copy (`authority_copy`) classes the table empty by design: a deployment that moves
+from the ClickHouse authority to Postgres gets its documents from the first boot under
+Postgres. The one-time step `control_state_copied` (`boot.MODE_STEPS`) copies
+every document of the KeeperMap table into the Postgres table of the same name before the
+process serves, each with its `key`, `rev`, `by`, `gen` and body, so a branch built from a base
+keeps the seed its chunk ids are computed with and an unfinished build goes on from its phase.
+A key Postgres already holds is kept, so the step can run again, and the KeeperMap rows stay as
+they are: the documents of an erasure not completed are copied too, and the erasure deletes a
+namespace's or an org's documents in both tables.
