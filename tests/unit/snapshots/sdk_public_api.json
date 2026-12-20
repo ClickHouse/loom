@@ -1438,6 +1438,10 @@
               "body",
               "options"
             ],
+            "source_worker_renew": [
+              "body",
+              "options"
+            ],
             "source_worker_resources": [
               "body",
               "options"

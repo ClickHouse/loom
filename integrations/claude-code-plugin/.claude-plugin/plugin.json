@@ -59,13 +59,13 @@
     "prompt_recall": {
       "type": "string",
       "title": "Memory recall with a prompt",
-      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
+      "description": "`first` (default): the first qualifying prompt of a session is searched in Loom's memory, and what is found is added to the request. `on`: every qualifying prompt. With either, so is each subagent's task at its start. `off`: none, as is any other value except `true`, `yes` and `1`, which read as `on` (LOOM_PROMPT_RECALL does the same). Not used in `code` mode.",
       "default": "first"
     },
     "prompt_context": {
       "type": "boolean",
       "title": "Add Loom's context to a prompt",
-      "description": "On by default. Off: the plugin adds nothing to a prompt and sends its text to no lookup, whatever `prompt_pack` and `prompt_recall` say: no code pointers, no test cost, command conventions or command cost line and no memory recall. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
+      "description": "On by default. Off: the plugin adds nothing to a prompt or a subagent's start and sends their text to no lookup, whatever `prompt_pack` and `prompt_recall` say: no code pointers, no test cost, command conventions or command cost line and no memory recall. For a session whose prompt already carries Loom's answer, such as a pipeline that calls Loom through the SDK and builds the prompt itself (LOOM_PROMPT_CONTEXT=off does the same for one session).",
       "default": true
     },
     "stop_test_gate": {

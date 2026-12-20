@@ -2029,9 +2029,8 @@ def _author_callers() -> dict[str, list[str]]:
 def test_only_the_worker_turn_handler_sets_the_author() -> None:
     """Fails when any code but a proved turn's upload passes `author`, by name or through
     `**kwargs`, or when an op's input can carry it."""
-    assert _author_callers() == {
-        "knowledge/app/source_worker_turns.py": ["handle_knowledge_source_worker_put"]
-    }
+    # The put's handler proves the turn and hands its upload to `_put`.
+    assert _author_callers() == {"knowledge/app/source_worker_turns.py": ["_put"]}
     assert "author" in inspect.signature(kh.handle_knowledge_upsert).parameters
     for op in OPERATIONS_BY_NAME.values():
         assert "author" not in op.input_model.model_fields, op.name

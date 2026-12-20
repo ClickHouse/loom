@@ -383,7 +383,7 @@ async def optout_leg(*, stop_at: float) -> LegTally:
     after = ("", "")
     while True:
         listed = await store.namespaces_with_lists(after=after)
-        states = await store.read_states([(n.org, n.namespace) for n in listed])
+        states = await store.read_leg_states([(n.org, n.namespace) for n in listed])
         now = utc_now()
         for n in listed:
             if _fresh(states.get((n.org, n.namespace)), n.digest, now):
@@ -419,7 +419,7 @@ async def _run_listed(n: store.Listed, now: datetime, *, stop_at: float) -> Tall
     """One listed namespace's rewrite, its digest and time recorded when it settled."""
     done = await rewrite_namespace(n.org, n.namespace, stop_at=stop_at, actor=ACTOR)
     if done.settled():
-        await store.write_state(n.org, n.namespace, digest=n.digest, ran_at=now)
+        await store.write_leg_state(n.org, n.namespace, digest=n.digest, ran_at=now)
     return done
 
 

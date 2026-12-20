@@ -2,6 +2,19 @@
   "knowledge.source.worker.claim": {
     "input": {
       "properties": {
+        "budget_want_rps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "org": {
           "type": "string"
         },
@@ -51,6 +64,29 @@
             "namespace",
             "name",
             "status"
+          ],
+          "type": "object"
+        },
+        "KnowledgeSourceWorkerBudget": {
+          "properties": {
+            "declared": {
+              "default": false,
+              "type": "boolean"
+            },
+            "ends_in_s": {
+              "type": "number"
+            },
+            "paused_for_s": {
+              "default": 0.0,
+              "type": "number"
+            },
+            "rps": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "rps",
+            "ends_in_s"
           ],
           "type": "object"
         },
@@ -141,6 +177,17 @@
           },
           "type": "array"
         },
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "claim": {
           "default": "",
           "type": "string"
@@ -148,6 +195,13 @@
         "retry_after_s": {
           "default": 0,
           "type": "integer"
+        },
+        "server_features": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
         },
         "source": {
           "anyOf": [
@@ -243,12 +297,63 @@
             "kind"
           ],
           "type": "object"
+        },
+        "KnowledgeSourceWorkerRateLimitAnswer": {
+          "additionalProperties": false,
+          "properties": {
+            "headers": {
+              "additionalProperties": {
+                "maxLength": 64,
+                "pattern": "^[\\x20-\\x7e]*$",
+                "type": "string"
+              },
+              "maxProperties": 11,
+              "propertyNames": {
+                "enum": [
+                  "retry-after",
+                  "date",
+                  "ratelimit",
+                  "ratelimit-policy",
+                  "ratelimit-limit",
+                  "ratelimit-remaining",
+                  "ratelimit-reset",
+                  "x-ratelimit-limit",
+                  "x-ratelimit-remaining",
+                  "x-ratelimit-reset",
+                  "x-ratelimit-window"
+                ]
+              },
+              "type": "object"
+            },
+            "status": {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
         }
       },
       "properties": {
         "absence_cut": {
           "default": false,
           "type": "boolean"
+        },
+        "budget_want_rps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "checkpoint": {
           "default": "",
@@ -294,6 +399,13 @@
         },
         "org": {
           "type": "string"
+        },
+        "rate_limit_answers": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeSourceWorkerRateLimitAnswer"
+          },
+          "maxItems": 16,
+          "type": "array"
         },
         "reader_options": {
           "anyOf": [
@@ -377,10 +489,46 @@
       "type": "object"
     },
     "output": {
+      "$defs": {
+        "KnowledgeSourceWorkerBudget": {
+          "properties": {
+            "declared": {
+              "default": false,
+              "type": "boolean"
+            },
+            "ends_in_s": {
+              "type": "number"
+            },
+            "paused_for_s": {
+              "default": 0.0,
+              "type": "number"
+            },
+            "rps": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "rps",
+            "ends_in_s"
+          ],
+          "type": "object"
+        }
+      },
       "properties": {
         "absent_held": {
           "default": 0,
           "type": "integer"
+        },
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "next_due_s": {
           "default": 0,
@@ -406,7 +554,60 @@
   },
   "knowledge.source.worker.put": {
     "input": {
+      "$defs": {
+        "KnowledgeSourceWorkerRateLimitAnswer": {
+          "additionalProperties": false,
+          "properties": {
+            "headers": {
+              "additionalProperties": {
+                "maxLength": 64,
+                "pattern": "^[\\x20-\\x7e]*$",
+                "type": "string"
+              },
+              "maxProperties": 11,
+              "propertyNames": {
+                "enum": [
+                  "retry-after",
+                  "date",
+                  "ratelimit",
+                  "ratelimit-policy",
+                  "ratelimit-limit",
+                  "ratelimit-remaining",
+                  "ratelimit-reset",
+                  "x-ratelimit-limit",
+                  "x-ratelimit-remaining",
+                  "x-ratelimit-reset",
+                  "x-ratelimit-window"
+                ]
+              },
+              "type": "object"
+            },
+            "status": {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      },
       "properties": {
+        "budget_want_rps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "claim": {
           "maxLength": 256,
           "type": "string"
@@ -446,6 +647,13 @@
             "gzip"
           ],
           "type": "string"
+        },
+        "rate_limit_answers": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeSourceWorkerRateLimitAnswer"
+          },
+          "maxItems": 16,
+          "type": "array"
         },
         "revision": {
           "maxLength": 2048,
@@ -489,7 +697,43 @@
       "type": "object"
     },
     "output": {
+      "$defs": {
+        "KnowledgeSourceWorkerBudget": {
+          "properties": {
+            "declared": {
+              "default": false,
+              "type": "boolean"
+            },
+            "ends_in_s": {
+              "type": "number"
+            },
+            "paused_for_s": {
+              "default": 0.0,
+              "type": "number"
+            },
+            "rps": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "rps",
+            "ends_in_s"
+          ],
+          "type": "object"
+        }
+      },
       "properties": {
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "source_uri": {
           "default": "",
           "type": "string"
@@ -504,6 +748,126 @@
       "type": "object"
     }
   },
+  "knowledge.source.worker.renew": {
+    "input": {
+      "$defs": {
+        "KnowledgeSourceWorkerRateLimitAnswer": {
+          "additionalProperties": false,
+          "properties": {
+            "headers": {
+              "additionalProperties": {
+                "maxLength": 64,
+                "pattern": "^[\\x20-\\x7e]*$",
+                "type": "string"
+              },
+              "maxProperties": 11,
+              "propertyNames": {
+                "enum": [
+                  "retry-after",
+                  "date",
+                  "ratelimit",
+                  "ratelimit-policy",
+                  "ratelimit-limit",
+                  "ratelimit-remaining",
+                  "ratelimit-reset",
+                  "x-ratelimit-limit",
+                  "x-ratelimit-remaining",
+                  "x-ratelimit-reset",
+                  "x-ratelimit-window"
+                ]
+              },
+              "type": "object"
+            },
+            "status": {
+              "maximum": 599,
+              "minimum": 100,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "budget_want_rps": {
+          "exclusiveMinimum": 0,
+          "maximum": 1000,
+          "type": "number"
+        },
+        "claim": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 64,
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "org": {
+          "type": "string"
+        },
+        "rate_limit_answers": {
+          "items": {
+            "$ref": "#/$defs/KnowledgeSourceWorkerRateLimitAnswer"
+          },
+          "maxItems": 16,
+          "type": "array"
+        }
+      },
+      "required": [
+        "org",
+        "namespace",
+        "name",
+        "claim",
+        "budget_want_rps"
+      ],
+      "type": "object"
+    },
+    "output": {
+      "$defs": {
+        "KnowledgeSourceWorkerBudget": {
+          "properties": {
+            "declared": {
+              "default": false,
+              "type": "boolean"
+            },
+            "ends_in_s": {
+              "type": "number"
+            },
+            "paused_for_s": {
+              "default": 0.0,
+              "type": "number"
+            },
+            "rps": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "rps",
+            "ends_in_s"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "budget": {
+          "$ref": "#/$defs/KnowledgeSourceWorkerBudget"
+        },
+        "source_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "budget"
+      ],
+      "type": "object"
+    }
+  },
   "knowledge.source.worker.stored": {
     "input": {
       "properties": {
@@ -511,6 +875,19 @@
           "default": "",
           "maxLength": 64,
           "type": "string"
+        },
+        "budget_want_rps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 1000,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "claim": {
           "maxLength": 256,
@@ -552,6 +929,29 @@
     },
     "output": {
       "$defs": {
+        "KnowledgeSourceWorkerBudget": {
+          "properties": {
+            "declared": {
+              "default": false,
+              "type": "boolean"
+            },
+            "ends_in_s": {
+              "type": "number"
+            },
+            "paused_for_s": {
+              "default": 0.0,
+              "type": "number"
+            },
+            "rps": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "rps",
+            "ends_in_s"
+          ],
+          "type": "object"
+        },
         "KnowledgeSourceWorkerStoredItem": {
           "properties": {
             "content_sha256": {
@@ -577,6 +977,17 @@
         }
       },
       "properties": {
+        "budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnowledgeSourceWorkerBudget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "items": {
           "items": {
             "$ref": "#/$defs/KnowledgeSourceWorkerStoredItem"
