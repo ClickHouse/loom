@@ -11929,7 +11929,24 @@ in ClickHouse as before.
      `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
      mixed-version gate does not check this rule.
 
-566. **In `login@host:path` the digits after the `:` are a part of the path** (no
+566. **A document's access list is stored only in a mirror**
+     (`308_access_lists_in_mirrors.sql`): N adds the CHECK constraint
+     `access_list_in_mirror_only` to `loom.documents`, which refuses an insert of a row
+     that holds an access list outside a mirror's name (code 469), and N's row builder
+     refuses such a row with 422 `access_list_not_in_mirror` before either authority's
+     store is written. N-1 runs on N's schema with the constraint and no insert of N-1
+     meets it: N-1 writes a list only on a mirrored source's turn, into its mirror, and
+     its row builder carries no list into another row. The migration runs only once no
+     live head in ClickHouse holds a list outside a mirror (`no_ordinary_access_lists`
+     in `server/core/schema/prechecks.py`), so neither build rewrites a head the
+     constraint refuses. ClickHouse checks no constraint on a mutation, so the erasure
+     and retention mutations of both builds run as before. A rollback keeps the
+     constraint, which N-1 never meets. `tests/unit/test_document_access_list_home.py`,
+     `tests/unit/test_ordinary_access_lists_refused.py` and
+     `tests/integration/test_document_store_constraints.py` check N's side; the
+     mixed-version gate's document writes from both builds run on N's schema.
+
+567. **In `login@host:path` the digits after the `:` are a part of the path** (no
      migration, no stored form): N reduces a remote or a reference written
      `login@host:path`, with no scheme and no `:` in its login, without reading a port,
      so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as
@@ -11990,7 +12007,7 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-567. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
+568. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
      to the host, owner and name git reads** (no migration, no stored form): N reads
      three forms of a remote or a reference as git reads them. A host written in
      brackets is one part of the reduction, with the `:` it holds:
@@ -12044,7 +12061,7 @@ in ClickHouse as before.
      side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 
-568. **A path on the machine names no repository** (no migration, no stored form): N
+569. **A path on the machine names no repository** (no migration, no stored form): N
      derives no `host/owner/name`, no id and no name from a repository reference that
      is a path on the machine, or whose reduction holds a `\` in a part. A path on the
      machine starts, after any remote-helper prefix, with `/`, `~/`, `./`, `../`,
@@ -12094,7 +12111,7 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-569. **A percent-encoded `@`, `?` or `#` names no repository** (no migration, no
+570. **A percent-encoded `@`, `?` or `#` names no repository** (no migration, no
      stored form): N derives no `host/owner/name`, no id and no name from a repository
      reference whose reduction holds `%40`, `%3F` or `%23`, with hex digits in either
      case, in any part, the first three or one past them: the escape is ruled as the
@@ -12149,7 +12166,7 @@ in ClickHouse as before.
      N's side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 
-570. **A registry entry over a path on the machine has the id of its name** (no
+571. **A registry entry over a path on the machine has the id of its name** (no
      migration, no stored form): N derives the id, the `repo:<id>` tag and the
      `host/owner/name` of a registry entry whose remote is a path on the machine (a path
      or a `file` URL, after any remote-helper prefix, as the rule "A path on the machine
