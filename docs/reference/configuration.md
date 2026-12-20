@@ -86,7 +86,6 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` | `int` | `2048` |  | Output tokens requested from one model turn. |
 | `LOOM_ASSISTANT_MAX_TOKENS` | `int` | `100000` |  | Total reported input and output tokens allowed across all turns. |
 | `LOOM_ASSISTANT_ANSWER_TTL_S` | `int` | `600` |  | Seconds one assistant answer may run, and how long its delegated token lives. |
-| `LOOM_ASSISTANT_ERROR_BODY_TIMEOUT_S` | `float` | `5.0` |  | Seconds within which an upstream refusal's error body is read: only its start names the error, so a stalled or trickled body never holds the failed answer. |
 | `LOOM_ASSISTANT_BUDGET_SHARE` | `float` | `0.5` |  | The share of a namespace's daily model cost cap the assistant may spend, so questions cannot spend what the capped workers and request steps need. |
 | `LOOM_ASSISTANT_CONCURRENT_ANSWERS` | `int` | `2` |  | Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
@@ -702,7 +701,7 @@ The code index's network git (clone, fetch, ls-remote, submodule update) through
 | `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` | `bool` | `True` |  | After a commit, re-extract edges only on untouched files whose call sites or edges reference symbols it added, removed or tombstoned (or, opt-in, that include a touched header). Capped per commit; overflow drains through reconcile. A replay closed every gap at 20% of the ingest wall. |
 | `LOOM_CODE_INGEST_DEPENDENTS_MAX_FILES` | `int` | `200` |  | Dependent files re-extracted per commit; the overflow queues for reconcile. |
 | `LOOM_CODE_INGEST_DEPENDENTS_CONCURRENCY` | `int` | `4` |  | Dependents re-extracted at once; the batch is bound by ClickHouse read throughput, so more is not faster. |
-| `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` | `int` | `5000` |  | Size cap of the dependents re-extraction overflow queue. A commit drops the paths past it and counts them; a build from a base queues what has room, and the branch takes the full build for the rest. |
+| `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX` | `int` | `5000` |  | Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted. |
 | `LOOM_CODE_CLOSURE_REPAIR_ENABLED` | `bool` | `True` |  | Closure repair: a bare function name the commit added with exactly ONE live definition repo-wide binds its `unresolved` sites at 0.6 without re-parsing; several definitions leave them declined. Capped per commit. |
 | `LOOM_CODE_CLOSURE_REPAIR_MAX_NAMES` | `int` | `500` |  | Added and removed names per commit closure repair considers; the rest are skipped. |
 | `LOOM_CODE_CLOSURE_REPAIR_MAX_SITES` | `int` | `2000` |  | Unresolved call sites closure repair reads per commit for the names it binds. |

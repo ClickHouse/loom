@@ -1065,8 +1065,9 @@ async def _maybe_reconcile(
             detail = json.loads(str(last.get("detail") or "{}"))
         except ValueError:
             detail = {}
-        since = time.time() - float(detail.get("at") or 0)
-        if files is None and since < settings.code_reconcile_interval_seconds:
+        if files is None and (
+            time.time() - float(detail.get("at") or 0) < settings.code_reconcile_interval_seconds
+        ):
             return
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import (
@@ -1126,16 +1127,14 @@ async def _maybe_reconcile(
         gone_budget = max(0, left - (backfilled.files if backfilled else 0))
         await owe_dependents(repo, cfg, owed, gone_paths[:gone_budget])
         gone_stats = await _tombstone_gone(repo, cfg, head, gone_paths[:gone_budget])
-        deps = None
-        if not files_only:
-            deps = await resolve_owed_dependents(
-                repo,
-                cfg,
-                head,
-                owed,
-                result=result,
-                stop_after=budget.stop_after if budget is not None else None,
-            )
+        deps = await resolve_owed_dependents(
+            repo,
+            cfg,
+            head,
+            {} if files_only else owed,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
+        )
         remaining = found.stale_count - (healed.files if healed else 0)
         await repo.set_state(
             cfg.org,

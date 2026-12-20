@@ -61,20 +61,28 @@ def seed_tables() -> list[SeedTable]:
     return [MANIFEST, *(SeedTable(t) for t in chunk_tables()), *GRAPH]
 
 
-# The files the branch's manifest holds, and the symbols and files an edge of the branch may
-# name: an `includes` edge names the file itself (`treesitter.file_symbol_id`).
 _TARGET = "org = {org:String} AND namespace = {target:String} AND tombstoned_at IS NULL"
-_HELD = f"SELECT path FROM loom.code_files FINAL WHERE {_TARGET}"
-_NAMED = (
-    f"SELECT symbol_id FROM loom.code_symbols FINAL WHERE {_TARGET} AND tier = 'treesitter'"
-    " UNION ALL SELECT substring(lower(hex(SHA256(concat('file:', path)))), 1, 32)"
-    f" FROM loom.code_files FINAL WHERE {_TARGET}"
-)
-# The copied files with an edge to what the branch does not hold.
+_BASE = "org = {org:String} AND namespace = {base:String} AND tombstoned_at IS NULL"
+# The files the branch's manifest holds.
+_HELD = f"SELECT path FROM {MANIFEST.table} FINAL WHERE {_TARGET}"
+
+
+def _named(scope: str) -> str:
+    """What an edge may name of a namespace: its symbols, and its files, which an `includes`
+    edge names by their own id (`treesitter.file_symbol_id`)."""
+    return (
+        f"SELECT symbol_id FROM loom.code_symbols FINAL WHERE {scope} AND tier = 'treesitter'"
+        " UNION ALL SELECT substring(lower(hex(SHA256(concat('file:', path)))), 1, 32)"
+        f" FROM {MANIFEST.table} FINAL WHERE {scope}"
+    )
+
+
+# The copied files with an edge to a file that stays out: the base holds what it names and the
+# branch does not. What neither holds is outside the repository, a system header.
 _UNBOUND = (
-    "SELECT DISTINCT path FROM loom.code_edges FINAL WHERE org = {org:String}"
-    " AND namespace = {base:String} AND tombstoned_at IS NULL AND tier = 'treesitter'"
-    f" AND path IN ({_HELD}) AND to_symbol_id NOT IN ({_NAMED})"
+    f"SELECT DISTINCT path FROM loom.code_edges FINAL WHERE {_BASE} AND tier = 'treesitter'"
+    f" AND path IN ({_HELD}) AND to_symbol_id IN ({_named(_BASE)})"
+    f" AND to_symbol_id NOT IN ({_named(_TARGET)})"
 )
 
 
@@ -83,7 +91,7 @@ def _live_rows_sql(t: SeedTable) -> str:
     tombstoned. The manifest names its files, a batch at a time, and leaves out one whose
     last ingest recorded an error (the branch tries it again, as a full build would); every
     other table takes the files the branch's manifest then holds, and a `bound` one leaves
-    out the files with an edge to what the branch does not hold (`_UNBOUND`)."""
+    out the files with an edge to a file that stays out (`_UNBOUND`)."""
     where = ["org = {org:String}", "namespace = {base:String}", "tombstoned_at IS NULL"]
     if t.where:
         where.append(t.where)
@@ -147,7 +155,7 @@ class SeedCopyMixin(CodeRepoBase):
 
     async def seed_unbound_paths(self, org: str, base: str, target: str) -> list[str]:
         """The files copied from `base` without their edges, declined sites and guards, since
-        one of the edges names what `target` does not hold (`_UNBOUND`). Sorted."""
+        one of the edges names a file that stays out (`_UNBOUND`). Sorted."""
         with sequential_reads():
             rows = await self._ch.query_all(
                 _UNBOUND + " ORDER BY path", {"org": org, "base": base, "target": target}

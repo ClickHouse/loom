@@ -120,12 +120,6 @@
           "type": "boolean",
           "description": "Serve the assistant with its explicitly configured provider; false refuses chat."
         },
-        "assistant_error_body_timeout_s": {
-          "default": 5.0,
-          "exclusiveMinimum": 0,
-          "type": "number",
-          "description": "Seconds within which an upstream refusal's error body is read: only its start names the error, so a stalled or trickled body never holds the failed answer."
-        },
         "assistant_max_context_bytes": {
           "default": 100000,
           "maximum": 1000000,
@@ -1601,7 +1595,7 @@
         "code_ingest_dependents_pending_max": {
           "default": 5000,
           "type": "integer",
-          "description": "Size cap of the dependents re-extraction overflow queue. A commit drops the paths past it and counts them; a build from a base queues what has room, and the branch takes the full build for the rest."
+          "description": "Size cap of the dependents re-extraction overflow queue; paths past it are dropped and counted."
         },
         "code_ingest_enabled": {
           "default": true,

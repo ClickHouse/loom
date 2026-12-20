@@ -1309,10 +1309,6 @@ settings:
   # [restart]
   # assistant_answer_ttl_s: 600
 
-  # Seconds within which an upstream refusal's error body is read: only its start names
-  # the error, so a stalled or trickled body never holds the failed answer. [restart]
-  # assistant_error_body_timeout_s: 5.0
-
   # The share of a namespace's daily model cost cap the assistant may spend, so
   # questions cannot spend what the capped workers and request steps need. [restart]
   # assistant_budget_share: 0.5
@@ -2384,9 +2380,8 @@ settings:
   # so more is not faster. [restart]
   # code_ingest_dependents_concurrency: 4
 
-  # Size cap of the dependents re-extraction overflow queue. A commit drops the paths
-  # past it and counts them; a build from a base queues what has room, and the branch
-  # takes the full build for the rest. [restart]
+  # Size cap of the dependents re-extraction overflow queue; paths past it are dropped
+  # and counted. [restart]
   # code_ingest_dependents_pending_max: 5000
 
   # Closure repair: a bare function name the commit added with exactly ONE live

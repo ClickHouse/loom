@@ -2275,13 +2275,13 @@ A branch added from the Repositories page (`code.repo.add_branch`) needs none of
 registry row records the namespace it was added from (`base_namespace`), which is its
 `embed_reuse_from`. A branch whose row records no base namespace embeds every chunk. The
 worker builds such a branch from an indexed branch of the repository (`base`, or the one
-whose files differ least): it copies that branch's rows and indexes only the files that
-differ. `code.repos` shows `built_from` and the phase in `stage_detail` while it runs. A
-base qualifies when it has a `git_head`, the same path prefixes and exclusion rules and no
-first index under way; it need not be caught up. A repository under continuous commit
-ingest always has dependents queued, so the branch carries what the base owes — the
-dependents queue, the dependents step it owes, its owed second edge pass and its extractor
-stamps — and heals, drains and migrates to its own head. A branch added without a `base`
+whose files differ least): it copies the rows of the files whose content is the same and
+indexes the rest with the reconcile. `code.repos` shows `built_from` and the phase in
+`stage_detail` while it runs, and the branch answers from what it has so far, as in any first
+index. A base qualifies when it has a `git_head`, the same path prefixes and exclusion rules,
+no first index under way and no second edge pass owed by a backfill; it need not be caught up.
+With `LOOM_CODE_RECONCILE_ENABLED` or `LOOM_CODE_INGEST_DEPENDENTS_ENABLED` off every branch is
+built in full. A branch added without a `base`
 whose nearest one differs in more than `LOOM_CODE_SEED_MAX_DIFFERING_SHARE` (0.10) of the
 files the two hold between them is built in full; a named `base` is used whatever the
 distance. `0` builds every branch in full, with a named `base` too, and `1` builds from the

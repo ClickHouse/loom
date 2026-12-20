@@ -32,35 +32,34 @@ async def test_an_offer_makes_the_document_and_a_second_offer_replaces_it(
 
 
 async def test_a_step_moves_the_document_only_from_a_running_phase(seed_control: Any) -> None:
-    seed_control.seed(ORG, NS, phase="heal", base="code-main", chunk_id_seed="code-main")
-    rev = await seed_state.advance(ORG, NS, "edges", expect=seed_state.RUNNING, through="a")
-    assert rev == 2 and _body(seed_control)["phase"] == "edges"
-    assert _body(seed_control)["chunk_id_seed"] == "code-main", "the stable facts stay"
-    # the transient detail of the phase left is dropped with the phase
-    await seed_state.advance(ORG, NS, "heal", expect=seed_state.RUNNING, tries={"a": 1})
-    assert "through" not in _body(seed_control)
+    stable = {"base": "code-main", "chunk_id_seed": "code-main", "head": "a" * 40, "differing": 3}
+    seed_control.seed(ORG, NS, phase="copy", candidates=["code-main"], **stable)
+    rev = await seed_state.advance(ORG, NS, "repair", expect=(seed_state.COPY,))
+    body = _body(seed_control)
+    assert rev == 2 and body["phase"] == "repair"
+    assert {k: body.get(k) for k in stable} == stable and "candidates" not in body
 
 
 @pytest.mark.parametrize("phase", ["done", "giving_up", "choose", ""])
 async def test_a_stale_seeder_cannot_move_a_cursor_past_a_clear(
     seed_control: Any, phase: str
 ) -> None:
-    """A seeder that read `heal` and was cleared or given up meanwhile decides again from the
+    """A seeder that read `copy` and was cleared or given up meanwhile decides again from the
     document it finds, and a step the document no longer allows writes nothing."""
     if phase:
         seed_control.seed(ORG, NS, phase=phase, base="code-main")
     before = (seed_control.rev(ORG, NS), _body(seed_control))
     with pytest.raises(seed_state.SeedMoved):
-        await seed_state.advance(ORG, NS, "edges", expect=seed_state.RUNNING, through="a")
+        await seed_state.advance(ORG, NS, "repair", expect=seed_state.RUNNING)
     with pytest.raises(seed_state.SeedMoved):
         await seed_state.complete(ORG, NS, built_from="code-main")
     assert (seed_control.rev(ORG, NS), _body(seed_control)) == before
 
 
 async def test_two_seeders_that_read_one_phase_one_lands(seed_control: Any) -> None:
-    """The contract's race on the seed document: both read `heal` at one `rev`; the write of
+    """The contract's race on the seed document: both read `copy` at one `rev`; the write of
     the slower one loses, and it decides again from what the first wrote."""
-    seed_control.seed(ORG, NS, phase="heal", base="code-main")
+    seed_control.seed(ORG, NS, phase="copy", base="code-main")
     state = cs.control_state()
     both_read = asyncio.Barrier(2)
     seen: list[str] = []
@@ -71,28 +70,26 @@ async def test_two_seeders_that_read_one_phase_one_lands(seed_control: Any) -> N
             seen.append(cur.body["phase"])
             if len(seen) <= 2:
                 await both_read.wait()
-            if cur.body["phase"] != "heal":
+            if cur.body["phase"] != "copy":
                 return cs.keep(None)
-            return cs.write({**cur.body, "phase": "edges", "through": through}, None)
+            return cs.write({**cur.body, "phase": "repair", "head": through}, None)
 
         await cs.mutate(state, seed_state.key_for(ORG, NS), decide)
 
     await asyncio.gather(seeder("a"), seeder("b"))
-    assert seen[:2] == ["heal", "heal"] and seen[2] == "edges"
-    assert seed_control.rev(ORG, NS) == 2 and _body(seed_control)["phase"] == "edges"
+    assert seen[:2] == ["copy", "copy"] and seen[2] == "repair"
+    assert seed_control.rev(ORG, NS) == 2 and _body(seed_control)["phase"] == "repair"
 
 
 async def test_settle_keeps_the_base_and_drops_the_rest(seed_control: Any) -> None:
     seed_control.seed(
         ORG,
         NS,
-        phase="heal",
+        phase="repair",
+        head="a" * 40,
         base="code-main",
         differing=3,
         chunk_id_seed="code-main",
-        carried_from="code-main",
-        copy_mark=9,
-        tries={"a": 1},
     )
     await seed_state.settle(ORG, NS, full="why")
     body = _body(seed_control)
@@ -104,14 +101,14 @@ async def test_settle_keeps_the_base_and_drops_the_rest(seed_control: Any) -> No
     assert seed_control.doc(ORG, "code-none") == {}, "a namespace with no document gets none"
 
 
-async def test_complete_keeps_the_seed_and_releases_the_carried_state(seed_control: Any) -> None:
+async def test_complete_keeps_the_seed_and_releases_the_build(seed_control: Any) -> None:
     seed_control.seed(
-        ORG, NS, phase="finish", base="code-main", chunk_id_seed="code-main", carried_from="x"
+        ORG, NS, phase="repair", base="code-main", chunk_id_seed="code-main", head="a" * 40
     )
     await seed_state.complete(ORG, NS, built_from="code-main")
     body = _body(seed_control)
     assert body["phase"] == "done" and body["chunk_id_seed"] == "code-main"
-    assert "carried_from" not in body
+    assert "head" not in body
 
 
 async def test_forget_retries_and_raises_when_the_delete_does_not_land(
@@ -178,92 +175,20 @@ async def test_offer_replayed_on_choose_writes_nothing(seed_control: Any) -> Non
     await seed_state.forget(ORG, "code-feat")
 
 
-async def test_note_does_not_resurrect_a_done_document(seed_control: Any) -> None:
-    seed_control.seed(ORG, "code-feat", phase="done", base="code-main")
-    rev = seed_control.rev(ORG, "code-feat")
-    await seed_state.note(ORG, "code-feat", phase=seed_state.GIVING_UP, full="why")
-    assert _body(seed_control)["phase"] == "done" and "full" not in _body(seed_control)
-    assert seed_control.rev(ORG, "code-feat") == rev
-
-
-async def test_note_replayed_with_the_same_fields_writes_nothing(seed_control: Any) -> None:
-    seed_control.seed(ORG, "code-feat", phase="heal", base="code-main")
-    await seed_state.note(ORG, "code-feat", carried_from="code-main")
-    rev = seed_control.rev(ORG, "code-feat")
-    await seed_state.note(ORG, "code-feat", carried_from="code-main")
-    assert seed_control.rev(ORG, "code-feat") == rev
-
-
 async def test_advance_replayed_with_the_same_phase_and_detail_writes_nothing(
     seed_control: Any,
 ) -> None:
-    seed_control.seed(ORG, "code-feat", phase="heal", base="code-main")
-    await seed_state.advance(
-        ORG, "code-feat", "edges", expect=(seed_state.HEAL, seed_state.EDGES), through="a"
-    )
+    seed_control.seed(ORG, "code-feat", phase="copy", base="code-main")
+    await seed_state.advance(ORG, "code-feat", "repair", expect=seed_state.RUNNING, head="a" * 40)
     rev = seed_control.rev(ORG, "code-feat")
-    await seed_state.advance(
-        ORG, "code-feat", "edges", expect=(seed_state.HEAL, seed_state.EDGES), through="a"
-    )
+    await seed_state.advance(ORG, "code-feat", "repair", expect=seed_state.RUNNING, head="a" * 40)
     assert seed_control.rev(ORG, "code-feat") == rev
-
-
-async def test_advance_keeps_the_newer_tries_of_a_superseding_writer(
-    seed_control: Any,
-) -> None:
-    seed_control.seed(
-        ORG, "code-feat", phase="heal", base="code-main", head="c" * 40, tries={"a": 2}
-    )
-    await seed_state.advance(
-        ORG,
-        "code-feat",
-        seed_state.HEAL,
-        expect=(seed_state.HEAL,),
-        head="c" * 40,
-        tries={"a": 1},
-    )
-    assert _body(seed_control)["tries"] == {"a": 2}
-
-
-async def test_advance_does_not_carry_old_head_tries_or_retired_after_a_head_move(
-    seed_control: Any,
-) -> None:
-    """A build moved to a new head heals its files afresh: the old head's spent tries,
-    retired paths and unindexable blobs do not merge into the new head's document."""
-    p = "src/x.py"
-    seed_control.seed(
-        ORG,
-        "code-feat",
-        phase="heal",
-        base="code-main",
-        copy_mark=100,
-        head="a" * 40,
-        tries={p: 2},
-        unindexable={p: "old-blob"},
-        retired=[p],
-    )
-    await seed_state.advance(
-        ORG,
-        "code-feat",
-        seed_state.HEAL,
-        expect=(seed_state.HEAL,),
-        head="b" * 40,
-        copy_mark=100,
-        tries={},
-        unindexable={p: "new-blob"},
-        retired=[],
-    )
-    body = _body(seed_control)
-    assert body["head"] == "b" * 40
-    assert body.get("tries", {}) == {}
-    assert p not in body.get("retired", [])
-    assert body.get("unindexable") == {p: "new-blob"}, "the old blob does not mask the new one"
 
 
 async def test_complete_replayed_on_the_done_document_it_wrote_writes_nothing(
     seed_control: Any,
 ) -> None:
-    seed_control.seed(ORG, "code-feat", phase="finish", base="code-main", chunk_id_seed="code-main")
+    seed_control.seed(ORG, "code-feat", phase="repair", base="code-main", chunk_id_seed="code-main")
     await seed_state.complete(ORG, "code-feat", built_from="code-main")
     rev = seed_control.rev(ORG, "code-feat")
     await seed_state.complete(ORG, "code-feat", built_from="code-main")

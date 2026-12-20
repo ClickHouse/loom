@@ -1375,26 +1375,6 @@ def seed_control(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _seeding_read_stubbed(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Every gated code read asks the store which of its namespaces a build from a base is
-    still seeding (`common.seeding_each`); unit tests have no store, and a fake repository
-    has no `get_states`. The read answers "nothing is seeding" unless a test is marked
-    `seeding_read`, which runs the real read over its own fake store."""
-    if request.node.get_closest_marker("seeding_read"):
-        yield
-        return
-    from server.code.app import common
-
-    async def _none(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
-        return []
-
-    real = common.seeding_each
-    common.seeding_each = _none
-    yield
-    common.seeding_each = real
-
-
-@pytest.fixture(autouse=True)
 def _one_clickhouse_server() -> Iterator[None]:
     """Each test starts as a process on one ClickHouse server, whose listing is read: no
     confirm and no unconfirmed marker. A test of a replicated one sets the listing."""

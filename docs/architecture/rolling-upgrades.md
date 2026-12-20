@@ -191,21 +191,8 @@ in ClickHouse as before.
    (`boot.MODE_STEPS`, `control_state_copied`).
    The feature ships in the first release after 1.4: the full stop from 1.4 puts no
    earlier build beside it ([upgrades](../operations/upgrades.md#the-full-stop-from-14)),
-   so the gate that guarded a reader beside an older build stays dropped, and no earlier
-   upstream build wrote the seed rows the document replaces. A read of a namespace being
-   built from a base is refused (`gates.refuse_unpublished`), from the add that offered it
-   a base until its first index is finished (`git_head`); after that it is read as any
-   branch is. A finish by a build that carries this rule
-   ends the seed state before it writes `git_head` (`bootstrap.finish_first_index`, by the
-   `seeded` its caller states), so a crash cannot leave the watermark published with the
-   seed still armed; a build that stopped between its own `git_head` and the document's
-   completion is completed by the next pass over the branch, when that pass reads the
-   branch's chunk-id seed (`id_seed.confirm`). The copy and
-   its heal run only while the base may still seed the branch (`seed._access_refusal`);
-   the check runs at the copy and before every later step a resume can start at, finish
-   included, so a base that stops qualifying during a seed discards the copy at the next
-   step (`seed._give_up`), which records `giving_up` before it discards anything, so the
-   next call finishes a discard that stopped.
+   and no earlier upstream build wrote the document. An N-1 worker that ingested into such a
+   branch would compute its chunk ids under the branch's own name and replace the copied ones.
    The mixed-version gate does not check this rule.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1

@@ -709,59 +709,48 @@ the Repositories page takes the namespace it was added from as its vector source
 instead of from every file (`code/app/index/seed.py`). A named `base` must index the same
 repository, be readable by the caller and be no stricter than the new branch, or the
 call refuses (`code/app/branch_base.py`). Without one, the build takes the readable,
-no-stricter branch whose manifest differs least from the new branch's head. A base
-qualifies when it has a `git_head`, the same path prefixes and exclusion rules and no
-first index under way. It need not be caught up: a repository under continuous commit
-ingest always has dependents queued, and every image that moves the extractor puts each
-index through a stamp migration. The copy therefore also hands the branch what the base
-owes, as of the copied mark: the dependents queue and the record of dependents steps
-owed, the owed second edge pass, and the extractor stamps with the migration's cursor.
-The branch's own heal, edge pass, dependents drain and migration pass converge it at its
-own head, as the base's converge it at its. The base's reconcile record is not copied:
-the heal measures the files left to heal against the branch's head itself. When none
-qualifies, or the nearest differs in more than `code_seed_max_differing_share` (a tenth by
-default) of the files it and the branch hold between them, the branch is built in full and
-the seed document records why: the copy costs seconds at any distance, but the re-extract
-of the files that depend on the differing ones grows with it. The limit is the automatic
-choice's: a named `base` is used whatever the distance, unless the setting is 0, which
-builds every branch in full.
+no-stricter branch whose files differ least from the new branch's head. A base
+qualifies when it has a `git_head`, the same path prefixes and exclusion rules, no
+first index under way and no backfill that still owes its second edge pass. It need not be
+caught up: a repository under continuous commit ingest always has dependents queued, and
+every image that moves the extractor puts each index through a stamp migration, so the copy
+also hands the branch what the base owes (the dependents queue, the dependents steps owed, the
+extractor stamps with the migration's cursor). When none qualifies, or the nearest differs in
+more than `code_seed_max_differing_share` (a tenth by default) of the files the two hold
+between them, the branch is built in full and the seed document records why. The limit is the
+automatic choice's: a named `base` is used whatever the distance, unless the setting is 0,
+which builds every branch in full.
 
-The build's control state is one document per namespace in the control-state store
-(`seed/<org>:<namespace>`, `code/app/index/seed_state.py`; Keeper on a ClickHouse authority,
-Postgres on a Postgres one): the phase, the base, the chunk-id seed, the carried-from marker
-and the copy's row mark, with where the heal and the edge pass stopped. The add creates it,
-and every step is a compare-and-set on its `rev`. A read of the namespace is refused from the
-add until the first index is finished (`gates.refuse_unpublished`); it is served after that, with
-the freshness of any branch. The content a step writes is idempotent, so a step that
-died is repeated from the phase the document names. A namespace's erasure deletes it.
+The build is a first step before the ingest pass's own code:
 
-The first-index leg runs the build a step at a time, resumed from that phase, under the
-branch's `code_seed:<org>/<namespace>` lease (`entry_lock.pass_lease`) on either store. A
-pass that finds it held leaves the branch for a later pass, and one that lost it writes
-nothing more:
+1. Copy, under the branch's and the base's entry locks: the rows of the files whose content is
+   the same at the branch's head, in every table a file's ingest writes
+   (`code/store/index/seed_copy.py`), server-side, with the namespace, the `version` and the
+   `indexed_commit` rewritten. Nothing of any other file enters the branch. The base's
+   `git_head` and its newest row version are read before and after; when either moved, the copy
+   is tombstoned and taken again. A copied row is what an ingest of the file at that head
+   writes. Edges, declined sites and caller guards depend on the names other files hold, so a
+   file with an edge to what the branch does not hold yet comes without them and is queued
+   (`dependents_pending`). The symbols the base held for the files left out are recorded as
+   owed (`dependents_owed`), as a reconcile records them before it changes a file.
+2. Repair: the reconcile of the ingest pass (`ingest_pass._maybe_reconcile`), pass after pass
+   without its interval, until it owes nothing. It indexes the files the branch lacks, then
+   runs the dependents step and drains the queue.
+3. Finish: the end of a first index (`bootstrap._finish`).
 
-1. Copy, under the branch's and the base's entry locks: the manifest, then the chunk rows
-   of every vector table, then the fast-tier graph (`code_symbols` and `code_edges` at
-   `tier='treesitter'`, declined sites, caller guards, test facets). Each table
-   is one `INSERT … SELECT` of the base's live rows, filtered in an inner query, with the
-   namespace and `version` rewritten; the rows landed under that version must equal the
-   rows the inner query counted (`code/store/index/seed_copy.py`). The base's `git_head`
-   and its newest row version are read before and after; when either moved, the copy is
-   tombstoned and taken again.
-2. Heal at the branch head (`reconcile.find_stale_paths`): files whose blob differs are
-   re-indexed, files only the branch has are indexed and files only the base has are
-   retired, a batch at a time, each batch's dependents re-resolved with the per-commit
-   cap raised to `LOOM_CODE_INGEST_DEPENDENTS_PENDING_MAX`. Each batch is recorded in
-   the `dependents_owed` row before its writes, as a reconciliation records its own,
-   so a build that dies before the step, or whose step fails, runs it on its next call
-   and does not finish until it has.
-3. Drain the dependents that overflowed, then set `git_head` and the stamps.
+The branch is built at the head it had when the base was chosen; a commit that arrives
+meanwhile is walked afterwards. While it is built it is as any branch in its first index: stage
+`indexing`, no `git_head`, and a read answers from the rows it has so far, with freshness
+`unknown`. When the head leaves the clone or the dependents queue overflows, the copy is discarded and the branch takes the full build. Compiler tiers are not
+copied: a branch built from a base runs them in full.
 
-The branch stays at stage `indexing` with no `git_head` until the last step, which sets
-it to the head the step ran at. A branch whose source advanced after its heal is healed
-again at that head before it is published, so the branch holds one commit's files, not
-the new head over the files of the old one. Compiler
-tiers are not copied: a branch built from a base runs them in full.
+The build's state is one document per namespace in the control-state store
+(`seed/<org>:<namespace>`, `code/app/index/seed_state.py`): the phase, the base, the head and
+the chunk-id seed. The add creates it, every step is a compare-and-set on its `rev`, and a step
+that died is repeated from the phase it names. A call runs under the branch's
+`code_seed:<org>/<namespace>` lease (`entry_lock.pass_lease`) and takes on at most
+`code_bootstrap_files_per_pass` files, as a slice of a first index. The document keeps the
+chunk-id seed as long as the namespace lives; its erasure deletes it.
 
 Bulk passes leave extra copies per key until a merge. `code/app/index/compaction.py`
 runs `OPTIMIZE … FINAL` on the twin tables after a bulk pass. `code_chunks` is compacted

@@ -11,13 +11,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import time
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
 from server.code.app.index import seed_state
+from server.core import control_state as cs
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -69,7 +69,14 @@ def _ns() -> tuple[str, str]:
 async def test_eight_writers_of_one_document_lose_no_update(world: str) -> None:
     org, ns = _ns()
     await seed_state.offer(org, ns, ["code-main"])
-    await asyncio.gather(*(seed_state.note(org, ns, **{f"k{i}": i}) for i in range(8)))
+
+    async def write(i: int) -> None:
+        async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
+            return cs.write({**(cur.body if cur else {}), f"k{i}": i}, None)
+
+        await cs.mutate(cs.control_state(), seed_state.key_for(org, ns), decide)
+
+    await asyncio.gather(*(write(i) for i in range(8)))
     doc = await seed_state.read(org, ns)
     assert doc is not None and doc.rev == 9
     assert {f"k{i}": i for i in range(8)}.items() <= doc.body.items()
@@ -78,21 +85,17 @@ async def test_eight_writers_of_one_document_lose_no_update(world: str) -> None:
 
 
 async def test_a_step_racing_a_clear_never_moves_the_document_past_it(world: str) -> None:
-    """A seeder in `heal` and a clear (the build was given up, or another build finished the
-    namespace) write at once. Whichever lands first, the document ends `done`: a step after the
+    """A seeder in `copy` and a clear (the build was given up) write at once. Whichever lands first, the document ends `done`: a step after the
     clear finds the phase gone and writes nothing, and a step before it is ended by it."""
     stepped = refused = 0
     for _ in range(12):
         org, ns = _ns()
         await seed_state.offer(org, ns, ["code-main"])
         await seed_state.advance(org, ns, seed_state.COPY, expect=(seed_state.CHOOSE,), base="b")
-        await seed_state.advance(org, ns, seed_state.HEAL, expect=seed_state.RUNNING)
 
         async def step(org: str, ns: str) -> bool:
             try:
-                await seed_state.advance(
-                    org, ns, seed_state.EDGES, expect=seed_state.RUNNING, through="a"
-                )
+                await seed_state.advance(org, ns, seed_state.REPAIR, expect=seed_state.RUNNING)
             except seed_state.SeedMoved:
                 return False
             return True
@@ -101,7 +104,7 @@ async def test_a_step_racing_a_clear_never_moves_the_document_past_it(world: str
         stepped += landed
         refused += not landed
         doc = await seed_state.body(org, ns)
-        assert doc["phase"] == "done" and "through" not in doc, doc
+        assert doc["phase"] == "done" and "chunk_id_seed" not in doc, doc
         await seed_state.forget(org, ns)
     assert stepped + refused == 12
 
@@ -162,13 +165,13 @@ async def test_a_pass_that_loses_its_lease_writes_nothing_more_and_the_next_one_
     world,
     monkeypatch,
 ) -> None:
-    from server.code.app.index import entry_lock, seed
+    from server.code.app.index import entry_lock, ingest_pass, seed
 
     repo, entries, work = env
     base, seeded, full = entries["base"], entries["seeded"], entries["full"]
     feat_sha = await _branch_and_base(repo, entries, work)
     await seed.offer(seeded.org, seeded.namespace, [base.namespace])
-    real_batch = seed._heal_batch
+    real_pass = ingest_pass._maybe_reconcile
     at_loss: list[Any] = []
 
     async def written() -> Any:
@@ -178,19 +181,19 @@ async def test_a_pass_that_loses_its_lease_writes_nothing_more_and_the_next_one_
             await seed_state.read(seeded.org, seeded.namespace),
         )
 
-    async def lose_then_heal(*args: Any) -> Any:
+    async def lose_then_repair(*args: Any, **kwargs: Any) -> Any:
         (lease,) = entry_lock._held()
         assert lease.name.startswith("code_seed:")
         lease.lost = True
         at_loss.append(await written())
-        return await real_batch(*args)
+        return await real_pass(*args, **kwargs)
 
-    monkeypatch.setattr(seed, "_heal_batch", lose_then_heal)
+    monkeypatch.setattr(ingest_pass, "_maybe_reconcile", lose_then_repair)
     with pytest.raises(entry_lock.EntryLockLost):
         await _step(repo, seeded, feat_sha)
     assert await written() == at_loss[0]
 
-    monkeypatch.setattr(seed, "_heal_batch", real_batch)
+    monkeypatch.setattr(ingest_pass, "_maybe_reconcile", real_pass)
     assert (await _resume(repo, seeded, feat_sha))[-1]["stage"] in ("ready", "embedding")
     await _assert_parity(repo, seeded, full)
 
@@ -200,8 +203,8 @@ async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_
     world,
     monkeypatch,
 ) -> None:
-    """The base stops qualifying after the copy and one heal batch, and the call dies with
-    the discard part-way. The next call ends the give-up, and the full build after it holds
+    """The clone loses the head after the copy and one pass of the repair, and the call dies
+    with the discard part-way. The next call ends the give-up, and the full build after it holds
     neither the base's file the head lacks nor a chunk under the base's ids."""
     from server.code.app.index import seed
     from server.code.app.index.bootstrap import index_slice
@@ -216,22 +219,11 @@ async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_
     feat_sha = await _branch_and_base(repo, entries, work)
     await seed.offer(org, ns, [base.namespace])
     monkeypatch.setattr(settings, "code_bootstrap_files_per_pass", 1)
-    real_heal, batches = seed._heal_batch, 0
+    step = await _step(repo, seeded, feat_sha)  # one file spends the call's files
+    assert step is not None and step["stage"] == "indexing"
 
-    async def one_batch(*args: Any) -> Any:
-        nonlocal batches
-        if batches:
-            raise _Killed
-        batches += 1
-        return await real_heal(*args)
-
-    monkeypatch.setattr(seed, "_heal_batch", one_batch)
-    await _step(repo, seeded, feat_sha)  # one file's batch spends the call's files
-    with pytest.raises(_Killed):
-        await _step(repo, seeded, feat_sha)
-
-    async def barred(cfg: Any, base_ns: str) -> str:
-        return "the base has fewer readers"
+    async def lost(git_dir: str, sha: str) -> bool:
+        return False
 
     real_tables, whole = seed_copy.seed_tables, {"dies": True}
 
@@ -241,7 +233,7 @@ async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_
                 raise _Killed
             yield t
 
-    monkeypatch.setattr(seed, "_access_refusal", barred)
+    monkeypatch.setattr("server.code.app.index.gitrepo.has_commit", lost)
     monkeypatch.setattr(seed_copy, "seed_tables", tables)
     with pytest.raises(_Killed):
         await _step(repo, seeded, feat_sha)
@@ -251,7 +243,7 @@ async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_
     whole["dies"] = False
     assert await _step(repo, seeded, feat_sha) is None
     doc = await seed_state.body(org, ns)
-    assert (doc["phase"], doc["full"]) == ("done", "the base has fewer readers")
+    assert doc["phase"] == "done" and "no longer in the clone" in doc["full"]
     for t in real_tables():
         table = t.table.removeprefix("loom.")
         assert await _rows(get_client(), table, seeded, "namespace") == [], table
@@ -264,90 +256,6 @@ async def test_a_give_up_that_died_is_ended_by_the_next_pass_and_the_full_build_
     assert held == {p for (p,) in await _rows(ch, "code_files", entries["full"], "path")}
     ids = {i for (i,) in await _rows(ch, "code_chunks", seeded, "toString(chunk_id)")}
     assert ids.isdisjoint(i for (i,) in await _rows(ch, "code_chunks", base, "toString(chunk_id)"))
-
-
-async def test_a_build_that_died_after_its_head_is_completed_by_the_next_read_of_the_branch(
-    env,  # noqa: F811
-    world,
-    monkeypatch,
-) -> None:
-    """The branch is published and its document still says `finish`. The next pass reads the
-    branch's seed, which completes the document: no row of the branch is written again."""
-    from server.code.app.index import id_seed, ingest_pass
-    from server.code.app.index import seed as seed_build
-    from server.code.app.index.pass_budget import CodeIngestResult
-
-    repo, entries, work = env
-    base, seeded, full = entries["base"], entries["seeded"], entries["full"]
-    org, ns = seeded.org, seeded.namespace
-    feat_sha = await _branch_and_base(repo, entries, work)
-    await seed_build.offer(org, ns, [base.namespace])
-
-    async def killed(*_a: Any, **_k: Any) -> None:
-        raise _Killed
-
-    with monkeypatch.context() as m:
-        m.setattr(seed_state, "complete", killed)
-        with pytest.raises(_Killed):
-            await _step(repo, seeded, feat_sha)
-    assert await repo.get_state(org, ns, "git_head") == feat_sha
-    assert (await seed_state.body(org, ns))["phase"] == seed_state.FINISH
-    mark = await repo.seed_write_mark(org, ns)
-
-    id_seed.reset()  # another process takes the branch up
-    assert await ingest_pass._seed_confirmed(seeded, CodeIngestResult())
-    doc = await seed_state.body(org, ns)
-    assert (doc["phase"], doc["built_from"]) == ("done", base.namespace)
-    assert id_seed.seed_for(org, ns) == base.namespace
-    assert await ingest_pass._seeding_head(org, ns) is False, "the next commits are walked"
-    assert await repo.seed_write_mark(org, ns) == mark
-    await _assert_parity(repo, seeded, full)
-
-
-@pytest.mark.parametrize("extra", ["", "Cyd@example.com"], ids=["same-readers", "one-more"])
-async def test_a_branch_with_a_reader_its_sibling_lacks_is_built_in_full(
-    env,  # noqa: F811
-    world,
-    extra,
-) -> None:
-    """The grants are read where the authority keeps them, in any spelling of a subject."""
-    from server.code.app.index import seed
-    from server.core.datetimes import naive_utc_now_seconds
-    from server.identity.store import grants
-
-    repo, entries, work = env
-    base, seeded = entries["base"], entries["seeded"]
-    org, ns = seeded.org, seeded.namespace
-    feat_sha = await _branch_and_base(repo, entries, work)
-
-    async def grant(namespace: str, subject: str) -> None:
-        await grants.insert_row(
-            {
-                "org": org,
-                "namespace": namespace,
-                "subject": subject,
-                "role": "viewer",
-                "status": "active",
-                "granted_by": "ann@example.com",
-                "granted_at": naive_utc_now_seconds(),
-                "version": time.time_ns(),
-            }
-        )
-
-    await grant(base.namespace, "ann@example.com")
-    await grant(ns, "Ann@example.com")
-    if extra:
-        await grant(ns, extra)
-    await seed.offer(org, ns, [base.namespace])
-    progress = await _step(repo, seeded, feat_sha)
-    doc = await seed_state.body(org, ns)
-    if extra:
-        assert progress is None, "the branch takes the full build"
-        assert doc["full"].endswith("the branch has readers it has not")
-        assert await _rows(_client(), "code_files", seeded, "path") == []
-    else:
-        assert progress is not None and progress["stage"] in ("ready", "embedding")
-        assert doc["built_from"] == base.namespace
 
 
 def _client() -> Any:

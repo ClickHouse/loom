@@ -16,7 +16,7 @@ ingest pass then builds the branch here, resumed from the document's phase:
    re-resolves the files that depend on them.
 4. finish: the end of a first index (`bootstrap._finish`).
 
-None qualifies, the nearest is too far, the base stops qualifying or the dependents queue
+None qualifies, the nearest is too far, the head leaves the clone or the dependents queue
 overflows: the branch takes the full build (`bootstrap.index_slice`) and the document records
 why (`_give_up`).
 
@@ -38,14 +38,12 @@ import time
 from typing import Any
 
 from server.code.app.index import id_seed, seed_state
-from server.code.app.index.seed_access import access_refusal
 from server.code.app.index.seed_state import (
     CHOOSE,
     COPY,
     GIVING_UP,
     REPAIR,
 )
-from server.core.listed_names import quoted_name
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.seed")
@@ -143,7 +141,7 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
         return "its first index is not finished"
     if _value(state, _EDGES_OWED_KEY):
         return "its backfill has not bound its edges yet"
-    return await access_refusal(base, cfg)
+    return ""
 
 
 async def offer(org: str, ns: str, candidates: list[str], *, named: bool = False) -> None:
@@ -225,13 +223,8 @@ async def _build_step(
     # The commit the base was chosen for is the one the branch is built and published at; a
     # commit that arrives meanwhile is the walk of the published branch.
     head = str(detail.get("head") or "")
-    # Before every step a resume can start at: the base may have stopped qualifying to seed
-    # the branch since the choice or the copy.
-    why = await _access_refusal(cfg, base_ns)
-    if not why and not await gitrepo.has_commit(cfg.git_dir, head):
-        why = f"its commit {head[:12]} is no longer in the clone"
-    if why:
-        await _give_up(repo, cfg, why)
+    if not await gitrepo.has_commit(cfg.git_dir, head):
+        await _give_up(repo, cfg, f"its commit {head[:12]} is no longer in the clone")
         return None
     with git_text_source(cfg.git_dir, head):
         if phase == COPY:
@@ -244,16 +237,6 @@ async def _build_step(
         if owed:
             return await _progress(repo, cfg, REPAIR, base_ns, stop_after, owed=owed)
         return await _finish(repo, cfg, head, base_ns)
-
-
-async def _access_refusal(cfg: Any, base_ns: str) -> str:
-    """Why the base named in the document no longer may seed the branch; '' when it may."""
-    from server.code.domain.index.repos import repo_for_namespace
-
-    base = repo_for_namespace(cfg.org, base_ns)
-    if base is None:
-        return f"{quoted_name(base_ns)} is no longer an index here"
-    return await access_refusal(base, cfg)
 
 
 async def _give_up(repo: Any, cfg: Any, why: str, *, leftover: bool = False) -> None:
@@ -595,6 +578,7 @@ async def _repair(
         did = kept - refused + sum(int(record.get(k) or 0) for k in _DONE_COUNTS)
         refused = kept
         room -= did
+        cut = stop_after is not None and time.monotonic() >= stop_after
         dropped = 0
         if files_only:
             left = (
@@ -617,14 +601,14 @@ async def _repair(
         else:
             pending, detail = await read_pending(repo, org, ns)
             dropped = int(detail.get("dropped_total") or 0)
-            left = len(owed) + (len(pending) if did else 0)
+            left = len(owed) + (len(pending) if did or cut else 0)
         if dropped:
             # A dropped file keeps the edges it has; the full build loses none.
             await _give_up(repo, cfg, _QUEUE_FULL)
             return None
         if not left:
             return 0
-        if room <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
+        if room <= 0 or cut:
             return left
 
 

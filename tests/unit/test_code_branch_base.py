@@ -146,19 +146,15 @@ async def test_a_base_with_other_exclusion_rules_cannot_seed_the_branch() -> Non
 async def test_a_base_that_is_behind_is_a_base_and_one_that_is_not_built_is_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A live repository is always owed something: dependents queued or owed, a second
-    edge pass, files to heal, an extractor migration in progress. The copy carries those
-    (`seed.carries`); only a base with no index, or one still being first built, is
-    refused."""
+    """A live repository is always owed something: dependents queued or owed, files to heal,
+    an extractor migration in progress. The copy carries those (`seed.carries`); a base with
+    no index, one still being first built, or one whose backfill owes its second edge pass
+    is refused."""
     import json
 
     from server.code.app.index import seed
     from server.code.app.index.dependents import OWED_KEY, PENDING_KEY
 
-    async def same_readers(base: Any, cfg: Any) -> str:
-        return ""
-
-    monkeypatch.setattr(seed, "access_refusal", same_readers)
     base = _entry("code-app")
     target = dataclasses.replace(base, namespace="code-app-feat", git_branch="feat")
     state: dict[str, Any] = {}
@@ -177,12 +173,13 @@ async def test_a_base_that_is_behind_is_a_base_and_one_that_is_not_built_is_not(
                 "value": "1",
                 "detail": json.dumps({"paths": {"src/a.py": [["helper", "s1"]]}}),
             },
-            "backfill_edges_owed:index": {"value": "workers"},
             "reconcile": {"value": "2", "detail": json.dumps({"missing": 1})},
             "extractor_stamp": {"value": "old", "detail": json.dumps({"target": "new"})},
         }
     )
     assert await seed.base_refusal(_Repo(), base, target) == ""
+    state["backfill_edges_owed:index"] = {"value": "workers"}
+    assert "edges" in await seed.base_refusal(_Repo(), base, target)
     state["bootstrap_stage"] = {"value": "indexing"}
     assert await seed.base_refusal(_Repo(), base, target) == "its first index is not finished"
 
@@ -193,7 +190,6 @@ async def test_the_copy_carries_what_the_base_owes_and_the_stamps_its_rows_are_a
     carried = [
         "dependents_pending",
         "dependents_owed",
-        "backfill_edges_owed:index",
         "extractor_stamp",
         "extractor_stamp_chunk",
         "extractor_stamp_lang_python",
@@ -201,7 +197,8 @@ async def test_the_copy_carries_what_the_base_owes_and_the_stamps_its_rows_are_a
     assert all(seed.carries(k) for k in carried)
     # The reconcile's record and the base's own position stay with the base.
     assert not any(
-        seed.carries(k) for k in ("reconcile", "git_head", "seed_from", "bootstrap_stage")
+        seed.carries(k)
+        for k in ("reconcile", "git_head", "bootstrap_stage", "backfill_edges_owed:index")
     )
 
 

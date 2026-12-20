@@ -40,7 +40,7 @@ _BASE = {
         b"def retired():\n    return 3\n"
     ),
     "src/changed.py": b"def changed():\n    return helper()\n",
-    "src/k.cpp": b"namespace DB {\nint k() { return other_k(); }\nint other_k() { return 1; }\n}\n",
+    "src/k.cpp": b"#include <vector>\nnamespace DB {\nint k() { return other_k(); }\nint other_k() { return 1; }\n}\n",
     "tests/test_lib.py": b"from lib import helper\n\n\ndef test_helper():\n    assert helper() == 1\n",
     "src/moved.py": b"def moved_one():\n    return other()\n",
     "src/uses_moved.py": b"def run_m():\n    return moved_one()\n",

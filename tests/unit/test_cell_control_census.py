@@ -207,7 +207,6 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/code/store/index/seed_copy.py": {
         ("SeedCopyMixin.seed_copy_table", "INSERT INTO", "{t.table}"): 1,
         ("SeedCopyMixin.seed_discard", "INSERT INTO", "{t.table}"): 1,
-        ("SeedCopyMixin.seed_retire_chunks", "INSERT INTO", "{table}"): 1,
     },
     "server/core/ch.py": {("_fenced_statement", "INSERT INTO", "{qualify(table)}"): 1},
     # Session-local external data and the embedded adapter's guarded data insert.

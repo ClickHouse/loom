@@ -149,9 +149,6 @@ class _StubRepo:
     async def live_call_misses_for_path(self, *_: Any) -> list[dict[str, Any]]:
         return []
 
-    async def live_facets_for_path(self, *_: Any) -> list[dict[str, Any]]:
-        return []
-
     async def live_contracts_for_path(self, *_: Any) -> list[dict[str, Any]]:
         return []
 
