@@ -796,27 +796,30 @@ async def test_a_grant_down_a_chain_the_role_started_is_left_to_an_admin(
     ("owners", "made"),
     [
         # The owner's option for another privilege.
-        ("GRANT UPDATE ON {table} TO {other} WITH GRANT OPTION", "GRANT UPDATE ON {table} TO {to}"),
+        (
+            ["GRANT UPDATE ON {table} TO {other} WITH GRANT OPTION"],
+            "GRANT UPDATE ON {table} TO {to}",
+        ),
         # The owner's option for the same one, with which a column grant stays valid.
         (
-            "GRANT SELECT ON {table} TO {other} WITH GRANT OPTION",
+            ["GRANT SELECT ON {table} TO {other} WITH GRANT OPTION"],
             "GRANT SELECT (org) ON {table} TO {to}",
         ),
         # The owner's option for the same one, held through a role it inherits.
         (
-            "GRANT SELECT ON {table} TO {via} WITH GRANT OPTION; GRANT {via} TO {other}",
+            ["GRANT SELECT ON {table} TO {via} WITH GRANT OPTION", "GRANT {via} TO {other}"],
             "GRANT SELECT ON {table} TO {to}",
         ),
         # The owner's option on the column, held through a role it inherits, with which a
         # column grant stays valid.
         (
-            "GRANT SELECT (org) ON {table} TO {via} WITH GRANT OPTION; GRANT {via} TO {other}",
+            ["GRANT SELECT (org) ON {table} TO {via} WITH GRANT OPTION", "GRANT {via} TO {other}"],
             "GRANT SELECT (org) ON {table} TO {to}",
         ),
     ],
 )
 async def test_a_role_down_the_chain_keeps_the_grants_it_makes_through_its_own_option(
-    ch: Any, owners: str, made: str
+    ch: Any, owners: list[str], made: str
 ) -> None:
     """The setup's cascade follows one privilege, and stops at a role that holds the option,
     itself or through a role it inherits, from a grantor outside the chain too: a grant such
@@ -838,7 +841,8 @@ async def test_a_role_down_the_chain_keeps_the_grants_it_makes_through_its_own_o
         await conn.execute(f"CREATE ROLE {to} NOLOGIN")
         await conn.execute(f"CREATE ROLE {via} NOLOGIN")
         await conn.execute(f"GRANT USAGE ON SCHEMA loom TO {other}")
-        await conn.execute(owners.format(**names))
+        for statement in owners:
+            await conn.execute(statement.format(**names))
         await conn.execute(f"GRANT SELECT ON {table} TO {role} WITH GRANT OPTION")
         async with conn.transaction():
             await conn.execute(f"SET LOCAL ROLE {role}")
