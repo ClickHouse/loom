@@ -41,7 +41,6 @@ def _grant(
     grantor: str = "loom",
     *,
     ours: bool = True,
-    col: bool = False,
     orphan: bool = False,
 ) -> dict[str, Any]:
     """An entry as the store reads it: by default the owner's grant to the role on an object
@@ -53,7 +52,6 @@ def _grant(
         "grantor": grantor,
         "ours": ours,
         "by_owner": grantor == "loom",
-        "col": col,
         "orphan": orphan,
     }
 
@@ -87,13 +85,20 @@ def _with(*entries: dict[str, Any]) -> list[dict[str, Any]]:
 # The owner's grant option on the scope view, which `loom migrate`'s revoke takes.
 SCOPE_OPTION = _grant(SCOPE_VIEW, "SELECT WITH GRANT OPTION")
 # A column grant the role made to PUBLIC through it, which that revoke leaves.
-MADE = _grant(USER_NAME, "SELECT", "PUBLIC", ROLE, col=True)
+MADE = _grant(USER_NAME, "SELECT", "PUBLIC", ROLE)
+# The owner's grant option on that column, whose revoke takes the column grant.
+COLUMN_OPTION = _grant(USER_NAME, "SELECT WITH GRANT OPTION")
+# The owner's grant options a grant the role made on a table or the schema goes with.
+ACCESS_OPTION = _grant("table loom.sql_access", "SELECT WITH GRANT OPTION")
+USAGE_OPTION = _grant("schema loom", "USAGE WITH GRANT OPTION")
 MADE_LINE = f"{USER_NAME}: SELECT to PUBLIC granted by {ROLE}"
 # A membership and an attribute, which `loom migrate` never resets.
 MEMBER = _grant("role pg_read_all_data", "membership", grantor="postgres", ours=False)
 MEMBER_LINE = f"role pg_read_all_data: membership to {ROLE} granted by postgres"
 SUPERUSER = _grant(f"role {ROLE}", "SUPERUSER", "", "", ours=False)
 _BEYOND = "beyond the setup's grants: "
+# The admin's step when the setup's revokes take back none of those entries.
+_EVERY = "every entry beyond the setup's grants"
 _ORPHAN_STEP = (
     "; the owner of the table removes a grant whose grantor holds no grant option for it by "
     "granting that grantor the privilege on the column WITH GRANT OPTION, then revoking it "
@@ -175,12 +180,14 @@ class _Conn:
         deployment: str | None = DEPLOYMENT,
         superuser: bool = False,
         createrole: bool = True,
+        unreachable: tuple[str, ...] = (),
         roles: Any = None,
     ) -> None:
         self.deployment = deployment
-        # Loom's own role.
+        # Loom's own role, and the relations of schema loom its revokes cannot run on.
         self.superuser = superuser
         self.createrole = createrole
+        self.unreachable = list(unreachable)
         # role_state's answers, one per read: the role before the run, then after.
         self.roles = list(roles) if roles is not None else [None, GOOD_ROLE]
         self.role: Any = None
@@ -192,7 +199,12 @@ class _Conn:
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
         if sql == store._LOOM_ROLE:
-            return {"name": "loom", "rolsuper": self.superuser, "rolcreaterole": self.createrole}
+            return {
+                "name": "loom",
+                "rolsuper": self.superuser,
+                "rolcreaterole": self.createrole,
+                "unreachable": self.unreachable,
+            }
         assert sql == store._ROLE and args == (ROLE,), sql
         self.role = self.roles.pop(0) if len(self.roles) > 1 else self.roles[0]
         return self.role
@@ -522,7 +534,7 @@ async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps
         ([MEMBER], MEMBER_LINE),
         # Another role's grants, which the owner's revoke leaves.
         (
-            [_grant("table column loom.sql_access.org", "SELECT", grantor="g", col=True)],
+            [_grant("table column loom.sql_access.org", "SELECT", grantor="g")],
             f"table column loom.sql_access.org: SELECT to {ROLE} granted by g",
         ),
         (
@@ -555,7 +567,8 @@ async def test_a_role_holding_what_migrate_leaves_is_refused_before_it_is_altere
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
     lines = "; ".join(sorted(surface_pg.Entry(**e).line() for e in extra))
-    found = f"the Postgres role {ROLE}: {_BEYOND}{lines}: an admin removes {left}"
+    removes = _EVERY if left == lines else left
+    found = f"the Postgres role {ROLE}: {_BEYOND}{lines}: an admin removes {removes}"
     steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
     assert reason == (
         f"{found}, then run `loom migrate`"
@@ -576,9 +589,11 @@ async def test_a_role_holding_what_migrate_takes_back_is_set_up(
     extra = [
         SCOPE_OPTION,
         _grant(SCOPE_VIEW, "SELECT", "x", ROLE),
+        ACCESS_OPTION,
         _grant("table loom.sql_access", "SELECT", ROLE, ROLE),
+        USAGE_OPTION,
         _grant("schema loom", "USAGE", "x", ROLE),
-        _grant("table column loom.sql_access.org", "SELECT", col=True),
+        _grant("table column loom.sql_access.org", "SELECT"),
     ]
     postgres["conn"] = _Conn(roles=[{**GOOD_ROLE, "entries": _with(*extra)}, GOOD_ROLE])
     assert await app.point(_fresh(), rotate=True) == OPEN
@@ -967,7 +982,7 @@ def _state(*extra: dict[str, Any], **changes: Any) -> surface_pg.RoleState:
             f"{SCOPE_VIEW}: SELECT to PUBLIC granted by x",
         ),
         (
-            _entry(USER_NAME, "SELECT", "PUBLIC", "x", col=True, orphan=True),
+            _entry(USER_NAME, "SELECT", "PUBLIC", "x", orphan=True),
             f"{USER_NAME}: SELECT to PUBLIC granted by x, who holds no grant option for it",
         ),
         # Postgres records no grantor for an object's ACL that the role's database does not
@@ -984,7 +999,7 @@ def test_each_entry_is_one_line_naming_its_grantor(entry: surface_pg.Entry, line
     assert entry.line() == line
 
 
-_PUBLIC_COLUMN = _grant(USER_NAME, "SELECT", "PUBLIC", "x", col=True)
+_PUBLIC_COLUMN = _grant(USER_NAME, "SELECT", "PUBLIC", "x")
 
 
 @pytest.mark.parametrize(
@@ -1020,11 +1035,16 @@ _PUBLIC_COLUMN = _grant(USER_NAME, "SELECT", "PUBLIC", "x", col=True)
         ),
         # Another role's grant of what the setup grants is no more than it.
         (_state(_grant(SCOPE_VIEW, "SELECT", grantor="g")), ""),
-        # A surface relation's ACL names no one but its owner and the role.
+        # A surface relation's grant to PUBLIC, or one its owner did not make.
         (_state(_PUBLIC_COLUMN), f"{_BEYOND}{USER_NAME}: SELECT to PUBLIC granted by x"),
         (
-            _state(_grant("table loom.sql_access", "SELECT", "x")),
-            f"{_BEYOND}table loom.sql_access: SELECT to x granted by loom",
+            _state(_grant("table loom.sql_access", "SELECT", "x", "g")),
+            f"{_BEYOND}table loom.sql_access: SELECT to x granted by g",
+        ),
+        # A role that inherits the role, or may SET it.
+        (
+            _state(_grant(f"role {ROLE}", "membership", "spy", "postgres", ours=False)),
+            f"{_BEYOND}role {ROLE}: membership to spy granted by postgres",
         ),
         # Every entry in one run, with what `loom migrate` resets.
         (
@@ -1052,21 +1072,48 @@ def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
         ((), ""),
         # The owner's grants in schema loom, on a column too, and its grant options.
         ((_grant("table loom.sql_access", "SELECT"),), ""),
-        ((_grant("table column loom.sql_access.org", "SELECT", col=True),), ""),
+        ((_grant("table column loom.sql_access.org", "SELECT"),), ""),
         ((_grant("schema loom", "CREATE"),), ""),
         ((_grant("schema loom", "USAGE WITH GRANT OPTION"),), ""),
         ((_grant("sequence loom.lease_tokens", "USAGE"),), ""),
         # The grants the role made through the owner's option on a relation or the schema,
         # to itself too, which the revoke's CASCADE takes.
         ((SCOPE_OPTION, _grant(SCOPE_VIEW, "SELECT", "x", ROLE)), ""),
-        ((_grant("table loom.sql_access", "SELECT", ROLE, ROLE),), ""),
-        ((_grant("schema loom", "USAGE", "x", ROLE),), ""),
+        ((ACCESS_OPTION, _grant("table loom.sql_access", "SELECT", ROLE, ROLE)), ""),
+        ((USAGE_OPTION, _grant("schema loom", "USAGE", "x", ROLE)), ""),
         # A grant the role made on a column, which the revoke of the option on the table
         # leaves, to itself too.
         ((SCOPE_OPTION, MADE), MADE_LINE),
         (
-            (_grant(USER_NAME, "SELECT", ROLE, ROLE, col=True),),
+            (_grant(USER_NAME, "SELECT", ROLE, ROLE),),
             f"{USER_NAME}: SELECT to {ROLE} granted by {ROLE}",
+        ),
+        # Through the owner's option on the column itself, the revoke's CASCADE takes it,
+        # and what another role made through an option the role passed on there.
+        ((COLUMN_OPTION, MADE), ""),
+        (
+            (
+                COLUMN_OPTION,
+                _grant(USER_NAME, "SELECT WITH GRANT OPTION", "x", ROLE),
+                _grant(USER_NAME, "SELECT", "y", "x"),
+            ),
+            "",
+        ),
+        # Not while another grantor's option on the column is left.
+        (
+            (COLUMN_OPTION, _grant(USER_NAME, "SELECT WITH GRANT OPTION", grantor="g"), MADE),
+            f"{USER_NAME}: SELECT WITH GRANT OPTION to {ROLE} granted by g; {MADE_LINE}",
+        ),
+        # The CASCADE takes a grant on the table by a role the role passed its option to,
+        # and leaves that role's column grant.
+        (
+            (
+                _grant("table loom.namespaces", "SELECT WITH GRANT OPTION"),
+                _grant("table loom.namespaces", "SELECT WITH GRANT OPTION", "x", ROLE),
+                _grant("table loom.namespaces", "SELECT", "y", "x"),
+                _grant("table column loom.namespaces.org", "SELECT", "PUBLIC", "x"),
+            ),
+            "table column loom.namespaces.org: SELECT to PUBLIC granted by x",
         ),
         # Another grantor's grant, to the role or on a surface relation.
         (
@@ -1105,17 +1152,21 @@ def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
 def test_what_migrate_leaves_in_a_role_loom_owns(
     extra: tuple[dict[str, Any], ...], left: str
 ) -> None:
+    """The admin's step names what the revokes leave, or every entry when they take none."""
     step = surface_pg.admin_step(ROLE, _state(*extra))
-    assert step == (f"an admin removes {left}" if left else "")
+    lines = "; ".join(sorted(surface_pg.Entry(**e).line() for e in extra))
+    assert step == (f"an admin removes {_EVERY if left == lines else left}" if left else "")
 
 
 def test_the_admin_step_says_how_the_owner_removes_a_grant_its_grantor_cannot() -> None:
     """A column grant whose grantor lost the grant option on the table: Postgres refuses the
     grantor's revoke, and the table's owner takes it by the cascade of an option it grants
     and revokes."""
-    orphan = _grant(USER_NAME, "SELECT", "PUBLIC", ROLE, col=True, orphan=True)
+    orphan = _grant(USER_NAME, "SELECT", "PUBLIC", ROLE, orphan=True)
+    step = surface_pg.admin_step(ROLE, _state(orphan, _grant("schema loom", "CREATE")))
     line = f"{MADE_LINE}, who holds no grant option for it"
-    assert surface_pg.admin_step(ROLE, _state(orphan)) == f"an admin removes {line}{_ORPHAN_STEP}"
+    assert step == f"an admin removes {line}{_ORPHAN_STEP}"
+    assert surface_pg.admin_step(ROLE, _state(orphan)) == f"an admin removes {_EVERY}{_ORPHAN_STEP}"
 
 
 @pytest.mark.parametrize(
@@ -1138,6 +1189,44 @@ def test_loom_sets_the_role_up_as_postgres_lets_it(
 ) -> None:
     found = surface_pg.setup_problem(
         ROLE, state, member="loom", superuser=superuser, createrole=createrole
+    )
+    assert found == (why, grant)
+
+
+_ALIEN = "may not revoke on loom.t, loom.s, which it neither owns nor holds a privilege on"
+
+
+@pytest.mark.parametrize(
+    ("superuser", "state", "why", "grant"),
+    [
+        (True, _state(), "", ""),
+        (
+            False,
+            surface_pg.RoleState(False),
+            f"Loom's Postgres role {_ALIEN}",
+            "GRANT SELECT ON loom.t, loom.s TO loom",
+        ),
+        (
+            False,
+            _state(),
+            f"{_NO_ADMIN} and {_ALIEN}",
+            f"{_GRANT}; GRANT SELECT ON loom.t, loom.s TO loom",
+        ),
+    ],
+)
+def test_the_setup_needs_a_privilege_on_every_relation_of_schema_loom(
+    superuser: bool, state: surface_pg.RoleState, why: str, grant: str
+) -> None:
+    """Postgres refuses the setup's revokes on a relation of schema loom that Loom's role
+    neither owns nor holds a privilege on, so the setup names each, with a grant that lets
+    them run, whether or not the role exists."""
+    found = surface_pg.setup_problem(
+        ROLE,
+        state,
+        member="loom",
+        superuser=superuser,
+        createrole=True,
+        unreachable=["loom.t", "loom.s"],
     )
     assert found == (why, grant)
 
@@ -1443,9 +1532,11 @@ async def test_the_doctor_sends_an_admin_to_what_migrate_leaves_in_a_role_loom_o
     doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "conn_limit": 40, "entries": _with(*extra)}])
     text = (await app.doctor_checks(_doctored()))[0][2]
     lines = "; ".join(sorted(surface_pg.Entry(**e).line() for e in extra))
+    removes = _EVERY if left == lines else left
     assert text == (
         f"the Postgres role {ROLE}: {_BEYOND}{lines}; its connection limit is 40, not "
-        f"LOOM_SQL_SURFACE_PG_CONNECTIONS 32: an admin removes {left}, then run `loom migrate`"
+        f"LOOM_SQL_SURFACE_PG_CONNECTIONS 32: an admin removes {removes}, then run "
+        "`loom migrate`"
     )
     assert doctor["conn"].sent == []
 
@@ -1466,7 +1557,7 @@ async def test_the_doctor_sends_an_admin_to_what_migrate_leaves_in_a_role_loom_o
         # The admin's steps leave a membership in place, as `loom migrate` would.
         (
             {"entries": _with(MEMBER)},
-            f"the Postgres role {ROLE}: {_BEYOND}{MEMBER_LINE}: an admin removes {MEMBER_LINE}; ",
+            f"the Postgres role {ROLE}: {_BEYOND}{MEMBER_LINE}: an admin removes {_EVERY}; ",
         ),
     ],
 )
@@ -1493,6 +1584,29 @@ async def test_when_loom_may_not_set_the_role_up_the_doctor_names_the_admins_ste
         "LOOM_SQL_SURFACE_PG_PASSWORD to that password and run `loom migrate`"
     )
     assert doctor["conn"].sent == []
+
+
+async def test_a_relation_loom_cannot_revoke_on_refuses_the_setup_and_fails_the_doctor(
+    postgres: dict[str, Any],
+) -> None:
+    """Postgres would refuse the setup's revokes on the relation, so the setup refuses the
+    role before it sends anything, and the doctor names the same steps, not `loom migrate`
+    alone."""
+    postgres["conn"] = _Conn(unreachable=("loom.t",), roles=[GOOD_ROLE])
+    ch = _fresh()
+    reason = (await app.point(ch, rotate=True)).closed
+    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
+    assert reason == (
+        f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and Loom's Postgres role may not revoke on "
+        "loom.t, which it neither owns nor holds a privilege on, so the setup refuses the role "
+        "and closes the surface: an admin runs GRANT SELECT ON loom.t TO loom, then run "
+        f"`loom migrate`; or an admin runs {steps}; then set LOOM_SQL_SURFACE_PG_PASSWORD to "
+        "that password and run `loom migrate`"
+    )
+    assert postgres["conn"].sent == []
+    assert ch.executed() == surface_pg.closed_sql("loom")
+    postgres["conn"] = _Conn(unreachable=("loom.t",), roles=[GOOD_ROLE])
+    assert (await app.doctor_checks(_doctored()))[0] == ("sql_surface", "FAIL", reason)
 
 
 async def test_the_doctor_passes_a_superuser_without_createrole(doctor: dict[str, Any]) -> None:

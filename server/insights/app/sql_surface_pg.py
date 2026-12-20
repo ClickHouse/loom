@@ -317,9 +317,14 @@ async def _setup_problem(
 ) -> tuple[str, str]:
     """Why Loom's Postgres role may not set the role up, and what an admin runs, or two
     empty strings."""
-    member, superuser, createrole = await store.loom_role(conn)
+    member, superuser, createrole, unreachable = await store.loom_role(conn)
     why, grant = surface_pg.setup_problem(
-        role, state, member=member, superuser=superuser, createrole=createrole
+        role,
+        state,
+        member=member,
+        superuser=superuser,
+        createrole=createrole,
+        unreachable=unreachable,
     )
     if not why:
         return "", ""

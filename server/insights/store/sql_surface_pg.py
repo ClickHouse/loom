@@ -21,15 +21,19 @@ SELECT rolconnlimit AS conn_limit, coalesce(rolconfig, '{}') AS config,
   pg_has_role(current_user, oid, 'USAGE WITH ADMIN OPTION') AS admin_option
 FROM pg_roles WHERE rolname = $1
 """
-# `RoleState.entries` for the role $1, the surface's relations named in $2: every ACL entry
-# of a relation, a column, a schema or a database that names the role or sits on one of
-# those relations, but an owner's own and the role's plain CONNECT on this database; its
-# memberships; the other objects of the cluster it owns or whose ACL names it, from
-# pg_shdepend, with no grantor recorded; its attributes beyond LOGIN. An object is named
-# by its type and pg_identify_object's identity, which qualifies a name whatever the
-# session's search_path.
+# `RoleState.entries` for the role $1, the surface's relations named in $2. Of the ACL
+# entries of every relation, column, schema and database, an owner's own and the role's
+# plain CONNECT on this database aside: each that names the role; each whose grantor holds
+# an option the role passed on, directly or down a chain of grantees, on that relation,
+# schema or database, since the setup's cascade leaves such a grantor's column grants; and
+# on the surface's relations, a grant to PUBLIC or one their owner did not make. Then the
+# role's memberships, and the members that inherit it or may SET it but Loom's own role,
+# which owns what the role reads; the other objects of the cluster it owns or whose ACL
+# names it, from pg_shdepend, with no grantor recorded; its attributes beyond LOGIN. An
+# object is named by its type and pg_identify_object's identity, which qualifies a name
+# whatever the search_path.
 _ENTRIES = """
-WITH me AS (
+WITH RECURSIVE me AS (
   SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
   FROM pg_roles WHERE rolname = $1
 ), here AS (
@@ -52,10 +56,19 @@ WITH me AS (
   SELECT 'pg_database'::regclass, oid, 0, datdba, datacl, false, false FROM pg_database
 ), acl AS (
   SELECT o.*, a.privilege_type, a.is_grantable, a.grantee, a.grantor
-  FROM objects o, me, here, aclexplode(o.acl) a
-  WHERE a.grantee <> o.owner AND (o.surface OR me.oid IN (a.grantee, a.grantor))
-    AND NOT (o.classid = 'pg_database'::regclass AND o.objid = here.oid
-             AND a.grantee = me.oid AND a.privilege_type = 'CONNECT' AND NOT a.is_grantable)
+  FROM objects o, aclexplode(o.acl) a WHERE a.grantee <> o.owner
+), passed AS (
+  SELECT classid, objid, grantee FROM acl, me WHERE grantor = me.oid AND is_grantable
+  UNION
+  SELECT a.classid, a.objid, a.grantee
+  FROM acl a JOIN passed p ON (p.classid, p.objid, p.grantee) = (a.classid, a.objid, a.grantor)
+  WHERE a.is_grantable
+), chosen AS (
+  SELECT acl.* FROM acl, me, here
+  WHERE (me.oid IN (grantee, grantor) OR surface AND (grantee = 0 OR grantor <> owner)
+         OR (classid, objid, grantor) IN (SELECT * FROM passed))
+    AND NOT (classid = 'pg_database'::regclass AND objid = here.oid
+             AND grantee = me.oid AND privilege_type = 'CONNECT' AND NOT is_grantable)
 )
 SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, objsubid))
          AS object,
@@ -65,15 +78,21 @@ SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, o
          AS grantee,
        quote_ident(pg_get_userbyid(grantor)) AS grantor,
        in_loom AND pg_has_role(current_user, owner, 'USAGE') AS ours,
-       grantor = owner AS by_owner, objsubid > 0 AS col,
+       grantor = owner AS by_owner,
        CASE WHEN objsubid > 0 AND grantor <> owner THEN NOT has_column_privilege(
          grantor, objid, objsubid::int2, privilege_type || ' WITH GRANT OPTION') ELSE false END
          AS orphan
-FROM acl
+FROM chosen
 UNION ALL
 SELECT 'role ' || quote_ident(g.rolname), 'membership', quote_ident(me.rolname),
-       quote_ident(pg_get_userbyid(m.grantor)), false, false, false, false
+       quote_ident(pg_get_userbyid(m.grantor)), false, false, false
 FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN me ON me.oid = m.member
+UNION ALL
+SELECT 'role ' || quote_ident(me.rolname), 'membership', quote_ident(pg_get_userbyid(m.member)),
+       quote_ident(pg_get_userbyid(m.grantor)), false, false, false
+FROM pg_auth_members m JOIN me ON me.oid = m.roleid
+WHERE (m.inherit_option OR m.set_option)
+  AND m.member <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
 UNION ALL
 SELECT CASE WHEN s.dbid IN (0, here.oid) THEN (
            SELECT type || ' ' || identity FROM pg_identify_object(s.classid, s.objid, s.objsubid))
@@ -81,23 +100,34 @@ SELECT CASE WHEN s.dbid IN (0, here.oid) THEN (
            || (SELECT quote_ident(datname) FROM pg_database WHERE oid = s.dbid) END,
        CASE s.deptype WHEN 'o' THEN 'owned by ' || quote_ident(me.rolname) ELSE 'privileges' END,
        CASE s.deptype WHEN 'o' THEN '' ELSE quote_ident(me.rolname) END,
-       CASE s.deptype WHEN 'o' THEN '' ELSE 'unknown' END, false, false, false, false
+       CASE s.deptype WHEN 'o' THEN '' ELSE 'unknown' END, false, false, false
 FROM pg_shdepend s, me, here
 WHERE s.refclassid = 'pg_authid'::regclass AND s.refobjid = me.oid AND s.deptype IN ('o', 'a')
   AND NOT (s.deptype = 'a' AND (s.classid = 'pg_database'::regclass
            OR s.dbid = here.oid AND s.classid IN ('pg_class'::regclass, 'pg_namespace'::regclass)))
 UNION ALL
-SELECT 'role ' || quote_ident(me.rolname), a, '', '', false, false, false, false
+SELECT 'role ' || quote_ident(me.rolname), a, '', '', false, false, false
 FROM me, unnest(ARRAY[
   CASE WHEN me.rolsuper THEN 'SUPERUSER' END, CASE WHEN me.rolcreaterole THEN 'CREATEROLE' END,
   CASE WHEN me.rolcreatedb THEN 'CREATEDB' END, CASE WHEN me.rolreplication THEN 'REPLICATION' END,
   CASE WHEN me.rolbypassrls THEN 'BYPASSRLS' END]) a
 WHERE a IS NOT NULL
 """
-_LOOM_ROLE = (
-    "SELECT quote_ident(current_user) AS name, rolsuper, rolcreaterole FROM pg_roles "
-    "WHERE rolname = current_user"
-)
+# Loom's own Postgres role: its name as SQL spells it, its attributes, and the relations of
+# schema loom its revokes cannot run on. Postgres refuses a revoke on a relation to a role
+# that neither acts as its owner nor holds a privilege on the relation, by its own grants
+# or PUBLIC's; a privilege on a column is not enough.
+_LOOM_ROLE = """
+SELECT quote_ident(current_user) AS name, rolsuper, rolcreaterole, ARRAY(
+  SELECT 'loom.' || quote_ident(c.relname)
+  FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'loom' AND c.relkind IN ('r', 'v', 'm', 'f', 'p', 'S')
+    AND NOT pg_has_role(current_user, c.relowner, 'USAGE')
+    AND NOT EXISTS (SELECT FROM aclexplode(c.relacl) a
+                    WHERE a.grantee = 0 OR pg_has_role(current_user, a.grantee, 'USAGE'))
+  ORDER BY 1) AS unreachable
+FROM pg_roles WHERE rolname = current_user
+"""
 
 
 def _db() -> str:
@@ -249,11 +279,13 @@ async def locked(*, wait: bool) -> AsyncIterator[Any | None]:
         yield conn
 
 
-async def loom_role(conn: Any) -> tuple[str, bool, bool]:
-    """Loom's own Postgres role: its name as SQL spells it, whether it is a superuser, and
-    whether it holds CREATEROLE."""
+async def loom_role(conn: Any) -> tuple[str, bool, bool, list[str]]:
+    """Loom's own Postgres role: its name as SQL spells it, whether it is a superuser,
+    whether it holds CREATEROLE, and the relations of schema loom its revokes cannot run
+    on."""
     row = await conn.fetchrow(_LOOM_ROLE)
-    return str(row["name"]), bool(row["rolsuper"]), bool(row["rolcreaterole"])
+    unreachable = [str(name) for name in row["unreachable"]]
+    return str(row["name"]), bool(row["rolsuper"]), bool(row["rolcreaterole"]), unreachable
 
 
 async def version_num(conn: Any) -> int:

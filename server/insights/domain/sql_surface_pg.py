@@ -141,9 +141,8 @@ def role_access_sql(role: str, version_num: int) -> list[str]:
     revokes take back only what the owner of schema loom and of its relations granted, grant
     options and a relation's columns too: Postgres runs a revoke by the owner, a member of it
     or a superuser as the owner's, and leaves every other grantor's grant. CASCADE also takes
-    each grant the role made on the schema or a relation through an option the owner gave
-    it: without it Postgres refuses the revoke. What they leave (`admin_step`) the setup
-    refuses."""
+    each grant made through an option the owner gave the role, in the same ACL: without it
+    Postgres refuses the revoke. What they leave (`admin_step`) the setup refuses."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
@@ -183,9 +182,11 @@ def password_role_sql(role: str, verifier: str) -> str:
 
 
 class Entry(NamedTuple):
-    """A grant the setup checks: an entry of a surface relation's ACL, of an ACL that names
-    the role as grantee or grantor, or a membership of the role. Without a grantor, what
-    Postgres records as no grant: an object the role owns, or an attribute of the role."""
+    """A grant the setup checks: an ACL entry that names the role as grantee or grantor, or
+    whose grantor holds a grant option the role passed on, on that relation, schema or
+    database; an entry of a surface relation's ACL to PUBLIC or by a grantor other than its
+    owner; or a membership of the role or in it. Without a grantor, what Postgres records as
+    no grant: an object the role owns, or an attribute of the role."""
 
     object: str
     privilege: str
@@ -196,8 +197,6 @@ class Entry(NamedTuple):
     ours: bool = False
     # The object's owner granted it.
     by_owner: bool = False
-    # An entry of a column's ACL.
-    col: bool = False
     # A column grant whose grantor holds no grant option for it: Postgres refuses the
     # grantor's own revoke of it.
     orphan: bool = False
@@ -216,9 +215,7 @@ class RoleState:
     exists: bool
     limit: int = 0
     config: tuple[str, ...] = ()
-    # Every entry of the surface's relations' ACLs but their owners' own, every entry of an
-    # ACL that names the role, the roles it is a member of, what it owns and its attributes
-    # beyond LOGIN, a plain CONNECT on Loom's database aside.
+    # Each entry `Entry` describes, the role's plain CONNECT on Loom's database aside.
     entries: tuple[Entry, ...] = ()
     # Whether Loom's Postgres role holds the ADMIN option on it, as altering it takes (a
     # superuser holds it on every role).
@@ -278,42 +275,72 @@ def role_problem(role: str, state: RoleState, limit: int, version_num: int) -> s
     return "; ".join(found)
 
 
-def _revoked(role: str, entry: Entry) -> bool:
-    """Whether the setup's revokes take the entry back. Run as the owner of schema loom and
-    of its relations, they take each grant the owner made to the role, on a column too, and
-    with CASCADE each grant the role made through one on the schema or a relation. Not a
-    grant the role made on a column, which the revoke of an option on the table leaves."""
-    if not entry.ours:
-        return False
-    return (entry.grantee == role and entry.by_owner) or (entry.grantor == role and not entry.col)
+def _taken(role: str, entries: Sequence[Entry]) -> set[Entry]:
+    """The entries the setup's revokes take back, as Postgres runs them. As the owner of
+    schema loom and of its relations, they take each grant the owner made the role there, on
+    a column too. Their CASCADE then takes, in the same ACL, each grant made by a role that so
+    lost its last grant option for that privilege, and so on down the chain. A column grant
+    made through an option on the table stays: the column's ACL holds no option to take."""
+    taken = {e for e in entries if e.ours and e.grantee == role and e.by_owner}
+    while True:
+        kept = {(e.object, e.grantee, e.privilege) for e in entries if e not in taken}
+        lost = {
+            (e.object, e.grantee, e.privilege.removesuffix(_OPTION))
+            for e in taken
+            if e.privilege.endswith(_OPTION) and (e.object, e.grantee, e.privilege) not in kept
+        }
+        more = {
+            e for e in entries if (e.object, e.grantor, e.privilege.removesuffix(_OPTION)) in lost
+        }
+        if more <= taken:
+            return taken
+        taken |= more
 
 
 def admin_step(role: str, state: RoleState) -> str:
     """What an admin removes before `loom migrate` can open the surface on a role Loom owns,
     or '': each entry beyond the setup's that the setup's revokes leave. The setup refuses
     such a role before it alters it, so a superuser role gets this refusal."""
-    left = [e for e in _beyond(role, state) if not _revoked(role, e)]
+    beyond = _beyond(role, state)
+    taken = _taken(role, state.entries)
+    left = [e for e in beyond if e not in taken]
     if not left:
         return ""
     orphan = _ORPHAN_STEP if any(e.orphan for e in left) else ""
+    if len(left) == len(beyond):
+        return f"an admin removes every entry beyond the setup's grants{orphan}"
     return f"an admin removes {'; '.join(sorted(e.line() for e in left))}{orphan}"
 
 
 def setup_problem(
-    role: str, state: RoleState, *, member: str, superuser: bool, createrole: bool
+    role: str,
+    state: RoleState,
+    *,
+    member: str,
+    superuser: bool,
+    createrole: bool,
+    unreachable: Sequence[str] = (),
 ) -> tuple[str, str]:
     """Why Loom's Postgres role `member` may not set the role up as `loom migrate` does, and
-    the grant an admin runs so that it may, or '' for each. A superuser may. A role with
+    the grants an admin runs so that it may, or '' for each. A superuser may. A role with
     CREATEROLE may create the role, and alter it only with the ADMIN option on it, which
-    Postgres gives such a role on the roles it creates."""
+    Postgres gives such a role on the roles it creates. Postgres refuses its revokes in
+    schema loom on a relation it neither owns nor holds a privilege on (`unreachable`)."""
     if superuser:
         return "", ""
     if not createrole:
         return "Loom's Postgres role cannot create roles", ""
+    why, grants = [], []
     if state.exists and not state.admin_option:
-        why = "Loom's Postgres role lacks the ADMIN option on the surface's role"
-        return why, admin_option_sql(role, member)
-    return "", ""
+        why.append("lacks the ADMIN option on the surface's role")
+        grants.append(admin_option_sql(role, member))
+    if unreachable:
+        names = ", ".join(unreachable)
+        why.append(f"may not revoke on {names}, which it neither owns nor holds a privilege on")
+        grants.append(f"GRANT SELECT ON {names} TO {member}")
+    if not why:
+        return "", ""
+    return f"Loom's Postgres role {' and '.join(why)}", "; ".join(grants)
 
 
 def admin_option_sql(role: str, member: str) -> str:
