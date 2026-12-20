@@ -69,6 +69,9 @@ BASELINE = {
     "server/code/app/memory_links.py": 1,
     "server/code/app/repo_admin.py": 7,
     "server/code/app/search/handler.py": 1,
+    # why a glob of the operator's code_search_generated_globs is left out, in a list
+    # that is only logged
+    "server/code/app/search/priors.py": 1,
     "server/code/domain/index/instruction_sync.py": 2,
     "server/code/workers/backport_gaps.py": 2,
     "server/code/workers/coverage_import.py": 1,
