@@ -1623,7 +1623,9 @@ async def _require_collection(org: str, collection: str) -> None:
     if await authz.row_in_scope(org, collection, Role.ADMIN):
         if await place_refusal(org, collection) is None:
             return
-    raise NotFoundError(f"namespace {collection!r} does not exist in org {org!r}")
+    raise NotFoundError(
+        f"namespace {quoted_name(collection)} does not exist in org {quoted_name(org)}"
+    )
 
 
 async def handle_code_repo_set_pr_decisions(

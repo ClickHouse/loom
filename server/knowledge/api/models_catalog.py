@@ -6,7 +6,7 @@ card of each source (`knowledge.catalog`; docs/features/knowledge.md, Catalogue)
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, Field, StringConstraints
@@ -28,6 +28,7 @@ from server.knowledge.domain.catalog_card import (
     SourceAuthority,
     hidden_char,
 )
+from server.knowledge.domain.lifecycle import PREFERRED_MAX
 from server.knowledge.domain.modes import ClockState, QualityTier, RungName
 
 
@@ -73,6 +74,15 @@ class CardLintFinding(BaseModel):
     detail: str
 
 
+class CardLifecycle(BaseModel):
+    # archived from the date an admin set (UTC) on; current before it and with no date.
+    status: Literal["current", "archived"] = "current"
+    # The date the source is archived from; null when none is set.
+    archived_on: date | None = None
+    # The sources that replace it, as namespace/name, only those the caller reaches.
+    preferred: list[str] = Field(default_factory=list)
+
+
 class SourceCardSummary(BaseModel):
     # The admin's description; None when none is set or a refusing finding holds now.
     description: str | None = None
@@ -97,6 +107,8 @@ class SourceCardSummary(BaseModel):
     # Questions the source answers, which the catalogue runs as a plain reader of the
     # namespace on a change and daily; one a refusing lint finding holds now is left out.
     examples: list[CardExample] = Field(default_factory=list)
+    # The source's archive; null when no archive date is set.
+    lifecycle: CardLifecycle | None = None
 
 
 # The card fields of `knowledge.source.add` and `.update`: None keeps a field.
@@ -148,6 +160,23 @@ AuthorityField = Annotated[
     Field(
         description="How far readers may rely on the source: primary, authoritative, "
         "corroborating or unrated (the default); null keeps it.",
+    ),
+]
+ArchivedOnField = Annotated[
+    date | Literal[""] | None,
+    Field(
+        description="The date the source is archived from: searches label its hits "
+        "archived and name its replacements; '' clears it and null keeps it. Sync continues.",
+    ),
+]
+PreferredSourcesField = Annotated[
+    list[Annotated[str, StringConstraints(min_length=1, max_length=200)]] | None,
+    Field(
+        max_length=PREFERRED_MAX,
+        description="The sources that replace this one, at most 8: a bare name, or this "
+        "namespace's namespace/name, must be an active source of this namespace, an entry "
+        "of another namespace is not checked; [] clears them and null keeps them. Readers "
+        "see only those they can reach.",
     ),
 ]
 
@@ -304,6 +333,31 @@ class ProbeView(BaseModel):
     examples: list[ExampleResult] = Field(default_factory=list)
 
 
+class KnowledgeSourceRate(BaseModel):
+    """A source's upstream budget as the budget store holds it, shown to namespace admins:
+    on `knowledge.source.list` entries, `knowledge.source.inspect` and the catalogue
+    card. A connected source's budget is its account connection's: only an admin who owns
+    the source reads it, on the list and inspect."""
+
+    # ok, throttled (rate-limit answers in the last 24 hours), paused or unknown (no
+    # budget recorded yet).
+    state: Literal["ok", "throttled", "paused", "unknown"] = "unknown"
+    # Requests a second declared for the source's calls, the lowest over its method
+    # classes: an admin's rate_budget, else the upstream's documented rate; null for none.
+    declared_rps: float | None = None
+    # Requests a second learned from the upstream's rate-limit answers, the lowest over
+    # its method classes; null for none.
+    learned_rps: float | None = None
+    # Requests a second the budget lets out now: the declared or learned limit, else the
+    # upstream's stated one, else upstream_budget_unknown_rps.
+    rate_rps: float | None = None
+    # When the budget lets the next request out, ISO UTC to the second on the store's
+    # clock: the same instant on every surface. Empty when not paused.
+    paused_until: str = ""
+    # Rate-limit answers in the last 24 hours.
+    rate_limited_24h: int = Field(default=0, ge=0)
+
+
 class CatalogCard(BaseModel):
     # source, repository_set or registration.
     type: Literal["source", "repository_set", "registration"] = "source"
@@ -352,6 +406,9 @@ class CatalogCard(BaseModel):
     # Whether some copies may not carry the card's tags yet; null for a mirrored source or
     # when it could not be read.
     tags_pending: bool | None = None
+    # Whether the source is archived, from when and what replaces it; null when `fields`
+    # leaves `lifecycle` out.
+    lifecycle: CardLifecycle | None = None
     # Findings on the stored card, to a namespace admin who asked with `lint`.
     card_lint: list[CardLintFinding] | None = None
     # Questions the source answers, as the card stores them, less one a refusing lint
@@ -364,6 +421,10 @@ class CatalogCard(BaseModel):
     # provide, which flag the card; [] before a complete listing was read, for a mirrored
     # source, or when `fields` leaves `probe` out.
     missing_fields: list[str] = Field(default_factory=list)
+    # The source's upstream budget, to a namespace admin; null for anyone else, for a
+    # connected source, when `fields` leaves `rate` out, or when the budget store did not
+    # answer.
+    rate: KnowledgeSourceRate | None = None
 
 
 class KnowledgeCatalogInput(BaseModel):

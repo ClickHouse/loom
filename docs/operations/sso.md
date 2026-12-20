@@ -122,10 +122,13 @@ account keeps its subject, grants, namespaces and data; no new one is made.
   That revocation holds in every org, so `/v1/admin/sso.adopt` applies without
   `keep_tokens` only with auth off or for a caller every org of the namespace
   directory, and on a cell every org the cell holds, admits: any other caller is
-  answered 403 `AUTH_INSUFFICIENT`, the same for every body, with nothing linked
+  answered 403 `AUTH_INSUFFICIENT`, the same for every body whose org is active
+  here and admits the caller, with nothing linked
   or revoked, and sends it with `keep_tokens` or runs `loom sso adopt` on the
-  host. On a cell that requires SCIM provisioning the kept tokens act in the
-  account's own org only; the person signs in again to act in another org
+  host. An `apply` over the route is for a person: the route refuses a service
+  account's token every `apply`, with or without `keep_tokens`. On a cell that
+  requires SCIM provisioning the kept tokens act in the account's own org only;
+  the person signs in again to act in another org
   ([platform admins](#platform-admins)).
   A bot that signed up with a password at the domain is in the list too:
   leave it out with `--skip <its email>` (repeatable), so it keeps the tokens
@@ -1120,7 +1123,9 @@ the newest link of their password account or inside its margin:
 [platform admins](#platform-admins),
 [which orgs a cell asks](../architecture/cells.md#the-tenancy-check-and-placement))
 is answered 403 `AUTH_INSUFFICIENT`, the same
-for every subject, and nothing is revoked; while the orgs or one org's decision
+for every subject and `issued_before` that are valid (422 otherwise), in a body
+whose org is active here and admits the caller,
+and nothing is revoked; while the orgs or one org's decision
 cannot be read the answer is 503. To revoke a subject, send the request as a
 caller every org admits, such as a platform-admin bot, or run
 `loom revoke-token --subject` on the host; `bots.disable` ends one bot for a

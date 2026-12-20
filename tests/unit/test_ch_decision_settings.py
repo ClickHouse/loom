@@ -386,6 +386,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "keyed revision replay": lambda c: history.revision_by_client_op(_HEAD, "key-1", since=0, ch=c),  # type: ignore[arg-type]
     "live source head": lambda c: live_sources.head("acme", "team", "events", ch=c),  # type: ignore[arg-type]
     "live source count": lambda c: live_sources.count_namespace("acme", "team", ch=c),  # type: ignore[arg-type]
+    # The hosts the outbound host check lists for an org's live calls.
+    "live approved hosts": lambda c: live_sources.approved_hosts(ch=c),  # type: ignore[arg-type]
     # What an approval activates, and which operations and card texts a caller is shown.
     "live spec rows": lambda c: live_specs.rows("acme", "team", "events", _SPEC, ch=c),  # type: ignore[arg-type]
     "live active operations": lambda c: live_specs.active_operations(

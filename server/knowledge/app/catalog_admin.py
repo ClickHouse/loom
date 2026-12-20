@@ -29,11 +29,14 @@ from server.core import ch
 from server.core.ch import sequential_reads
 from server.core.errors import BadConfigError, NotFoundError, OverloadedError, ValidationError
 from server.core.listed_names import quoted_name
+from server.core.naming import fits_namespace
+from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_catalog import CardLintFinding, SourceCardSummary
 from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
 )
+from server.knowledge.app import lifecycle
 from server.knowledge.domain import catalog_card as card
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.card_tag_state import OwnerState, source_state_key, tags_pending
@@ -69,6 +72,9 @@ class CardContext:
     # The live registration, read under the sources lease; None for a repository set.
     src: KnowledgeSource | None
     stored: CardRow | None  # the card's stored row, else None
+    # The names of the namespace's active sources, read under the lease when a sent field
+    # needs them (`CardUpdate.needs_names`); empty otherwise.
+    names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +85,8 @@ class CardUpdate:
     changes: Callable[[CardContext, Mapping[str, Any]], Mapping[str, Any]]
     # What runs once a write changed one of the entry's columns, after the sources lease.
     after: Callable[[KnowledgeSource], None] | None = None
+    # The fields whose changes read `ctx.names`, when sent.
+    needs_names: tuple[str, ...] = ()
 
 
 def _fields(row: Mapping[str, Any] | None) -> CardFields:
@@ -107,6 +115,9 @@ def _require_entries(fields: CardFields) -> None:
             )
 
 
+_TEXT_FIELDS = ("description", "tags", "item_descriptions", "item_tags", "authority")
+
+
 def _text_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     """The sent text columns merged over the stored card."""
     merged = card.merge_card(_fields(ctx.stored), **sent)
@@ -132,11 +143,61 @@ def _start_probe(src: KnowledgeSource) -> None:
     catalog_probe.start(src)
 
 
+def _preferred_entry(namespace: str, entry: str) -> str:
+    """A replacement of a source of `namespace` as stored, the name lower-cased: `name`
+    for a source of `namespace`, however it was written, `namespace/name` for one
+    elsewhere. 422 for any other shape."""
+    home, sep, name = entry.strip().rpartition("/")
+    name = domain.normalize_name(name)
+    if not domain.valid_name(name) or (sep and not fits_namespace(home)):
+        raise ValidationError(
+            f"preferred_sources entry {domain.shown(entry)} is not 'name' or 'namespace/name'."
+        )
+    return f"{home}/{name}" if sep and home != namespace else name
+
+
+def lifecycle_columns(
+    namespace: str, name: str, sent: Mapping[str, Any], names: frozenset[str]
+) -> dict[str, Any]:
+    """The archive columns of source `name` of `namespace` that `sent` sets: the date
+    ('' clears it) and the replacements once each in order. 422 for an entry of another
+    shape, one that names the source itself, or a source of `namespace` that is none of
+    `names`, its active sources; an entry of another namespace is not checked, since
+    every read serves only the replacements its reader reaches."""
+    changes: dict[str, Any] = {}
+    if "archived_on" in sent:
+        changes["archived_on"] = sent["archived_on"] or None
+    if "preferred_sources" not in sent:
+        return changes
+    stored = list(dict.fromkeys(_preferred_entry(namespace, e) for e in sent["preferred_sources"]))
+    if name in stored:
+        raise ValidationError(
+            "preferred_sources names this source itself; name the sources that replace it."
+        )
+    for entry in stored:
+        if "/" not in entry and entry not in names:
+            raise ValidationError(
+                f"preferred_sources entry {domain.shown(entry)} names no source in "
+                f"{quoted_name(namespace)}."
+            )
+    changes["preferred_sources"] = stored
+    return changes
+
+
+def _lifecycle_changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
+    if ctx.src is None:
+        raise ValueError("a repository set takes no archive")
+    return lifecycle_columns(ctx.src.namespace, ctx.src.name, sent, ctx.names)
+
+
 # Every card field of knowledge.source.update. A change that adds one appends its entry,
 # and `update_card` writes every sent card field of every entry in one row.
 CARD_UPDATES: tuple[CardUpdate, ...] = (
+    CardUpdate(_TEXT_FIELDS, _text_changes),
     CardUpdate(
-        ("description", "tags", "item_descriptions", "item_tags", "authority"), _text_changes
+        ("archived_on", "preferred_sources"),
+        _lifecycle_changes,
+        needs_names=("preferred_sources",),
     ),
     CardUpdate(("examples",), _example_changes, after=_start_probe),
 )
@@ -153,16 +214,22 @@ def card_fields_sent(input: BaseModel, fields: Sequence[str] = CARD_FIELDS) -> d
     return {f: v for f in fields if (v := getattr(input, f, None)) is not None}
 
 
-def require_card_alone(input: KnowledgeSourceUpdateInput) -> None:
-    """Card fields go in a call of their own: one atomic write under one role. A sent field
-    counts unless its value is the field's default, so `paused: false` beside a card field
-    is refused (its default is None) while `add_items: []` is not."""
+def sent_fields(input: KnowledgeSourceUpdateInput) -> set[str]:
+    """The fields an update sends beside the source's name. A sent field counts unless its
+    value is the field's default, so `paused: false` counts (its default is None) while
+    `add_items: []` does not."""
     fields = type(input).model_fields
-    other = sorted(
+    return {
         f
-        for f in input.model_fields_set - _IDENTITY - set(CARD_FIELDS)
+        for f in input.model_fields_set - _IDENTITY
         if getattr(input, f) != fields[f].get_default(call_default_factory=True)
-    )
+    }
+
+
+def require_card_alone(input: KnowledgeSourceUpdateInput) -> None:
+    """Card fields go in a call of their own: one atomic write under one role
+    (`sent_fields`)."""
+    other = sorted(sent_fields(input) - set(CARD_FIELDS))
     if other:
         raise BadConfigError(
             f"the card fields ({', '.join(CARD_FIELDS)}) are set in their own call: send "
@@ -409,8 +476,10 @@ async def cards_of(
         return {}
     own = {s.name: rows.get((s.name, s.source_id)) for s in srcs}
     pending = await _tags_pending(srcs, own, op=op)
+    reach = reach_of(srcs[0].org)
+    archives = await lifecycle.card_lifecycles(srcs[0].namespace, list(own.values()), reach)
     out: dict[str, SourceCardSummary] = {}
-    for name, row in own.items():
+    for (name, row), archive in zip(own.items(), archives, strict=True):
         out[name] = summary_for(
             _fields(row),
             admin=shown and row is not None,
@@ -418,6 +487,7 @@ async def cards_of(
             item_maps_for_all=item_maps_for_all,
         )
         out[name].tags_pending = pending.get(name)
+        out[name].lifecycle = archive
     return out
 
 
@@ -497,6 +567,25 @@ def _changes(ctx: CardContext, sent: Mapping[str, Any]) -> dict[str, Any]:
     return changes
 
 
+def _needs_names(sent: Mapping[str, Any]) -> bool:
+    return any(f in sent for u in CARD_UPDATES for f in u.needs_names)
+
+
+async def _source_names(org: str, namespace: str) -> frozenset[str]:
+    with sequential_reads():
+        return frozenset(s.name for s in await store.list_sources(org, namespace))
+
+
+async def _context(
+    src: KnowledgeSource, stored: CardRow | None, sent: Mapping[str, Any]
+) -> CardContext:
+    """The context of a write of `sent` to `src`'s card, under the namespace's sources
+    lease: the active source names read only when a sent field needs them."""
+    if not _needs_names(sent):
+        return CardContext(src, stored)
+    return CardContext(src, stored, await _source_names(src.org, src.namespace))
+
+
 async def _stored_card(org: str, namespace: str, key: str, source_id: str) -> CardRow | None:
     """The stored row of `key` written for `source_id`, read sequentially."""
     card = (namespace, key, source_id)
@@ -526,10 +615,13 @@ async def update_card(
                 code="SOURCE_NOT_FOUND",
             )
         stored = await _stored_card(live.org, live.namespace, live.name, live.source_id)
-        row = await write_changes(live, stored, _changes(CardContext(live, stored), sent))
+        row = await write_changes(live, stored, _changes(await _context(live, stored, sent), sent))
     if row is not None:
         _after(live, stored or CARD_DEFAULTS, row)
     shown = summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
+    shown.lifecycle = await lifecycle.card_lifecycle(
+        live.namespace, row or stored, reach_of(live.org)
+    )
     registration = await card_update_registration(live)
     return KnowledgeSourceUpdateOutput(name=live.name, card=shown, **registration)
 
@@ -541,20 +633,33 @@ def _after(src: KnowledgeSource, before: Mapping[str, Any], row: Mapping[str, An
             u.after(src)
 
 
-async def check_add_card(kind: str, sent: Mapping[str, Any], *, dry_run: bool) -> SourceCardSummary:
-    """An add's card fields, before its probe: linted against the kind's hosts, and for a
-    real add the fleet gate. Answers the card the add stores, with its advice."""
+async def check_add_card(
+    org: str, namespace: str, name: str, kind: str, sent: Mapping[str, Any], *, dry_run: bool
+) -> SourceCardSummary:
+    """An add's card fields, before its probe: linted against the kind's hosts, the
+    archive checked against the namespace's sources as they are now, and for a real add
+    the fleet gate. Answers the card the add stores, with its advice."""
     advice = check_card(sent, origins=KIND_HOSTS.get(kind, ()))
+    names = await _source_names(org, namespace) if _needs_names(sent) else frozenset()
+    archive = lifecycle_columns(namespace, name, sent, names)
     if not dry_run:
         await require_cards_fleet()
-    fields = card.merge_card(CardFields(), **sent)
-    return summary_for(fields, admin=True, items=True, advice=advice)
+    fields = card.merge_card(CardFields(), **{f: sent[f] for f in _TEXT_FIELDS if f in sent})
+    summary = summary_for(fields, admin=True, items=True, advice=advice)
+    summary.lifecycle = await lifecycle.card_lifecycle(namespace, archive, reach_of(org))
+    return summary
 
 
-async def insert_add_card(src: KnowledgeSource, sent: Mapping[str, Any]) -> None:
+async def add_card_changes(src: KnowledgeSource, sent: Mapping[str, Any]) -> dict[str, Any]:
+    """An add's card columns, checked again under the add's sources lease before it writes
+    anything, so a refusal leaves no row."""
+    return _changes(await _context(src, None, sent), sent)
+
+
+async def insert_add_card(src: KnowledgeSource, changes: Mapping[str, Any]) -> None:
     """An add's card, under the add's sources lease before the source row goes active: the
     first row of the new source id's card, whatever an earlier source of the name left."""
-    await write_changes(src, None, _changes(CardContext(src, None), sent))
+    await write_changes(src, None, changes)
 
 
 async def repository_card(

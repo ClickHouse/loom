@@ -183,6 +183,22 @@ _AUTHORITY_COPY = frozenset(
     }
 )
 
+# Every row and original of a document's versions: what a purge of them deletes.
+_DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
+    "loom.document_blobs",
+    "loom.blob_uploads",
+    "loom.discussion_turns",
+    "loom.document_anchors",
+    "loom.document_parses",
+    "loom.document_links",
+    "loom.document_link_targets",
+    "loom.document_open_marks",
+    "pg:loom.document_catalog",
+    "pg:loom.document_uploaders",
+    "pg:loom.knowledge_deliveries",
+    "pg:loom.knowledge_jobs",
+}
+
 
 def _removal(
     tables: frozenset[str], via: Via = "op", governance: frozenset[str] = frozenset()
@@ -225,6 +241,11 @@ _PATHS: dict[str, PathRule] = {
     "knowledge.move.source": _removal(_DOCUMENT_REMOVAL),
     "knowledge.source.remove": _removal(_SOURCES),
     "knowledge.source_retire": _removal(_SOURCES, "worker"),
+    # The versions below a meeting map's head that still name a person its namespace's
+    # attribution opt-out lists; recorded by address hash for each page of maps. Run by
+    # the source governance worker's opt-out leg, and by the rewrite a confirmed list or a
+    # meeting moved in starts after its op answers.
+    "namespace.attribution_opt_out": _removal(_DOCUMENT_PURGE, "worker"),
     "conversation.unsave": _removal(
         frozenset(
             {"loom.conversations", "loom.conversation_embeddings", "pg:loom.conversation_states"}
@@ -455,21 +476,7 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        _DOCUMENT_REMOVAL
-        | {
-            "loom.document_blobs",
-            "loom.blob_uploads",
-            "loom.discussion_turns",
-            "loom.document_anchors",
-            "loom.document_parses",
-            "loom.document_links",
-            "loom.document_link_targets",
-            "loom.document_open_marks",
-            "pg:loom.document_catalog",
-            "pg:loom.document_uploaders",
-            "pg:loom.knowledge_deliveries",
-            "pg:loom.knowledge_jobs",
-        },
+        _DOCUMENT_PURGE,
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),

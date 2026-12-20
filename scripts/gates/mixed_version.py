@@ -68,6 +68,11 @@ Then it writes from each build and reads from the other, and checks:
   `ignored_args` and not stored; while N-1 serves, N refuses it with a 503, a 30-second
   retry and reason `rollout_incomplete`, and registers an entry with no relation field
   (skipped where N-1 declares the field);
+- a search's `lifecycle` option sent to a base build that does not know it is named in
+  `ignored_args`, as a source's `archived_on` and `preferred_sources` are on a card write
+  that build stores; while such a base build serves, N refuses a `namespace.register`
+  that sets `archived_on` with a 503, a 30-second retry and reason `rollout_incomplete`,
+  and stores no date (skipped where N-1 carries the lifecycle migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -634,6 +639,7 @@ class Scenario:
         self.document_bound_waits_for_the_fleet()
         self.workstream_briefs_across()
         self.relation_fields_across()
+        self.lifecycle_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         for a, b in (("N", "N-1"), ("N-1", "N")):
@@ -1674,6 +1680,63 @@ class Scenario:
         self.check(
             self.refusal("N", "namespace.register_ontology", plain)[0] == 200,
             "N registers an entry with no relation field while N-1 serves",
+        )
+
+    def lifecycle_across(self) -> None:
+        """An archive on a mixed fleet. N-1 does not know a search's `lifecycle` option
+        and names it in `ignored_args`; on a card write of a source it stores the
+        description it knows and names `archived_on` and `preferred_sources` there. While
+        N-1 serves, N refuses a `namespace.register` that sets `archived_on` with a 503, a
+        30-second retry and reason `rollout_incomplete`, before it writes, so no date is
+        stored. Skipped where N-1 carries the lifecycle migration: the fleet is then at
+        it."""
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_source_lifecycle.sql")):
+            print("  skip  lifecycle on N-1: N-1 has the lifecycle columns")
+            return
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        search = {**scope, "query": "mixed-version lifecycle", "lifecycle": "exclude_archived"}
+        old = self.call("N-1", "knowledge.search", search)
+        self.check(
+            "lifecycle" in (old.get("ignored_args") or []),
+            "N-1 names a search's lifecycle option it does not know in ignored_args",
+        )
+        source = KnowledgeSource(
+            **scope,
+            name="gate-wiki",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        asyncio.run(sources_store.insert_source(source, ch=StoreRows(self.ch_port)))
+        card = {
+            **scope,
+            "name": source.name,
+            "description": "The team's old wiki.",
+            "archived_on": "2026-01-31",
+            "preferred_sources": ["gate-handbook"],
+        }
+        wrote = self.call("N-1", "knowledge.source.update", card)
+        self.check(
+            {"archived_on", "preferred_sources"} <= set(wrote.get("ignored_args") or []),
+            "N-1 names a source's archive fields it does not know in ignored_args",
+        )
+        register = {**scope, "owner_email": "owner@example.com", "archived_on": "2026-01-31"}
+        status, detail = self.answer("N", "namespace.register", register)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses an archive date with a 503 and a 30-second retry while N-1 serves",
+        )
+        self.check(
+            self.call("N", "namespace.get", scope).get("archived_on") is None,
+            "N stores no archive date while N-1 serves",
         )
 
     def check_evidence_across(self) -> None:

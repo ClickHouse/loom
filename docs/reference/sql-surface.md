@@ -414,12 +414,19 @@ and nothing else, each read is filtered on the caller's name, and its sessions a
 `statement_timeout` 30 s and `transaction_timeout` 60 s
 (`idle_in_transaction_session_timeout` on Postgres 16). Their number is the role's
 connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which the [connection
-budget](../operations/postgres.md#connection-budget) counts once for the cell. Each
-replica's pools get an equal share of it, so a burst waits in ClickHouse instead of being
-refused by Postgres. Where `LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas
-build pools of their own from the same tables: they share the limit, and every check below
-runs on them too. `loom migrate` makes the split from the replicas it counts: after setting
-`LOOM_CH_ANALYST_HOST` or changing either compute's number of replicas, run it again.
+budget](../operations/postgres.md#connection-budget) counts once for the cell. Each replica
+builds a pool for each of the three tables, and every pool gets an equal share of the limit,
+so a burst waits in ClickHouse instead of being refused by Postgres. Where
+`LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas build pools of their own
+from the same tables: they share the limit, and every check below runs on them too.
+`loom migrate` sets the role's limit, makes the split from the replicas it counts, and
+records that count and the limit in each table's comment. A limit under three connections
+per replica would leave a pool none, so the setup fails and names the limit to set. After
+setting `LOOM_CH_ANALYST_HOST`, changing the limit or adding replicas to either compute, run
+`loom migrate` again: until then the role and the pools keep the recorded split, and
+`loom doctor` fails when the limit set now differs from the recorded one, or the replicas it
+counts could open more sessions than that limit. When the limit set now is under three
+connections for each of those replicas, it names the limit to set, as the setup would.
 
 Every boot checks this setup before it serves, and sets it up only when the views were never
 pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:
@@ -429,7 +436,12 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   password as a SCRAM verifier, and only the collection holds it, out of `system.query_log`.
   Otherwise an admin creates the role with the statements `loom migrate` prints and sets
   `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then checks that role and never
-  changes it.
+  changes it. `loom doctor` checks the role as Postgres holds it now, so a limit or grant
+  changed in Postgres since the last `loom migrate` fails it. For a role Loom owns,
+  `loom migrate` resets its limit, its bounds and its grants in schema `loom`, and the
+  doctor names `loom migrate` when one of those differs. The setup refuses any other
+  difference, or an admin's role that differs, and closes the surface, so for those the
+  doctor asks an admin to fix the role first.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

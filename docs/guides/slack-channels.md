@@ -212,9 +212,10 @@ counts as one of its 50 items.
 
 On the dashboard, **Add a source** and a source's **Edit items** have a **Follow
 channels** switch with an **Include** and an **Exclude** list, one pattern a line. A
-pattern the server would refuse is named before anything is sent, and a source that
-follows channels needs no channel link. Turning the switch off in **Edit items** removes
-the follow item. With the CLI:
+pattern the server would refuse is named before anything is sent, and so is a 50th
+channel beside the follow item on **Add a source**; a source that follows channels needs
+no channel link. Turning the switch off in **Edit items** removes the follow item. With
+the CLI:
 
 ```bash
 loom knowledge source add --namespace eng --name eng-slack --kind slack \
@@ -271,21 +272,24 @@ source in the org's [`ops.incidents`](../operations/monitoring.md#opsincidents) 
 gauge's `notice_overdue` check.
 
 A followed channel the app left, or that turned private or was deleted, stops after two
-syncs without it; one an `exclude` pattern now matches stops at once, and a waiting one
-leaves the waiting list. Its copies are retired, and read again if the app rejoins while
-the confirmed notice still reads the same; one that was private waits for its notice
-again. A waiting channel that is archived or shared with another organisation leaves the
-waiting list at the next sync, nothing of it read. Past
-`knowledge_source_follow_max_channels` (500 by default) channels a follow item reads or
-waits on, the rest are named on `inspect` and not read; the channels already read keep
-their places first, then the waiting ones, so lowering the limit leaves out a waiting
-channel before a read one. A read channel left out this way that turns private or is
-shared with another organisation has its copies removed as a read channel's are. A
-channel another Slack source of the namespace, added earlier for the same workspace,
-already reads is left to it. A sync that cannot list every channel the app is in follows
-no new channel and stops none; it goes on reading the confirmed channels it listed, and a
-channel it read that turned private or was deleted has its copies removed all the same.
-Over MCP a confirmation is refused, as it sends `members_notified`.
+syncs without it; one an `exclude` pattern now matches stops at once. Its copies are
+retired, and read again if the app rejoins while the confirmed notice still reads the
+same; one that was private waits for its notice again. A waiting channel an `exclude`
+pattern now matches leaves the waiting list, its count and the work list at once,
+nothing of it read, and can no longer be confirmed; `ops.incidents` and the alert follow
+at the next sync that lists every channel the app is in, or at the next confirmation. A
+waiting channel that is archived or shared with another organisation leaves the waiting
+list at the next sync, nothing of it read. Past `knowledge_source_follow_max_channels`
+(500 by default) channels a follow item reads or waits on, the rest are named on
+`inspect` and not read; the channels already read keep their places first, then the
+waiting ones, so lowering the limit leaves out a waiting channel before a read one. A
+read channel left out this way that turns private or is shared with another organisation
+has its copies removed as a read channel's are. A channel another Slack source of the
+namespace, added earlier for the same workspace, already reads is left to it. A sync
+that cannot list every channel the app is in follows no new channel and stops none; it
+goes on reading the confirmed channels it listed, and a channel it read that turned
+private or was deleted has its copies removed all the same. Over MCP a confirmation is
+refused, as it sends `members_notified`.
 
 ## Change how far back a source reads
 

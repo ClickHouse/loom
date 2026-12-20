@@ -806,6 +806,15 @@ class CollectionOps:
             "_ops.CollectionMoveOutput", await self._agent.call("collection.move", body, **options)
         )
 
+    async def settings_set(
+        self, body: _ops.CollectionSettingsSetBody | None = None, /, **options: Any
+    ) -> _ops.CollectionSettingsSetOutput:
+        """`collection.settings_set`."""
+        return cast(
+            "_ops.CollectionSettingsSetOutput",
+            await self._agent.call("collection.settings_set", body, **options),
+        )
+
 
 class ConflictsOps:
     """The `conflicts.*` operations."""

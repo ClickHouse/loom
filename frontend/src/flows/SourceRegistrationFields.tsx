@@ -21,12 +21,12 @@ import {
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
-  MAX_SLACK_CHANNELS,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
   retentionNotReady,
   sharedOnlyKind,
+  slackChannelCap,
   STORE_WORDS,
   toggleInclude,
   WAITING_HEADING,
@@ -182,7 +182,8 @@ function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
           aria-describedby="ksrc-channels-help"
         />
         <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
-          Links or ids, one per line; up to {MAX_SLACK_CHANNELS}. Link a channel, not a message.
+          Links or ids, one per line; up to {slackChannelCap(form.follow)}
+          {form.follow && " beside the follow item"}. Link a channel, not a message.
         </p>
       </div>
       <div>

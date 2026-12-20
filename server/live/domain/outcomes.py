@@ -28,7 +28,7 @@ KNOWLEDGE_OUTCOME: Final[Mapping[tuple[str, str | None], tuple[str, str]]] = {
     ("skipped", "kind"): ("skipped", "kind"),
     ("skipped", "not_configured"): ("skipped", "inactive"),
     ("unavailable", "breaker_open"): ("unavailable", ""),
-    ("rate_limited", None): ("unavailable", ""),
+    ("rate_limited", None): ("rate_limited", ""),
     ("unavailable", None): ("unavailable", ""),
     ("unavailable", "upstream_error"): ("unavailable", ""),
     ("unavailable", "reach_unverified"): ("unavailable", ""),

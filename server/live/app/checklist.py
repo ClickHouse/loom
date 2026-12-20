@@ -22,8 +22,9 @@ sends no `readonly`, and no check depends on the client library's own setting ch
 which another module of the process may change.
 
 The golden check (item 12, `check_spec`) runs when an admin approves a spec, on the stored
-registration: each operation's statement, bound to its golden parameters, must answer
-the operation's declared columns, names and types exactly, in a read of no rows.
+registration, after item 1 again on every host: each operation's statement, bound to its
+golden parameters, must answer the operation's declared columns, names and types exactly,
+in a read of no rows.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -141,15 +142,19 @@ def _login_refusal(e: BaseException) -> str:
     return checks.LOGIN_FAILED
 
 
+async def _vetted(org: str, hosts: Sequence[str]) -> tuple[str, list[str]]:
+    """Item 1 on `hosts`: (the first refusal in host order, "" when none; each host's
+    vetted address). The hosts are vetted at once, so a slow resolver costs the slowest
+    lookup."""
+    vetted = await asyncio.gather(*(registrations.vet(org, h) for h in hosts))
+    return next((r for r, _ in vetted if r), ""), [address for _, address in vetted]
+
+
 async def _reach(c: Candidate) -> tuple[list[CheckResult], str]:
-    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed).
-    The hosts are vetted at once, so a slow resolver costs the slowest lookup, and the
-    first refusal in host order fails item 1."""
-    hosts = (c.host, *c.replica_hosts)
-    vetted = await asyncio.gather(*(registrations.vet(c.org, h) for h in hosts))
-    if refusal := next((r for r, _ in vetted if r), ""):
+    """Items 1 and 2: (results, the vetted address the login goes to, "" when one failed)."""
+    refusal, addresses = await _vetted(c.org, (c.host, *c.replica_hosts))
+    if refusal:
         return [checks.result("host", False, detail=refusal)], ""
-    addresses = [address for _, address in vetted]
     results = [checks.result("host", True)]
     if not (c.secure or all(ipaddress.ip_address(a).is_loopback for a in addresses)):
         return [*results, checks.result("tls", False)], ""
@@ -464,11 +469,15 @@ async def check_spec(row: SourceRow, spec: Spec, *, deadline: float, principal: 
     `subject`, or the target's error class), an operation not reached by the deadline
     reading `timeout`. A connection that cannot be made fails the item of its cause
     instead, in that item's words: the host (1) for a refused pin, the login (3) for a
-    stored credential that cannot be opened or a login that fails. `principal`: the
-    principal set the check runs for, whose tag the target counts its statements under."""
-    pinned = await registrations.pin(row)
-    if pinned.refusal:
-        return checks.result("host", False, detail=pinned.refusal)
+    stored credential that cannot be opened or a login that fails. The replica hosts,
+    which the check never connects to, pass item 1 too before it connects: an approval
+    lists every host of the source for the org's live calls. `principal`: the principal
+    set the check runs for, whose tag the target counts its statements under."""
+    pinned, (replica_refusal, _) = await asyncio.gather(
+        registrations.pin(row), _vetted(row.org, row.replica_hosts)
+    )
+    if refusal := pinned.refusal or replica_refusal:
+        return checks.result("host", False, detail=refusal)
     password = unseal(CREDENTIAL_PURPOSE, row.credential_enc)
     if not password:
         return checks.result("login", False, detail=checks.CREDENTIAL_UNOPENED)

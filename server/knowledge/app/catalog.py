@@ -32,6 +32,7 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.diagnostics import private_work
 from server.core.read_envelope import Cut, LegCoverage, present_coverage
 from server.knowledge.api.models_catalog import (
+    CardLifecycle,
     CatalogCard,
     CatalogField,
     CatalogItem,
@@ -46,7 +47,7 @@ from server.knowledge.api.models_catalog import (
     SourceCardSummary,
     WordView,
 )
-from server.knowledge.app import catalog_admin, catalog_probe, catalog_stats, mirrors
+from server.knowledge.app import catalog_admin, catalog_probe, catalog_stats, mirrors, sync_health
 from server.knowledge.app import source_access as access
 from server.knowledge.app.source_access import AccessSet
 from server.knowledge.domain import card_tags, kinds, modes
@@ -559,12 +560,13 @@ def _card(
         if visibility != "hidden":
             states = _item_states(row, clocks, mirrored, now)
             items.append(_item(row, shown, visibility, summary, counted, states, channel_facet))
-    state, _, _ = source_state(
+    state = source_state(
         src,
         dict(detail) if detail else None,
         now=now,
         sync_interval_s=int(settings.knowledge_source_sync_interval_seconds),
-    )
+        age_factor=settings.knowledge_source_age_objective_factor,
+    ).state
     card = CatalogCard(
         name=src.name,
         namespace=src.namespace,
@@ -594,6 +596,8 @@ def _card(
             card.data_sets = [DataSetView(name=DOCUMENTS_SET, mode=shown_mode)]
     if want.has("clocks"):
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
+    if want.has("lifecycle"):
+        card.lifecycle = summary.lifecycle or CardLifecycle()
     if lint and want.has("card_lint"):
         card.card_lint = summary.card_lint
     if want.has("probe"):
@@ -650,11 +654,19 @@ async def _namespace_cards(
     async def admin() -> bool:  # the grants `_viewer` read
         return _admin(viewer)
 
-    summaries, details, stats, probes = await asyncio.gather(
+    summaries, details, stats, probes, rates = await asyncio.gather(
         catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want),
         _probes(org, namespace, srcs, want),
+        # The budgets, to an admin who asked for them: one read for the namespace. None of
+        # a connected source, whose budget is its owner's account connection's.
+        sync_health.rate_views(
+            org,
+            [s for s in srcs if s.credential_mode != "connected"],
+            admin=want.has("rate") and _admin(viewer),
+            op=OP,
+        ),
     )
     if not summaries:  # `cards_of` answers {} for sources it could not read
         out.left("cards_unread", namespace)
@@ -673,18 +685,11 @@ async def _namespace_cards(
         own = mirrored.stats if src.access != NAMESPACE_ACCESS else rows
         seen = _Seen(own.get(src.source_id), mirrored.admitted, _item_viewer(auth, src, viewer))
         summary = summaries.get(src.name) or SourceCardSummary()
-        out.cards.append(
-            _card(
-                src,
-                summary,
-                held.get(src.name),
-                seen,
-                probes or {},
-                want=want,
-                lint=lint,
-                now=now,
-            )
+        card = _card(
+            src, summary, held.get(src.name), seen, probes or {}, want=want, lint=lint, now=now
         )
+        card.rate = (rates or {}).get(src.source_id)
+        out.cards.append(card)
     return out
 
 
