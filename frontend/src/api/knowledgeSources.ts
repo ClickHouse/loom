@@ -162,6 +162,29 @@ export async function inspectKnowledgeSource(
   return post("/v1/knowledge.source.inspect", { org: id.org, namespace: id.namespace, name }, opts.signal);
 }
 
+/** Whether a person reads an item, and why, as reason codes only: the answer holds no title,
+ *  text or count. */
+export interface AccessExplanation {
+  reads: boolean;
+  codes: string[];
+  ignored_args?: string[] | null;
+}
+
+/** Why `principal` (an email or a sign-in subject) can or cannot read `item` (its address as
+ *  its source names it) in the place. */
+export async function explainAccess(
+  id: Ns,
+  item: string,
+  principal: string,
+  opts: RequestOpts = {},
+): Promise<AccessExplanation> {
+  return post<AccessExplanation>(
+    "/v1/knowledge.access.explain",
+    { org: id.org, namespace: id.namespace, item, principal },
+    opts.signal,
+  );
+}
+
 /** `dryRun` probes the credential and stores nothing. */
 export async function addKnowledgeSource(id: Ns, form: SourceForm, dryRun: boolean): Promise<KnowledgeSourceAddResult> {
   return post<KnowledgeSourceAddResult>("/v1/knowledge.source.add", sourceAddBody(id.org, id.namespace, form, dryRun));
