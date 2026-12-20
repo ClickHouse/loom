@@ -135,6 +135,59 @@ async def test_a_recreated_key_is_another_incarnation_and_a_late_write_matches_n
     assert got is not None and (got.gen, got.body) == (new.gen, {"n": "second"})
 
 
+async def test_a_create_sent_again_after_a_delete_is_another_incarnation(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The insert lands and its answer is lost; another client deletes the key before
+    `CHClient` sends the insert again. The key that lands then is not the one deleted."""
+    from server.core.ch import CHClient
+
+    key = _key()
+    async with _keeper() as store:
+        assert isinstance(store, KeeperControlState)
+        client = store.ch
+        other = CHClient()
+        await other.connect()
+        driver, reconnect = CHClient._statement_client, CHClient._reconnect
+        seen: list[Versioned] = []
+
+        class _LosesTheAnswer:
+            def __init__(self, inner: Any) -> None:
+                self.query = inner.query
+                self._command = inner.command
+
+            async def command(self, sql: str, **kwargs: Any) -> Any:
+                answer = await self._command(sql, **kwargs)
+                if sql.startswith("INSERT INTO loom.control_state"):
+                    raise ConnectionResetError("the answer is lost")
+                return answer
+
+        def until_reconnected(self: CHClient) -> Any:
+            inner = driver(self)
+            return _LosesTheAnswer(inner) if self is client and not seen else inner
+
+        async def delete_then_reconnect(self: CHClient, gen: int | None = None) -> None:
+            if self is client and not seen:
+                second = KeeperControlState(other)
+                first = await second.read(key)
+                assert first is not None and first.rev == 1
+                seen.append(first)
+                assert await second.delete_if(key, first.rev, first.gen) is True
+            await reconnect(self, gen)
+
+        monkeypatch.setattr(CHClient, "_statement_client", until_reconnected)
+        monkeypatch.setattr(CHClient, "_reconnect", delete_then_reconnect)
+        try:
+            assert await store.create(key, {"n": 0}) == 1
+            assert len(seen) == 1, "the insert was sent twice"
+            now = await store.read(key)
+            assert now is not None and now.rev == 1 and now.gen != seen[0].gen
+            assert await store.cas(key, seen[0].rev, seen[0].gen, {"n": "late"}) is False
+            assert await store.read(key) == now
+        finally:
+            await other.disconnect()
+
+
 async def test_a_delete_racing_a_compare_and_set_leaves_one_winner(store: ControlStore) -> None:
     for _ in range(10):
         key = _key()

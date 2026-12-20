@@ -3241,7 +3241,7 @@ may not have seen it yet, keeps its control state as one JSON document per subje
 `delete_if` (at the `rev` and `gen` read), and `mutate`, the loop on top: read, decide the new
 body, write it with one compare-and-set, and when another writer got there first decide again
 from the key as it is then. `rev` is the document's version, the fence a reader waits on and
-never a clock; `gen` is its incarnation, a random hex set at create. Of two writers that read
+never a clock; `gen` is its incarnation, random and set at create. Of two writers that read
 one value one lands. A delete removes the key; a key created again has a new `gen` and starts at
 revision 1, so a write that read the earlier document matches nothing. One backend serves each
 authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
@@ -3251,8 +3251,9 @@ authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
    as `server/core/leases.py` takes a lease. Keeper runs everywhere and chDB embeds one
    (`server/core/chdb.py`). A ClickHouse-authority server imports no Postgres backend and opens
    no Postgres connection. A `create` reads the key back after its insert, whatever the insert
-   answered, and decides from that one read: this call's `gen` there is revision 1, another key
-   is False, and no key raises.
+   answered, and decides from that one read: a `gen` that begins with this call's is revision 1,
+   another key is False, and no key raises. The server adds a UUID to `gen` in the insert itself,
+   so an insert the client sends again after the key was deleted is another incarnation.
 2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
    (the `control_state` migration in `schemas/pg_migrations`) written by
    `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under `pg.enabled()`.
