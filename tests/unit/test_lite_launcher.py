@@ -5,6 +5,7 @@ calls a server up, and how it stops."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import json
 import os
@@ -355,6 +356,34 @@ class _Stubborn(_Proc):
             assert callable(handler)
             handler(signal.SIGTERM, None)
         return super().wait(timeout)
+
+
+def test_a_termination_signal_python_dropped_stops_lite_at_its_next_look(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    data = tmp_path / "lite"
+
+    class Signalled(_Proc):
+        """A termination signal lands in a destructor once the server serves: Python
+        drops what the handler raises there."""
+
+        looks = 0
+
+        def poll(self) -> int | None:
+            if "server.cli" not in self.argv or self.terminated:
+                return super().poll()
+            self.looks += 1
+            if self.looks == 5:
+                handler = signal.getsignal(signal.SIGTERM)
+                assert callable(handler)
+                with contextlib.suppress(KeyboardInterrupt):
+                    handler(signal.SIGTERM, None)
+            assert self.looks < 10, "the request was lost"
+            return None
+
+    (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=Signalled)
+    assert code == 0 and len(shown) == 1 and server.terminated and extractor.terminated
+    assert not (data / "lite.json").exists() and not lite._TERMINATED.is_set()
 
 
 def test_a_second_signal_while_stopping_kills_both_children_and_cleans_up(
@@ -1121,12 +1150,11 @@ def test_a_named_port_is_served_as_named(monkeypatch: pytest.MonkeyPatch, tmp_pa
 @pytest.mark.parametrize(
     ("flags", "port"),
     [
-        ({}, 7777),
+        ({"port": None}, 7777),
         ({"port": 7790}, 7790),
         ({"port": 0}, 0),
-        ({"ephemeral": True}, 0),  # an ephemeral start shares no port with the user's Lite
+        ({"ephemeral": True, "port": None}, 0),  # it shares no port with the user's Lite
         ({"ephemeral": True, "port": 7790}, 7790),
-        ({"ephemeral": True, "port": None}, 0),
     ],
 )
 def test_a_start_asks_for_its_named_port_else_the_default_or_a_free_one(

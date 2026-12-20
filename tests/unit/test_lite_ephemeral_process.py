@@ -55,9 +55,10 @@ server.serve_forever()
 """
 
 # `clickhouse-loom-lite <flags>` from this tree, its server child replaced by the stand-in.
-# Told to, it takes a stop signal in the instant before an ephemeral directory's removal.
+# Told to, it takes a stop signal in the instant before an ephemeral directory's removal,
+# or a termination signal inside a destructor once it serves.
 _LITE = """
-import os, subprocess, sys
+import os, signal, subprocess, sys
 from server.cli import app, lite
 
 
@@ -73,9 +74,23 @@ def interrupted():
     raise KeyboardInterrupt
 
 
+class Signalled:
+    def __del__(self):
+        os.kill(os.getpid(), signal.SIGTERM)
+        for _ in range(1000):  # the handler runs in here, where Python drops what it raises
+            pass
+
+
+def banner(*args, said=lite._banner, **kwargs):
+    said(*args, **kwargs)
+    Signalled()
+
+
 lite._child = child
 if os.environ.get("STAND_IN_SIGNAL_BEFORE_REMOVAL"):
     lite._ignore_stop_signals = interrupted
+if os.environ.get("STAND_IN_SIGNAL_IN_DESTRUCTOR"):
+    lite._banner = banner
 raise SystemExit(app.main(["lite", *sys.argv[2:]]))
 """
 
@@ -158,6 +173,12 @@ class _Run:
     def said(self) -> str:
         return self.log.read_text(errors="replace") if self.log.exists() else ""
 
+    def stopped(self, proc: subprocess.Popen[bytes]) -> int:
+        """The exit code of `proc`, which exits within `_WAIT_S`; what it said, when
+        it does not."""
+        self.until("it did not stop", lambda: proc.poll() is not None)
+        return int(proc.returncode)
+
     def directories(self) -> list[Path]:
         """The directories ephemeral starts hold under this run's temporary directory."""
         return [p for p in self.tmp.glob("loom-lite-*") if not p.name.startswith("loom-lite-sdk-")]
@@ -224,7 +245,7 @@ def test_a_real_ephemeral_start_serves_and_leaves_nothing_once_stopped(
             lite.stdin.close()
         else:
             lite.send_signal(signal.SIGTERM)
-        assert lite.wait(_WAIT_S) == 0, run.said()
+        assert run.stopped(lite) == 0, run.said()
         assert list(run.tmp.iterdir()) == [] and list(run.home.iterdir()) == []
         assert not ready.exists() and not _answers(known["url"])
         with pytest.raises(ProcessLookupError):
@@ -247,7 +268,7 @@ def test_a_real_ephemeral_start_stops_by_its_pipe_before_it_serves(tmp_path: Pat
         assert (data / "loom.key").exists() and not ready.exists()
         assert lite.stdin is not None
         lite.stdin.close()
-        assert lite.wait(_WAIT_S) == 0, run.said()
+        assert run.stopped(lite) == 0, run.said()
         assert list(run.tmp.iterdir()) == [] and list(run.home.iterdir()) == []
         assert not ready.exists() and "Standard input closed" in run.said()
         with pytest.raises(ProcessLookupError):
@@ -269,8 +290,24 @@ def test_a_stop_signal_just_before_the_removal_leaves_it_to_the_exit_of_the_proc
         assert lite.stdin is not None
         lite.stdin.close()
         # The signal ends the process as an interrupt does, and the directory goes as it exits.
-        assert lite.wait(_WAIT_S) == -signal.SIGINT, run.said()
+        assert run.stopped(lite) == -signal.SIGINT, run.said()
         assert run.directories() == [] and not _answers(known["url"])
+    finally:
+        _end(lite)
+
+
+def test_a_termination_signal_that_lands_in_a_destructor_still_stops_lite(
+    tmp_path: Path,
+) -> None:
+    """Python drops what a signal handler raises there, so the request must be kept."""
+    run = _Run(tmp_path)
+    run.env["STAND_IN_SIGNAL_IN_DESTRUCTOR"] = "1"
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
+    try:
+        assert run.stopped(lite) == 0, run.said()
+        assert "Exception ignored" in run.said() and "Stopping Loom Lite" in run.said()
+        assert run.directories() == [] and not ready.exists()
     finally:
         _end(lite)
 
@@ -286,7 +323,7 @@ def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path
         assert known["pid"] != launched.pid and _answers(known["url"])
         assert launched.stdin is not None
         launched.stdin.close()
-        assert launched.wait(_WAIT_S) == 0, run.said()
+        assert run.stopped(launched) == 0, run.said()
         assert list(run.tmp.iterdir()) == [] and list(run.home.iterdir()) == []
         assert not ready.exists() and not _answers(known["url"])
     finally:

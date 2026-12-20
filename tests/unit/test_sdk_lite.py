@@ -357,7 +357,7 @@ def test_ephemeral_warns_with_lites_output_when_it_fails_during_the_block(
 
 
 def test_ephemeral_leaves_a_directory_it_cannot_remove_and_raises_what_the_block_raised(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A killed Lite's child can still hold its output file open, and Windows removes
     no open file."""

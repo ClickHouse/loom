@@ -26,6 +26,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from importlib.util import find_spec
 from pathlib import Path
@@ -193,9 +194,8 @@ def _port_error(port: int) -> OSError | None:
 def port_of(args: argparse.Namespace) -> int:
     """The port a start asks for: `--port`, else a free one (0) for an ephemeral start
     and `DEFAULT_PORT` for any other."""
-    named = getattr(args, "port", None)
-    if named is not None:
-        return int(named)
+    if args.port is not None:
+        return int(args.port)
     return 0 if getattr(args, "ephemeral", False) else DEFAULT_PORT
 
 
@@ -385,7 +385,13 @@ def _say(notice: str) -> None:
             os.dup2(null.fileno(), sys.stdout.fileno())
 
 
+# Set by a termination signal. Python drops an exception raised where none can
+# propagate (a destructor, a garbage collection), so `_check_stop` looks here too.
+_TERMINATED = threading.Event()
+
+
 def _interrupted(signum: int, frame: object) -> None:
+    _TERMINATED.set()
     raise KeyboardInterrupt
 
 
@@ -577,6 +583,7 @@ def run(args: argparse.Namespace) -> int:
             _remove(scratch)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        _TERMINATED.clear()
 
 
 def _ignore_stop_signals() -> None:
@@ -656,6 +663,7 @@ def _start(args: argparse.Namespace) -> int:
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        _TERMINATED.clear()
         os.close(lock)
 
 
@@ -704,6 +712,8 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
 def _check_stop(
     data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
 ) -> None:
+    if _TERMINATED.is_set():  # a termination signal whose exception Python dropped
+        raise KeyboardInterrupt
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
     _check_stdin(stop_on_stdin_close)
@@ -742,7 +752,7 @@ def _stdin_closed() -> bool:
     try:
         # What a caller writes is read and dropped; an empty read is the end.
         return bool(select.select([0], [], [], 0)[0]) and not os.read(0, 4096)
-    except (OSError, ValueError):
+    except OSError:
         return True
 
 
