@@ -4357,6 +4357,13 @@
           "type": "integer",
           "description": "Mirrored reads require a complete listing and group observation within this many seconds; missing or older evidence admits nobody."
         },
+        "knowledge_source_age_objective_factor": {
+          "default": 3.0,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "number",
+          "description": "A source is behind once its last sync is older than its sync interval times this factor: a read's coverage, the catalogue card's state and its content clock all read that one bound."
+        },
         "knowledge_source_archive_jobs_max_per_org": {
           "default": 2,
           "maximum": 100,
@@ -7448,7 +7455,7 @@
         "outbound_hosts_allowlist": {
           "default": "",
           "type": "string",
-          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too."
+          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here."
         },
         "outbound_hosts_mode": {
           "default": "off",
@@ -8174,6 +8181,13 @@
           "exclusiveMinimum": 0,
           "type": "number",
           "description": "Seconds the schema status (applied against shipped migrations) is cached for the health probe."
+        },
+        "search_archived_down_rank_factor": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number",
+          "description": "The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived source's or namespace's hit score by; a namespace's archived_down_rank_factor overrides it for its hits."
         },
         "search_scope_ceiling_rows": {
           "default": 1000000,

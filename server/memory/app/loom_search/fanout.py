@@ -30,6 +30,7 @@ from server.core.diagnostics import private_work
 from server.core.errors import ValidationError, VectorInputTooLargeError
 from server.core.read_envelope import (
     SERVED_STATES,
+    Applied,
     Coverage,
     CoverageNotes,
     LegCoverage,
@@ -291,12 +292,15 @@ BELOW_FLOOR_DROPPED = "below_floor_dropped"
 class _Knowledge(NamedTuple):
     """The knowledge section as served, how the keyword ranking of the searches it was
     built from scored (`lexical_leg.first_path`), which its coverage leg names
-    (`knowledge_leg`), and the coverage notes of the search whose hits it serves; the
-    section carries neither."""
+    (`knowledge_leg`), and the coverage notes, the options served otherwise than sent
+    and the archived hits left out of the search whose hits it serves; the section
+    carries none of them."""
 
     section: dict[str, Any]
     lexical: str | None
     notes: CoverageNotes
+    applied: tuple[Applied, ...] = ()
+    archived: int = 0
 
 
 async def _filtered_knowledge(
@@ -306,15 +310,17 @@ async def _filtered_knowledge(
     top_k: int,
 ) -> _Knowledge:
     know = first.model_dump()
+    know.pop("applied", None)
     lexical = first._lexical
     # A dump drops the coverage notes, so they are taken from the search whose hits are
-    # served: the widened one once its hits answer.
-    notes = first._coverage_notes
+    # served: the widened one once its hits answer; its applied options and archived
+    # trims too.
+    notes, applied, archived = first._coverage_notes, first.applied, first._archived_trimmed
 
     async def expanded(k: int) -> list[dict[str, Any]]:
-        nonlocal lexical, notes
+        nonlocal lexical, notes, applied, archived
         found = await widen(k)
-        notes = found._coverage_notes
+        notes, applied, archived = found._coverage_notes, found.applied, found._archived_trimmed
         wider = found.model_dump()
         # Widening changes the served reranker, and a wider ranking that read a sample
         # leaves the answer incomplete; other metadata belongs to the first pass.
@@ -328,7 +334,7 @@ async def _filtered_knowledge(
     section, below = knowledge_above_floor(know)
     if below:
         section[BELOW_FLOOR_DROPPED] = below
-    return _Knowledge(section, lexical, notes)
+    return _Knowledge(section, lexical, notes, tuple(applied), archived)
 
 
 async def _ordinary_knowledge(
@@ -594,15 +600,17 @@ async def _knowledge_result(
     with the coverage `sources` read beside the search. Its leg is the search's
     (`knowledge_leg`), the hits the similarity floor dropped are a trim of the answer,
     and its notes are those of the search whose hits it serves."""
-    section, lexical, notes = await _published_knowledge(first, read, agent)
+    section, lexical, notes, applied, archived = await _published_knowledge(first, read, agent)
     leg = knowledge_leg(
         lexical,
         section.get("namespaces_skipped") or [],
         sources_unread=isinstance(sources, coverage_sources.SourcesUnread),
     )
-    result = SectionResult("knowledge", section, leg)
+    result = SectionResult("knowledge", section, leg, applied=list(applied))
     result.notes.add(notes)
     result.trimmed["below_floor"] = int(section.get(BELOW_FLOOR_DROPPED) or 0)
+    if archived:
+        result.trimmed["archived"] = archived
     if not isinstance(sources, coverage_sources.SourcesUnread):
         result.sources = list(sources)
     return result
@@ -899,6 +907,9 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
                 namespace=plan.namespace,
             )
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
+        payload[SERVED_APPLIED] = [
+            a for r in results.values() if r.leg.state in SERVED_STATES for a in r.applied
+        ]
         return payload, _coverage(results.values(), payload, held)
 
 
@@ -984,6 +995,9 @@ def _hit_count(section: Any) -> int:
 SERVED_MEMORY_HITS = "_memory_hits"
 # The same for the live legs the live section served (`SearchOutput._live_legs`).
 SERVED_LIVE_LEGS = "_live_legs"
+# The payload key of the request options the served sections served otherwise than sent,
+# which the answer's `applied` names.
+SERVED_APPLIED = "_applied"
 
 
 def _served_models(

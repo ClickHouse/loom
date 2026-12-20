@@ -17,9 +17,12 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast
 
 from server.core.read_envelope import LegState
+
+if TYPE_CHECKING:
+    from server.core.upstream_budget import Declared
 
 CredentialMode = Literal["service", "connected", "obo", "none"]
 CheckState = Literal["pending", "ready", "refused"]
@@ -430,6 +433,9 @@ class Leg:
     # the registration's own (`broker.budget_prefix`).
     credential_id: str = ""
     upstream: str = ""
+    # Each method class's limit an admin declared for that budget
+    # (`source_draw.declared_of`); {} draws at the documented rates.
+    declared: Mapping[str, Declared] = field(default_factory=dict, repr=False)
     # The address of the one item a re-read leg reads, whatever its outcome; '' for any
     # other leg, whose hits name themselves (`LiveItem.locator`).
     locator: str = ""

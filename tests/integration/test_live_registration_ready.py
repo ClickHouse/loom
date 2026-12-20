@@ -150,7 +150,7 @@ async def test_the_golden_statements_are_tagged_on_the_target(
     org, admin, user = await _registered(served, mint_test_token, live_targets, "readonly_one")
     _, approved = await _approved(served, admin, org, _spec(live_targets))
     assert approved.status_code == 200, approved.text[:800]
-    live_targets.ch.command("SYSTEM FLUSH LOGS")
+    live_targets.ch.command("SYSTEM FLUSH LOGS query_log")
     logged = live_targets.ch.query(
         "SELECT DISTINCT log_comment FROM system.query_log WHERE user = {login:String} "
         "AND query_id LIKE 'loom\\_check\\_%\\_golden' AND type = 'QueryFinish'",

@@ -368,13 +368,13 @@ async def test_a_failed_read_is_named_in_degraded_and_the_others_answer(monkeypa
     assert out.requests == "unread"  # `ok` would not have covered the org's calls
     assert (out.sources.read, out.sources.failing, out.sources.sample) == ("unread", 0, [])
     notes = degradations.current()
-    assert [n.split(" (")[0] for n in notes] == [
-        "ops.incidents: workers_unread",
+    # The reads run side by side, so their notes land in no fixed order; each lands once.
+    assert sorted(n.split(" (")[0] for n in notes) == [
         "ops.incidents: clickhouse_unread",
         "ops.incidents: requests_unread",
-        # The contract read is one statement, the sources read two side by side: it fails first.
         "ops.incidents: source_contract_unread",
         "ops.incidents: sources_unread",
+        "ops.incidents: workers_unread",
     ]
     assert "Connection refused" not in " ".join(notes)  # the kind, never the driver's text
     assert provider_health.status()["providers"] == {}  # Loom's own reads, not a provider
@@ -1009,7 +1009,7 @@ async def test_the_analyzer_corpus_runs_the_sources_scope_the_builder_makes(monk
 async def test_org_admins_with_the_same_grants_share_a_read_whatever_their_own_collection(
     monkeypatch,
 ) -> None:
-    """A person's own collection holds no source (`_source_refusal`), so it neither keys
+    """A person's own collection holds no source (`place_refusal`), so it neither keys
     the read nor joins the statement: each admin reaching it does not add a read."""
 
     async def readable(auth, org):

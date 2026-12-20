@@ -430,6 +430,17 @@ export function retiredBy(out: {
   return [...out.removed, ...out.refused.filter((r) => r.retired)].map((r) => r.namespace);
 }
 
+/** The two steps a repository whose documents are in a collection takes before it can be
+ *  removed (`DOCUMENTS_PLACED`): its removal erases its own namespace alone. */
+export const DOCUMENTS_PLACED_STEPS =
+  "Its documents are in a collection. First turn them off on its Documents panel; remove the repository once the panel no longer says they are leaving.";
+
+/** Whether a removal was refused because the repository's documents are in a collection:
+ *  the thrown error's code, or a `refused` entry's. */
+export function documentsPlaced(e: unknown): boolean {
+  return !!e && typeof e === "object" && (e as { code?: unknown }).code === "DOCUMENTS_PLACED";
+}
+
 /** The toast after a repository's retirement: what was retired, then each branch that was not wholly. */
 export function retireAllSummary(out: {
   repo: string;

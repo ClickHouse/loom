@@ -266,7 +266,7 @@ def _row_org(caller: str, transport: str) -> str:
 def _class_entries(name: str) -> list[tuple[str, str]]:
     """The traffic class entries, keyed (org, namespace), that hold a run of `name` in
     either place."""
-    return traffic_class_registry._cache.keys_where(
+    return traffic_class_registry._cache._cache.keys_where(
         lambda key: not all(_holds_no_run_of(part, name) for part in key)
     )
 

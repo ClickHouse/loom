@@ -4510,6 +4510,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:glossary"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:applied"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -6011,6 +6016,16 @@ fn knowledge_source_inspect() {
         encoded["card"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.inspect:card"
+    );
+    assert_eq!(
+        encoded["rate_budget"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:rate_budget"
+    );
+    assert_eq!(
+        encoded["rate"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:rate"
     );
     assert_eq!(
         encoded["archive_imports"],
@@ -7690,6 +7705,11 @@ fn live_source_set_spec() {
         encoded["header"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "live.source.set_spec:header"
+    );
+    assert_eq!(
+        encoded["hosts_added"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "live.source.set_spec:hosts_added"
     );
 }
 #[test]
@@ -10193,6 +10213,11 @@ fn namespace_register() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.register:document_rules"
     );
+    assert_eq!(
+        encoded["attribution_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.register:attribution_preview"
+    );
 }
 #[test]
 fn namespace_list() {
@@ -10444,6 +10469,26 @@ fn namespace_get() {
         encoded["document_rules_note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "namespace.get:document_rules_note"
+    );
+    assert_eq!(
+        encoded["archived_on"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:archived_on"
+    );
+    assert_eq!(
+        encoded["preferred_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:preferred_namespaces"
+    );
+    assert_eq!(
+        encoded["archived_down_rank_factor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:archived_down_rank_factor"
+    );
+    assert_eq!(
+        encoded["attribution_opt_out"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:attribution_opt_out"
     );
     assert_eq!(
         encoded["created_at"],
@@ -11515,6 +11560,37 @@ fn collection_document_rules_set() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn collection_settings_set() {
+    let value: clickhouse_loom::CollectionSettingsSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CollectionSettingsSetOutput =
+        serde_json::from_str("{\"namespace\":\"sample\",\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["archived_on"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:archived_on"
+    );
+    assert_eq!(
+        encoded["preferred_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "collection.settings_set:preferred_namespaces"
+    );
+    assert_eq!(
+        encoded["archived_down_rank_factor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:archived_down_rank_factor"
+    );
+    assert_eq!(
+        encoded["attribution_preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:attribution_preview"
+    );
 }
 #[test]
 fn collection_move() {
@@ -17584,6 +17660,56 @@ fn code_repo_set_documents() {
         encoded["previous_body_marks"],
         serde_json::from_str::<serde_json::Value>("\"demote\"").unwrap(),
         "code.repo.set_documents:previous_body_marks"
+    );
+    assert_eq!(
+        encoded["collection"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:collection"
+    );
+    assert_eq!(
+        encoded["previous_collection"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:previous_collection"
+    );
+    assert_eq!(
+        encoded["link_strip_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:link_strip_prefix"
+    );
+    assert_eq!(
+        encoded["previous_link_strip_prefix"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.repo.set_documents:previous_link_strip_prefix"
+    );
+    assert_eq!(
+        encoded["link_extension"],
+        serde_json::from_str::<serde_json::Value>("\"keep\"").unwrap(),
+        "code.repo.set_documents:link_extension"
+    );
+    assert_eq!(
+        encoded["previous_link_extension"],
+        serde_json::from_str::<serde_json::Value>("\"keep\"").unwrap(),
+        "code.repo.set_documents:previous_link_extension"
+    );
+    assert_eq!(
+        encoded["link_index_names"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:link_index_names"
+    );
+    assert_eq!(
+        encoded["previous_link_index_names"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.repo.set_documents:previous_link_index_names"
+    );
+    assert_eq!(
+        encoded["path_tag_segments"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.repo.set_documents:path_tag_segments"
+    );
+    assert_eq!(
+        encoded["previous_path_tag_segments"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.repo.set_documents:previous_path_tag_segments"
     );
     assert_eq!(
         encoded["card"],

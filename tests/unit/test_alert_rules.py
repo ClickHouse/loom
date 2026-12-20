@@ -39,6 +39,7 @@ CLOSED = {
     "outcome",
     "table",
     "kind",
+    "method_class",
     "source",
     "state",
     "holder",

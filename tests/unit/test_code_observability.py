@@ -469,6 +469,31 @@ def test_freshness_status_word_and_the_as_of_cache(monkeypatch: pytest.MonkeyPat
     cc.invalidate_index_as_of("o", "ns1")
 
 
+async def test_a_failed_freshness_read_logs_its_code(caplog: pytest.LogCaptureFixture) -> None:
+    """Fails when a failed state read logs nothing; the note alone has no ClickHouse code.
+    Fails too when a second failed read of the same namespace within the TTL logs again,
+    or records no note."""
+    from clickhouse_connect.driver.exceptions import DatabaseError
+
+    from server.observability import degradations
+
+    class _Repo:
+        async def all_state(self, org: str, ns: str) -> dict[str, Any]:
+            raise DatabaseError("Code: 241. DB::Exception: Memory limit exceeded")
+
+    degradations.begin()
+    cc.invalidate_index_as_of("o", "ns1")
+    caplog.set_level("WARNING", logger=cc.logger.name)
+    assert await cc.index_as_of(_Repo(), "o", "ns1") == {}  # type: ignore[arg-type]
+    assert degradations.current() == ["code_index: as_of_unread (DatabaseError)"]
+    degradations.begin()
+    assert await cc.index_as_of(_Repo(), "o", "ns1") == {}  # type: ignore[arg-type]
+    assert degradations.current() == ["code_index: as_of_unread (DatabaseError)"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "code index freshness of o/ns1 unread: DatabaseError code 241"
+    ]
+
+
 def test_fold_skips_ops_whose_ids_are_not_unit_ids() -> None:
     from server.code.api.models_outcome import CodeOutcomeInput
     from server.code.app import outcome

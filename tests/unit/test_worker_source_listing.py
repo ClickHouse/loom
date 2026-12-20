@@ -154,6 +154,13 @@ class _Seen:
     inspect_marked: bool
 
 
+def _no_rates(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The budget reads, which ask the admin grant and are tested in
+    test_source_rate_views.py: none here, so `grants` counts the worker entry's alone."""
+    monkeypatch.setattr(source_ops, "_list_rates", AsyncMock(return_value={}))
+    monkeypatch.setattr(source_ops, "_fill_rate", AsyncMock())
+
+
 def _seen(
     monkeypatch: pytest.MonkeyPatch,
     rows: list[KnowledgeSource],
@@ -186,6 +193,7 @@ def _seen(
         caller.own.return_value = (ORG, caller.subject)
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(connected_accounts, "own_subject", caller.own)
+    _no_rates(monkeypatch)
     subject = caller.subject if isinstance(caller.subject, str) else "anon"
 
     async def read() -> list[_Seen]:
@@ -338,6 +346,7 @@ def test_a_listing_reads_the_callers_standing_once_for_every_registration(
         return role == Role.WRITER
 
     monkeypatch.setattr(authz, "row_in_scope", row_in_scope)
+    _no_rates(monkeypatch)
 
     async def listed() -> list[Any]:
         with acting_as(principal("viewer", subject=str(caller.subject), namespaces=(NS,))):
