@@ -300,17 +300,18 @@ people can read than the namespace's grants.
 folder of its name under `--out`: for an org admin, every namespace of the org but a
 restricted one it holds no grant on; else the namespaces the caller holds an active role
 on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
-exports its granted namespaces). The listing reads the namespace registry, and a write
-made without a token (auth off, as on Loom Lite by default) does not register its
-namespace, so export such a namespace with `loom export --namespace NS --out DIR/NS`,
-which writes the folder the import of `DIR` reads. For an org admin that includes every member's private
-namespaces, so check who can read the repository first. A listing that says it left
-namespaces out (a restricted namespace whose gate could not be read, a token's inherited
-namespaces) ends the export with exit 1 before any folder is written. Only namespaces
-of kind `memory` are exported; code-index, collection, tracker and benchmark namespaces
-are left out. Start from an empty directory: one that holds a single namespace's export
-(a root `index.md`) is read as that one bundle. A private git repository can then hold a
-whole Loom's memory:
+exports its granted namespaces). For an org admin that includes every member's private
+namespaces, so check who can read the repository first. An org admin's listing reads the
+namespace registry, and a write made without a token (auth off, as on Loom Lite by
+default) does not register its namespace: export such a namespace with
+`loom export --namespace NS --out DIR/NS`, which writes the folder the import of `DIR`
+reads. A listing that says it left namespaces out (a restricted namespace whose gate could not be
+read, a token's inherited namespaces) ends the export with exit 1 before any folder is
+written. Only namespaces of kind `memory` are exported; code-index, collection, tracker
+and benchmark namespaces are left out. The export refuses a folder that holds a single
+namespace's export (a root `index.md`), and the import refuses one that holds both, so
+start from an empty directory. A private git repository can then hold a whole Loom's
+memory:
 
 ```bash
 loom export --out ~/loom-memory
@@ -327,17 +328,20 @@ git clone <repository> ~/loom-memory
 loom import ~/loom-memory
 ```
 
-A namespace named outside the current naming rule (lowercase letters, digits and
-hyphens), which only an older namespace can hold, is refused as a new name by a Loom
-that stores nothing under it, so its folder imports only into a Loom that already holds
-that namespace.
+A namespace named outside the naming rule (lowercase letters, digits and hyphens), which
+an older namespace or one written with auth off can hold, is not exported with the
+others: the export names it and exits 1, since such a name (`a/b`, `..`, `Team` beside
+`team`) is not a folder the import of `DIR` reads back. Export it with `--namespace` and
+`--out` of a folder of its own, and import that folder with `--namespace`. A Loom that
+stores nothing under such a name refuses it as a new namespace.
 
 The rows are stored with an `okf:` source trace and `source_class: imported`, unless a
 file declares `derived` or `external`, because the new machine's Loom did not see them
 written. Raw chunks and session digests travel too, under the agent `okf-import` (or
-`--agent`), and the importing Loom embeds them again on every import: pass `--no-evidence`
-to later imports to skip that cost. An import after a later pull writes the new and
-changed rows, and nothing for a row that has not changed.
+`--agent`) rather than their facts' writer, so search does not link a chunk to its fact
+and deleting a restored fact leaves its chunks. The importing Loom embeds them again on
+every import: pass `--no-evidence` to later imports to skip that cost. An import after a
+later pull writes the new and changed rows, and nothing for a row that has not changed.
 
 Deletes reach the other machine only through `--prune`, which needs `--agent`: a machine
 that follows another imports every run, its first included, with the same agent, such as

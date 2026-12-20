@@ -71,7 +71,7 @@ from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
 from server.core.http_redirects import drop_location
-from server.core.naming import SENTINEL
+from server.core.naming import SENTINEL, fits_rule
 from server.memory.domain import okf_bundle as okf
 from server.memory.domain import okf_evidence as okf_ev
 from server.memory.domain import okf_lint
@@ -888,9 +888,16 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    out_dir = Path(args.out)
+    if not args.namespace and _bundle_root(out_dir):
+        print(
+            f"{out_dir} holds one namespace's export (its index.md): export every namespace "
+            "into an empty folder, or pass --namespace",
+            file=sys.stderr,
+        )
+        return 2
     token = _resolve_token(args)
     org = _resolve_org(args, token)
-    out_dir = Path(args.out)
     if args.namespace:
         return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
     # Every memory namespace, each into a folder of its name, which `loom import` reads back.
@@ -903,11 +910,22 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         print(
             "no memory namespace is listed for this token: nothing exported (a namespace "
             "it reads but is not listed, under a `*` claim or written without a token, "
-            "exports with --namespace)"
+            f"exports with --namespace NS --out {out_dir / 'NS'})"
         )
     rc = 0
     for namespace in names:
         print(f"{namespace}:")
+        if not fits_rule(namespace):
+            # A folder named so (`a/b`, `..`, `Team` beside `team`) is not one the import
+            # of the folder reads back, or not one every file system keeps apart.
+            print(
+                f"  ✗ {namespace}: not a folder name the import reads back; export it with "
+                "--namespace and --out of a folder of its own, and import that folder "
+                "with --namespace",
+                file=sys.stderr,
+            )
+            rc = 1
+            continue
         try:
             done = asyncio.run(_export_namespace(args, token, org, namespace, out_dir / namespace))
         except RuntimeError as e:
@@ -1599,14 +1617,18 @@ def _bundles(root: Path, namespace: str | None) -> list[tuple[str | None, Path]]
     (a type folder's index has no frontmatter), named for its namespace, as `loom export`
     of every namespace writes them (only `namespace`'s when one is named); `root` itself
     when its own `index.md` declares it or it holds no such folder."""
-    found = [
+    found = _namespace_folders(root)
+    if _bundle_root(root) or not found:
+        return [(namespace, root)]
+    return [b for b in found if namespace in (None, b[0])]
+
+
+def _namespace_folders(root: Path) -> list[tuple[str, Path]]:
+    return [
         (d.name, d)
         for d in sorted(root.iterdir())
         if d.is_dir() and not d.name.startswith(".") and _bundle_root(d)
     ]
-    if _bundle_root(root) or not found:
-        return [(namespace, root)]
-    return [b for b in found if namespace in (None, b[0])]
 
 
 def _bundle_root(d: Path) -> bool:
@@ -1631,6 +1653,14 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
     root = Path(args.path)
     if not root.is_dir():
         print(f"{root} is not a directory", file=sys.stderr)
+        return 2
+    if _bundle_root(root) and _namespace_folders(root):
+        # Read whole, the namespace folders' concepts would land in this one namespace.
+        print(
+            f"{root} holds one namespace's export and namespace folders beside it: import "
+            "each folder on its own",
+            file=sys.stderr,
+        )
         return 2
     bundles = _bundles(root, args.namespace)
     if not bundles:

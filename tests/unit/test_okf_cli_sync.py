@@ -1034,6 +1034,43 @@ def test_an_export_of_every_namespace_stops_on_a_listing_that_may_leave_some_out
     assert (tmp_path / "repo" / "work").exists() == (rc == 0)
 
 
+def test_every_namespace_does_not_mix_with_one_namespace_export_in_a_folder(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loom.put("okf-sync", "a")
+    repo = tmp_path / "repo"
+    _export(repo)  # one namespace's export at the root
+    deployment = _Deployment()
+    deployment["work"].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(["export", "--token", _TOKEN, "--org", "acme", "--out", str(repo)])
+    assert int(args.func(args)) == 2
+    assert not (repo / "work").exists()
+    # A folder that has come to hold both is not read whole into one namespace.
+    _export(repo / "work", namespace="work")
+    assert _run(repo, namespace="dst") == 2
+    assert deployment["dst"].writes() == []
+
+
+def test_a_namespace_whose_name_is_no_folder_name_is_refused_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    deployment = _Deployment()
+    for ns in ("team/alpha", "..", "Work", "work"):
+        deployment[ns].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    out = tmp_path / "out" / "repo"
+    args = parser.parse_args(["export", "--token", _TOKEN, "--org", "acme", "--out", str(out)])
+    assert int(args.func(args)) == 1
+    assert sorted(p.name for p in out.iterdir()) == ["work"]
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["repo"]
+    assert capsys.readouterr().err.count("not a folder name") == 3
+
+
 def test_an_export_of_an_org_with_no_memory_namespace_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
