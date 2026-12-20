@@ -20,6 +20,8 @@ sync_agent.probe(opps=["memory.search"])  # expect: call-arg
 not_awaited: dict[str, object] = agent.call("memory.search", {"query": "x"})  # expect: assignment
 unawaited_set = agent.memory.set("k", "v", on_expire="never")  # expect: arg-type
 unawaited_search = agent.memory.search("q", top_k="3")  # expect: arg-type
+unawaited_brief_list = agent.briefs.list(state="opened")  # expect: arg-type
+unawaited_brief_prefix = agent.briefs.list(key_prefixes="work/")  # expect: arg-type
 role = spec("memory.get").role  # expect: union-attr
 
 

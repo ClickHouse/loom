@@ -54,8 +54,27 @@ Coverage is computed after the per-row access check, from what the caller may re
 - An item whose access list excludes the caller is counted nowhere: not in `withheld`,
   not in `trimmed`, not in a leg's `hits`. A count of content the caller cannot see would
   tell them it exists.
+- A source note (`connect_to_read`, `source_withheld`) names a source in a collection the
+  caller reads, never an item of it or a count: `SourceNote` holds a name, a namespace
+  and a link, and refuses any other field. Who gets a note is the rule of the read that
+  adds it.
+- `recheck_unavailable` names only hits the answer serves; a hit a recheck drops leaves
+  no trace. No view cuts the list, so an agent can tell each served hit that was not
+  rechecked.
 - The summary sentence is built from those counts and from readable names, so it can
   reveal no more than the structured block.
+
+A read hands its notes to the builder in one `CoverageNotes` slot per answer:
+`SectionResult.notes` for a `search.query` section, `KnowledgeSearchOutput._coverage_notes`
+for a knowledge search. Several reads can note one answer, so each extends the slot with
+`CoverageNotes.add` and none assigns it. A copy of an output shares its slot, so an
+answer built from several searches takes a new slot that joins theirs
+(`CoverageNotes.joined`). A code scope's merged answer joins the repository search's
+notes whenever that search answered, even when none of its hits is served, so a
+repository source the caller must connect to read is still named; the glossary's pass
+joins its notes only once one of its passages is served, and otherwise discards them
+with its proofs. The notes' words (`NOTE_WORDS`, `recheck_words`)
+are in `read_envelope.py` with no port: every view renders them inside `summary`.
 
 ## Why the module is pure
 

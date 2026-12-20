@@ -866,7 +866,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, meeting and chat decisions, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                           |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
-| `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong.                                                                                                                                                                                                                                                                                                                                                       |
+| `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
 | `namespace.audit`                                                                              | Whether the namespace is used as a memory or as an object store: exact-key reads against searches, hash-shaped keys, double-encoded or oversized values, leases stored as memories, version churn, more vector rows than the scan ceiling. It also names the deployment's own state (kind `system_state`: missing telemetry, an indexing backlog), and skips the ledger checks rather than report them clean when the ledger recorded none of the calls behind the window's writes. Each finding carries a remedy. |
 | `memory.inspect`                                                                               | One user, agent or session: its own rows apart from the rest of the namespace, its calls in a window, and the guide, categories and extraction policy that create its memories ([below](#inspecting-one-user-agent-or-session)).                                                                                                                                                                                                                                                                                   |
 | `namespace.tune`                                                                               | Drafts of changes to the extraction rules, categories, guide and ontology that create the namespace's memories and to the chunking and extractor settings for its documents, each with its evidence and the write that would apply it; nothing is applied ([below](#drafting-changes-to-how-memories-are-made)).                                                                                                                                                                                                   |
@@ -1058,12 +1058,15 @@ drafts that wait for a person ([below](#document-drafts-in-the-worklist)), the
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
-for review ([below](#corrections-in-the-worklist)). The order of kinds is fixed and
+for review ([below](#corrections-in-the-worklist)). The `link_suggestion` kind is the
+pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
+rejects with `memory.suggestion_decide`
+([below](#link-suggestions-in-the-worklist)). The order of kinds is fixed and
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 changed evidence, changed upstreams, stale document sections, reports, stale
 verifications, reviews, meeting and chat decisions,
-proposals, duplicates, learnings, drafted answers, skill drafts, document drafts, suite
-drafts, questions, then corrections, so
+proposals, link suggestions, duplicates, learnings, drafted answers, skill drafts,
+document drafts, suite drafts, questions, then corrections, so
 what is served wrong comes first, then what waits unserved. The
 conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
@@ -1117,9 +1120,9 @@ ClickHouse to catch up
 A call that asks while that read runs is answered by the read after it,
 together with every other call that asked meanwhile, whoever made it: forty such calls
 at once, from one member of the namespace or from forty, cost two reads of each kind.
-The `upstream_changed`, `learning`, `question` and `correction` kinds are the exception:
-their answers depend on the caller, so each one's read is shared only by the calls of one
-caller under one principal.
+The `upstream_changed`, `link_suggestion`, `learning`, `question` and `correction` kinds
+are the exception: their answers depend on the caller, so each one's read is shared only
+by the calls of one caller under one principal.
 That read starts after the call asked, so the answer holds what the caller wrote before
 the call. Its statements run under the request of the call that asked first, which is
 the caller whose ClickHouse quota they count against. A read that fails is `unavailable`
@@ -1138,9 +1141,9 @@ steward when the steward cannot) and `steward_problem` (`unassigned`, `steward_r
 is "none" and `null` is "not known". A row that is a user's or a session's, a target with
 no assignment, a target whose stewardship was ended and an entry of another target kind
 name nobody: all three fields are `""`. An item of a memory is matched by its key and its
-agent, a document by its address alone. A report names a memory by its key alone: its
-entry names the steward of that key's rows, and `null` when rows of the key under
-different agents have different stewards. When the `review` kind is in `not_listed`, the
+agent, a document by its address alone. A report and a link suggestion name a memory by
+its key alone: such an entry names the steward of that key's rows, and `null` when rows
+of the key under different agents have different stewards. When the `review` kind is in `not_listed`, the
 stewards were not read: the fields are `null` on every item that is not a user's or a
 session's row and on every entry whose target is a memory or a document, and the two
 fallback fields are `null`. A user's or a session's row keeps `""`: stewardship never
@@ -1325,15 +1328,19 @@ row was verified, whichever is latest. A hypothesis upstream also changed when i
 refuted, and a requirement, hypothesis, experiment or decision upstream when it was set
 aside, even before the link was first declared, unless the resting row's own writer
 declared it after that
-([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+([upstream notes](../concepts/memory.md#when-what-a-fact-rests-on-changes)). A resting
+row set aside with reason `premise` and the upstream's key as its note also waits once
+that upstream is no longer refuted or set aside (`reinstated`). A decision upstream
+restored from a set-aside is not found by the listing, so that note shows only on the
+resting row's reads (`memory.get` and search).
 
 Each note is an entry: one resting row on one link. Its `target_key` and `ref` are the
 row's key and id, `agent`, `user_id` and `session_id` its writer identity, `state` the
-newest change (`revised`, `superseded`, `retired`, `expired`, `refuted` or `set_aside`),
-`waiting_since` when it happened, and `upstream` that change as `memory.get` lists it in
-`upstream_changes`: the upstream row, the link's relation, who changed it, the row that
-replaced it, what refuted it or why it was set aside (`cause`), and
-`also_settles_other_writers`, the live rows at the resting key that someone other than
+newest change (`revised`, `superseded`, `retired`, `expired`, `refuted`, `set_aside` or
+`reinstated`), `waiting_since` when it happened, and `upstream` that change as
+`memory.get` lists it in `upstream_changes`: the upstream row, the link's relation, who
+changed it, the row that replaced it, what refuted it or why it was set aside (`cause`),
+and `also_settles_other_writers`, the live rows at the resting key that someone other than
 the caller wrote with an open note on the same link. `upstream_changed_rows` counts the
 upstream rows that changed on the link, and `upstream_dependents_flagged` the notes the
 upstream key raised in the read. When the resting row is a requirement, hypothesis,
@@ -1465,6 +1472,37 @@ The kind counts memory rows alone. The documents of the namespace that hold the 
 content at two addresses, which `knowledge.dedup_list` lists, are found by grouping every
 live document by its content hash, a read that grows with the namespace's documents, so
 no worklist kind counts them.
+
+#### Link suggestions in the worklist
+
+The `link_suggestion` kind is the pending suggestions of the
+[suggestion pass](memory/link-suggestions.md): that a memory a coding session wrote is a
+requirement, hypothesis, experiment or decision, or that it links to another memory. It
+is listed to every viewer; a writer accepts a suggestion, which writes the kind or the
+edge, or rejects it, which stops it coming back (`settle_op: memory.suggestion_decide`,
+`settle_role: writer`). `total` counts them as `memory.suggestions` does with
+`count_only`: a suggestion on a session memory held for review is counted only for a
+caller who sees every held row, and the count can hold a suggestion whose rows the
+caller cannot read or that changed since.
+
+Each one is an entry, newest first, as `memory.suggestions` lists them: `target_kind` is
+`memory`, `target_key` the key the suggestion is listed under, `ref` the suggestion's
+id, `state` `pending`, `agent` `-` and `revision` null. `label` names a kind suggestion
+by its kind and status (`experiment (done)`) and a link by its relation's words and the
+key at its other end (`supports hyp:cache`, or `hyp:cache rests on this` for a link into
+the row). `waiting_since` is when the suggestion was made or last refreshed. A
+suggestion the caller may not be shown, because a row it names is unreadable or changed,
+is counted and never listed. An entry carries no text of either row, nor the model's
+reason or quote.
+
+An accept takes the suggestion's `content_sha256` as `approved_sha256`, which no entry
+carries: `loom call memory.suggestions limit:=100` lists the suggestions in the same
+order with their hashes. When no new suggestions are being made, the kind's
+`paused_reason` says why: `off` (switched off for the namespace or the deployment, or no
+model call can be made) or `cost_cap` (the suggestions' cost limit is reached: their
+share of the namespace's daily cost cap, the cap's last share spent by other work, or,
+with no cap, the fallback cap); it is null when they are, and on every other kind. `loom
+worklist` prints it as a sentence under the kind.
 
 #### Learnings in the worklist
 
@@ -1671,6 +1709,7 @@ loom worklist --namespace <ns> --kind stale_section        # the document sectio
 loom call namespace.worklist namespace=<ns> kinds:='["curator_draft"]'  # the curator's drafted answers, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["skill_draft"]'  # the skill drafts, for a writer
 loom worklist --namespace <ns> --kind suite_draft          # the suites whose draft cases wait, for an admin
+loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 ```
@@ -1683,10 +1722,12 @@ prints its key, its link's relation and its writer, and the user and session whe
 row names them. Under each memory a `settle:` line is its entry's `keep_call` as a
 ready `loom call memory.link ... reaffirm:=true`, and under a memory whose upstream was
 retired or expired a `remove:` line is a ready `loom call memory.link ...
-tombstone:=true` that removes the link; both name the namespace and each `--org`,
-`--server` and `--profile` given. Without `--json`, a last line counts the join requests
-of the org that wait for you to decide them, with `loom namespace requests`, which lists
-them.
+tombstone:=true` that removes the link. Under a memory set aside for its premise whose
+upstream holds again (`reinstated`), the `settle:` line keeps it set aside and a
+`restore:` line is a ready `loom call memory.set_aside ... restore:=true` that brings it
+back. Each names the namespace and each `--org`, `--server` and `--profile` given.
+Without `--json`, a last line counts the join requests of the org that wait for you to
+decide them, with `loom namespace requests`, which lists them.
 
 The call writes nothing. A token whose read scope is narrower than the namespace is
 refused (403 `AUTH_INSUFFICIENT`): the served counts have no user or session to narrow
@@ -2180,8 +2221,8 @@ most `LOOM_MENTOR_TTL_SECONDS`, so a grant given or ended, or a repository added
 removed, shows within that time of `code.repos` showing it; when the mentor cannot tell what the
 token reads, or a read its answer rests on failed, `available` is `null` and no code hint is
 told, and when it could not count the `code.*` calls, `code_index_unused` is not told.
-`tracker` is available only in the org the tracker sources belong to (`LOOM_TRACKER_ORG`), and
-only there does a hint name a tracker source. A tracker source added to or removed from the
+`tracker` is available only in an org that has a tracker source, and a hint names only that
+org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
 
 A response's hint never waits for a read. A call that finds no profile cached starts the

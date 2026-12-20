@@ -500,7 +500,9 @@ A turn, in order:
    next turn lists it again, and the turn ends with `listing: partial`. A reader that
    stops at its own bound leaves `more` true on its last page. That page is committed,
    and the turn ends with `listing: partial` too, so the source is due again at once and
-   the next turn goes on from the cursor.
+   the next turn goes on from the cursor. Time that ends once the listing's last page
+   is committed cuts no page: the listing is complete, and only the absence check that
+   follows it is cut.
 6. **Removals.** A page's observations ride its commits, at most 40 a commit, and the
    page's checkpoint is committed with the last of them. A commit that fails moves no
    cursor: the last commit carries the checkpoint of the last commit that landed, so the
@@ -527,16 +529,21 @@ failed after the move still names the id through `moved_to`. After `over_cap` or
 `over_budget` a listed document that holds no copy is not fetched. When a full listing
 leaves a copy unnamed, the engine asks the reader's `locate` about those documents, one
 at a time in listing order, and counts each id it names as listed, until no unnamed
-copy is left. The questions follow the listing and not what the turn stores, so the
-turn's deadline bounds them: a turn whose time ends first, before a question or inside
-one, reports no `absent` and still ends `complete`. The listing named every document,
-and a turn due again at once would ask the same questions. Its last commit carries
-`absence_cut`, so the server reads the listing as no evidence about the copies it did
-not name: a retirement the share guard holds stays held. The turn still answers its
-request, an acceptance included, and the source waits its interval: a request kept
-for the next turn would start it at once, to be cut at the same place. The commit op
-refuses `absence_cut` on a commit that is not `done` with `listing: complete` and no
-`error`, and on a turn that reported a copy `absent`.
+copy is left.
+
+The absence check, the read of every copy and those questions, follows what the source
+holds and lists and not what the turn stores, so the turn's deadline bounds it. A turn
+whose time ends before the check reported a copy reports no `absent` and still ends
+`complete`, whether the time ended by the commit of the listing's last page, inside the
+read or at a question. The listing named every document, and a turn due again at once
+would list the source from its start and run out of time at the same place. Its last
+commit carries `absence_cut`, so the server reads the listing as no evidence about the
+copies it did not name: a retirement the share guard holds stays held, and the source's
+`sync.cut_reason` is `absence_check`. The turn still answers its request, an acceptance
+included, and the source waits its interval: a request kept for the next turn would
+start it at once, to be cut at the same place. The commit op refuses `absence_cut` on a
+commit that is not `done`, on a listing that runs no absence check (one an `absent`
+observation is refused on), and on a turn that reported a copy `absent`.
 
 A listing is read whole when one call of `list_since` read it from its start to its
 end, its last page is `complete` and it named at least one document. A time-out, a

@@ -165,8 +165,8 @@ _RECENT = (
     "re-run before acting on a count of one."
 )
 # A document ingested from a file was cut from its extracted artifact: a text write
-# (knowledge.upsert, loom rechunk) re-cuts its rendered text and clears its format,
-# parser, coverage and ingestion, as knowledge.update_metadata refuses to.
+# (knowledge.upsert) re-cuts its rendered text and clears its format, parser, coverage
+# and ingestion, as knowledge.update_metadata refuses to; loom rechunk skips it.
 _INGESTED = (
     " For a document ingested from a file, download its original, upload it again and "
     "ingest it: writing its text would turn it into a text document."

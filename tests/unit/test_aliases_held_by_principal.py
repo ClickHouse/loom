@@ -202,7 +202,7 @@ def pg_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     ASCII letters alone, and a text with another character is read back); the statements
     sent, in order."""
     from server.auth import pg_sso_links
-    from server.core import mode_steps, pg
+    from server.core import mode_steps, pg, pg_grants
 
     sent: list[str] = []
     ascii_lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
@@ -224,7 +224,7 @@ def pg_head(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
-    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP})
+    monkeypatch.setattr(mode_steps, "_passed", {pg_grants.STEP, pg_sso_links.STEP})
     return sent
 
 
@@ -290,27 +290,53 @@ async def test_postgres_refuses_before_the_links_copy_has_passed(
     """A command run beside a booting server would find no link, and count a person whose
     email only a link verifies as no Loom principal."""
     from server.auth import pg_sso_links
-    from server.core import mode_steps
+    from server.core import mode_steps, pg_grants
 
     async def open_steps(steps: Any) -> list[str]:
         return list(steps)
 
-    monkeypatch.setattr(mode_steps, "_passed", set())
+    monkeypatch.setattr(mode_steps, "_passed", {pg_grants.STEP})
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
     with pytest.raises(mode_steps.StepOpen, match=pg_sso_links.STEP):
         await aliases.held_by_loom_principal(ORG, "late@example.com")
     assert len(pg_head) == 1  # the grants head alone
 
 
+async def test_postgres_refuses_before_the_grants_copy_has_passed(
+    pg_head: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The boot copies the grants after the links: a command run beside a boot stopped
+    between the two would miss a grant not copied yet, and count its holder as no Loom
+    principal. Once the step is recorded the check reads the head."""
+    from server.auth import pg_sso_links
+    from server.core import mode_steps, pg_grants
+
+    still_open = [pg_grants.STEP]
+
+    async def open_steps(steps: Any) -> list[str]:
+        return [s for s in steps if s in still_open]
+
+    monkeypatch.setattr(mode_steps, "_passed", {pg_sso_links.STEP})
+    monkeypatch.setattr(mode_steps, "open_steps", open_steps)
+    with pytest.raises(mode_steps.StepOpen, match=pg_grants.STEP):
+        await aliases.held_by_loom_principal(ORG, "head@example.com")
+    assert pg_head == []
+    still_open.clear()
+    assert await aliases.held_by_loom_principal(ORG, "head@example.com") is True
+    assert len(pg_head) == 1
+
+
 async def test_postgres_an_unreadable_head_raises(
     ch: LocalCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.core import pg
+    from server.auth import pg_sso_links
+    from server.core import mode_steps, pg, pg_grants
 
     async def down(*_: Any) -> Any:
         raise RuntimeError("head down")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch_rows", down)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_grants.STEP, pg_sso_links.STEP})
     with pytest.raises(RuntimeError, match="head down"):
         await aliases.held_by_loom_principal(ORG, "p1@example.com", ch=ch)

@@ -590,7 +590,7 @@ async def test_a_read_of_a_version_of_a_high_key_is_labelled_and_its_receipt_hol
     monkeypatch.setattr(past_time.store, "key_of_id", _ok(KEY))
     identity = {"org": "o", "namespace": "ns", "agent": "a"}
     notes: Notes = {}
-    token = read_receipts._notes.set(notes)
+    token = read_receipts._notes.set(read_receipts._Bag(notes))
     try:
         if op == "memory.get":
             asked = MemoryGetInput(**identity, memory_key="k", known_as_of=_ASKED)
@@ -668,7 +668,7 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     monkeypatch.setattr(id_namespace, "namespace_for_id", _namespace)
     monkeypatch.setattr(past_time, "read_keys", _read)
     asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
-    token = read_receipts._notes.set({})
+    token = read_receipts._notes.set(read_receipts._Bag())
     try:
         with read_filters_bound(None, scope):
             out = await handlers._memory_get_by_id_at(asked, INSTANTS)
@@ -790,7 +790,7 @@ async def test_a_read_by_id_on_clickhouse_alone_reads_its_key_once(
     monkeypatch.setattr(handlers, "_history_namespace_of_id", _history_namespace)
     monkeypatch.setattr(past_time, "read_keys", _read)
     asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
-    token = read_receipts._notes.set({})
+    token = read_receipts._notes.set(read_receipts._Bag())
     try:
         with read_filters_bound(None, scope):
             out = await handlers._memory_get_by_id_at(asked, INSTANTS)

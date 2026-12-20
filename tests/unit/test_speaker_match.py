@@ -70,6 +70,11 @@ def test_a_slack_member_id_matches_in_a_chat_and_not_in_a_meeting() -> None:
     assert _match(person, chat, text).basis == "slack_id"
     meeting, text = _map([("ana", "", "U0123ABC")], [("ana", 0, "hi")])
     assert _match(person, meeting, text).basis == ""
+    # An issue thread is a chat whose store ids are its tracker's: an id equal to the
+    # person's Slack id is not theirs.
+    issue = dataclasses.replace(chat, item_type="issue_thread")
+    found = _match(person, issue, text)
+    assert (found.basis, found.turn_ids, found.participants) == ("", (), ())
 
 
 def test_a_name_another_persons_email_holds_is_not_matched() -> None:
@@ -174,16 +179,21 @@ def test_a_turn_hash_ignores_spacing_and_case_and_not_a_word() -> None:
 
 
 def test_the_preview_hash_ignores_key_order() -> None:
-    a = sm.preview_sha256(
-        {"eng": {"u1": ["Ana", "Ana R."], "u2": []}, "ops": {"u3": ["Ana"]}},
-        {"eng": {"u1": ["h2", "h1"]}, "ops": {"u3": ["h3"]}},
+    eng = sm.preview_namespace_sha256({"u1": ["n1", "n2"], "u2": []}, {"u1": ["h2", "h1"]})
+    ops = sm.preview_namespace_sha256({"u3": ["n1"]}, {"u3": ["h3"]})
+    a = sm.preview_sha256({"eng": eng, "ops": ops})
+    assert eng == sm.preview_namespace_sha256(
+        {"u2": [], "u1": ["n2", "n1"]}, {"u1": ["h1", "h2"], "u2": []}
     )
-    b = sm.preview_sha256(
-        {"ops": {"u3": ["Ana"]}, "eng": {"u2": [], "u1": ["Ana R.", "Ana"]}},
-        {"ops": {"u3": ["h3"]}, "eng": {"u1": ["h1", "h2"]}},
-    )
-    assert a == b
-    assert a != sm.preview_sha256({"eng": {"u1": ["Ana"]}}, {"eng": {"u1": ["h1"]}})
+    assert a == sm.preview_sha256({"ops": ops, "eng": eng})
+    assert a != sm.preview_sha256({"eng": eng})
+    assert eng != sm.preview_namespace_sha256({"u1": ["n1"], "u2": []}, {"u1": ["h1", "h2"]})
+
+
+def test_a_label_hash_is_keyed_by_the_org_and_blank_for_a_blank_label() -> None:
+    assert sm.label_hash("acme", "Ana Ruiz") == ph.person_hash("acme", "name", "Ana Ruiz")
+    assert sm.label_hash("acme", "Ana Ruiz") != sm.label_hash("globex", "Ana Ruiz")
+    assert sm.label_hash("acme", "  ") == ""
 
 
 def test_a_decision_quotes_the_person_from_eight_words_on() -> None:

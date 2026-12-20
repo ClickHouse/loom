@@ -42,6 +42,11 @@ _purge_lag: list[tuple[float, float]] = []
 # A process reports the lag for this long after its pass read it: one whose worker moved
 # to another process stops reporting a stale age.
 _PURGE_LAG_FRESH_S = 3600.0  # not a setting: past a pass interval and its deadline
+# The card owners the catalogue leg left with copies not yet given their card's tags, and
+# when its pass counted them (Unix seconds), set at each pass of
+# `knowledge_source_governance` (`server/knowledge/app/catalog_leg.py`) and reported as
+# long as the purge lag.
+_tags_pending: list[tuple[int, float]] = []
 # (unit, orgs at or past the near share of a limit, when the pass counted them (Unix
 # seconds)), set by `org_usage_recount` (`server/identity/workers/org_usage_recount.py`) and
 # reported as long as the purge lag.
@@ -624,12 +629,12 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         (
             "size",
             "Pooled Postgres connections open in this process, including the latch proof "
-            "connection",
+            "and heartbeat connections",
         ),
         (
             "max",
             "Most pooled Postgres connections this process opens, excluding the latch proof "
-            "connection",
+            "and heartbeat connections",
         ),
         ("waiters", "Tasks waiting for a pooled Postgres connection in this process"),
         (
@@ -640,6 +645,12 @@ def _register_pg_pool_gauges(meter: Any) -> None:
             "latch_proof_max",
             "Pooled Postgres connections a serving process opens beside loom.pg.pool.max "
             "for its mirror latch proofs",
+        ),
+        ("heartbeat_in_use", "Pooled Postgres connections this process's heartbeat holds"),
+        (
+            "heartbeat_max",
+            "Pooled Postgres connections a serving process opens beside loom.pg.pool.max "
+            "for its instance heartbeat",
         ),
     ):
         meter.create_observable_gauge(
@@ -1143,6 +1154,16 @@ def _register_worker_gauges(meter: Any) -> None:
         "purged left every read, as the knowledge_document_purge pass last read it, aged "
         "since. 0 with none. Reported for an hour after that pass, by its process.",
         unit="s",
+    )
+
+    meter.create_observable_gauge(
+        name="loom.source.tags_pending",
+        callbacks=[_tags_pending_owners],
+        description="Sources and repository document sets whose copies do not all carry "
+        "their card's tags yet, as the knowledge_source_governance pass last left them; "
+        "mirrored sources are not counted. Reported for an hour after that pass, by its "
+        "process.",
+        unit="{owner}",
     )
 
     meter.create_observable_gauge(
@@ -1727,6 +1748,15 @@ def set_purge_lag(lag_s: float) -> None:
         pass
 
 
+def set_tags_pending(owners: int) -> None:
+    """Publish how many card owners the catalogue leg left pending. Never raises."""
+    try:
+        with _worker_failure_lock:
+            _tags_pending[:] = [(int(owners), time.time())]
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def set_quota_near(counts: Mapping[str, int]) -> None:
     """Publish how many orgs are near a limit in each unit. Never raises."""
     try:
@@ -1761,6 +1791,15 @@ def _purge_lag_age(_options: Any) -> Any:
         for lag, at in items
         if now - at <= _PURGE_LAG_FRESH_S
     ]
+
+
+def _tags_pending_owners(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    with _worker_failure_lock:
+        items = list(_tags_pending)
+    now = time.time()
+    return [Observation(n) for n, at in items if now - at <= _PURGE_LAG_FRESH_S]
 
 
 def _quota_near_orgs(_options: Any) -> Any:

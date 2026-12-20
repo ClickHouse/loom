@@ -22,11 +22,21 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class ModeView:
     select: str  # the Postgres-mode SELECT
-    reads: tuple[str, ...]  # the loom tables it reads
+    reads: tuple[str, ...]  # the loom tables and views it reads
 
 
-# The SQL surface's scope: the namespaces the SQL user was granted, less restricted ones and
-# the private ones. The same text as the migrations' views.
+# The SQL surface's scope and restricted namespaces, each source read once per query as a
+# scalar, as every migration's sql_v1 view reads them: under the Postgres authority the
+# sources read Postgres (`server.insights.app.sql_surface_pg`), never ClickHouse's frozen
+# `loom.sql_access`.
+_SOURCES = """WITH
+    (SELECT groupUniqArray((org, namespace)) FROM loom.sql_surface_scope) AS scope_rows,
+    (SELECT groupUniqArray((org, namespace)) FROM loom.sql_surface_restricted) AS restricted_rows,
+scope AS (SELECT r.1 AS org, r.2 AS namespace FROM (SELECT arrayJoin(scope_rows) AS r)),
+restricted AS (SELECT r.1 AS org, r.2 AS namespace FROM (SELECT arrayJoin(restricted_rows) AS r))"""
+
+# The namespaces the SQL user was granted, less restricted ones and the private ones. The
+# same text as the migrations' views.
 _SCOPE = """((org, namespace) IN (SELECT org, namespace FROM scope)
            OR org IN (SELECT org FROM scope WHERE namespace = '*')
            OR (SELECT count() FROM scope WHERE org = '*') > 0)
@@ -38,17 +48,7 @@ _SCOPE = """((org, namespace) IN (SELECT org, namespace FROM scope)
 # state row's when that names one (a saver). The merge join streams both sorted sides, so
 # the view holds no hash table of the state rows. An outer filter on org, namespace or
 # thread_id reaches both reads through the join keys.
-_CONVERSATIONS = f"""WITH scope AS
-(
-    SELECT org, namespace FROM loom.sql_access FINAL
-    WHERE user_name = currentUser() AND granted
-),
-restricted AS
-(
-    SELECT org, namespace FROM loom.namespaces FINAL WHERE classification = 'restricted'
-    UNION ALL
-    SELECT org, namespace FROM loom.code_repos FINAL WHERE classification = 'restricted'
-)
+_CONVERSATIONS = f"""{_SOURCES}
 SELECT
     c.org AS org, c.namespace AS namespace, c.agent AS agent,
     if(s.user_id NOT IN ('-', ''), s.user_id, c.user_id) AS user_id,
@@ -86,7 +86,12 @@ SETTINGS join_algorithm = 'full_sorting_merge', join_use_nulls = 0"""
 MODE_VIEWS: dict[str, ModeView] = {
     "sql_v1_conversations": ModeView(
         select=_CONVERSATIONS,
-        reads=("conversations", "conversation_states", "sql_access", "namespaces", "code_repos"),
+        reads=(
+            "conversations",
+            "conversation_states",
+            "sql_surface_scope",
+            "sql_surface_restricted",
+        ),
     ),
 }
 

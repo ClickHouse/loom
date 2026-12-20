@@ -37,7 +37,8 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from server.cli._apply import add_apply_flags
-from server.cli._ch import OrgFree, reads, run_connected, writes
+from server.cli._ch import ClickHouseUnreachable, OrgFree, reads, run_connected, writes
+from server.core.retirement import unfinished
 
 if TYPE_CHECKING:
     from server.erasure.app.replay import Restored
@@ -129,18 +130,22 @@ def _cmd_restore_cleanup(args: argparse.Namespace) -> int:
             )
         return 0
 
+    step = "check" if args.dry_run else "cleanup"
     try:
         return run_connected(_go, org_free=_restore_cleanup_org_free(args))
-    except Exception as e:  # noqa: BLE001 — maintenance errors must not print credentials or stored metadata
+    except ClickHouseUnreachable as e:  # a SystemExit, which `except Exception` misses
+        reason = str(e).strip().removeprefix("✗ ")  # the address tried and the driver's reason
+    except Exception as e:  # maintenance errors must not print credentials or stored metadata
+        if unfinished(e):
+            raise  # the command ran; `loom` prints the shutdown's line and its remedy
         from server.knowledge.app.connected_restore import failure_text
 
-        step = "check" if args.dry_run else "cleanup"
-        print(
-            f"connected-account or crawl restore {step} failed: {failure_text(e)}; "
-            "keep the deployment stopped",
-            file=sys.stderr,
-        )
-        return 1
+        reason = failure_text(e)
+    print(
+        f"connected-account or crawl restore {step} failed: {reason}; keep the deployment stopped",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def _restore_cleanup_org_free(args: argparse.Namespace) -> OrgFree:
@@ -488,8 +493,9 @@ async def _reconcile(
                 f"{behind} ClickHouse holds at an older version"
             )
             # A document's chunks live in ClickHouse alone: the restore lost those of every
-            # live head held here, which `loom rechunk` rebuilds from the stored content.
-            for line in _rechunk_lines(await knowledge_reconcile.held_sources()):
+            # live head held here, which `loom rechunk` cuts again from the stored text, and
+            # for an uploaded file a new ingest of its original.
+            for line in _held_source_lines(await knowledge_reconcile.held_sources()):
                 print(line)
     # Connection cleanup is fail-fast: no restored document may publish with
     # retained provider authority, even when an unrelated erasure replay can retry.
@@ -639,11 +645,11 @@ async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
     went back. A Postgres restored to before a head's copy ended copies again the
     ClickHouse rows that copy left, frozen; nothing reads those rows but the copy, so a
     ClickHouse restore leaves them as it finds them."""
-    from server.boot import COPY_COLLECTIONS, COPY_GRANTS, COPY_GROUPS
+    from server.boot import COPY_COLLECTIONS, COPY_GROUPS
     from server.core import mode_steps, pg_grants, pg_groups
 
     copies = {
-        COPY_GRANTS: pg_grants.copy_step(ch),
+        pg_grants.STEP: pg_grants.copy_step(ch),
         COPY_GROUPS: pg_groups.groups_copy_step(ch),
         COPY_COLLECTIONS: pg_groups.collections_copy_step(ch),
     }
@@ -909,22 +915,30 @@ def _print_times(steps: list[StepTime]) -> None:
 _RECHUNK_SOURCES = 20
 
 
-def _rechunk_lines(held: list[dict[str, Any]]) -> list[str]:
-    """The `loom rechunk` to run, once the deployment is up, for each held source: by
-    `--source-uri`, or for a namespace with many, the namespace (which re-embeds every
-    live document in it)."""
+def _held_source_lines(held: list[dict[str, Any]]) -> list[str]:
+    """What to run, once the deployment is up, for each held source: for an uploaded file,
+    which `loom rechunk` skips, a new ingest of its original; for any other, `loom rechunk`
+    by `--source-uri`, or for a namespace with many, the namespace (which rewrites only the
+    documents whose live chunks differ from a cut of their text)."""
     by_ns: dict[tuple[str, str], list[str]] = {}
-    for h in held:
-        by_ns.setdefault((h["org"], h["namespace"]), []).append(h["source_uri"])
     lines = []
+    for h in held:
+        if not h["uploaded"]:
+            by_ns.setdefault((h["org"], h["namespace"]), []).append(h["source_uri"])
+            continue
+        file = f", file {h['original_filename']}" if h["original_filename"] else ""
+        lines.append(
+            f"  to ingest again (an uploaded file, its chunks lost): org {h['org']}, "
+            f"namespace {h['namespace']}, source_uri {h['source_uri']}{file}"
+        )
     for (org, ns), uris in by_ns.items():
         base = f"loom rechunk --org {shlex.quote(org)} --namespace {shlex.quote(ns)}"
         if len(uris) <= _RECHUNK_SOURCES:
             lines += [f"  to re-chunk: {base} --source-uri {shlex.quote(u)} --apply" for u in uris]
         else:
             lines.append(
-                f"  to re-chunk: {base} --apply  ({len(uris)} sources; re-embeds every live "
-                "document of the namespace)"
+                f"  to re-chunk: {base} --apply  ({len(uris)} sources; reads every live "
+                "document of the namespace and rewrites the ones without their chunks)"
             )
     return lines
 

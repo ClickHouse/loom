@@ -63,6 +63,18 @@ _PERMISSION_FIELDS = "type,role,emailAddress,domain,allowFileDiscovery,deleted,v
 # A listing that also reads each file's permissions; the store leaves them out for a
 # file the account cannot share, and for a shared drive's files (`file_permissions`).
 LISTED_WITH_PERMISSIONS = f"{LISTED},permissions({_PERMISSION_FIELDS})"
+# The most of a native spreadsheet's export read: the store refuses larger exports itself.
+SHEETS_EXPORT_MAX_BYTES = 10 * 1024 * 1024  # not a setting: the store's own export limit
+_XLSX_EXPORT = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+# The comments one file's copy holds; the rest are counted, not read.
+COMMENTS_MAX = 500  # not a setting: a bound on one document's comments section
+_COMMENTS_PAGE = 100  # not a setting: the store's largest comments page
+# What a comment read asks for: author display names only, so a comment never brings an
+# email address into the text.
+COMMENT_FIELDS = (
+    "nextPageToken,comments(author(displayName),createdTime,content,deleted,"
+    "replies(author(displayName),createdTime,content,deleted))"
+)
 # A crawl's listing, which also reads whether the listing person owns each file
 # (`source_crawl.crawl_access`): one `owners` selector, never two on the same field.
 CRAWL_LISTED = (
@@ -449,6 +461,60 @@ async def export_markdown(token: Credential, file_id: str, *, max_bytes: int) ->
     return data.decode("utf-8", errors="replace")
 
 
+async def export_xlsx(token: Credential, file_id: str, *, max_bytes: int) -> bytes:
+    """A native spreadsheet exported as XLSX, every tab of it; TooLarge past `max_bytes`
+    or past the store's own export limit."""
+    return await get_capped(
+        get_client(),
+        _file_url(file_id, "/export"),
+        token,
+        f"export {file_id}",
+        max_bytes=max_bytes,
+        params={"mimeType": _XLSX_EXPORT},
+    )
+
+
+async def comments(
+    token: Credential, file_id: str, *, limit: int = COMMENTS_MAX, pace_s: float = PAGE_PACE_S
+) -> tuple[list[dict[str, Any]], bool]:
+    """The file's comments that are not deleted, oldest first, each with its replies that
+    are not deleted: at most `limit`, and whether the file holds more. No page is read
+    once `limit` are in. Pages are paced; a failure on any page raises."""
+    params = {"fields": COMMENT_FIELDS, "pageSize": str(_COMMENTS_PAGE)}
+    found: list[dict[str, Any]] = []
+    unread = False  # a page left unread once `limit` are in
+    while True:
+        data = await bearer_get(
+            get_client(),
+            _file_url(file_id, "/comments"),
+            token,
+            f"comments {file_id}",
+            params=params,
+        )
+        found.extend(_live(c) for c in data.get("comments") or [] if _shown(c))
+        page_token = data.get("nextPageToken")
+        if not isinstance(page_token, str) or not page_token:
+            break
+        if len(found) >= limit:
+            unread = True
+            break
+        params = {**params, "pageToken": page_token}
+        await asyncio.sleep(pace_s)
+    found.sort(key=lambda c: str(c.get("createdTime") or ""))
+    return found[:limit], unread or len(found) > limit
+
+
+def _shown(comment: Any) -> bool:
+    return isinstance(comment, dict) and not comment.get("deleted")
+
+
+def _live(comment: dict[str, Any]) -> dict[str, Any]:
+    """A comment with its deleted replies left out."""
+    replies = comment.get("replies")
+    kept = [r for r in replies if _shown(r)] if isinstance(replies, list) else []
+    return {**comment, "replies": kept}
+
+
 async def presentation(token: Credential, file_id: str, *, max_bytes: int) -> dict[str, Any]:
     """A native presentation's slides, shapes and speaker notes, its description
     read up to `max_bytes`."""
@@ -474,11 +540,14 @@ async def download(token: Credential, file_id: str, *, max_bytes: int) -> bytes:
 
 
 __all__ = [
+    "COMMENTS_MAX",
+    "COMMENT_FIELDS",
     "CRAWL_LISTED",
     "LISTED",
     "LISTED_WITH_PERMISSIONS",
     "MAX_PARENTS",
     "PAGE_PACE_S",
+    "SHEETS_EXPORT_MAX_BYTES",
     "CredentialRefused",
     "NotFound",
     "RateLimited",
@@ -487,9 +556,11 @@ __all__ = [
     "VendorError",
     "access_token",
     "any_subfolder",
+    "comments",
     "download",
     "drive_query",
     "export_markdown",
+    "export_xlsx",
     "file_meta",
     "file_permissions",
     "file_state",

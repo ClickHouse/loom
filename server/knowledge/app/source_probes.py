@@ -22,6 +22,7 @@ from server.clients._checked_access import CheckedAccess, Credential
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import (
     SAMPLE_ITEMS,
+    channel_items,
     include_in,
     include_mime_types,
     item_ids,
@@ -91,9 +92,9 @@ class CredentialRefused(Exception):
 
 def sample(items: list[dict[str, Any]], kind: str) -> list[dict[str, Any]]:
     """The items a probe checks: all of them, or the SAMPLE_ITEMS added last. Every
-    channel of a slack source (at most 50): whether each may be read at all is the
-    probe's answer."""
-    return items if kind == "slack" else items[-SAMPLE_ITEMS:]
+    channel item of a slack source (at most 50): whether each may be read at all is the
+    probe's answer; its follow item's channels are checked by each sync turn."""
+    return channel_items(items) if kind == "slack" else items[-SAMPLE_ITEMS:]
 
 
 async def _check_gdrive_item(

@@ -54,7 +54,7 @@ ENTRIES = [
 @pytest.fixture(autouse=True)
 def _registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repos, "configured_repos", lambda: list(ENTRIES))
-    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: {})
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: [])
 
 
 def _readable(unreadable: set[str] = frozenset(), unchecked: set[str] = frozenset()):  # type: ignore[assignment]

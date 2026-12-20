@@ -34,9 +34,9 @@ from tests.unit.clock_fake import ManualClock
 
 
 @pytest.fixture(autouse=True)
-def _no_code_orgs_reader(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Boot hands the code orgs' reader in; each test starts without one."""
-    monkeypatch.setattr(cell, "_code_orgs", None)
+def _no_operator_orgs_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Boot hands the operator orgs' reader in; each test starts without one."""
+    monkeypatch.setattr(cell, "_operator_orgs", None)
 
 
 def _cell_settings(monkeypatch: pytest.MonkeyPatch, name: str = "eu-1") -> None:
@@ -747,35 +747,17 @@ def test_a_clickhouse_only_tick_builds_no_cell_row(monkeypatch: pytest.MonkeyPat
     assert (written, called) == ([instances.TABLE], [])
 
 
-def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.MonkeyPatch) -> None:
-    written: list[str] = []
-
-    class _CH:
-        async def insert(self, table: str, rows: list) -> None:
-            raise ConnectionError("keeper")
-
-    async def _nothing(*_a, **_k) -> None:
-        return None
-
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
-    monkeypatch.setattr(instances.deployment_config, "check", _nothing)
-    monkeypatch.setattr(pg, "transaction", _transactions(written.append))
-    asyncio.run(_with_its_tasks(instances.tick(_CH(), term=None)))
-    assert written == [instances.org_registry.LOCAL_COMMIT, instances._UPSERT_CELL]
-
-
 @pytest.mark.parametrize("failing", ["loom.instances", "loom.cell_heartbeats"])
 def test_a_failed_sweep_leaves_the_other_tables_sweep_to_run(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """The instance keys in ClickHouse and, under the Postgres authority, the cell rows."""
+    """Under the Postgres authority the instance rows and the cell rows, both in Postgres:
+    no ClickHouse statement."""
     swept: list[str] = []
 
     class _CH:
         async def execute(self, sql: str) -> None:
-            swept.append(sql.split()[2])
-            if failing in sql:
-                raise ConnectionError("keeper")
+            raise AssertionError(sql)
 
     async def _execute(sql: str, *_args) -> str:
         swept.append(sql.split()[2])
@@ -915,13 +897,12 @@ def test_the_configured_orgs_hold_the_org_of_each_repository_entry_the_code_conf
     permanent. Checked against the code config itself."""
     from server.code.domain.index import repos
 
-    for field in ("oidc_jit_org", "tracker_org"):
-        monkeypatch.setattr(settings, field, "")
+    monkeypatch.setattr(settings, "oidc_jit_org", "")
     monkeypatch.setattr(settings, "self_signup", "off")
     monkeypatch.setattr(settings, "code_org", code_org)
     monkeypatch.setattr(settings, "code_repo", code_repo)
     monkeypatch.setattr(settings, "code_repos_json", repos_json)
-    monkeypatch.setattr(cell, "_code_orgs", repos.operator_orgs)
+    monkeypatch.setattr(cell, "_operator_orgs", repos.operator_orgs)
     kept = {r.org for r in repos._configured_from_env(settings, {})}
     assert set(cell.fingerprint("dep-1")["configured_orgs"]) == ({code_org} | kept) - {""}
 
@@ -934,7 +915,7 @@ def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
     it set, from boot on, and so does the workers child's cell state."""
     from server.code.domain.index import repos
 
-    for field in ("oidc_jit_org", "tracker_org", "code_org"):
+    for field in ("oidc_jit_org", "code_org"):
         monkeypatch.setattr(settings, field, "")
     monkeypatch.setattr(settings, "self_signup", "off")
     monkeypatch.setattr(settings, "cell", "")
@@ -943,7 +924,7 @@ def test_every_server_process_counts_the_code_orgs_with_or_without_loom_cell(
     monkeypatch.setattr(pg_profile, "require_authority", AsyncMock(return_value=None))
     asyncio.run(boot.require_storage_authority(object()))
     assert cell.fingerprint("dep-1")["configured_orgs"] == ["beta"]
-    monkeypatch.setattr(cell, "_code_orgs", None)
+    monkeypatch.setattr(cell, "_operator_orgs", None)
     monkeypatch.setattr(cell, "_deployment_id", "dep-1")
     monkeypatch.setattr(cell, "refresh", AsyncMock(return_value=True))
     monkeypatch.setattr(cell, "start_refresh_loop", lambda: "loop")

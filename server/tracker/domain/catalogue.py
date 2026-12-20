@@ -27,8 +27,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.settings import settings
-from server.tracker.domain.columns import INSTANCES
+from server.tracker.domain.columns import INSTANCE_VERSION, INSTANCES
 from server.tracker.domain.contract import SETTING_INPUT, ContractReport, lacking_in
+from server.tracker.domain.current import CURRENT, rule_needs
 
 PUBLIC = "public"
 RESTRICTED = "restricted"
@@ -351,6 +352,13 @@ class Template:
         )
 
 
+def current_table(t: Template) -> str | None:
+    """The snapshot table whose current rows `t` counts: the one whose rule inputs
+    (`current.rule_needs`) it needs. None for a template over no snapshot table, or over
+    one only in a part, which says what it counted itself."""
+    return next((table for table in CURRENT if set(rule_needs(table)) <= set(t.needs)), None)
+
+
 def step_needs(t: Template, params: Mapping[str, Any]) -> tuple[str, ...]:
     """`t.needs`, plus the inputs of each `needs_when` whose parameter is set (non-empty),
     each once in declaration order: two parameters may add the same input."""
@@ -426,11 +434,23 @@ def _of(table: str, cols: str) -> tuple[str, ...]:
 
 _ISSUES, _PRS, _INCIDENTS, _CASES = "github_issues", "github_prs", "core_incidents", "support_cases"
 # the instance snapshot table and its version column
-_INSTANCES, _VERSION = INSTANCES, "clickhouse_version"
+_INSTANCES, _VERSION = INSTANCES, INSTANCE_VERSION
 _LIFECYCLE, _MENTIONS = "slack_incidents", "rel_instance_mentions"
+
+
+def _current(table: str, *inputs: str) -> tuple[str, ...]:
+    """`inputs`, read over `table`'s current rows, after the inputs its rule decides on
+    (`current.rule_needs`), each once."""
+    return tuple(dict.fromkeys((*rule_needs(table), *inputs)))
+
+
 # A snapshot row without its counts reads as zero bugs and no gap: the
 # columns both snapshot templates, and the risk reader itself, need
-RISK_SNAPSHOT = ("component_risk_snapshot.total_bugs", "component_risk_snapshot.gap_ratio")
+RISK_SNAPSHOT = _current(
+    "component_risk_snapshot",
+    "component_risk_snapshot.total_bugs",
+    "component_risk_snapshot.gap_ratio",
+)
 # The inputs that read the incident a context names: its table, and the repository
 # whose numbers name it
 INCIDENT_HEAD = (_INCIDENTS, SETTING_INPUT + "incident")
@@ -445,7 +465,7 @@ _MENTIONS_SHOWN = _of(_MENTIONS, "spoken_name mention_count")
 # A customer's three parts; the template needs one of them whole
 _CUSTOMER_PARTS = (
     ("escalations", (_CASES, *_of(_CASES, "org_name created_at"))),
-    ("instances", (_INSTANCES, *_of(_INSTANCES, "org_name state"))),
+    ("instances", _current(_INSTANCES, *_of(_INSTANCES, "org_name state"))),
     ("incidents", (_LIFECYCLE, *_of(_LIFECYCLE, "affected_orgs created_at"))),
 )
 # The snapshot's columns a risk row shows beside its counts
@@ -510,7 +530,7 @@ TEMPLATES: dict[str, Template] = {
                     "url severity_level primary_component spoken_name version_affected "
                     "cloud_provider closed_at",
                 ),
-                *_of(_INSTANCES, f"{_VERSION} tier cloud snapshotted_at"),
+                *_of(_INSTANCES, f"{_VERSION} tier cloud"),
                 *_of(_LIFECYCLE, "title status resolved_at url"),
             ),
         ),
@@ -678,13 +698,12 @@ TEMPLATES: dict[str, Template] = {
             "version_exposure",
             "Cloud instances running this release",
             "instance dump",
-            needs=(_INSTANCES, *_of(_INSTANCES, f"{_VERSION} org_id")),
+            needs=_current(_INSTANCES, *_of(_INSTANCES, f"{_VERSION} org_id")),
             parts=(
                 ("running", _of(_INSTANCES, "state")),
                 ("by_tier", _of(_INSTANCES, "tier cloud state")),
                 ("top_orgs", _of(_INSTANCES, "org_name")),
             ),
-            shows=_of(_INSTANCES, "snapshotted_at"),
         ),
         Template(
             "version_limits",
@@ -692,7 +711,7 @@ TEMPLATES: dict[str, Template] = {
             "version_limits",
             "Instances pinned below a version, and why",
             "instance dump",
-            needs=(
+            needs=_current(
                 _INSTANCES,
                 *_of(_INSTANCES, "has_version_limit version_limit_max version_limit_reason org_id"),
             ),
@@ -1158,6 +1177,7 @@ __all__ = [
     "Plan",
     "Step",
     "Template",
+    "current_table",
     "extract_anchors",
     "parts_alone_lacking",
     "parts_lacking",

@@ -388,14 +388,11 @@ What a client gets with and without a plugin is in
   it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
   there names the grant to request, never omitting the namespace. A call with no token,
   on a single-user server, takes the install's namespace whatever org it names, as over
-  HTTP, except a `code.*` or `tracker.*` call, which takes neither the install's
-  namespace nor, where its `org` is optional, its org. `code.*` calls resolve to the
-  code plane instead. A `tracker.*` call whose `org` is optional and that names none
-  acts in the tracker org, as over HTTP: `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`.
-  With neither setting, a token's call gets the caller's org, as other ops do. A
-  `tracker.*` op whose `org` is required (`tracker.source.*`, `tracker.contract`) gets
-  the caller's org (over HTTP the call must name it); with no token, the tracker org
-  where one is set, where its sources live. A tracker tool lists its `namespace` as
+  HTTP, except a `code.*` call, which takes neither the install's namespace nor,
+  where its `org` is optional, its org, and resolves to the code plane instead, and a
+  `tracker.*` call, which takes the install's org but never its namespace. A
+  `tracker.*` call that names no org acts in the caller's org, as other ops do, since a
+  tracker namespace belongs to one org. A tracker tool lists its `namespace` as
   required and takes no default one, as over HTTP: it names a tracker index. On
   the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
@@ -926,7 +923,10 @@ cause and fix, is in the [errors reference](./errors.md).
   only the claim store is down, once the caller holds each role the first call's
   handler was admitted at on a namespace, and that of a call addressed by a row's id
   once the caller also holds the op's role on the namespace that held the row;
-  otherwise the call runs and its result carries no `_meta.idempotentReplay`.
+  otherwise the call runs and its result carries no `_meta.idempotentReplay`. A
+  duplicate sent while the first call with the key still runs is a tool result with
+  `isError: true` whose `structuredContent` holds `code: "IDEMPOTENT_IN_PROGRESS"`,
+  `in_progress: true` and `retry_after_s: 1`.
 
 ## Exporting the action schema
 

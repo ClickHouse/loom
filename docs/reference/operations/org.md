@@ -306,6 +306,34 @@ The org's default retention; 0 when it was never set.
 | `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
 | `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
 
+## `org.scim.issue`
+
+`POST /v1/org.scim.issue` · not served over MCP · role `org_admin` · write, no replay · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose SCIM tokens these are: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the token provisions people of. |
+| `token` | `str` | The bearer token the org's identity provider sends; answered only here, never again. |
+| `token_id` | `str` | The token's id, which org.scim.revoke takes. |
+| `scim_url` | `str` | The SCIM base URL on the org's host, where alone the token is accepted. |
+
+## `org.scim.revoke`
+
+`POST /v1/org.scim.revoke` · not served over MCP · role `org_admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose SCIM tokens these are: the caller's own. |
+| `token_id` | `str` | `''` | The token to revoke, as org.scim.issue answered it; empty revokes all. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `revoked` | `int` | How many live tokens this call revoked. |
+
 ## `org.set_model_calls`
 
 Switch the org's model calls off or on.

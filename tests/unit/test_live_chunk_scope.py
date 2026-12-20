@@ -683,6 +683,40 @@ def test_the_probe_reads_at_most_its_row_bound_and_finds_nothing_past_it() -> No
         probe()
 
 
+def test_the_live_inputs_read_names_digests_in_chunk_order_at_its_addresses() -> None:
+    """Fails when the read of a re-chunk's live inputs takes a retired, erased, other
+    model's or unembedded chunk, orders them otherwise than by chunk, reads the
+    namespace's every retired ingestion, or writes an address into the statement's text
+    or parameters."""
+    uris = ["doc/one", 'doc/"two"']
+    ch = RecordingCH().on("embed_input_sha256", [{"source_uri": "doc/one", "inputs": ["a", "b"]}])
+    got = asyncio.run(chunks_repo.live_inputs("o", "a", MODEL, 8, uris, ch=ch))
+    assert got == {"doc/one": ["a", "b"]}
+    (statement,) = ch.calls
+    sql = statement.sql
+    assert "doc_superseded_at IS NULL" in sql
+    assert "arrayMap(c -> c.2, arraySort(groupUniqArray((chunk_idx, embed_input_sha256))))" in sql
+    assert (
+        " AND embedding_model = {em:String} AND source_uri IN (SELECT source_uri FROM listed)"
+        " AND embedding_dim = {dim:UInt16}" in sql
+    )
+    assert sql.endswith(" GROUP BY source_uri LIMIT {n:UInt32}")
+    (scope,) = _subquery_scopes(sql)
+    assert scope.endswith(" AND source_uri IN (SELECT source_uri FROM listed)")
+    assert not _left_out_unfixed(sql, statement.params)
+    assert statement.params == {"org": "o", "ns": "a", "em": MODEL, "dim": 8, "n": 2}
+    assert not any(u in sql for u in uris)
+    files = {f.name: (f.structure, f.data) for f in statement.external_data.files}
+    assert files == {
+        "listed": (
+            "source_uri String",
+            b'{"source_uri": "doc/one"}\n{"source_uri": "doc/\\"two\\""}',
+        )
+    }
+    assert asyncio.run(chunks_repo.live_inputs("o", "a", MODEL, 8, [], ch=ch)) == {}
+    assert len(ch.calls) == 1
+
+
 def test_a_lookup_of_nothing_or_at_no_address_sends_no_statement() -> None:
     assert _reuse_lookup(source_uris=[]) == []
     ch = RecordingCH(strict=False)

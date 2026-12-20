@@ -39,11 +39,15 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, ...], Any]:
     """loom.runtime_overrides' `setting` rows as `put`, `clear` and `load` see them."""
     rows: dict[tuple[str, ...], Any] = {}
 
-    async def put(kind: str, key: tuple[str, ...], value: Any, *, ch: Any = None) -> None:
+    async def put(
+        kind: str, key: tuple[str, ...], value: Any, *, ch: Any = None, default: Any = None
+    ) -> None:
         assert kind == so.KIND
         rows[key] = value
 
-    async def clear(kind: str, key: tuple[str, ...], *, ch: Any = None) -> None:
+    async def clear(
+        kind: str, key: tuple[str, ...], *, ch: Any = None, default: Any = None
+    ) -> None:
         rows.pop(key, None)
 
     async def load(*, ch: Any = None) -> ro.Snapshot:

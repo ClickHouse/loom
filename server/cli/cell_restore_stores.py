@@ -20,7 +20,7 @@ async def identity(ch: Any, conn: Any) -> dict[str, Any]:
 
 
 def check_descriptor(value: dict[str, Any], recorded: dict[str, Any]) -> None:
-    from server.code.domain.index import repos
+    from server.boot import operator_orgs
 
     if value["cell"] != settings.cell or value["deployment_id"] != recorded["deployment_id"]:
         raise ValueError("directory cell identity differs from this configuration")
@@ -29,7 +29,7 @@ def check_descriptor(value: dict[str, Any], recorded: dict[str, Any]) -> None:
         settings.document_s3_prefix if settings.document_s3_bucket else "",
     ):
         raise ValueError("directory bucket name or prefix differs from this configuration")
-    cell.set_code_orgs(repos.operator_orgs)
+    cell.set_operator_orgs(operator_orgs)
     mine = cell.fingerprint(recorded["deployment_id"])
     if value["current_fp"] is not None and not any(
         cell.matches(mine, cell.json_object(value[key])) for key in ("current_fp", "next_fp")

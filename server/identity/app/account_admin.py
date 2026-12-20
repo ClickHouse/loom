@@ -13,7 +13,7 @@ from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 
-from server.auth import agents, machines, revocation, sso_links
+from server.auth import agents, machines, namespace_rows, revocation, sso_links
 from server.auth.grant_claims import (
     account_change,
     bot_change,
@@ -76,7 +76,7 @@ async def adopt_plan(
         raise ValueError(
             f"no unlinked account at {domain} has email {', '.join(sorted(unmatched))}"
         )
-    on_sso = await sso_links.reached_by_sso(list(by_email))
+    idp_reaches_now = await sso_links.reached_by_sso(list(by_email))
     return [
         {
             "email": email,
@@ -86,7 +86,7 @@ async def adopt_plan(
             "created_at": str(r["created_at"])[:10],
             "skip": "left out by the operator"
             if email.lower() in left_out
-            else _skip_reason(accounts, email in on_sso),
+            else _skip_reason(accounts, idp_reaches_now.get(email)),
         }
         for email, accounts in by_email.items()
         for r in accounts
@@ -102,10 +102,18 @@ async def _admitted(orgs: Iterable[str], admit: Admit | None) -> set[str]:
     return {org for org in found if await admit(org)}
 
 
-def _skip_reason(accounts: list[dict[str, Any]], on_sso: bool) -> str:
-    """Each of these would land an SSO sign-in on someone else's subject, or on none."""
-    if on_sso:
+def _skip_reason(accounts: list[dict[str, Any]], idp_reaches_now: bool | None) -> str:
+    """Each of these would land an SSO sign-in on someone else's subject, or on none.
+    `idp_reaches_now`: True when the deployment's own IdP reaches an SSO account or a link
+    naming the address now, False when only an org's connection does, None when none names
+    it (`sso_links.reached_by_sso`)."""
+    if idp_reaches_now:
         return "already signs in with SSO; link by its password instead"
+    if idp_reaches_now is False:
+        # Only an org's own connection reaches it now. A password link through the
+        # deployment's IdP would leave that IdP reaching two accounts for the address once
+        # the connection is turned off, so this reason advises none.
+        return "already signs in with SSO through an org's own connection"
     if len({a["org"] for a in accounts}) > 1:
         return "accounts in several orgs"
     if len({a["owner_email"] for a in accounts}) > 1:
@@ -168,7 +176,8 @@ async def _verified_elsewhere(org: str, namespace: str, email: str) -> bool:
     if pg.enabled():
         rows = await pg.fetch_rows(
             "SELECT 1 AS held FROM loom.namespaces AS n WHERE n.org = $1 AND n.namespace <> $2"
-            f" AND n.active AND n.contact_email = $3 AND {pg_grants.VERIFIED_EMAIL} LIMIT 1",
+            f" AND n.active AND {pg_registry.exactly('n.contact_email', '$3')}"
+            f" AND {pg_grants.VERIFIED_EMAIL} LIMIT 1",
             org,
             namespace,
             email,
@@ -194,7 +203,10 @@ async def _account_naming(email: str) -> dict[str, Any] | None:
 
     if pg.enabled():
         rows = await pg_registry.select(
-            ("org", "namespace"), "contact_email = $1 AND active", email, limit=1
+            ("org", "namespace"),
+            f"{pg_registry.equals('contact_email', '$1')} AND active",
+            email,
+            limit=1,
         )
         return rows[0] if rows else None
     return await get_client().query_one(
@@ -360,7 +372,6 @@ async def link_account(
     under the account and email claims. `admit` is `link_plan`'s, asked before
     anything is written."""
     from server.auth import identity_index
-    from server.auth.authz import identity_write
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
     from server.core import leases
     from server.core.ch import get_client
@@ -383,17 +394,14 @@ async def link_account(
             await sso_links.unlink(was, [(org, namespace)], by)
         old = str(row.get("contact_email") or "")
         await identity_index.account_added(email, org, role="member", verified=True)
-        if pg.enabled():
-            await pg_registry.change(
-                org, namespace, lambda held: held and {**held, "contact_email": email}
-            )
-        else:
-            # Insert-as-replace carrying every other column forward.
-            with identity_write(org):
-                await get_client().insert(
-                    "loom.namespaces",
-                    [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
-                )
+        # Insert-as-replace carrying every other column forward.
+        linked = {**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}
+        await namespace_rows.write(
+            org,
+            [linked],
+            edit=lambda held: held and {**held, "contact_email": email},
+            ch=get_client(),
+        )
         await sso_links.link(email, [(org, namespace)], by)
     if old and old != email:
         await identity_index.account_gone(old, org)

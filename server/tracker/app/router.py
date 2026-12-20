@@ -26,6 +26,7 @@ from typing import Any
 
 from server.tracker.app import source as tsource
 from server.tracker.domain import catalogue as cat
+from server.tracker.domain.current import counted_text
 from server.tracker.domain.errors import NotProvided, TrackerUnavailable
 from server.tracker.store.source import TrackerSource
 
@@ -112,6 +113,9 @@ class Section:
     lacking: list[str] = field(default_factory=list)
     # part → its inputs the source lacks: the parts the answer leaves out
     parts_not_provided: dict[str, list[str]] = field(default_factory=dict)
+    # empty, over a snapshot table's current rows: what the read counted, which a served
+    # section's rows say themselves
+    counted: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -130,6 +134,8 @@ class Section:
             out["lacking"] = list(self.lacking)
         if self.parts_not_provided:
             out["parts_not_provided"] = {k: list(v) for k, v in self.parts_not_provided.items()}
+        if self.counted:
+            out["counted"] = dict(self.counted)
         return out
 
 
@@ -219,6 +225,8 @@ async def _run_step(
         _record_not_provided(t.name, part)
     sec.rows = _jsonable(rows)
     sec.status = "empty" if _empty(rows) else "served"
+    if sec.status == "empty" and (table := cat.current_table(t)):
+        sec.counted = source.counted(table)
     sec.ms = round((time.monotonic() - started) * 1000.0, 1)
     _record(sec, sec.ms, restricted)
     return sec
@@ -286,9 +294,10 @@ async def _call_reader(
         return await reader(org, ns, p["test_name"], limit=lim)
     if t.name == "component_risk":
         rows = await reader(org, ns, p.get("components") or [])
-        return [
+        return [  # a component without a current row maps to what was counted alone
             {"component": k, **{kk: _jsonable(vv) for kk, vv in v.items() if kk != "component"}}
             for k, v in rows.items()
+            if v.get("snapshot_date")
         ]
     if t.name == "area_open_issues":
         # The board's cell — its severities ride along and the
@@ -389,6 +398,18 @@ def _d(v: Any) -> str:
     return str(v or "")[:10]
 
 
+def _as_of(d: dict[str, Any]) -> str:
+    """When the newest current row a read counted was snapshotted, as " at 2026-09-15";
+    "" when it counted none, which its count says."""
+    return f" at {_d(d['snapshot_at'])}" if d.get("snapshot_at") else ""
+
+
+def _counted(counted: dict[str, Any] | None) -> str:
+    """What a read over a snapshot table's current rows counted ("; counted: ..."); "" for
+    any other read."""
+    return f"; counted: {counted_text(counted)}" if counted else ""
+
+
 def render_lines(ans: TrackerAnswer, *, max_rows: int = 5) -> list[str]:
     """Prose lines a record answer can carry: a head per served section and
     up to `max_rows` cited rows; a `restricted_required` section is one line
@@ -410,6 +431,8 @@ def render_lines(ans: TrackerAnswer, *, max_rows: int = 5) -> list[str]:
             continue
         if s.status == "served":
             lines.extend(_served_lines(s, max_rows))
+        elif s.counted:  # an empty read over current rows still says what it counted
+            lines.append(f"{s.title}: none (searched {s.template}{_counted(s.counted)}).")
         lines.extend(
             f"{s.title}: {part} not provided, it needs {', '.join(inputs)} (template {s.template})."
             for part, inputs in s.parts_not_provided.items()
@@ -423,8 +446,10 @@ def _served_lines(s: Section, max_rows: int) -> list[str]:
         return _render_dict(s, rows, max_rows)
     if s.template == "severity_board":
         return _render_board(s, rows, max_rows)
+    # rows read over a snapshot table's current rows say what they counted
+    counted = _counted(rows[0].get("counted")) if rows and isinstance(rows[0], dict) else ""
     return [
-        f"{s.title} ({len(rows)} shown; searched {s.template}):",
+        f"{s.title} ({len(rows)} shown; searched {s.template}{counted}):",
         *("- " + _row_line(s.template, r) for r in rows[:max_rows]),
     ]
 
@@ -493,7 +518,7 @@ def _row_line(template: str, r: dict[str, Any]) -> str:
     if template == "version_limits":
         return (
             f"cap {r.get('max') or '?'}: {r.get('instances')} instance(s) "
-            f"in {r.get('orgs')} org(s) — "
+            f"in {r.get('orgs')} org(s){_as_of(r)} — "
             f"{r.get('reason') or 'no reason recorded'}"
         )
     if template == "duplicates":
@@ -604,9 +629,10 @@ def _render_dict(s: Section, d: dict[str, Any], max_rows: int) -> list[str]:
         if "instances" in d:
             inst = d["instances"] or {}
             said.append(
-                f"{inst.get('count', 0)} instance(s) ({inst.get('running', 0)} running; versions "
-                f"{', '.join(inst.get('versions') or []) or 'n/a'}; "
-                f"tiers {', '.join(inst.get('tiers') or []) or 'n/a'})"
+                f"{inst.get('count', 0)} instance(s){_as_of(inst)} ({inst.get('running', 0)} "
+                f"running; versions {', '.join(inst.get('versions') or []) or 'n/a'}; "
+                f"tiers {', '.join(inst.get('tiers') or []) or 'n/a'}"
+                f"{_counted(inst.get('counted'))})"
             )
         if "incidents" in d:
             said.append(f"{len(d['incidents'])} incident(s) affecting them")
@@ -623,7 +649,7 @@ def _render_dict(s: Section, d: dict[str, Any], max_rows: int) -> list[str]:
         running = f"({d['running']} running) " if "running" in d else ""
         lines.append(
             f"Release {d.get('version')}: {d.get('instances')} instance(s) {running}"
-            f"across {d.get('orgs')} org(s), snapshot {_d(d.get('snapshot'))}."
+            f"across {d.get('orgs')} org(s){_as_of(d)}{_counted(d.get('counted'))}."
         )
         for r in (d.get("by_tier") or [])[:max_rows]:
             lines.append(

@@ -63,6 +63,8 @@ def test_a_method_comment_says_only_what_the_registry_declares() -> None:
             traits.append("read-only")
         if op.idempotent and not op.read_only:
             traits.append("Idempotency-Key")
+        if not op.replays and not op.read_only:
+            traits.append("no replay")
         if op.maturity != "stable":
             traits.append(op.maturity)
         assert f"# `{op.name}` ({', '.join(traits)})." in lines, op.name

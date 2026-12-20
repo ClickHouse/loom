@@ -91,8 +91,9 @@ EXEMPT: dict[str, str] = {
         "name, which the check reads"
     ),
     "loom.speaker_erasure_items": (
-        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
-        "content; read only by the saga of the erasure id they were written for, which a "
+        "a speaker erasure's write-ahead lists and a person preview's record: addresses, "
+        "revisions, hashes and decision keys, no content; read only by the saga of the "
+        "erasure id, or the confirmation of the preview id, they were written for, which a "
         "later owner of the name does not carry, and aged out by their TTL"
     ),
     "loom.idempotency": _STORED_ANSWER,
@@ -133,6 +134,10 @@ EXEMPT: dict[str, str] = {
         "is that namespace's, naming only an address here"
     ),
     "loom.document_link_targets": "the reverse index of loom.document_links, filled by its view",
+    "loom.decision_proposals": (
+        "a proposal belongs to a decision with the matching key, whose rows the lookup "
+        "reads; the cited namespace identifies the document it quotes"
+    ),
     "loom.decision_sources": (
         "an edge belongs to a decision with the matching memory id, whose rows the lookup "
         "reads; the cited namespace identifies the document on that edge"
@@ -218,6 +223,7 @@ PG_EXEMPT: dict[str, str] = {
     ),
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.namespaces": "the registry's head, which every path reads before the check",
+    "loom.namespace_types": _CONFIG,
     "loom.memory_deliveries": "which targets a revision still owes; beside its journal row",
     "loom.memory_unconfirmed": "rows not yet seen on every replica; keys and versions",
     "loom.memory_journal_floor": (

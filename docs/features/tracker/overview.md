@@ -5,7 +5,7 @@ seo:
 
 # Issue duplicate checks and regression candidates for agents
 
-With `LOOM_TRACKER_ORG` set and a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
+With a registered source, Loom lets agents check whether a bug is already reported and rank changes that may
 have introduced a regression, using tracker records and indexed PR history.
 For a repository
 with indexed PR history and no tracker, use
@@ -76,8 +76,9 @@ access model is in
 
 ## The operations
 
-All tracker ops take `org` (default `LOOM_TRACKER_ORG`) and a required `namespace`: a
-tracker namespace, or a code namespace bound to one. Over MCP each op is a `loom_<op>` tool
+All tracker ops take `org` (default: the caller's) and a required `namespace`: a
+tracker namespace, or a code namespace bound to one. Each org has its own tracker
+sources and namespaces, and a call reads only its own org's. Over MCP each op is a `loom_<op>` tool
 (`loom_tracker_duplicate_check`). The `tracker` toolset lists the question ops;
 `tracker.contract` and `tracker.source.*` are callable by name.
 
@@ -365,7 +366,6 @@ operator's form are in [adding a tracker source](record-contract.md#adding-a-tra
 
 | Setting                                                      | Default  | Effect                                                                                                                                                                           |
 | ------------------------------------------------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_TRACKER_ORG`                                           | `""`     | the org tracker namespaces belong to; empty = no tracker namespace serves                                                                                                        |
 | `LOOM_TRACKER_LIVE_SERVE`                                    | on       | kill switch: off = every tracker read answers `tracker_unavailable`                                                                                                              |
 | `LOOM_TRACKER_LIVE_BUDGET_MS`, `LOOM_TRACKER_LIVE_TIMEOUT_S` | 300, 1.5 | caller-side budget of a read that names none, and its remote `max_execution_time` ([across a WAN](../../guides/performance-tuning.md#tracker-and-enrichment-reads-across-a-wan)) |
 | `LOOM_TRACKER_CIRCUIT_FAILURE_THRESHOLD`, `_COOLDOWN_S`      | 3, 120   | consecutive failures that open a source's breaker, and how long it stays open                                                                                                    |

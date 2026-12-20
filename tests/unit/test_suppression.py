@@ -275,7 +275,14 @@ async def test_after_write_audits_each_entry_and_waits_for_each_held_one(
     s = suppression.Suppressor.of(ORG, [_entry("sx_1", ANA), _entry("sx_2", ben)])
     dropped = s.apply(_meeting(), held=False)
     await suppression.after_write(
-        ORG, "eng", ADDRESS, dropped, hold_ids=(), source_name="zoom", actor="system:sync"
+        ORG,
+        "eng",
+        ADDRESS,
+        dropped,
+        hold_ids=(),
+        source_name="zoom",
+        source_id="src-1",
+        actor="system:sync",
     )
     assert [(a["entry_id"], a["turns"]) for a in audited] == [("sx_1", 2), ("sx_2", 1)]
     assert {a["event"] for a in audited} == {suppression.SUPPRESSED_EVENT}
@@ -284,7 +291,14 @@ async def test_after_write_audits_each_entry_and_waits_for_each_held_one(
     audited.clear()
     held = s.apply(_meeting(), held=True)
     await suppression.after_write(
-        ORG, "eng", ADDRESS, held, hold_ids=(7,), source_name="zoom", actor="system:sync"
+        ORG,
+        "eng",
+        ADDRESS,
+        held,
+        hold_ids=(7,),
+        source_name="zoom",
+        source_id="src-1",
+        actor="system:sync",
     )
     assert audited == []
     assert [w["suppression_entry"] for w in waits] == ["sx_1", "sx_2"]

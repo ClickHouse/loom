@@ -66,6 +66,34 @@
   },
   {
     "cli": "sdk",
+    "words": ["sources", "rules", "add"],
+    "ops": ["knowledge.source.inspect", "knowledge.source.set_rules"],
+    "json": true,
+    "refusal_exit": 1,
+    "example": [
+      "sources",
+      "rules",
+      "add",
+      "--namespace",
+      "eng",
+      "--name",
+      "eng-chat",
+      "--author",
+      "U0123ABCD",
+      "--dry-run",
+      "--json"
+    ],
+    "answers": {
+      "knowledge.source.set_rules": {
+        "name": "eng-chat",
+        "previews": [{ "index": 0, "kind": "author", "matches": 0 }],
+        "changed": false
+      },
+      "knowledge.source.inspect": { "name": "eng-chat", "kind": "slack" }
+    }
+  },
+  {
+    "cli": "sdk",
     "words": ["worklist"],
     "ops": ["namespace.worklist"],
     "json": true,

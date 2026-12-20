@@ -30,7 +30,7 @@ from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
@@ -260,16 +260,22 @@ async def save_token(
         "lineage": sorted(lineage),
         "saves_to": delegated.saves_to,
     }
-    if pg.enabled():
+
+    async def write() -> None:
+        if pg.enabled():
+            with identity_write(delegated.org):
+                await pg_service_accounts.upsert(row)  # in place of the row the name held
+            return
+        ch = get_client()
+        # Past every row the name has held, whichever host's clock wrote it: a
+        # revoked row from a host running ahead would otherwise replace this one.
+        version = await next_version(
+            ch, "loom.service_accounts", {"org": delegated.org, "name": name}
+        )
         with identity_write(delegated.org):
-            await pg_service_accounts.upsert(row)  # in place of the row the name held
-        return
-    ch = get_client()
-    # Past every row the name has held, whichever host's clock wrote it: a
-    # revoked row from a host running ahead would otherwise replace this one.
-    version = await next_version(ch, "loom.service_accounts", {"org": delegated.org, "name": name})
-    with identity_write(delegated.org):
-        await ch.insert("loom.service_accounts", [{**row, "version": version}])
+            await ch.insert("loom.service_accounts", [{**row, "version": version}])
+
+    await governance_journal.governed_write("loom.service_accounts", [row], write)
 
 
 async def dev_bearer(request: Request) -> AuthInfo | None:
@@ -754,20 +760,26 @@ async def me_service_accounts_revoke(
         # Revoked already (a retry, a second click): its revocation stands as it was.
         now = row["revoked_at"] or naive_utc_now_seconds()
         if not row["revoked_at"]:
-            with identity_write(org):
-                if pg.enabled():
-                    await pg_service_accounts.revoke(org, name, revoked_at=now, revoked_by=subject)
-                else:
+            held = {**row, "org": org, "name": name}
+
+            async def write() -> None:
+                with identity_write(org):
+                    if pg.enabled():
+                        await pg_service_accounts.revoke(
+                            org, name, revoked_at=now, revoked_by=subject
+                        )
+                        return
                     await ch.insert(
                         "loom.service_accounts",
-                        [
-                            revoked_row(
-                                {**row, "org": org, "name": name},
-                                revoked_at=now,
-                                revoked_by=subject,
-                            )
-                        ],
+                        [revoked_row(held, revoked_at=now, revoked_by=subject)],
                     )
+
+            await governance_journal.governed_write(
+                "loom.service_accounts",
+                [{**held, "revoked_at": now, "revoked_by": subject}],
+                write,
+                stored=[held],
+            )
 
     # The row keeps no jti, so revoke by `sub` (the sa_subject); its children
     # die with it through `parent_subjects`. Through `revoke`, so this replica

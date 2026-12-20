@@ -16,7 +16,9 @@ to a row refuted before it was declared raises the note; an edge the dependent's
 declared does not, nor do a row's state changes before the dependent's claim, attestation
 or own state run began, each counted only from the edge's declaration on. Setting the
 dependent aside, or its refutation, starts its own state run, which settles its notes of
-both kinds.
+both kinds. A dependent set aside for its premise, the upstream's key as its note, hears
+when that upstream's refuted or set-aside run ends after `T` (`reinstated_changes`), which
+its set-aside moved; re-affirming the edge settles it, and the row stays set aside.
 
 Every claim time is an event time (`event_times`): the running maximum, over a row's
 versions in version order, of the version stamp's time, `invalid_at`, `tombstoned_at` and
@@ -58,7 +60,9 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import CONFIRMED_STATES, subject_of, verification_state
 
 WATCHED: Final = frozenset({"depends_on", "derived_from"})
-ChangeKind = Literal["revised", "superseded", "retired", "expired", "refuted", "set_aside"]
+ChangeKind = Literal[
+    "revised", "superseded", "retired", "expired", "refuted", "set_aside", "reinstated"
+]
 # The most source rows a moved row's history is followed through.
 LINEAGE_HOPS: Final = 5
 
@@ -516,6 +520,42 @@ def state_changes(
                 since=since,
             )
         )
+    return out
+
+
+def run_end(states: Sequence[Version]) -> Version | None:
+    """The version that ended the row's last refuted or set-aside run: the first of the
+    newest states (in version order) that hold no kind state, after one that held one.
+    None while the head holds a state, and when no state run was read."""
+    i = len(states) - 1
+    while i >= 0 and not states[i].state:
+        i -= 1
+    return states[i + 1] if 0 <= i < len(states) - 1 else None
+
+
+def reinstated_changes(
+    edge: Edge,
+    rows: Mapping[str, Sequence[Version]],
+    dependent: Version,
+    since: datetime,
+    now: datetime,
+) -> list[Change]:
+    """For a dependent (its newest state `dependent`) set aside with reason `premise` and
+    the edge's upstream key as its note, the upstream rows in `rows` live now whose refuted
+    or set-aside run ended after `since`, the note's reference time (`reference_time`,
+    which the set-aside moved): each a change dated by the stamp of, and naming the writer
+    of, the version that ended the run, with no cause. Re-affirming the edge, revising or
+    verifying the dependent settles it, and the dependent stays set aside."""
+    cause = parse_cause(dependent.state, dependent.state_cause)
+    if cause is None or (cause.reason, cause.note) != ("premise", edge.to_key):
+        return []
+    out: list[Change] = []
+    for states in rows.values():
+        end = run_end(states)
+        if end is not None and alive(states[-1], now) and end.stamped_at > since:
+            out.append(
+                Change(edge, states[-1], "reinstated", end.stamped_at, end.actor or None, None)
+            )
     return out
 
 

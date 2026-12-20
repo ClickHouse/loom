@@ -156,7 +156,8 @@
           "changes": []
         }
       ],
-      "preview_sha256": "c8a4b55da7a4e90b993de0688ebddd5548c6ba535c7de146892e41012bc59b30",
+      "preview_id": "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20",
+      "preview_sha256": "fd6efdff4cafb98377f37177e4f2ce324872a5496c293e426388012bedb6b88f",
       "leads_with_unchecked": false,
       "as_of": "2026-12-01T00:00:00",
       "truncated": true,
@@ -172,9 +173,9 @@
   },
   "request": {
     "scope_type": "speaker",
-    "scope_value": "{\"namespaces\":[\"eng\",\"support\"],\"identifiers\":{\"emails\":[\"ana@acme.com\"],\"slack_user_ids\":[\"U0123\",\"U0456\"],\"speaker_names\":[\"Ana R.\"]},\"selection\":{\"eng\":{\"zoom://eng/1\":[\"Ana Ruiz\"],\"zoom://eng/2\":[],\"zoom://eng/3\":[\"Ana Ruiz\"]},\"support\":{\"slack://T1/C1/1700000000.000100\":[\"Ana Ruiz\"]}},\"preview_turns\":{\"eng\":{\"zoom://eng/1\":[\"628b49d96dcde97a430dd4f597705899e09a968f793491e4b704cae33a40dc02\",\"c44474038d459e40e4714afefa7bf8dae9f9834b22f5e8ec1dd434ecb62b512e\"],\"zoom://eng/3\":[\"cece8a9cecfb6c7e7ee4f3346d5e2544138bfb6e33bec6042a17333a4d3180b0\"]},\"support\":{\"slack://T1/C1/1700000000.000100\":[\"a2f1a68a3cf7bab14245ba34e6a348b6822aceb4a9ec7ad04a86c2c93ca1a28a\"]}},\"titles\":{\"eng\":{\"zoom://eng/1\":\"retitle\",\"zoom://eng/3\":\"keep\"}},\"include_naming_decisions\":true,\"retitle_later\":true}",
+    "scope_value": "{\"preview_id\":\"0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20\",\"namespaces\":[\"eng\",\"support\"],\"identifiers\":{\"emails\":[\"ana@acme.com\"],\"slack_user_ids\":[\"U0123\",\"U0456\"],\"speaker_names\":[\"Ana R.\"]},\"selection\":{\"eng\":{\"zoom://eng/2\":[],\"zoom://eng/3\":[\"Ana Ruiz\"]}},\"titles\":{\"eng\":{\"zoom://eng/1\":\"retitle\",\"zoom://eng/3\":\"keep\"}},\"include_naming_decisions\":true,\"retitle_later\":true}",
     "requester": "dana@acme.com",
-    "preview_sha256": "c8a4b55da7a4e90b993de0688ebddd5548c6ba535c7de146892e41012bc59b30",
+    "preview_sha256": "fd6efdff4cafb98377f37177e4f2ce324872a5496c293e426388012bedb6b88f",
     "reference": "PRIV-4411"
   }
 }

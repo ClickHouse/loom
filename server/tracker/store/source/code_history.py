@@ -43,20 +43,21 @@ def _scan_scope(dirs: bool, scope_pats: bool, code_prefixes: list[str] | None = 
 _SCAN_META_TITLE_RE = r"(?i)changelog|version_date|\bcontributors\b|\bbump\b"
 
 
-def _edge_target(db: str, param: str, spellings: list[str], from_ids: str) -> str:
-    """Whether the row is the to-end of an edge spelt one of `spellings` (bound as
-    `param`) from a row of `from_ids`, a subquery; false when the registry spells
-    none of the relation."""
-    if not spellings:
-        return "0"
-    return (
-        f"id IN (SELECT to_id FROM {db}.edges WHERE rel_type IN {{{param}:Array(String)}}"
-        f" AND from_id IN ({from_ids}))"
-    )
-
-
 class CodeHistoryReads(SourceBase):
     """Window scans over the merged PRs, keyed by the code they touched."""
+
+    def _pr_edge_target(self, param: str, spellings: list[str], from_table: str) -> str:
+        """Whether the PR row is the to-end of an edge spelt one of `spellings` (bound as
+        `param`) from a row of `from_table` the namespace reads, each end matched under
+        every form an edge end names its row by; false when the registry spells none of
+        the relation."""
+        if not spellings:
+            return "0"
+        edges = (
+            f"SELECT to_id FROM {self.db}.edges WHERE rel_type IN {{{param}:Array(String)}}"
+            f" AND from_id IN ({self._readable_ids(from_table)})"
+        )
+        return self._end_in("github_prs", edges)
 
     def _code_prefixes(self) -> list[str]:
         """This tracker's source-code path prefixes, or []."""
@@ -499,10 +500,8 @@ class CodeHistoryReads(SourceBase):
         lim = max(100, min(int(limit), 50000))
         reverts = await self._spellings(REL_REVERTS)
         caused_by = await self._spellings(REL_CAUSED_BY)
-        revert_edge = _edge_target(self.db, "reverts", reverts, self._readable_ids("github_prs"))
-        caused_edge = _edge_target(
-            self.db, "caused_by", caused_by, self._readable_ids("github_issues")
-        )
+        revert_edge = self._pr_edge_target("reverts", reverts, "github_prs")
+        caused_edge = self._pr_edge_target("caused_by", caused_by, "github_issues")
         sql = f"""
             SELECT pr_number, author, additions, changed_files_count, closed_at, is_reverted,
                    {revert_edge} AS revert_edge, {caused_edge} AS caused_edge

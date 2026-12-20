@@ -14,7 +14,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import ch_params, grant_cache, pg, pg_grants, pg_mirrors
+from server.core import ch_params, governance_journal, grant_cache, pg, pg_grants, pg_mirrors
+from server.core.ch import sequential_reads as ch_sequential_reads
 from server.core.datetimes import to_naive_utc
 from server.core.grant_sql import (
     GRANT_RANK_SQL,
@@ -27,6 +28,8 @@ from server.core.pg_registry import folded_or_wide
 from server.core.principals import AGENT, EVERYONE, GROUP, SERVICE_ACCOUNT, has_aliases
 from server.core.repo_base import _CHClient, _default_client
 from server.identity.domain.grants import GrantPerson, GrantState, PendingGrant
+
+TABLE = "loom.namespace_grants"
 
 
 async def insert_row(
@@ -42,19 +45,7 @@ async def insert_row(
     every write moves it in its own transaction. `keep_date` marks an erasure's
     rewrite: the Postgres head versions it one above the row it replaces, never by
     the clock (`pg_grants.put`); ClickHouse stores the row's own version."""
-    if pg.enabled():
-        await pg_grants.write([row], keep_date=keep_date)
-        return
-    ch = ch or _default_client()
-    try:
-        await ch.insert(
-            "loom.namespace_grants",
-            [row],
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
-    finally:
-        if announce:
-            await _changed([row])  # a reply lost after the write landed still drops it
+    await _governed([row], announce=announce, keep_date=keep_date, ch=ch)
 
 
 async def insert_rows(
@@ -65,20 +56,33 @@ async def insert_rows(
     """Insert several grant rows in ONE synchronous statement. A mint that
     grants a token eleven restricted namespaces paid eleven inserts at
     1.6 s p50 / 5 s p95 each on a Cloud cluster; one statement costs one."""
-    if not rows:
-        return
-    if pg.enabled():
-        await pg_grants.write(rows)
-        return
-    ch = ch or _default_client()
-    try:
-        await ch.insert(
-            "loom.namespace_grants",
-            rows,
-            settings={"async_insert": 0, "wait_for_async_insert": 1},
-        )
-    finally:
-        await _changed(rows)
+    if rows:
+        await _governed(rows, announce=True, ch=ch)
+
+
+async def _governed(
+    rows: list[dict[str, Any]],
+    *,
+    announce: bool,
+    ch: _CHClient | None,
+    keep_date: bool = False,
+) -> None:
+    """The rows through the governance journal (`governed_write`): a revocation's record
+    before it, a grant's after it. `keep_date` as `insert_row` reads it."""
+
+    async def write() -> None:
+        if pg.enabled():
+            await pg_grants.write(rows, keep_date=keep_date)
+            return
+        try:
+            await (ch or _default_client()).insert(
+                TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1}
+            )
+        finally:
+            if announce:
+                await _changed(rows)  # a reply lost after the write landed still drops it
+
+    await governance_journal.governed_write(TABLE, rows, write)
 
 
 async def _changed(rows: list[dict[str, Any]]) -> None:
@@ -922,3 +926,28 @@ async def ranked_live_grants(
         params={"org": org, "subs": [s.lower() for s in subjects], "lim": int(limit)},
     )
     return list(rows or [])
+
+
+async def lineage_reach(
+    org: str, namespaces: list[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """Each subject's highest live grant over `namespaces` (a collection's lineage), as
+    its rank: what a collection placed under them inherits."""
+    if not namespaces:
+        return {}
+    if pg.enabled():
+        rows = await pg.fetch_rows(
+            f"SELECT subject, max({pg_grants.RANK}) AS rank FROM loom.namespace_grants"
+            f" WHERE org = $1 AND namespace = ANY($2::text[]) AND {LIVE_GRANT} GROUP BY subject",
+            org,
+            namespaces,
+        )
+    else:
+        with ch_sequential_reads():
+            rows = await (ch or _default_client()).query_all(
+                f"SELECT subject, max({GRANT_RANK_SQL}) AS rank FROM loom.namespace_grants FINAL"
+                " WHERE org = {org:String} AND namespace IN {nss:Array(String)}"
+                f" AND {LIVE_GRANT} GROUP BY subject",
+                params={"org": org, "nss": namespaces},
+            )
+    return {str(r["subject"]): int(r["rank"]) for r in rows if int(r["rank"])}
