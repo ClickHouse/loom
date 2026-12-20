@@ -412,9 +412,10 @@ async def _locate_once(org: str, namespace: str, now: datetime, timeout_s: float
 async def _bounded_locate(
     org: str, namespace: str, scope: ReadFilters, now: datetime, deadline: float
 ) -> _Located:
-    """The statements and the walk of the names both end at `deadline`, the loop time of
-    the caller that started it, however late the task first runs: a locate no caller
-    waits for any more must not hold the next ones."""
+    """The statements and the walk of the names end, on this side, at `deadline`: the
+    loop time by which the caller that started the locate must answer, however late the
+    task first runs. A locate no caller waits for any more must not hold the next ones,
+    and one that first runs past its deadline sends nothing."""
     if (left_s := deadline - asyncio.get_running_loop().time()) <= 0:
         raise TimeoutError
     async with asyncio.timeout_at(deadline):
