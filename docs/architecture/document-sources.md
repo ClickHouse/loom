@@ -168,8 +168,10 @@ the place a source takes:
   (`scope_via` `placed`), so no anchor, mark or automatic anchor follows it, and the
   repository's anchor switches keep governing only the documents that scope it.
 - The repository's document set card follows the documents
-  (`catalog_admin.move_card`), so the collection's catalogue describes the set where it
-  is read.
+  (`catalog_admin.repository_card`), so the collection's catalogue describes the set where
+  it is read. The card moves in the same checked write as any card field the call sends,
+  so a refused field moves nothing, and the repository's removal takes it back from the
+  collection before the erasure of its namespace.
 
 ### A file a required suite holds
 

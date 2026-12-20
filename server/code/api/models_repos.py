@@ -420,7 +420,8 @@ class CodeRepoRemoveInput(BaseModel):
     added again; with self-service off it is refused (REPO_FROM_CONFIG). An index whose
     Markdown documents are in a collection, or still leave one, is refused
     (DOCUMENTS_PLACED, 409): turn them off with `code.repo.set_documents`, then remove it
-    once `code.repos` shows `documents.leaving` false."""
+    once `code.repos` shows `documents.leaving` false. The documents' card a collection
+    still holds comes back to the namespace first, and is erased with it."""
 
     org: str
     namespace: str

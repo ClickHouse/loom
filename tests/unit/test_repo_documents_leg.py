@@ -9,10 +9,13 @@ The leg runs against the real git repository and the in-memory document store of
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
+from server.code.app.index import gitrepo
 from server.code.domain.index import repo_documents as docs
 from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
 from tests.unit.test_repo_documents import (
@@ -186,6 +189,28 @@ async def test_a_document_written_before_dates_existed_is_rewritten_once(world: 
     assert world.brought.dated
     await world.run()
     assert not world.calls
+
+
+async def test_a_file_the_history_cannot_date_is_not_written_again_for_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document whose file has no add in the history (a shallow mirror) is
+    rewritten, with another history read, at each comparison after the one that looked
+    its date up."""
+
+    async def no_add(git_dir: str, head: str, paths: Sequence[str]) -> dict[str, Any]:
+        world.calls["first_commits"] += 1
+        return {}
+
+    monkeypatch.setattr(gitrepo, "first_commits", no_add)
+    world.commit(_TREE)
+    world.option()
+    await world.run()
+    assert sorted(world.written) == _ADDRESSES and world.brought.dated
+    assert not [p for p in _MARKDOWN if "source_created_at" in world.metadata(p)]
+    world.commit({"src/util.py": "print('still not a document')\n"})
+    await world.run()
+    assert not world.written and not world.calls["first_commits"]
 
 
 async def test_path_facets_and_site_links_follow_the_link_rules(world: World) -> None:

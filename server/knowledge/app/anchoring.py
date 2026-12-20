@@ -261,7 +261,7 @@ class _ScopeInputs:
                 frontmatter_repo_id=self.frontmatter_repo_id,
                 document_repo=self.rules.document_repo,
                 document_repo_ref=self.rules.document_repo_ref,
-                placed=placed(row.source_uri, row.tags, self.trunk_repo, row.actor),
+                placed=placed(row.namespace, row.source_uri, row.tags, row.actor),
             )
         )
 
@@ -776,7 +776,7 @@ async def _parse(
         "previous_sections": previous,
         "previous_text": prior.content if same_text and prior is not None else "",
         "hidden": hidden,
-        "placed": placed(row.source_uri, row.tags, inputs.trunk_repo, row.actor),
+        "placed": placed(row.namespace, row.source_uri, row.tags, row.actor),
     }
     owner = text_owner_of(row, uri=row.source_uri)
 

@@ -479,8 +479,8 @@ Each document's metadata records `source_created_at`, the time of the newest fir
 commit that added its file: a file deleted and added again dates from the second add, and
 a moved file from the move. A file whose add the mirror's history does not hold, such as
 a shallow history, has no creation date. A document stored without one is written again
-once, at the next pass that compares the tree, and the passes after it read nothing while
-the commit, option and repository id stay the same.
+once, at the next pass that compares the tree; one whose file the history still cannot
+date stays without one, and later passes do not write it again for that.
 
 ### Writing the documents into a collection
 
@@ -504,8 +504,8 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
   personal one all answer the same 404 `RESOURCE_NOT_FOUND`
   (`namespace '<name>' does not exist in org '<org>'`), so the answer says nothing of a
   collection the caller cannot see. A name that does not start with `col-` answers 422
-  `INVALID_COLLECTION`. A call that names a collection is checked, the stored one
-  included; one that leaves `collection` out keeps the stored one unchecked, so a
+  `INVALID_COLLECTION`. Only a collection the call changes to is checked: a call that
+  leaves `collection` out, or names the stored one again, keeps it unchecked, so a
   maintainer who does not administer it can still change the other fields, turn the
   documents off or write them into the trunk again.
 - The documents keep their addresses, tags, actor and provenance. Readers of the
@@ -546,7 +546,13 @@ collection. `code.repo.remove` therefore refuses with 409 `DOCUMENTS_PLACED` whi
 option writes into a collection or documents still leave one, and `code.repo.remove_all`
 lists each branch under `refused` with that code. Turn the documents off
 (`enabled: false`), wait for the next pass to retire them (`documents.leaving` false in
-`code.repos`), then remove the repository.
+`code.repos`), then remove the repository. The removal first takes the document set card
+back from the collection, so it is erased with the repository.
+
+Only the trunk's option writes documents, and only the trunk can change it. A branch
+that stopped being the trunk (another branch became the trunk) keeps its former option,
+and its pass retires the documents that option placed; the branch is refused only until
+they are gone.
 
 ### Sections whose code changed
 

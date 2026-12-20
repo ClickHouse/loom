@@ -15,6 +15,7 @@ so no build that runs a namespace erasure misses a row."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -563,50 +564,64 @@ async def repository_card(
     sent: Mapping[str, Any],
     *,
     origins: Sequence[str],
+    moved_from: str = "",
 ) -> SourceCardSummary:
     """`code.repo.set_documents`'s card of the repository's document set, keyed
-    `repo:<repository>` with no source id: with card fields sent, linted and written under
-    the namespace's sources lease; the stored card either way."""
+    `repo:<repository>` with no source id, in `namespace`, where its documents go: with
+    card fields sent, linted and written under the namespace's sources lease; the stored
+    card either way. When the documents move there from `moved_from`, the card follows
+    them in the same write (`_place_card`), so a call the sent fields refuse moves
+    nothing."""
     key = card_key_of_repository(repo_id)
-    if not sent:
+    if not sent and moved_from in ("", namespace):
         stored = await _stored_card(org, namespace, key, "")
         return summary_for(_fields(stored), admin=True, items=True)
-    from server.knowledge.app.sources import sources_lease  # it imports this module
-
     await require_cards_fleet()
-    advice = check_card(sent, origins=origins)
-    async with sources_lease(org, namespace):
-        stored = await _stored_card(org, namespace, key, "")
-        changes = _text_changes(CardContext(None, stored), sent)
-        row = await _write_card(org, namespace, key, "", stored, changes)
-    return summary_for(_fields(row or stored), admin=True, items=True, advice=advice)
+    advice = check_card(sent, origins=origins) if sent else []
+    row = await _place_card(org, key, moved_from or namespace, namespace, sent)
+    return summary_for(_fields(row), admin=True, items=True, advice=advice)
 
 
 async def move_card(org: str, card_key: str, from_ns: str, to_ns: str) -> None:
-    """A repository set's card follows its documents to another namespace: `to_ns` takes
-    every registered column of the `from_ns` card, a later change's included, and the
-    `from_ns` card is written back blank. Under both namespaces' sources leases, taken in
-    name order so two moves that cross never each hold one and wait for the other;
-    nothing when `from_ns` holds no card or a blank one, so a move sent again after it
-    ended keeps the card it moved."""
-    from server.knowledge.app.sources import sources_lease  # it imports this module
-
+    """A repository set's card follows its documents to another namespace
+    (`_place_card`)."""
     if from_ns == to_ns:
         return
     await require_cards_fleet()
-    first, second = sorted((from_ns, to_ns))
-    here, there = (from_ns, card_key, ""), (to_ns, card_key, "")  # a set holds no source id
-    async with sources_lease(org, first), sources_lease(org, second):
+    await _place_card(org, card_key, from_ns, to_ns, {})
+
+
+async def _place_card(
+    org: str, key: str, from_ns: str, to_ns: str, sent: Mapping[str, Any]
+) -> CardRow | None:
+    """Write a repository set's card in `to_ns` and answer it: the `sent` fields merged
+    over the card it holds. When `from_ns` is another namespace and holds a card that is
+    not blank, `to_ns` first takes every registered column of it, a later change's
+    included, and the `from_ns` card is written back blank; a blank one moves nothing, so
+    a move sent again after it ended keeps the card it moved. The merge refuses before
+    either write. Under both namespaces' sources leases, taken in name order so two moves
+    that cross never each hold one and wait for the other."""
+    from server.knowledge.app.sources import sources_lease  # it imports this module
+
+    here, there = (from_ns, key, ""), (to_ns, key, "")  # a set holds no source id
+    async with contextlib.AsyncExitStack() as leases:
+        for namespace in sorted({from_ns, to_ns}):
+            await leases.enter_async_context(sources_lease(org, namespace))
         with sequential_reads():
-            held = await catalog_store.read_cards(org, [here, there])
-        moved = held.get(here)
-        if moved is None:
-            return
-        changes = {column: value for column, value in moved.items() if column in CARD_DEFAULTS}
-        if changes == catalog_store.blank_changes():
-            return
-        await _write_card(org, to_ns, card_key, "", held.get(there), changes)
-        await _write_card(org, from_ns, card_key, "", moved, catalog_store.blank_changes())
+            held = await catalog_store.read_cards(org, list(dict.fromkeys((here, there))))
+        stored = held.get(there)
+        moved = held.get(here) if from_ns != to_ns else None
+        taken = {
+            column: value for column, value in (moved or {}).items() if column in CARD_DEFAULTS
+        }
+        if taken == catalog_store.blank_changes():
+            moved, taken = None, {}
+        if sent:
+            taken |= _text_changes(CardContext(None, moved or stored), sent)
+        row = await _write_card(org, to_ns, key, "", stored, taken)
+        if moved is not None:
+            await _write_card(org, from_ns, key, "", moved, catalog_store.blank_changes())
+    return row or stored
 
 
 async def blank_card(src: KnowledgeSource) -> None:

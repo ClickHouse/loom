@@ -83,6 +83,20 @@ describe("RepoMarkdownDocuments — where the documents go", () => {
     await waitFor(() => expect(items().map((i) => i.textContent)).toEqual(["Code namespace", "col-team"]));
   });
 
+  it("reads every page of the collections, and describes the collection and the link rules", async () => {
+    api.listCollections
+      .mockResolvedValueOnce({ collections: [collection("col-read", "viewer")], next_cursor: "c-1" })
+      .mockResolvedValueOnce({ collections: [collection("col-late", "admin")], next_cursor: null });
+    const { section } = mount(ON);
+    await waitFor(() => expect(api.listCollections).toHaveBeenCalledTimes(2));
+    expect(api.listCollections.mock.calls[1]?.[1]).toMatchObject({ cursor: "c-1" });
+    expect(select()).toHaveAccessibleDescription(/^Where the documents go/);
+    for (const name of ["Strip prefix", "Link extension", "Index names", "Path facets"])
+      expect(within(section()).getByLabelText(name)).toHaveAccessibleDescription(/is the file's path/);
+    await userEvent.click(select());
+    await waitFor(() => expect(items().map((i) => i.textContent)).toEqual(["Code namespace", "col-late"]));
+  });
+
   it("sends the collection picked, the link rules and the path facets as typed", async () => {
     const user = userEvent.setup();
     api.listCollections.mockResolvedValue({ collections: [collection("col-team", "admin")], next_cursor: null });

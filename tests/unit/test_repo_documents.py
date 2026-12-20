@@ -383,12 +383,13 @@ class World:
             return []
         return [uri for uri in uris if not self._is_held(ns, uri)]
 
-    async def _holds_version(self, org: str, ns: str) -> int:
+    async def _holds_version(self, org: str, namespaces: Sequence[str]) -> int:
         assert org == ORG
         self.holds_version_reads += 1
-        if ns == self.cfg.namespace:
-            return self.holds_version
-        return self.holds_versions.get(ns, 0)
+        return max(
+            self.holds_version if ns == self.cfg.namespace else self.holds_versions.get(ns, 0)
+            for ns in namespaces
+        )
 
     async def _held_set(self, org: str, ns: str) -> HeldSet:
         """The namespace's held set, which `_held_documents` answers by `holds` alone."""
@@ -2524,11 +2525,14 @@ async def test_the_head_row_keeps_where_the_documents_are_and_drops_the_defaults
     )
 
 
-async def test_a_repository_document_outside_any_trunk_is_placed() -> None:
+async def test_a_repository_document_in_a_collection_is_placed() -> None:
+    """Fails when a leg document outside a collection parses as placed: one left in a
+    namespace that stopped being the trunk is still a code namespace's."""
     uri = docs.address(RID, "docs/a.md")
     tags = [docs.KIND_TAG, f"repo:{RID}"]
-    assert docs.placed(uri, tags, "", REPO_DOCUMENTS_ACTOR)
-    assert not docs.placed(uri, tags, RID, REPO_DOCUMENTS_ACTOR)  # in its trunk
-    assert not docs.placed(uri, [f"repo:{RID}"], "", REPO_DOCUMENTS_ACTOR)  # not the kind
-    assert not docs.placed(uri, tags, "", "writer@example.com")  # a writer's document
-    assert not docs.placed("https://example.com/a.md", [docs.KIND_TAG], "", REPO_DOCUMENTS_ACTOR)
+    col = "col-handbook"
+    assert docs.placed(col, uri, tags, REPO_DOCUMENTS_ACTOR)
+    assert not docs.placed(NS, uri, tags, REPO_DOCUMENTS_ACTOR)  # a code namespace
+    assert not docs.placed(col, uri, [f"repo:{RID}"], REPO_DOCUMENTS_ACTOR)  # not the kind
+    assert not docs.placed(col, uri, tags, "writer@example.com")  # a writer's document
+    assert not docs.placed(col, "https://example.com/a.md", [docs.KIND_TAG], REPO_DOCUMENTS_ACTOR)

@@ -50,7 +50,7 @@ import { fmtInt } from "../lib/format";
 import { isOpAbsent } from "../lib/opAbsent";
 import { docsText } from "../lib/docsText";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
-import { COLLECTIONS_PAGE, collectionTitle } from "../lib/collections";
+import { COLLECTIONS_PAGES, collectionTitle } from "../lib/collections";
 
 const MARKDOWN_DOCUMENTS = "Markdown files as documents";
 const OFF_CONFIRM = "The documents made from this repository's files are removed from search.";
@@ -158,8 +158,7 @@ const anchorOptions = (o: Option): CodeRepoAnchorOptions =>
     : { auto_anchors: o.auto_anchors, auto_anchor_exclude: globsOf(o.exclude), body_marks: o.body_marks ?? "demote" };
 
 /** The placement to send: none where the server serves none. The collection only when the
- *  person changed it: the op checks a collection a call names, so a save of anything else
- *  keeps the stored one for a maintainer who does not administer it. */
+ *  person changed it: a save of anything else keeps the stored one. */
 const placementOf = (o: Option, saved: Option): CodeRepoPlacement =>
   o.collection === null
     ? {}
@@ -277,14 +276,28 @@ export function RepoMarkdownDocuments({
     section.current?.focus();
   }, [focus]);
   // The collections the person may write the documents into: those they administer, read
-  // once the form offers the choice. Null until read, or when the read failed.
+  // once the form offers the choice, through as many pages as the Library reads. Null
+  // until read; none when the read failed.
   const placing = editable && draft.enabled && draft.collection !== null;
   const [collections, setCollections] = useState<CollectionEntry[] | null>(null);
   useEffect(() => {
     if (!placing || collections !== null) return;
     const ctrl = new AbortController();
-    listCollections(org, { limit: COLLECTIONS_PAGE, signal: ctrl.signal })
-      .then((page) => setCollections(page.collections.filter((c) => c.role === "admin" && !c.personal)))
+    void (async () => {
+      // Pages read from replicas that disagree can list a collection twice: once here.
+      const administered = new Map<string, CollectionEntry>();
+      let cursor: string | null = null;
+      for (let page = 0; page < COLLECTIONS_PAGES; page++) {
+        const r = await listCollections(org, { cursor, signal: ctrl.signal });
+        for (const c of r.collections) if (c.role === "admin" && !c.personal) administered.set(c.namespace, c);
+        cursor = r.next_cursor;
+        if (!cursor) break;
+      }
+      return [...administered.values()];
+    })()
+      .then((rows) => {
+        if (!ctrl.signal.aborted) setCollections(rows);
+      })
       .catch(() => {
         if (!ctrl.signal.aborted) setCollections([]);
       });
@@ -485,6 +498,7 @@ export function RepoMarkdownDocuments({
                   disabled={off}
                   onSelect={(v) => setDraft((d) => ({ ...d, collection: v === CODE_NAMESPACE ? "" : v }))}
                   options={targets}
+                  triggerProps={{ "aria-describedby": `${id}-collection-help` }}
                 />
                 <p id={`${id}-collection-help`} className="mt-1 text-xs text-text-muted">
                   Where the documents go: this repository&apos;s code namespace, or a collection you administer. The
@@ -499,6 +513,7 @@ export function RepoMarkdownDocuments({
                   onChange={(v) => setDraft((d) => ({ ...d, strip: v }))}
                   disabled={off}
                   placeholder="docs/src/"
+                  aria-describedby={`${id}-rules-help`}
                 />
                 <TextField
                   id={`${id}-extension`}
@@ -507,6 +522,7 @@ export function RepoMarkdownDocuments({
                   onChange={(v) => setDraft((d) => ({ ...d, extension: v }))}
                   disabled={off}
                   placeholder="keep"
+                  aria-describedby={`${id}-rules-help`}
                   {...fieldError(`${id}-extension-error`, problem.extension)}
                 />
                 <TextField
@@ -516,6 +532,7 @@ export function RepoMarkdownDocuments({
                   onChange={(v) => setDraft((d) => ({ ...d, index: v }))}
                   disabled={off}
                   placeholder="README"
+                  aria-describedby={`${id}-rules-help`}
                   {...fieldError(`${id}-index-error`, problem.index)}
                 />
                 <TextField
@@ -525,10 +542,11 @@ export function RepoMarkdownDocuments({
                   onChange={(v) => setDraft((d) => ({ ...d, segments: v }))}
                   disabled={off}
                   inputMode="numeric"
+                  aria-describedby={`${id}-rules-help`}
                   {...fieldError(`${id}-segments-error`, problem.segments)}
                 />
               </div>
-              <p className="text-xs text-text-muted">
+              <p id={`${id}-rules-help`} className="text-xs text-text-muted">
                 <code>{"{doc_path}"}</code> is the file&apos;s path without the strip prefix, with <code>.md</code>{" "}
                 replaced by the link extension (<code>keep</code> keeps it; empty drops it) and each index name, comma
                 separated, written as <code>index</code>: <code>docs/src/a/README.md</code> reads{" "}

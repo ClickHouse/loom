@@ -14633,10 +14633,11 @@ def test_a_reader_of_the_repository_learns_nothing_of_a_collection_it_does_not_r
 def test_a_maintainer_not_admin_of_the_collection_is_answered_as_for_a_missing_one(
     control_plane_url: str, placed_repo: _PlacedRepo, mint_test_token
 ) -> None:
-    """`code.repo.set_documents` naming a collection its caller does not administer
-    answers as it answers for a name no collection holds, byte for byte but the name and
-    the request's id, and keeps the stored collection."""
+    """`code.repo.set_documents` moving the documents to a collection its caller does
+    not administer answers as it answers for a name no collection holds, byte for byte
+    but the name and the request's id, and keeps the stored target."""
     p, base = placed_repo, control_plane_url
+    owner = p.owner_token(mint_test_token)
     maintainer = mint_test_token(
         org=p.org, namespaces=[p.code_ns], roles=["admin"], subject="maintainer"
     )
@@ -14649,9 +14650,13 @@ def test_a_maintainer_not_admin_of_the_collection_is_answered_as_for_a_missing_o
         text = r.text.replace(rid, "<id>") if rid else r.text
         return r.status_code, text.replace(collection, "<name>")
 
+    # The documents go back to the trunk, so the collection is a target the call changes.
+    body = {"org": p.org, "namespace": p.code_ns, "enabled": True, "collection": ""}
+    back = _post(base, owner, "code.repo.set_documents", body)
+    assert back.status_code == 200, back.text[:300]
     theirs, missing = answer(p.col), answer(unknown)
     assert theirs[0] == 404 and "<name>" in theirs[1], theirs
     assert theirs == missing
-    listed = _post(base, p.owner_token(mint_test_token), "code.repos", {"org": p.org})
+    listed = _post(base, owner, "code.repos", {"org": p.org})
     (row,) = [row for row in listed.json()["repos"] if row["namespace"] == p.code_ns]
-    assert row["documents"]["collection"] == p.col
+    assert row["documents"]["collection"] == ""

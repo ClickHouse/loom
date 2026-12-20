@@ -308,15 +308,15 @@ def repo_path_of(source_uri: str, tags: Sequence[str]) -> str:
     return found[1] if found else ""
 
 
-def placed(source_uri: str, tags: Sequence[str], trunk_repo: str, actor: str) -> bool:
+def placed(namespace: str, source_uri: str, tags: Sequence[str], actor: str) -> bool:
     """Whether a document is a repository's own document written into a collection: one
-    the leg wrote (`actor`) outside any repository's trunk code namespace (`trunk_repo`
-    ''). The leg writes there only once every live build reads a `placed` parse, while a
-    writer can tag any document. The code-linked features (anchors, marks) read none of
-    these."""
+    the leg wrote (`actor`) in a collection. The leg writes there only once every live
+    build reads a `placed` parse, while a writer can tag any document, and a leg document
+    left in a namespace that is no longer the trunk is still a code namespace's. The
+    code-linked features (anchors, marks) read none of these."""
     return (
         actor == REPO_DOCUMENTS_ACTOR
-        and not trunk_repo
+        and namespace.startswith(COLLECTION_PREFIX)
         and repo_document_of(source_uri, tags) is not None
     )
 
@@ -345,7 +345,8 @@ class Brought:
     # COLLECTION_UNAVAILABLE when the last pass found the target collection takes no
     # documents, and wrote and retired nothing; '' otherwise.
     unavailable: str = ""
-    # Whether the comparison gave every document it kept or wrote its creation date.
+    # Whether the comparison looked up the creation date of every document it kept or
+    # wrote without one: a document still without one then has none in the history.
     dated: bool = False
 
     def detail(self) -> str:

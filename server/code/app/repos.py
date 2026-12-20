@@ -410,8 +410,9 @@ async def _documents(
     --repo` takes. No notice offers it for a repository whose files would have no
     address (`repo_id` ''), which `code.repo.set_documents` refuses to turn on. A reader
     who cannot read the collection the option names, or the one that holds the
-    documents, is told neither name nor count (`reads`); a maintainer is (`can_enable`),
-    since the option they set names it and they may move the documents out of it."""
+    documents, is told neither name nor count (`reads`); a maintainer is (`can_enable`):
+    `code.repo.set_documents`, which they may call, answers the option's collection
+    anyway."""
     if state is None:
         return None
     namespace = trunk[1]

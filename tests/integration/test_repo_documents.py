@@ -904,18 +904,21 @@ async def test_a_repository_with_documents_in_a_collection_is_removed_only_once_
     env: Any,
 ) -> None:
     """Fails when `code.repo.remove` retires a repository whose documents are in a
-    collection, which its erasure would leave behind, or still refuses it once the
-    documents are off and a pass took them out."""
+    collection, which its erasure would leave behind, still refuses it once the
+    documents are off and a pass took them out, or leaves the set's card in the
+    collection for the erasure of its namespace to miss."""
     from server.code.api.models_repos import CodeRepoRemoveInput
     from server.code.app import repo_admin
     from server.code.domain.index import repo_documents as docs
+    from server.core.ch import sequential_reads
     from server.core.errors import PreconditionFailedError
     from server.knowledge.app import address_copies
+    from server.knowledge.store import catalog as catalog_store
 
     rid = docs.repo_id(REMOTE, "acme/handbook")
     col = await _collection(env, "removal")
     head = env.repository.commit({"README.md": README})
-    await env.set_documents(enabled=True, collection=col)
+    await env.set_documents(enabled=True, collection=col, description="The team handbook")
     await env.run_leg(head)
     assert len(await address_copies.page(ORG, col, docs.address_prefix(rid), "", 10)) == 1
 
@@ -931,7 +934,11 @@ async def test_a_repository_with_documents_in_a_collection_is_removed_only_once_
     await env.run_leg(head)
     assert await address_copies.page(ORG, col, docs.address_prefix(rid), "", 10) == []
     assert (await env.brought()).leaving == ()
-    await repo_admin._require_retirable(env.cfg)
+    await repo_admin._take_back_card(env.cfg, await repo_admin._require_retirable(env.cfg))
+    here, there = (col, f"repo:{rid}", ""), (env.trunk, f"repo:{rid}", "")
+    with sequential_reads():
+        cards = await catalog_store.read_cards(ORG, [here, there])
+    assert cards[here]["description"] == "" and cards[there]["description"] == "The team handbook"
 
 
 async def test_a_collection_the_maintainer_does_not_administer_reads_as_a_missing_one(

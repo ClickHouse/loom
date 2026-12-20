@@ -281,35 +281,49 @@ async def _refusal(cfg: Any, head: str, tree: Mapping[str, str]) -> Callable[[st
     return (await load_denylist(cfg, head, show)).reason
 
 
-def _current(
-    options: docs.Options,
-    cfg: Any,
-    path: str,
-    blob: str,
-    *,
-    revision: str,
-    link: str,
-    commit: str,
-    created: str,
-    path_segments: str,
-) -> bool:
-    """Whether a stored document is the file at `blob` under the option: its revision is
-    the blob id, its link is the template's value at the commit it was read at under the
-    link rules, it has its creation date, and it carries the option's path facet levels
-    (none written for 0)."""
-    wanted = docs.link(
-        options.link_template,
-        branch=cfg.git_branch,
-        path=path,
-        commit=commit,
-        rules=options.link_rules,
-    )
-    return (
-        revision == blob
-        and link == (wanted or "")
-        and created != ""
-        and (path_segments or "0") == str(options.path_tag_segments)
-    )
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Comparison:
+    """What one comparison reads and writes under: the entry, its repository id, the
+    option, the head, the namespace it writes in (the trunk or the option's collection),
+    and whether the head row says an earlier comparison dated every document it kept or
+    wrote (`Brought.dated`): a stored document with no creation date then has none that
+    history gives."""
+
+    cfg: Any
+    rid: str
+    options: docs.Options
+    head: str
+    namespace: str
+    dated: bool
+
+    def current(
+        self,
+        path: str,
+        blob: str,
+        *,
+        revision: str,
+        link: str,
+        commit: str,
+        created: str,
+        path_segments: str,
+    ) -> bool:
+        """Whether a stored document is the file at `blob` under the option: its revision
+        is the blob id, its link is the template's value at the commit it was read at
+        under the link rules, it carries the option's path facet levels (none written for
+        0), and it has its creation date unless an earlier comparison dated them all."""
+        wanted = docs.link(
+            self.options.link_template,
+            branch=self.cfg.git_branch,
+            path=path,
+            commit=commit,
+            rules=self.options.link_rules,
+        )
+        return (
+            revision == blob
+            and link == (wanted or "")
+            and (self.dated or created != "")
+            and (path_segments or "0") == str(self.options.path_tag_segments)
+        )
 
 
 def _stored(doc: Any) -> dict[str, str]:
@@ -349,15 +363,6 @@ def _leaving(was: docs.Brought, place: str, rid: str) -> tuple[tuple[str, str], 
     return tuple(sorted(pairs))
 
 
-async def _holds_version(org: str, namespaces: Sequence[str]) -> int:
-    """The newest version of any legal hold of `namespaces`: a hold placed, changed or
-    released in any of them gives a newer one."""
-    newest = 0
-    for namespace in dict.fromkeys(namespaces):
-        newest = max(newest, await legal_holds.holds_version(org, namespace))
-    return newest
-
-
 async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIngestResult) -> None:
     """The leg for one entry of the pass, under the pass's lease and budget."""
     state = await repo.all_state(cfg.org, cfg.namespace)
@@ -387,7 +392,7 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     if settled and not leaving and not was.holds_version:
         return
     # Read before any retirement: a hold released after one kept a document moves it.
-    holds = await _holds_version(
+    holds = await legal_holds.holds_version(
         cfg.org, [cfg.namespace, *([place] if place else []), *(ns for ns, _ in leaving)]
     )
     if settled and was.holds_version and holds == was.holds_version:
@@ -414,8 +419,9 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     # The former collections are emptied before the target is written: an org at its
     # documents limit then still moves its documents, one pass without them at most.
     remaining = await _leave_all(cfg, leaving, budget, keeps)
+    comparison = _Comparison(cfg, rid, options, head, place or cfg.namespace, was.dated)
     counts = (
-        await _bring_over(cfg, rid, options, head, on, place, was.repo_id != rid, budget, keeps)
+        await _bring_over(comparison, budget, keeps, on=on, renamed=was.repo_id != rid)
         if remaining is not None
         else None
     )
@@ -526,22 +532,15 @@ async def _leave(cfg: Any, namespace: str, old: str, budget: PassBudget, keeps: 
 
 
 async def _bring_over(
-    cfg: Any,
-    rid: str,
-    options: docs.Options,
-    head: str,
-    on: bool,
-    place: str,
-    renamed: bool,
-    budget: PassBudget,
-    keeps: _Keeps,
+    comparison: _Comparison, budget: PassBudget, keeps: _Keeps, *, on: bool, renamed: bool
 ) -> tuple[int, int, int, int] | None:
-    """Compare the files the option selects at `head` (none when not `on`) with the
-    stored documents of the target namespace (`place`, '' for the trunk), write the
-    changed ones and retire the rest: (documents current, files written, paths left
-    out, documents retired); None when the budget ended first, with the cut recorded on
-    `keeps.result`. `renamed`: the entry's id is not the one the head row names."""
-    namespace = place or cfg.namespace
+    """Compare the files the option selects at the head (none when not `on`) with the
+    stored documents of the comparison's namespace, write the changed ones and retire the
+    rest: (documents current, files written, paths left out, documents retired); None
+    when the budget ended first, with the cut recorded on `keeps.result`. `renamed`: the
+    entry's id is not the one the head row names."""
+    cfg, rid, namespace = comparison.cfg, comparison.rid, comparison.namespace
+    in_collection = namespace != cfg.namespace
     wanted: dict[str, str] = {}
     left_out = 0
     if on:
@@ -551,17 +550,15 @@ async def _bring_over(
             # compares again.
             keeps.result.cut(f"{cfg.namespace}:documents@fleet unread", cfg=cfg)
             return None
-        tree = await gitrepo.ls_tree_blobs(cfg.git_dir, head)
-        refused = await _refusal(cfg, head, tree)
+        tree = await gitrepo.ls_tree_blobs(cfg.git_dir, comparison.head)
+        refused = await _refusal(cfg, comparison.head, tree)
         wanted, left_out = docs.selected(
             {path: blob for path, blob in tree.items() if not refused(path)},
-            options.paths,
+            comparison.options.paths,
             bound,
         )
     # An entry with no id has no prefix of its own to compare.
-    compared = (
-        await _compare(cfg, namespace, rid, options, wanted, budget) if rid else (0, {}, [], {})
-    )
+    compared = await _compare(comparison, wanted, budget) if rid else (0, {}, [], {})
     if compared is None:
         keeps.result.cut(f"{cfg.namespace}:documents", cfg=cfg)
         return None
@@ -572,7 +569,7 @@ async def _bring_over(
             keeps.result.cut(f"{cfg.namespace}:documents@retire {done}/{len(gone)}", cfg=cfg)
             return None
         retired += await _retire(cfg, namespace, uri, keeps)
-    if place:
+    if in_collection:
         # Every document the leg wrote in the trunk goes, whatever its id, before the
         # collection is written.
         former = await _retire_former(cfg, "", budget, keeps)
@@ -581,17 +578,17 @@ async def _bring_over(
         retired += former
     # The row names the entry's id only once a pass ended: from then on a file has its
     # document under that id or is a new one, so nothing it writes replaces another.
-    moved = await _moved(cfg, rid, changed, budget) if changed and renamed and not place else {}
+    moved = (
+        await _moved(cfg, rid, changed, budget) if changed and renamed and not in_collection else {}
+    )
     if moved is None:
         keeps.result.cut(f"{cfg.namespace}:documents", cfg=cfg)
         return None
-    brought = await _bring(
-        cfg, namespace, rid, options, head, changed, created, moved, budget, keeps
-    )
+    brought = await _bring(comparison, changed, created, moved, budget, keeps)
     if brought is None:
         return None
     written, replaced = brought
-    if place:
+    if in_collection:
         return kept, written, left_out, retired + replaced
     former = await _retire_former(cfg, rid, budget, keeps)
     if former is None:
@@ -626,25 +623,22 @@ async def _moved(
 
 
 async def _bring(
-    cfg: Any,
-    namespace: str,
-    rid: str,
-    options: docs.Options,
-    head: str,
+    comparison: _Comparison,
     changed: Mapping[str, str],
     created: Mapping[str, str],
     moved: Mapping[str, Sequence[str]],
     budget: PassBudget,
     keeps: _Keeps,
 ) -> tuple[int, int] | None:
-    """Write each file of `changed` (path -> blob id) in `namespace`, and right after a
-    file's write retire the documents `moved` names for its path, the ones it replaces:
-    (how many files have their document, how many documents were retired); None when
-    the budget ended first, with the cut recorded. A file keeps the creation date
-    `created` names for it, else takes the commit that added it, read for
-    `DATES_PAGE` files at a time. A file whose write stored nothing retires nothing
-    here. Once one of these retirements kept its document, the holds and the waiting
-    erasures are read again for each later file before its write."""
+    """Write each file of `changed` (path -> blob id) in the comparison's namespace, and
+    right after a file's write retire the documents `moved` names for its path, the ones
+    it replaces: (how many files have their document, how many documents were retired);
+    None when the budget ended first, with the cut recorded. A file keeps the creation
+    date `created` names for it, else takes the commit that added it, read for
+    `DATES_PAGE` files at a time. A file whose write stored nothing retires nothing here.
+    Once one of these retirements kept its document, the holds and the waiting erasures
+    are read again for each later file before its write."""
+    cfg, namespace = comparison.cfg, comparison.namespace
     written = retired = 0
     kept = False
     paths = list(changed)
@@ -656,7 +650,7 @@ async def _bring(
         if i % DATES_PAGE == 0 and (
             undated := [p for p in paths[i : i + DATES_PAGE] if p not in created]
         ):
-            added = await gitrepo.first_commits(cfg.git_dir, head, undated)
+            added = await gitrepo.first_commits(cfg.git_dir, comparison.head, undated)
         former = moved.get(path, ())
         if kept and former:
             # A file whose former document is held by now is a new document: the pass
@@ -664,18 +658,7 @@ async def _bring(
             # placed between a file's hold read and its retirement.
             former = await address_copies.unheld(cfg.org, namespace, former)
         date = created.get(path) or _date(added.get(path))
-        if await _write(
-            cfg,
-            namespace,
-            rid,
-            options,
-            head,
-            path,
-            changed[path],
-            date,
-            former=former,
-            keeps=keeps,
-        ):
+        if await _write(comparison, path, changed[path], date, former=former, keeps=keeps):
             written += 1
             for uri in former:
                 gone = await _retire(cfg, namespace, uri, keeps)
@@ -720,20 +703,15 @@ async def _retire_former(cfg: Any, rid: str, budget: PassBudget, keeps: _Keeps) 
 
 
 async def _compare(
-    cfg: Any,
-    namespace: str,
-    rid: str,
-    options: docs.Options,
-    wanted: dict[str, str],
-    budget: PassBudget,
+    comparison: _Comparison, wanted: dict[str, str], budget: PassBudget
 ) -> tuple[int, dict[str, str], list[str], dict[str, str]] | None:
-    """The stored documents of `namespace` under the repository's prefix against
-    `wanted` (path -> blob id), read in keyset pages: (how many of the leg's documents
-    are current, the paths to write with their blob ids in path order, the addresses of
-    the leg's documents to retire, the creation date each stored document to rewrite
-    holds); None when the budget ended before the last page. A document another writer
-    holds is in none of them."""
-    prefix = docs.address_prefix(rid)
+    """The stored documents of the comparison's namespace under the repository's prefix
+    against `wanted` (path -> blob id), read in keyset pages: (how many of the leg's
+    documents are current, the paths to write with their blob ids in path order, the
+    addresses of the leg's documents to retire, the creation date each stored document to
+    rewrite holds); None when the budget ended before the last page. A document another
+    writer holds is in none of them."""
+    prefix = docs.address_prefix(comparison.rid)
     missing = dict(wanted)
     stale: dict[str, str] = {}
     created: dict[str, str] = {}
@@ -743,7 +721,9 @@ async def _compare(
     while True:
         if budget.exhausted():
             return None
-        copies = await address_copies.page(cfg.org, namespace, prefix, after, COPIES_PAGE)
+        copies = await address_copies.page(
+            comparison.cfg.org, comparison.namespace, prefix, after, COPIES_PAGE
+        )
         for copy in copies:
             path = copy.source_uri[len(prefix) :]
             blob = missing.pop(path, None)
@@ -751,9 +731,7 @@ async def _compare(
                 continue
             if blob is None:
                 gone.append(copy.source_uri)
-            elif _current(
-                options,
-                cfg,
+            elif comparison.current(
                 path,
                 blob,
                 revision=copy.revision,
@@ -834,11 +812,7 @@ async def _retire(cfg: Any, namespace: str, uri: str, keeps: _Keeps) -> bool:
 
 
 async def _write(
-    cfg: Any,
-    namespace: str,
-    rid: str,
-    options: docs.Options,
-    head: str,
+    comparison: _Comparison,
     path: str,
     blob: str,
     created: str,
@@ -846,21 +820,23 @@ async def _write(
     former: Sequence[str],
     keeps: _Keeps,
 ) -> int:
-    """Write the file at `path` as its document in `namespace`, with its creation date
-    `created` ('' for none found); 1 when the leg's document of it is current
-    afterwards, 0 when the address is another writer's or the file is not a document
-    (larger than a source's file bound, empty, or refused by the document store).
-    `former`: the addresses of the documents the file replaces, which the caller retires
-    right after: the write is admitted whatever the org holds, and at an address that
-    holds no live document it stores the settings of one of them (`_replaced`). They
-    are read with the file's own address, in one statement."""
+    """Write the file at `path` as its document in the comparison's namespace, with its
+    creation date `created` ('' for none found); 1 when the leg's document of it is
+    current afterwards, 0 when the address is another writer's or the file is not a
+    document (larger than a source's file bound, empty, or refused by the document
+    store). `former`: the addresses of the documents the file replaces, which the caller
+    retires right after: the write is admitted whatever the org holds, and at an address
+    that holds no live document it stores the settings of one of them (`_replaced`).
+    They are read with the file's own address, in one statement."""
+    cfg, rid, options, head = comparison.cfg, comparison.rid, comparison.options, comparison.head
+    namespace = comparison.namespace
     uri = docs.address(rid, path)
     found = await address_copies.held_at(cfg.org, namespace, [uri, *former])
     doc = found.get(uri)
     if doc is not None:
         if doc.actor != ACTOR:
             return 0  # another writer took the address since the page was read
-        if _current(options, cfg, path, blob, **_stored(doc)):
+        if comparison.current(path, blob, **_stored(doc)):
             return 1  # written by a pass the page read did not see yet
     try:
         data = await gitrepo.show_file(
