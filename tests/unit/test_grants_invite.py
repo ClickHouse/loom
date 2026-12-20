@@ -1868,6 +1868,28 @@ def test_a_from_value_that_names_no_single_address_is_refused_at_load() -> None:
             Settings(_env_file=None, mail_from=sender)  # type: ignore[call-arg]
 
 
+@pytest.mark.parametrize(
+    "error", [IndexError("string index out of range"), AttributeError("token_type")]
+)
+def test_a_from_value_the_header_parser_cannot_read_is_refused_at_load(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """What Python 3.12.0 to 3.12.3 do for `loom@` and for a display name that ends in a
+    `.` right before its `<`, on every interpreter: the load names the setting."""
+    from email.headerregistry import AddressHeader
+
+    from pydantic import ValidationError
+
+    from server.settings import Settings
+
+    def unreadable(value: str) -> None:
+        raise error
+
+    monkeypatch.setattr(AddressHeader, "value_parser", staticmethod(unreadable))
+    with pytest.raises(ValidationError, match="mail_from"):
+        Settings(_env_file=None, mail_from="loom@")  # type: ignore[call-arg]
+
+
 class _SMTP:
     """smtplib's client as `_send` drives it, recording what it was asked."""
 
