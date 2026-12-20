@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -398,6 +398,86 @@ def test_a_second_signal_while_stopping_kills_both_children_and_cleans_up(
     assert server.killed and extractor.terminated and extractor.returncode is not None
     assert not (data / "lite.json").exists()
     assert signal.getsignal(signal.SIGTERM) is before
+
+
+@pytest.fixture
+def ctrl_c_interrupts() -> Iterator[None]:
+    """Ctrl-C as a start from a terminal has it, whatever this test run started with: a
+    shell's background job starts out ignoring it."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
+def test_only_the_first_stop_signal_interrupts() -> None:
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            lite._interrupted(signal.SIGTERM, None)
+        lite._interrupted(signal.SIGINT, None)
+        assert lite._TERMINATED == [signal.SIGTERM, signal.SIGINT]
+    finally:
+        lite._TERMINATED.clear()
+
+
+@pytest.mark.parametrize("second", [lite._TERMINATION[-1], signal.SIGINT])
+def test_a_stop_signal_that_comes_with_another_does_not_interrupt_the_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ctrl_c_interrupts: None, second: int
+) -> None:
+    """Both are pending when the supervisor wakes: Python handles the second as the
+    stop of the children begins."""
+    data = tmp_path / "lite"
+    real = lite._stop
+
+    def stop(procs: list[Any]) -> None:
+        handler = signal.getsignal(second)
+        assert callable(handler)
+        handler(second, None)
+        real(procs)
+
+    class Signalled(_Proc):
+        looks = 0
+
+        def poll(self) -> int | None:
+            if "server.cli" not in self.argv or self.terminated:
+                return super().poll()
+            self.looks += 1
+            if self.looks == 5:
+                handler = signal.getsignal(signal.SIGTERM)
+                assert callable(handler)
+                handler(signal.SIGTERM, None)
+            assert self.looks < 10, "the request was lost"
+            return None
+
+    monkeypatch.setattr(lite, "_stop", stop)
+    (extractor, server), shown, code = _lite(monkeypatch, data, health=[None, _UP], proc=Signalled)
+    assert code == 0 and len(shown) == 1 and server.terminated and extractor.terminated
+    assert not (data / "lite.json").exists() and lite._TERMINATED == []
+
+
+@pytest.mark.parametrize("ignored", [False, True])
+def test_ctrl_c_stops_a_serving_lite_unless_the_process_started_out_ignoring_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ignored: bool
+) -> None:
+    seen: list[Any] = []
+
+    class Looked(_Proc):
+        def poll(self) -> int | None:
+            # While the start's handlers are in: the stop of the children has its own.
+            if signal.getsignal(signal.SIGTERM) is lite._interrupted:
+                seen.append(signal.getsignal(signal.SIGINT))
+            return super().poll()
+
+    given = signal.SIG_IGN if ignored else signal.default_int_handler
+    before = signal.signal(signal.SIGINT, given)
+    try:
+        _, _, code = _lite(monkeypatch, tmp_path / "lite", health=[None, _UP], proc=Looked)
+        assert signal.getsignal(signal.SIGINT) is given
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert code == 0 and seen
+    assert set(seen) == {signal.SIG_IGN if ignored else lite._interrupted}
 
 
 def test_a_start_while_another_holds_the_directory_waits_for_it(
@@ -1309,7 +1389,7 @@ def test_a_signal_during_the_removal_of_an_ephemeral_directory_is_ignored(
 
 
 def test_a_stop_request_repeated_as_the_removal_begins_is_dropped(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ctrl_c_interrupts: None
 ) -> None:
     """The signal lands after the start returned and before it is ignored."""
     scratch = _ephemeral(monkeypatch, tmp_path)

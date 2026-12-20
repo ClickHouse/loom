@@ -181,8 +181,11 @@ can stop both when it receives Ctrl-C.
   including while the supervisor waits for the server to become ready.
   The supervisor closes a pipe to each child. Each handles the closure as Ctrl-C.
 - On Unix the supervisor sends SIGTERM to both children. On all platforms it waits
-  up to 30 seconds for both children to exit, then kills any that remain. A second Ctrl-C while it stops leaves no child running, and `lite.json` is
-  removed even when the stop is cut short. A Ctrl-C while it waits for another start on
+  up to 30 seconds for both children to exit, then kills any that remain. The first
+  Ctrl-C or termination signal starts the stop. One that comes with it or after it
+  does not interrupt the stop, and one that comes while the children stop kills them
+  at once, so no child is left running. `lite.json` is removed even when the stop is
+  cut short. A Ctrl-C while it waits for another start on
   the directory exits with 130.
 - The workers run in the serving process (`LOOM_BACKGROUND_WORKERS=on`).
 - The plugins, SDKs and MCP clients connect over HTTP and MCP as they do to a server. An

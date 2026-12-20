@@ -56,10 +56,13 @@ server.serve_forever()
 
 # `clickhouse-loom-lite <flags>` from this tree, its server child replaced by the stand-in.
 # Told to, it takes a stop signal in the instant before an ephemeral directory's removal,
-# or a termination signal inside a destructor once it serves.
+# or a termination signal inside a destructor once it serves. Ctrl-C interrupts it as it
+# does a start from a terminal, whatever the test run itself started with.
 _LITE = """
 import os, signal, subprocess, sys
 from server.cli import app, lite
+
+signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def child(module, args, env, **kwargs):
@@ -310,6 +313,36 @@ def test_a_termination_signal_that_lands_in_a_destructor_still_stops_lite(
         assert run.directories() == [] and not ready.exists()
     finally:
         _end(lite)
+
+
+@pytest.mark.parametrize(
+    "together",
+    [(signal.SIGTERM, signal.SIGHUP), (signal.SIGTERM, signal.SIGINT)],
+    ids=["two terminations", "a termination and Ctrl-C"],
+)
+def test_two_stop_signals_at_once_still_stop_the_server(
+    tmp_path: Path, together: tuple[signal.Signals, signal.Signals]
+) -> None:
+    """Both are pending when the supervisor wakes: the second is handled as the stop
+    of the children begins."""
+    run = _Run(tmp_path)
+    ready = tmp_path / "ready.json"
+    lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
+    known: dict[str, Any] = {}
+    try:
+        known = run.until("Lite did not serve", lambda: _serving(ready), lite)
+        for signum in together:
+            os.kill(lite.pid, signum)
+        assert run.stopped(lite) == 0, run.said()
+        with pytest.raises(ProcessLookupError):
+            os.kill(known["server_pid"], 0)
+        assert "Stopping Loom Lite" in run.said()
+        assert list(run.tmp.iterdir()) == [] and not ready.exists()
+    finally:
+        _end(lite)
+        if known:  # a server the supervisor left running
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(known["server_pid"], signal.SIGKILL)
 
 
 def test_a_pipe_closing_reaches_the_supervisor_through_a_launcher(tmp_path: Path) -> None:

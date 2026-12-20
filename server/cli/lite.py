@@ -384,15 +384,29 @@ def _say(notice: str) -> None:
             os.dup2(null.fileno(), sys.stdout.fileno())
 
 
-# The termination signals that came. Python drops an exception raised where none can
+# The stop signals that came. Python drops an exception raised where none can
 # propagate (a destructor, a garbage collection), so `_check_stop` looks here too.
 # A list, not an event: a handler can run inside another, where a lock is not free.
 _TERMINATED: list[int] = []
 
 
 def _interrupted(signum: int, frame: object) -> None:
+    """A stop signal. The first interrupts the start. One that comes with it or after
+    it is only recorded: raised too, it would interrupt the stop of the children
+    before `_stop` has its own handlers in, and leave them running."""
+    first = not _TERMINATED
     _TERMINATED.append(signum)
-    raise KeyboardInterrupt
+    if first:
+        raise KeyboardInterrupt
+
+
+def _take_stop_signals() -> None:
+    """Send the termination signals and Ctrl-C to `_interrupted`. A Ctrl-C the process
+    started out ignoring (a shell's background job) stays ignored."""
+    for signum in _TERMINATION:
+        signal.signal(signum, _interrupted)
+    if signal.getsignal(signal.SIGINT) is not signal.SIG_IGN:
+        signal.signal(signal.SIGINT, _interrupted)
 
 
 def _settings(args: argparse.Namespace) -> Any:
@@ -571,8 +585,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         # A termination signal stops an ephemeral start while it fetches the model or
         # waits for the server too, so its directory goes with it.
-        for signum in _TERMINATION:
-            signal.signal(signum, _interrupted)
+        _take_stop_signals()
         scratch = tempfile.TemporaryDirectory(prefix="loom-lite-")  # 0700
         return _start(argparse.Namespace(**{**vars(args), "path": scratch.name}))
     except KeyboardInterrupt:
@@ -652,8 +665,7 @@ def _start(args: argparse.Namespace) -> int:
             return 1
         extractor = _bundled_extractor(settings, data, env)
         _check_stop(data, service_stop, stop_on_stdin_close)
-        for signum in _TERMINATION:
-            signal.signal(signum, _interrupted)
+        _take_stop_signals()
         try:
             return _supervise(args, settings, data, env, extractor, port, ready)
         except KeyboardInterrupt:
@@ -712,7 +724,7 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
 def _check_stop(
     data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
 ) -> None:
-    if _TERMINATED:  # a termination signal whose exception Python dropped
+    if _TERMINATED:  # a stop signal whose exception Python dropped
         raise KeyboardInterrupt
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
