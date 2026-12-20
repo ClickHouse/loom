@@ -695,6 +695,10 @@ HTTP 500, raised as `server.core.errors.DependsOnNotLinkedError`. 500, or the fa
 
 HTTP 409, raised as `server.core.errors.DirectoryReconcilingError`. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message… Category `capacity`, retryable: yes.
 
+#### `DOCUMENTS_PLACED`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `DOMAIN_CLAIMED`
 
 HTTP 409, raised as `server.core.errors.DomainClaimedError`. 409 — another org verified this mail domain (docs/architecture/cells.md, "Platform sign-in"): one org holds a domain. Category `input`, retryable: no.
@@ -835,6 +839,10 @@ HTTP 500, raised as `server.core.errors.LoomServerError`. Base class. Category `
 
 Raised in `server/memory/app/query.py`.
 
+#### `INVALID_COLLECTION`
+
+Raised in `server/code/app/repo_admin.py`.
+
 #### `INVALID_EMAIL`
 
 Raised in `server/auth/self_signup.py`, `server/identity/app/org_signup.py`.
@@ -846,6 +854,10 @@ Raised in `server/memory/app/profile.py`.
 #### `INVALID_IDENTIFIER`
 
 Raised in `server/memory/app/query.py`.
+
+#### `INVALID_LINK_RULES`
+
+Raised in `server/code/app/repo_admin.py`.
 
 #### `INVALID_SCOPE`
 

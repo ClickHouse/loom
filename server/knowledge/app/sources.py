@@ -435,7 +435,7 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
     )
 
 
-async def _source_refusal(org: str, namespace: str) -> ValidationError | None:
+async def place_refusal(org: str, namespace: str) -> ValidationError | None:
     """Why `namespace` takes no source, or None. A person's own place (PERSONAL_NAMESPACE):
     a user erasure erases what the person wrote there, and a source's documents are the
     sync worker's, so they would stay. A namespace whose directory row is inactive, or a
@@ -482,7 +482,7 @@ async def _require_no_erasure(org: str, namespace: str, *, ch: Any = None) -> No
 
 
 async def _require_source_namespace(org: str, namespace: str) -> None:
-    if refusal := await _source_refusal(org, namespace):
+    if refusal := await place_refusal(org, namespace):
         raise refusal
 
 
@@ -1055,7 +1055,7 @@ async def handle_knowledge_source_list(
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
     return KnowledgeSourceListOutput(
-        accepts_sources=await _source_refusal(input.org, input.namespace) is None,
+        accepts_sources=await place_refusal(input.org, input.namespace) is None,
         sources=entries,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),

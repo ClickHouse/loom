@@ -1333,7 +1333,7 @@ def test_list_and_inspect_show_every_viewer_the_turns_state(
     async def accepts(org: str, namespace: str) -> None:
         return None
 
-    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops, "place_refusal", accepts)
     src = world.assign()
     claim = _claim().claim
     for n in range(3):
@@ -1509,7 +1509,7 @@ def test_list_and_inspect_show_the_reader_options_to_every_viewer(
     async def no_plan(org: str, namespaces: list[str]) -> Any:
         return SimpleNamespace(marked=False)
 
-    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops, "place_refusal", accepts)
     monkeypatch.setattr(source_ops.source_access, "prepare", no_plan)
 
     async def shown() -> list[Any]:
@@ -3160,7 +3160,7 @@ def test_list_and_inspect_show_an_assigned_sources_held_puts(
     async def no_plan(org: str, namespaces: list[str]) -> Any:
         return SimpleNamespace(marked=False)
 
-    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops, "place_refusal", accepts)
     monkeypatch.setattr(source_ops.source_access, "prepare", no_plan)
     src = world.assign()
     detail: dict[str, Any] = {"checks_held_over": 3, "checks_held_over_pending": 8}

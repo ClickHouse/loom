@@ -2553,6 +2553,11 @@ export interface CodeRepoSetDocumentsInput {
   enabled: boolean;
   paths?: string[];
   link_template?: string;
+  collection?: string | null;
+  link_strip_prefix?: string | null;
+  link_extension?: string | null;
+  link_index_names?: string[] | null;
+  path_tag_segments?: number | null;
   auto_anchors?: boolean | null;
   auto_anchor_exclude?: string[] | null;
   body_marks?: "demote" | "label" | null;
@@ -2603,6 +2608,16 @@ export interface CodeRepoSetDocumentsOutput {
   previous_auto_anchor_exclude?: string[];
   body_marks?: "demote" | "label";
   previous_body_marks?: "demote" | "label";
+  collection?: string;
+  previous_collection?: string;
+  link_strip_prefix?: string;
+  previous_link_strip_prefix?: string;
+  link_extension?: string;
+  previous_link_extension?: string;
+  link_index_names?: string[];
+  previous_link_index_names?: string[];
+  path_tag_segments?: number;
+  previous_path_tag_segments?: number;
   card?: SourceCardSummary | null;
 }
 
@@ -2756,6 +2771,13 @@ export interface CodeRepoDocuments {
   paths?: string[];
   link_template?: string;
   namespace?: string;
+  collection?: string;
+  link_strip_prefix?: string;
+  link_extension?: string;
+  link_index_names?: string[];
+  path_tag_segments?: number;
+  unavailable?: string;
+  leaving?: boolean;
   count?: number;
   head?: string;
   left_out?: number;
@@ -8864,7 +8886,7 @@ export interface KnowledgeOutlineOutput {
   document_anchors?: AnchorOut[];
   document_marks?: MarkOut[];
   anchor_warnings?: AnchorWarningOut[];
-  scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default";
+  scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default" | "placed";
   repositories?: string[];
   anchors_current?: boolean;
   automatic?: AutomaticOut | null;
