@@ -1069,9 +1069,12 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
     leaves and the decision row read, holds others. Fails also when it keeps no call for
     the handler, keeps other labels than it asked with or another pair than it asked, or
     hands the gate other labels for a `breadth_within` leaf (`exposed_as`) than the
-    validated input's three; or when it asks another namespace than the one the role gate
-    checked the caller's role on, and none where that gate checked none. With `off` it
-    asks nothing and keeps no call."""
+    validated input's agent and session and, for its user, the one the token is pinned to
+    or else the validated input's; or when it asks another namespace than the one the
+    role gate checked the caller's role on, and none where that gate checked none. With
+    `off` it asks nothing and keeps no call. Fails also when, in any of the three modes,
+    it notes another agent for the call's exposure rows (`request_work.exposed_agent`)
+    than the validated input's."""
     monkeypatch.setattr(settings, "policy_mode", mode)
     asked = _asked(monkeypatch)
     target = gates.Target(org="o", namespace=checked, named_namespace="n", register_namespace="n")
@@ -1083,6 +1086,8 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
         declared = {k: v for k, v in sent.items() if k in op.input_model.model_fields}
         payload = gates.read_scope(op, auth, op.input_model.model_construct(**declared))
         await gates.policy(op, target, payload, dict(sent), request_id="r")
+        agent, user, session = (str(getattr(payload, k, None) or "-") for k in _LABELS)
+        assert request_work.exposed_agent() == agent, op.name
         kept = request_work.policy_call()
         if mode == "off":
             assert kept is None and asked == [], op.name
@@ -1100,8 +1105,8 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
         assert {k: identity[k] for k in _LABELS} == kept.labels == filed, (op.name, sent)
         judged_as = policy_gate.context_for(op, identity, dict(sent))
         assert {k: getattr(judged_as, k) for k in _LABELS} == filed, (op.name, sent)
-        validated = tuple(str(getattr(payload, k, None) or "-") for k in _LABELS)
-        assert identity["exposed_as"] == validated, (op.name, sent)
+        counted = (agent, user if auth is None else "u1", session)
+        assert identity["exposed_as"] == counted, (op.name, sent)
 
     async def every_op() -> int:
         pinned = 0
@@ -1404,6 +1409,28 @@ def test_an_mcp_call_judged_in_its_handler_counts_and_reads_under_the_agent_of_i
     assert _event_agents(rules) == ["client"]
     (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
     assert (breadth["p_agent"], breadth["p_recorded"]) == ("client", ["client"])
+
+
+def test_an_http_call_judged_in_its_handler_and_sent_an_empty_agent_counts_under_the_dash(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.get_by_id`, whose handler asks the rules of the row's namespace
+    (`gate_row`), sent over HTTP with an empty agent, is recorded or judged under another
+    agent than the empty one; or when the `breadth_within` leaf keyed by agent counts the
+    exposure rows under another label than `-`, which the row of a read that names no
+    agent carries, or reads the marked calls under another pair than the empty label and
+    `-`."""
+    rules.stored[("o", "n")] = [_rule(_BY_AGENT)]
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    _is_refusal(served.send("http", op, {**body, "agent": ""}), op, "http")
+    assert served.reached == []
+    (decision,) = rules.decisions
+    row = served.row()
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed == ("", "-", "-")
+    assert _event_agents(rules) == [""]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert (breadth["p_agent"], breadth["p_recorded"]) == ("-", ["", "-"])
 
 
 @pytest.mark.parametrize("name", sorted(_FAMILIES))
