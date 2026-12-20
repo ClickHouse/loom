@@ -56,6 +56,7 @@ written over the pending one the restore may bring back.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -316,15 +317,10 @@ async def _run_restored_steps(
     reconcile of a stopped deployment runs beside no sender. The deliveries' wait is left
     to the end of the steps, and one that runs out fails nothing: the heads are committed,
     and the reconcile rebuilds the mirror from them once the erasures ran
-    (`server.cli.restore`)."""
-    ran = False
-    try:
+    (`server.cli.restore`). A step's own failure leaves as an `ErasureStepError`."""
+    with contextlib.suppress(pg_lease.PublicationPending):
         async with pg_registry.landing():
             await _run_steps(input, erasure_id, steps, row)
-            ran = True
-    except pg_lease.PublicationPending:
-        if not ran:  # raised while the steps ran: not the wait for the mirror rows
-            raise
 
 
 async def _run_steps(

@@ -2071,23 +2071,27 @@ def test_a_postgres_replay_does_not_fail_on_a_registry_row_no_sender_lands(
     assert ran.index(step) < len(ran) - 1  # a later step shows the wait did not stop them
 
 
-def test_a_postgres_replay_fails_on_a_pending_publication_raised_while_its_steps_run(
+def test_a_postgres_replay_fails_on_a_pending_publication_a_step_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Only the wait for the mirror deliveries, after every step ran, may run out: the same
-    error raised while the steps run fails the replay, and the ledger row stays open."""
+    error raised by a step fails the replay under the step's name, and the ledger row
+    stays open."""
     from server.core import pg_lease
+    from server.erasure.app import saga_steps
 
     order: list[str] = []
+    step = "namespaces.forget_optout_adder"
 
-    async def pending(*a: Any) -> None:
+    async def pending(org: str, user_id: str) -> int:
         raise pg_lease.PublicationPending()
 
     _postgres_replay(monkeypatch, order)
-    monkeypatch.setattr(replay, "_run_steps", pending)
-    with pytest.raises(pg_lease.PublicationPending):
+    steps = tuple((n, pending if n == step else run) for n, run in saga_steps.USER_STEPS)
+    monkeypatch.setattr(saga_steps, "USER_STEPS", steps)
+    with pytest.raises(saga_steps.ErasureStepError) as e:
         asyncio.run(replay.replay(_completed(), "postgres", _now()))
-    assert order == ["record"]
+    assert e.value.step == step and "complete" not in order
 
 
 def test_a_clickhouse_replay_under_postgres_sends_postgres_nothing_for_access(
