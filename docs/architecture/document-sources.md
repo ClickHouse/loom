@@ -3982,8 +3982,8 @@ statements and census keys against these, and its tests pin each one:
   older build's listing fails on a kind it cannot map, and its writes leave the comments
   out at a revision the newer build then skips.
 - **The new modes wait for N everywhere.** `add` and `update` answer 503 `OVERLOADED`
-  (`retry_after_s`) for a source stored with `kind` empty while any live process of any
-  deployment on the ClickHouse service reports a schema version below the migration that
+  (`retry_after_s`) for a source stored with `kind` empty while any live process that
+  beats into the same `loom.instances` reports a schema version below the migration that
   adds the columns, or no heartbeat has been read, as rule 24 does for namespace guides
   ([rolling upgrades](rolling-upgrades.md)).
 - **Rollback and restores.** N-1 has no mirror leg, but its gate admits a wildcard admin

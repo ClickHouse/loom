@@ -1478,8 +1478,8 @@ in ClickHouse as before.
     migration `159_namespace_finding_counts.sql`): N's worker
     writes a row of `loom.agent_runs` for each pass, under the id `cur-` and ten digits
     ([the scheduled pass](curator.md#the-scheduled-pass)). N-1 has no such worker. A
-    tick makes no pass while any live process of any deployment on the ClickHouse
-    service reports a schema version below the migration that adds
+    tick makes no pass while any live process that beats into the same
+    `loom.instances` reports a schema version below the migration that adds
     `loom.namespaces.curator_mode`, or no heartbeat has been read: a build below it
     cannot read the column, and lets a caller's `run.begin`, `run.complete` and
     `run.grade` write under a pass's id. The gate reads the number from the constant
