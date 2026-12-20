@@ -233,6 +233,33 @@ def test_the_host_and_path_a_reference_reduces_to_reduce_to_themselves(
     assert parts_of("/".join(parts)) == parts
 
 
+# Every value of the shared table: a reference as typed, as read, and each one of the
+# section of identities.
+TABLE_VALUES = list(
+    dict.fromkeys([value for row in TYPED for value in row] + [ref for ref, _ in IDENTITIES])
+)
+
+
+@pytest.mark.parametrize(
+    "parts_of", [identity_parts, _checkout._identity_parts], ids=["server", "sdk"]
+)
+def test_the_text_a_value_of_the_table_reduces_to_reads_as_itself(
+    parts_of: Callable[[str], list[str]],
+) -> None:
+    """Fails when the server or the SDK reads other parts in the text a value of the
+    shared table reduces to than the reduction gave: in its host and path, or in the
+    first three parts of it, the `host/owner/name`. A value with no identity reduces to
+    no text, which has no parts. A first part that holds a `:` outside a host in
+    brackets reads as a host and a port, or as a host and a path, so a value that
+    reduces to one has no identity: no host stands before the `:` that ends its host
+    part."""
+    assert len(TABLE_VALUES) > 150
+    for value in TABLE_VALUES:
+        parts = parts_of(value)
+        assert parts_of("/".join(parts)) == parts, ascii(value)
+        assert parts_of("/".join(parts[:3])) == parts[:3], ascii(value)
+
+
 @pytest.mark.parametrize("ref", UNNAMED)
 def test_a_reference_that_names_no_host_owner_name_is_not_sent(ref: str) -> None:
     """Fails when `--repo` sends a value that names no host/owner/name and holds `://`,
@@ -259,8 +286,10 @@ def _offered(ref: str) -> bool:
     code namespace, an owner/name or a host/owner/name with no `@`, `?` or `#`, or a URL
     of a host, an owner and a name with none of the three after the host. A path on the
     machine is none of them, and neither is a value that holds one of the three
-    percent-encoded, which is that character in another spelling. A value with a `\\`
-    is counted as not offered by decision: the line does not name that character."""
+    percent-encoded, which is that character in another spelling. A URL whose
+    authority has a `:` and nothing before it, after its user info, has no host. A
+    value with a `\\` is counted as not offered by decision: the line does not name
+    that character."""
     if _path_or_backslash(ref) or _ESCAPED.search(ref):
         return False
     if not any(c in ref for c in ("://", "@", "?", "#")):
@@ -268,8 +297,10 @@ def _offered(ref: str) -> bool:
     _, scheme, rest = ref.partition("://")
     authority, _, path = rest.partition("/")
     host = authority.rpartition("@")[2]
+    # A host in brackets holds its `:`; any other ends at the first one.
+    hosted = host if host.startswith("[") else host.partition(":")[0]
     named = [part for part in path.split("/") if part]
-    return bool(scheme and host and len(named) >= 2) and not any(c in host + path for c in "@?#")
+    return bool(scheme and hosted and len(named) >= 2) and not any(c in host + path for c in "@?#")
 
 
 @pytest.mark.parametrize("ref", UNNAMED)

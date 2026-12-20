@@ -455,7 +455,8 @@ def remote_parts(remote: str) -> list[str]:
     reads it, lower-cased, with the remote-helper prefixes it starts with, the scheme,
     the login of `login@host:path`, a port and `.git` dropped. The prefixes name the
     program git hands the address to, and the address names the repository. A scheme is
-    any name of letters, digits, `+`, `.` and `-` before `://`. A port
+    a name of letters, digits, `+`, `.` and `-` before `://` that starts with a letter,
+    a digit or a `+`. A port
     stands after the host of a URL with a scheme, of a `host:port/path` written with
     none, and of a value with no scheme whose text before the `@` holds a `:`; in
     `login@host:path` the digits after the `:` are a part of the path, as git reads
@@ -522,15 +523,28 @@ def entry_tag(git_remote: str, repo: str) -> str:
     return repo_tag(_entry_remote(git_remote, repo))
 
 
+def _unhosted(first: str) -> bool:
+    """Whether `first`, the first part of a reduction, holds a `:` outside a host in
+    brackets that it starts with. The reduction replaces the `:` that ends the host
+    part, so one is left in the first part only where no host stands before that `:`,
+    or where brackets follow other text. Read again, such a part is a host and a port,
+    or a host and a path: with no identity for it, the parts a reference has read as
+    themselves."""
+    rest = first[first.find("]") + 1 :] if first.startswith("[") else first
+    return ":" in rest
+
+
 def identity_parts(ref: str) -> list[str]:
     """The parts (`remote_parts`) of a reference that has a repository identity: what a
     request, a document, a command or a checkout names, never a registry entry. The
     host part is read after its last `@` (`remote_parts`), so it holds none. [] for a
     reference with no identity: a path on the machine (`_LOCAL_PATH`), one with an empty
-    host, or one with an `@`, a `?` or a `#`, written or percent-encoded (`ESCAPED`), or
-    a `\\` in any part, the first three or one past them. The folders of a path are no
-    host, owner or name, and a `\\` stands between them where the reduction splits at
-    `/` alone. The reader cuts a user info only where it knows its end, so the text
+    host, one whose first part holds a `:` outside a host in brackets that it starts
+    with (`_unhosted`), or one with an `@`, a `?` or a `#`, written or percent-encoded
+    (`ESCAPED`), or a `\\` in any part, the first three or one past them. The folders
+    of a path are no host, owner or name, and a `\\` stands between them where the
+    reduction splits at `/` alone. The reader cuts a user info only where it knows its
+    end, so the text
     before an `@` that is left can be a part of one, and a query or a fragment is no
     part of a repository's name. An escape inside a user info the reader cuts is
     dropped with it. The Python SDK (`_identity_parts` in loom/_checkout.py) holds the
@@ -543,6 +557,7 @@ def identity_parts(ref: str) -> list[str]:
     if (
         not parts
         or not parts[0]
+        or _unhosted(parts[0])
         or any(c in part for part in parts for c in "@?#\\")
         or any(ESCAPED.search(part) for part in parts)
     ):

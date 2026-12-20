@@ -133,7 +133,7 @@ const REDUCED_LOGIN = /^[^@/]+@/;
 // What ends the host, in the text up to the first `/` that follows it: a port
 // that ends that text, a run of decimal digits of any script as the server's
 // `\d` is, an empty one too; else the first `:`.
-const REDUCED_PORT = /:\p{Nd}*$|:/u;
+const REDUCED_HOST_END = /:\p{Nd}*$|:/u;
 // A host in brackets, after what a login that holds an `@` leaves before it:
 // read whole, with the `:` it holds.
 const REDUCED_BRACKETED = /^(?:[^@/:[]*@)*\[[^\]/?#@]*\]/;
@@ -252,13 +252,25 @@ export function onTheMachine(reference) {
   return LOCAL_PATH.test(withoutUserInfo(reference).replace(REDUCED_HELPERS, ""));
 }
 
+/** Whether `first`, the first part of a reduction, holds a `:` outside a host
+ *  in brackets that it starts with. The reduction replaces the `:` that ends
+ *  the host part, so one is left in the first part only where no host stands
+ *  before that `:`, or where brackets follow other text. Read again, such a
+ *  part is a host and a port, or a host and a path: with no identity for it,
+ *  the parts a reference has read as themselves. */
+function unhosted(first) {
+  const rest = first.startsWith("[") ? first.slice(first.indexOf("]") + 1) : first;
+  return rest.includes(":");
+}
+
 /** The parts of a repository reference that has a repository identity, by the
  *  server's rule (`identity_parts` in server/code/domain/index/remote.py):
  *  the value `readReference` reads, lower-cased, with the remote-helper
  *  prefixes it starts with, the scheme, the login of `login@host:path`, a
  *  port and `.git` dropped, split at `/`. The prefixes name the program git
  *  hands the address to, and the address names the repository. A scheme is
- *  any name of letters, digits, `+`, `.` and `-` before `://`. A port
+ *  a name of letters, digits, `+`, `.` and `-` before `://` that starts with
+ *  a letter, a digit or a `+`. A port
  *  stands after the host of a URL with a scheme, of a `host:port/path`
  *  written with none, and of a value with no scheme whose text before the
  *  `@` holds a `:`; in `login@host:path` the digits after the `:` are a
@@ -271,7 +283,9 @@ export function onTheMachine(reference) {
  *  part, with the `:` it holds. The host part is read after its last `@`: a
  *  host holds no `@`, so what stands before it is a login. [] for a
  *  reference with no identity: a path on the machine (`LOCAL_PATH`), one
- *  with an empty host, or one with an `@`, a `?` or a `#`, written or
+ *  with an empty host, one whose first part holds a `:` outside a host in
+ *  brackets that it starts with (`unhosted`), or one with an `@`, a `?` or a
+ *  `#`, written or
  *  percent-encoded, or a `\` in any part (`NO_IDENTITY`), the first three or
  *  one past them. The folders of a path are no host, owner or name, and a
  *  `\` stands between them where the reduction splits at `/` alone. The
@@ -303,11 +317,11 @@ export function identityParts(remoteUrl) {
   // A port ends that text, in a URL with a scheme or before the `/`. With
   // neither, the `:` stands between a host and a path, digits alone included.
   const ported = !portless && (schemed || slash >= 0);
-  u = u.slice(0, at) + head.replace(ported ? REDUCED_PORT : ":", "/") + (slash < 0 ? "" : u.slice(slash));
+  u = u.slice(0, at) + head.replace(ported ? REDUCED_HOST_END : ":", "/") + (slash < 0 ? "" : u.slice(slash));
   u = withoutTrailingSlashes(withoutTrailingSlashes(u).replace(REDUCED_SUFFIX, "")).toLowerCase();
   const parts = u.split("/").filter(Boolean);
   if (parts.length) parts[0] = parts[0].slice(parts[0].lastIndexOf("@") + 1);
-  if (!parts.length || !parts[0] || parts.some((part) => NO_IDENTITY.test(part))) return [];
+  if (!parts.length || !parts[0] || unhosted(parts[0]) || parts.some((part) => NO_IDENTITY.test(part))) return [];
   return parts;
 }
 

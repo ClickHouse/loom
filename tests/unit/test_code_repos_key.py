@@ -135,8 +135,8 @@ KEYS: dict[str, tuple[str, str]] = {
     "git@git.example:acme/api:80/x": ("api:80/x", COLON),
     # A remote-helper prefix is no part of the reduction: the port of the URL is dropped.
     "helper::https://git.example:8443/api": ("git.example/api", PORT),
-    # A scheme is any name of letters, digits, `+`, `.` and `-`: the port of its URL is
-    # dropped too.
+    # A scheme is a name of letters, digits, `+`, `.` and `-` that starts with a letter,
+    # a digit or a `+`: the port of its URL is dropped too.
     "x-proto://git.example:8443/api": ("git.example/api", PORT),
     # An `@` in the first part of a path is a character of the owner.
     "acme@corp/api": ("acme@corp/api", PATH),
@@ -212,6 +212,9 @@ KEYS: dict[str, tuple[str, str]] = {
     "acme/api%3Fteam": ("acme/api%3fteam", NO_IDENTITY),
     # A user info written with no scheme before a host in brackets.
     "ci@corp:made-up@[2001:db8::1]/acme/api": ("acme/api", NO_IDENTITY),
+    # No host stands before the `:` that ends the host part.
+    "https://:git.example:8443/acme/api": ("acme/api", NO_IDENTITY),
+    "https://:8443/git.example:acme/api/team": ("api/team", NO_IDENTITY),
 }
 SWEPT = list(dict.fromkeys([*SHARED, *KEYS]))
 _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]
@@ -229,6 +232,7 @@ READ_AGAIN = {
     "https://git.example/acme:team/api.git": "team/api",
     "https://[2001:db8::1]:8443/acme:team/api.git": "team/api",
     "git.example/acme:1234/api": "acme/api",
+    "git.example:acme:1234/api": "acme/api",
     "git@git.example:acme/api:80/x": "api/x",
     "acme/api.git.git": "acme/api",
     "acme/api.g\u0131t.git": "acme/api",
@@ -450,6 +454,37 @@ def test_an_entry_whose_owner_holds_a_colon_is_named_by_its_remote_its_id_or_its
     for ref in (f"repo:{found.repo_id}", remote, "git.example/acme:team/api", "code-api"):
         assert repo_scope.resolve_repository("acme", ref) == found, ref
     assert repo_scope.resolve_repository("acme", key) is None
+
+
+def test_the_owner_name_of_an_owner_with_a_colon_is_answered_the_entry_of_the_key_it_reads_as(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, with a repository whose owner holds a `:` and one listed under the
+    two parts its `owner/name` reads as both configured, a lookup by that `owner/name`
+    names another candidate than those two parts, lists the entry of the first, or
+    answers none: the text reads as a host and a path, so `code.repos`, the trunk read
+    and `resolve_repository` answer the entry that holds the key it reads as. The
+    repository itself is answered for its host and path, its `repo:<id>` and its code
+    namespace."""
+    remote = "https://git.example/acme:team/api.git"
+    own = code_registry_fake.entry("code-acme-team-api", parse_remote(remote).repo, remote)
+    other = code_registry_fake.entry("code-team-api", "team/api", "git@git.example:team/api.git")
+    code_registry_fake.configure(monkeypatch, own, other)
+    alone = _checkout.owner_name(remote)
+    assert alone == repo_slug(own.repo) == "acme:team/api"
+    slugs = repos_mod._candidate_slugs(CodeReposInput(org="acme", repos=[alone]))
+    assert slugs == [repo_slug(other.repo)] == ["team/api"]
+    assert repos_mod._rows_for([own, other], slugs[0]) == [other]
+    assert repo_scope.repo_trunk("acme", alone)[0] == "code-team-api"
+    answered = repo_scope.resolve_repository("acme", alone)
+    assert answered is not None and answered.code_namespace == "code-team-api"
+    sent = _checkout.repo_reference(remote)
+    assert sent == own.repo == "git.example/acme:team/api"
+    assert repos_mod._candidate_slugs(CodeReposInput(org="acme", repos=[sent])) == [alone]
+    assert repos_mod._rows_for([own, other], alone) == [own]
+    found = repo_scope.Repository(code_registry_fake.repo_id(own), alone, "code-acme-team-api")
+    for ref in (sent, remote, f"repo:{found.repo_id}", "code-acme-team-api"):
+        assert repo_scope.resolve_repository("acme", ref) == found, ref
 
 
 def test_an_entry_whose_name_holds_a_colon_is_named_by_its_key(

@@ -228,13 +228,25 @@ def _address(reference: str) -> str:
     return HELPERS.sub("", without_user_info(reference), count=1)
 
 
+def _unhosted(first: str) -> bool:
+    """Whether `first`, the first part of a reduction, holds a `:` outside a host in
+    brackets that it starts with. The reduction replaces the `:` that ends the host
+    part, so one is left in the first part only where no host stands before that `:`,
+    or where brackets follow other text. Read again, such a part is a host and a port,
+    or a host and a path: with no identity for it, the parts a reference has read as
+    themselves."""
+    rest = first[first.find("]") + 1 :] if first.startswith("[") else first
+    return ":" in rest
+
+
 def _identity_parts(reference: str) -> list[str]:
     """The parts of a remote URL or a repository reference that has a repository
     identity: read by `without_user_info`, lowercased, with the remote-helper prefixes
     it starts with, the scheme, the login of `login@host:path`, a port and `.git`
     dropped, and split at `/`. The prefixes name the program git hands the address to,
-    and the address names the repository. A scheme is any name of letters, digits, `+`,
-    `.` and `-` before `://`. A port stands after the host of a URL with a
+    and the address names the repository. A scheme is a name of letters, digits, `+`,
+    `.` and `-` before `://` that starts with a letter, a digit or a `+`. A port stands
+    after the host of a URL with a
     scheme, of a `host:port/path` written with none, and of a value with no scheme
     whose text before the `@` holds a `:`; in `login@host:path` the digits after the
     `:` are a part of the path, as git reads them. A `:` ends the host only before the
@@ -244,7 +256,9 @@ def _identity_parts(reference: str) -> list[str]:
     `host:digits` is a host and a path, as git reads it. A host written in brackets is
     one part, with the `:` it holds. The host part is read after its last `@`: a host holds
     no `@`, so what stands before it is a login. [] for a reference with no identity:
-    a path on the machine (`LOCAL_PATH`), one with an empty host, or one with an `@`, a
+    a path on the machine (`LOCAL_PATH`), one with an empty host, one whose first part
+    holds a `:` outside a host in brackets that it starts with (`_unhosted`), or one
+    with an `@`, a
     `?` or a `#`, written or percent-encoded (`ESCAPED`), or a `\\` in any part, the
     first three or one past them. The folders of a path are no host, owner or name, and
     a `\\` stands between them where the reduction splits at `/` alone. The reader cuts
@@ -282,6 +296,7 @@ def _identity_parts(reference: str) -> list[str]:
     if (
         not parts
         or not parts[0]
+        or _unhosted(parts[0])
         or any(c in part for part in parts for c in "@?#\\")
         or any(ESCAPED.search(part) for part in parts)
     ):
@@ -375,7 +390,8 @@ def reads_checkout(checkout: Checkout, repo: str, namespace: str | None) -> bool
     host names the origin when a command sends one text for both (`repo_reference`,
     `Checkout.remote`): the same host and the same parts of the path, in the same
     number. One that names none, an owner/name, names it when it is the last two parts
-    of the origin's path. A code namespace, named by either, or another repository is
+    of the origin's path, unless its owner holds a `:`, which written alone reads as a
+    host and a path. A code namespace, named by either, or another repository is
     read as outside a checkout: the server resolves its repository. So is a value
     `repo_reference` refuses (`unnamed`), whose reduction can be the origin's owner and
     name: the command ends with that refusal."""

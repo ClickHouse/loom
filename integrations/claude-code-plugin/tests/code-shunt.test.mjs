@@ -332,7 +332,8 @@ test("repoSlug keeps a `:` after the host in its owner or its name, whatever the
     // The owner and name of a host and path are read as they stand.
     assert.equal(repoSlug(`git.example/${slug}`), slug, slug);
   }
-  // A scheme is any name of letters, digits, `+`, `.` and `-`: no part of the name.
+  // A scheme is a name of letters, digits, `+`, `.` and `-` that starts with
+  // a letter, a digit or a `+`: no part of the name.
   for (const url of [
     "x-proto://git.example/acme/api.git",
     "x-1.y+z://git.example/acme/api.git",
