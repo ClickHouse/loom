@@ -795,26 +795,26 @@ async def test_a_grant_down_a_chain_the_role_started_is_left_to_an_admin(
 @pytest.mark.parametrize(
     ("owners", "made"),
     [
-        # The owner's option for another privilege.
-        (
+        pytest.param(
             ["GRANT UPDATE ON {table} TO {other} WITH GRANT OPTION"],
             "GRANT UPDATE ON {table} TO {to}",
+            id="the owner's option for another privilege",
         ),
-        # The owner's option for the same one, with which a column grant stays valid.
-        (
+        pytest.param(
             ["GRANT SELECT ON {table} TO {other} WITH GRANT OPTION"],
             "GRANT SELECT (org) ON {table} TO {to}",
+            id="the owner's option for the same one, with which a column grant stays valid",
         ),
-        # The owner's option for the same one, held through a role it inherits.
-        (
+        pytest.param(
             ["GRANT SELECT ON {table} TO {via} WITH GRANT OPTION", "GRANT {via} TO {other}"],
             "GRANT SELECT ON {table} TO {to}",
+            id="the owner's option for the same one, through a role it inherits",
         ),
-        # The owner's option on the column, held through a role it inherits, with which a
-        # column grant stays valid.
-        (
+        # A column grant stays valid with the option on the column too.
+        pytest.param(
             ["GRANT SELECT (org) ON {table} TO {via} WITH GRANT OPTION", "GRANT {via} TO {other}"],
             "GRANT SELECT (org) ON {table} TO {to}",
+            id="the owner's option on the column, through a role it inherits",
         ),
     ],
 )
