@@ -450,18 +450,19 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   and none their owner did not make, and the role holds `USAGE` on schema `loom`, `SELECT`
   on the three views and nothing else (`CONNECT` on Loom's database aside): no other
   privilege, grant option, membership, attribute or object it owns, no grant it made or that
-  a role made through an option it passed on, unless that role holds the option from a
-  grantor outside the chain too, and no member that inherits it or may `SET` it but Loom's
-  own role. A grant the owner made to a named role, such as a backup role's `SELECT` on
-  every table of schema `loom`, is an admin's and stays. Both name every entry beyond that
-  in one run, each as `<object>: <privilege> to <grantee> granted by <grantor>` (grantor
-  `unknown` for an object whose ACL Postgres lists only as a shared dependency of the role),
-  an object the role owns as `<object>: owned by <role>`, and an attribute as
-  `role <role>: <attribute>`. For a role Loom owns, `loom migrate` revokes, as the owner of
-  schema `loom` and its relations, every privilege the owner granted the role there, with
-  `CASCADE`, which takes each grant made through such an option in the same ACL, down the
-  chain to a role that holds the option from another grantor too; a column grant made
-  through an option on its table stays. Postgres refuses these revokes on a relation of
+  a role made through an option it passed on, unless the setup's cascade leaves that role
+  the option, and no member that inherits it or may `SET` it but Loom's own role. A grant
+  the owner made to a named role, such as a backup role's `SELECT` on every table of schema
+  `loom`, is an admin's and stays. Both name every entry beyond that in one run, each as
+  `<object>: <privilege> to <grantee> granted by <grantor>` (grantor `unknown` for an object
+  whose ACL Postgres lists only as a shared dependency of the role), an object the role owns
+  as `<object>: owned by <role>`, and an attribute as `role <role>: <attribute>`. For a role
+  Loom owns, `loom migrate` revokes, as the owner of schema `loom` and its relations, every
+  privilege the owner granted the role there, with `CASCADE`, which takes each grant made
+  through such an option in the same ACL, down the chain. The cascade leaves a role the
+  option when the role has the owner's privileges, or when it, or a role whose privileges it
+  has, holds the option by grants that do not start at the surface's role. A column grant
+  made through an option on its table stays. Postgres refuses these revokes on a relation of
   schema `loom` that Loom's role neither owns nor holds a privilege on, so the setup names
   such a relation and the `GRANT SELECT` that lets them run. The doctor names `loom migrate`
   only when those revokes take back every entry and Loom's role may set the role up.
