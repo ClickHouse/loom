@@ -9,11 +9,13 @@ and audit as every other write. The mapping lives in
 `server/memory/domain/okf_bundle.py` (pure, unit-tested); this module is the
 transport and the file system.
 
-Export is read-only: `memory.list` pages every live row of the namespace
+Export writes nothing to Loom: `memory.list` pages every live row of the namespace
 (all agents), `memory.bulk_get` fetches full values in batches, and the
-planned files are written under `--out` (existing concept files are
-overwritten; nothing else in the directory is touched). Commit the result
-to a repo the team already reviews — memory changes become a diff.
+planned files are written under `--out`. A complete export also removes the
+files an earlier export wrote there that this one no longer writes, so a directory
+exported into again (a git checkout) stays the namespace; files without Loom's
+frontmatter are left alone. Commit the result to a repo the team already
+reviews — memory changes, deletes included, become a diff.
 
 Typed edges travel: export pages the namespace's live
 `operator_edges` through `memory.export_evidence kind=edges` and writes them
@@ -42,9 +44,12 @@ import json
 import math
 import sys
 from collections import Counter
+from collections.abc import Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from server.cli._client import (
     add_client_options,
@@ -75,6 +80,7 @@ from server.memory.domain.trust import actor_for
 
 _PAGE = 1000
 _BULK = 500
+_DIGESTS = 2000  # not a setting: the most digests memory.export_evidence serves in one call
 # Listings of a namespace that keeps changing before the export gives up calling it complete.
 _LIST_ATTEMPTS = 3  # not a setting: a CLI's consistency retry while a namespace changes
 # Every concept row the import writes carries this source_trace prefix; --prune deletes
@@ -440,10 +446,11 @@ def _answered_by_parent(
 
 async def _fetch_evidence(
     client: _Client, org: str, namespace: str, *, include_high: bool, page: int = 500
-) -> tuple[list[okf_ev.ChunkRecord], list[okf_ev.DigestRecord], int]:
+) -> tuple[list[okf_ev.ChunkRecord], list[okf_ev.DigestRecord], int, bool]:
     """Every live raw chunk (with its memory_chunk_sources links) and session
-    digest of the namespace, through memory.export_evidence, and how many the
-    server held back as 'high'."""
+    digest of the namespace, through memory.export_evidence, how many the
+    server held back as 'high', and whether the digests are all of them: the server
+    serves the first `_DIGESTS` digests and pages no further."""
     chunks: list[okf_ev.ChunkRecord] = []
     held = 0
     cursor = ""
@@ -485,7 +492,7 @@ async def _fetch_evidence(
             "org": org,
             "namespace": namespace,
             "kind": "digests",
-            "limit": 2000,
+            "limit": _DIGESTS,
             "include_high": include_high,
         },
     )
@@ -503,7 +510,7 @@ async def _fetch_evidence(
         )
         for d in (resp.get("digests") or [])
     ]
-    return chunks, digests, held
+    return chunks, digests, held, not resp.get("has_more")
 
 
 async def _fetch_edges(
@@ -579,7 +586,95 @@ def _plan_export(
     return files, orphans, len(entries) - len(kept)
 
 
-def _write_bundle(out_dir: Path, files: dict[str, str]) -> tuple[int, int]:
+def _frontmatter(text: str) -> tuple[dict[str, Any], str]:
+    """A file's frontmatter mapping and body; {} when it has none."""
+    fm_text, body, has_fm = okf.split_frontmatter(text)
+    try:
+        fm = yaml.safe_load(fm_text) if has_fm else None
+    except Exception:  # noqa: BLE001 — a file Loom cannot parse is not one it wrote
+        return {}, body
+    return (fm if isinstance(fm, dict) else {}), body
+
+
+def _export_shaped(rel: str) -> bool:
+    """A path an export writes: `<type>/<name>.md`, `digests/<session>.md` or
+    `evidence/<session>/<n>.md`. A file deeper down, such as an older export in a
+    subfolder, is never one this export wrote."""
+    parts = rel.split("/")
+    return len(parts) == (3 if parts[0] == okf_ev.EVIDENCE_DIR else 2)
+
+
+def _written_kind(rel: str, text: str, namespace: str) -> str:
+    """What an export of `namespace` wrote at the export-shaped `rel`, read from its
+    frontmatter: `concept`, `chunk`, `digest`, or "" for a file it did not write. A concept
+    names the namespace, sits in its type's directory and its body is still the one an
+    export wrote (`okf_lint.written_by_export`), so a file whose body a person writes or
+    edits, even in a copy of an exported one, stays."""
+    fm, body = _frontmatter(text)
+    raw = fm.get("loom")
+    loom: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    if okf_ev.is_evidence_path(rel):
+        return str(loom.get("kind") or "")
+    ours = (
+        okf.is_concept_path(rel)
+        and loom.get("memory_key")
+        and loom.get("namespace") == namespace
+        and rel.split("/")[0] == okf.type_directory(str(loom.get("memory_type") or ""))
+        and okf_lint.written_by_export(fm, body, loom)
+    )
+    return "concept" if ours else ""
+
+
+def _stale_files(
+    out_dir: Path, files: dict[str, str], *, namespace: str, kinds: Collection[str]
+) -> list[str]:
+    """The files under `out_dir` an earlier export of `namespace` wrote that this one does
+    not, of `kinds` (`concept`, `chunk`, `digest`), with the index of each type directory
+    they leave holding nothing else. Left there, a deleted row's file would break the corpus
+    digest (so `--prune` refuses) and an import would write the row again."""
+    bundle = okf_lint.read_bundle(out_dir)
+    stale = [
+        rel
+        for rel, text in bundle.items()
+        if rel not in files and _export_shaped(rel) and _written_kind(rel, text, namespace) in kinds
+    ]
+    gone = set(stale)
+    for d in {rel.split("/")[0] for rel in stale if not okf_ev.is_evidence_path(rel)}:
+        left = [
+            c
+            for c in (out_dir / d).iterdir()
+            if c.name != "index.md" and not c.name.startswith(".") and f"{d}/{c.name}" not in gone
+        ]
+        if f"{d}/index.md" in bundle and f"{d}/index.md" not in files and not left:
+            stale.append(f"{d}/index.md")
+    return sorted(stale)
+
+
+def _removable(
+    out_dir: Path,
+    files: dict[str, str],
+    *,
+    namespace: str,
+    evidence: bool,
+    complete: bool,
+    all_digests: bool,
+) -> list[str]:
+    """What an export removes. Only one that read every row knows a missing file's row
+    has left, and it removes only the kinds of file it read whole."""
+    if not complete:
+        return []
+    kinds = {"concept"}
+    if evidence:
+        kinds |= {"chunk", "digest"} if all_digests else {"chunk"}
+    return _stale_files(out_dir, files, namespace=namespace, kinds=kinds)
+
+
+def _write_bundle(
+    out_dir: Path, files: dict[str, str], stale: Sequence[str] = ()
+) -> tuple[int, int]:
+    # Removed first: on a case-insensitive file system a stale name can be a planned one.
+    for rel in stale:
+        (out_dir / rel).unlink(missing_ok=True)
     created = updated = 0
     for rel, text in files.items():
         p = out_dir / rel
@@ -591,6 +686,10 @@ def _write_bundle(out_dir: Path, files: dict[str, str]) -> tuple[int, int]:
         else:
             created += 1
         p.write_text(text, encoding="utf-8")
+    emptied = {d for rel in stale for d in (out_dir / rel).parents if out_dir in d.parents}
+    for d in sorted(emptied, key=lambda d: len(d.parts), reverse=True):
+        if not any(d.iterdir()):
+            d.rmdir()
     return created, updated
 
 
@@ -605,6 +704,7 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         digests: list[okf_ev.DigestRecord] = []
         edges: list[dict[str, Any]] = []
         held_evidence = 0
+        all_digests = True
         async with _Client(args.server_url, token) as client:
             entries, unreadable, why, capped = await _fetch_namespace(
                 client,
@@ -615,7 +715,7 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
                 limit=args.limit,
             )
             if not args.no_evidence:
-                chunks, digests, held_evidence = await _fetch_evidence(
+                chunks, digests, held_evidence, all_digests = await _fetch_evidence(
                     client, org, args.namespace, include_high=bool(args.include_high)
                 )
             if not args.no_links:
@@ -627,6 +727,8 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             held.update(unreadable)  # left out, so their evidence is too
             chunks, digests, held_here = okf_ev.without_high(chunks, digests, held)
             held_evidence += held_here
+        # A bundle that keeps deleted rows says nothing about which keys left the source.
+        complete = not why and not capped and not args.include_tombstoned
         files, orphans, skipped_high = _plan_export(
             entries,
             edges,
@@ -636,8 +738,15 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             title=args.title,
             include_high=bool(args.include_high),
             server_url=args.server_url,
-            # A bundle that keeps deleted rows says nothing about which keys left the source.
-            complete=not why and not capped and not args.include_tombstoned,
+            complete=complete,
+        )
+        stale = _removable(
+            out_dir,
+            files,
+            namespace=args.namespace,
+            evidence=not args.no_evidence,
+            complete=complete,
+            all_digests=all_digests,
         )
         n_concepts = len(entries) - skipped_high
         evidence_note = (
@@ -653,12 +762,20 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
             )
             for rel in sorted(files):
                 print(f"  {rel}")
+            for rel in stale:
+                print(f"  remove {rel}")
         else:
-            created, updated = _write_bundle(out_dir, files)
+            created, updated = _write_bundle(out_dir, files, stale)
             print(
                 f"wrote {n_concepts} concepts{evidence_note}{edge_note} to {out_dir} "
                 f"({created} new files, {updated} changed, "
-                f"{len(files) - created - updated} unchanged)"
+                f"{len(files) - created - updated} unchanged, {len(stale)} removed)"
+            )
+        if not all_digests:
+            print(
+                f"  only the first {_DIGESTS} session digests were read: no session digest "
+                f"file {'would be' if args.dry_run else 'was'} removed, and those of later "
+                "sessions stay as an earlier export wrote them"
             )
         if skipped_high:
             print(
@@ -1168,7 +1285,8 @@ def _prune_refusal(files: dict[str, str], concepts: list[okf.Concept]) -> str:
     if declared != okf_lint.bundle_digest(files):
         return (
             "the concept files do not match index.md's loom.corpus_digest: a partial or "
-            "edited export, or one written into a directory that held an older bundle"
+            "edited export, an incomplete export over an older bundle, or a concept file the "
+            "export did not write (added or edited by hand, or another namespace's)"
         )
     return ""
 
@@ -1455,7 +1573,12 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
         "the git-reviewable projection of Loom memory.",
     )
     _common(p_exp)
-    p_exp.add_argument("--out", required=True, help="Bundle directory (created if missing)")
+    p_exp.add_argument(
+        "--out",
+        required=True,
+        help="Bundle directory (created if missing). A complete export also removes the "
+        "files an earlier export wrote there that this one no longer writes",
+    )
     p_exp.add_argument("--title", default=None, help="Root index title (default: namespace)")
     p_exp.add_argument(
         "--include-tombstoned",
@@ -1473,7 +1596,7 @@ def register_okf_cli(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -
     p_exp.add_argument(
         "--dry-run",
         action="store_true",
-        help="Read the namespace and list the files it would write; write nothing",
+        help="Read the namespace and list the files it would write and remove; write nothing",
     )
     p_exp.add_argument(
         "--no-evidence",

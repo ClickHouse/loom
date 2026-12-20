@@ -53892,7 +53892,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing)",
+       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there that this one no longer writes",
        "metavar": null
       },
       {
@@ -53952,7 +53952,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Read the namespace and list the files it would write; write nothing",
+       "help": "Read the namespace and list the files it would write and remove; write nothing",
        "metavar": null
       },
       {
