@@ -28,6 +28,7 @@ from server.core.errors import (
 )
 from server.knowledge.app import catalog_admin
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit.test_repo_documents import NS, ORG, RID, World
 from tests.unit.test_repo_documents import world as world
 
@@ -279,10 +280,30 @@ async def test_a_repository_whose_documents_are_in_a_collection_is_not_removed(
         assert "code.repo.set_documents" in refused.message
 
     world.state[docs.HEAD_KEY] = {"value": "", "detail": docs.Brought(repo_id=RID).detail()}
-    placed = await repo_admin._require_no_placed_documents(world.cfg)
+    await repo_admin._require_no_placed_documents(world.cfg)
+    placed = await repo_admin._card_to_take_back(world.cfg)
     assert placed == docs.Options(enabled=False, collection=COL)
     world.option(collection="")
-    assert await repo_admin._require_no_placed_documents(world.cfg) is None
+    assert await repo_admin._card_to_take_back(world.cfg) is None
+
+
+@pytest.mark.asyncio
+async def test_an_entry_no_removal_holds_is_refused_for_that_before_its_documents(
+    admin: _Admin, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an operator-configured entry, which no retirement holds with
+    self-service off, is first refused for its documents in a collection: the steps that
+    refusal names end at a removal refused for another reason."""
+    world = admin.world
+    world.option(collection=COL)
+    world.state[docs.HEAD_KEY] = {
+        "value": "",
+        "detail": docs.Brought(repo_id=RID, namespace=COL).detail(),
+    }
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+    with pytest.raises(ValidationError) as e:
+        await repo_admin._require_retirable(world.cfg)
+    assert e.value.to_detail()["code"] == "REPO_FROM_CONFIG"
 
 
 @pytest.mark.asyncio
@@ -293,11 +314,11 @@ async def test_a_removal_takes_the_sets_card_back_from_the_collection(admin: _Ad
     world = admin.world
     world.option(enabled=False, collection=COL, path_tag_segments=2)
     world.state[docs.HEAD_KEY] = {"value": "", "detail": docs.Brought(repo_id=RID).detail()}
-    placed = await repo_admin._require_no_placed_documents(world.cfg)
-    await repo_admin._take_back_card(world.cfg, placed)
+    await repo_admin._require_no_placed_documents(world.cfg)
+    await repo_admin._take_back_card(world.cfg)
     assert admin.moves == [(f"repo:{RID}", COL, NS)]
     assert admin.stored == docs.Options(enabled=False, path_tag_segments=2)
-    assert await repo_admin._require_no_placed_documents(world.cfg) is None
+    assert await repo_admin._card_to_take_back(world.cfg) is None
 
 
 class _States:
@@ -338,14 +359,14 @@ async def test_a_branch_no_longer_the_trunk_is_removed_once_its_documents_left(
     with pytest.raises(PreconditionFailedError):
         await repo_admin._require_no_placed_documents(cfg)
     states.head(NS, docs.Brought(repo_id=RID))  # its pass retired them
-    placed = await repo_admin._require_no_placed_documents(cfg)
-    assert placed == docs.Options(enabled=True, collection=COL)
-    await repo_admin._take_back_card(cfg, placed)
+    await repo_admin._require_no_placed_documents(cfg)
+    assert await repo_admin._card_to_take_back(cfg) == docs.Options(enabled=True, collection=COL)
+    await repo_admin._take_back_card(cfg)
     assert admin.moves == [(f"repo:{RID}", COL, NS)]
 
     states.option(NS, enabled=True, collection=COL)
     states.option(trunk, enabled=True, collection=COL)  # the trunk's own set is there
-    assert await repo_admin._require_no_placed_documents(cfg) is None
+    assert await repo_admin._card_to_take_back(cfg) is None
 
 
 def test_the_gate_names_the_migration_that_adds_the_placed_scope() -> None:

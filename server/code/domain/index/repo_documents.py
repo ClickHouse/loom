@@ -401,6 +401,14 @@ def brought(value: str | None, detail: str | None) -> Brought:
     )
 
 
+def option_and_head(state: Mapping[str, Mapping[str, Any]]) -> tuple[Options | None, Brought]:
+    """The option (None for none, or one `parse` does not read) and the head row of an
+    entry's state rows, keyed by `state_key`."""
+    option = state.get(STATE_KEY) or {}
+    row = state.get(HEAD_KEY) or {}
+    return parse(option.get("detail")), brought(row.get("value"), row.get("detail"))
+
+
 def _pairs(value: Any) -> tuple[tuple[str, str], ...]:
     """The (collection, repository id) pairs of a `leaving` list, sorted and each once;
     an entry of another shape, or naming no collection or no id, is left out."""
@@ -508,7 +516,8 @@ def doc_path(path: str, rules: LinkRules) -> str:
     """The path of the file at `path` on the rendered documentation site: without the
     strip prefix when it starts with it, a basename stem of `rules.index_names` written
     `index`, and a `.md` or `.markdown` suffix (any case) kept for `keep`, else replaced
-    by the rules' extension. A path with no Markdown suffix keeps its name."""
+    by the rules' extension. The extension rule leaves a name with no Markdown suffix as
+    it is."""
     if rules.strip_prefix and path.startswith(rules.strip_prefix):
         path = path[len(rules.strip_prefix) :]
     folder, slash, name = path.rpartition("/")

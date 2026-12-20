@@ -934,7 +934,8 @@ async def test_a_repository_with_documents_in_a_collection_is_removed_only_once_
     await env.run_leg(head)
     assert await address_copies.page(ORG, col, docs.address_prefix(rid), "", 10) == []
     assert (await env.brought()).leaving == ()
-    await repo_admin._take_back_card(env.cfg, await repo_admin._require_retirable(env.cfg))
+    await repo_admin._require_retirable(env.cfg)
+    await repo_admin._take_back_card(env.cfg)
     here, there = (col, f"repo:{rid}", ""), (env.trunk, f"repo:{rid}", "")
     with sequential_reads():
         cards = await catalog_store.read_cards(ORG, [here, there])

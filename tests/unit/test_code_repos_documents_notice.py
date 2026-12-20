@@ -102,10 +102,26 @@ def test_a_caller_who_cannot_read_the_collection_learns_neither_its_name_nor_its
     state = _state(enabled=True, collection=COL, was=there)
     block = _block(state, can_enable=False, reads=False)
     assert (block.namespace, block.collection, block.count) == ("", "", 0)
-    # what turning them on does still names the trunk, which the caller reads
-    assert block.enable_effects == mark_notes.documents_enable_effects("widgets")
+    assert COL not in block.enable_effects
     kept = _block(state, can_enable=True, reads=False)
     assert (kept.namespace, kept.collection, kept.count) == (COL, COL, 4)
+
+
+def test_what_turning_them_on_does_names_the_collections_readers() -> None:
+    """Fails when the text a person consents to before turning the documents on says they
+    reach the repository's readers while the option writes them into a collection, or
+    names the collection to a person the block does not name it to."""
+    state = _state(enabled=False, collection=COL)
+    maintainer = _block(state, can_enable=True, reads=False)
+    reader = _block(state, can_enable=False, reads=True)
+    for told in (maintainer, reader):
+        assert told.enable_effects == mark_notes.documents_enable_effects("widgets", collection=COL)
+    untold = _block(state, can_enable=False, reads=False)
+    unnamed = mark_notes.documents_enable_effects("widgets", collection=COL, named=False)
+    assert untold.enable_effects == unnamed
+    assert untold.notice == mark_notes.documents_off_notice(
+        "widgets", can_enable=False, collection=COL, named=False
+    )
 
 
 def test_a_collection_that_takes_no_documents_is_said() -> None:

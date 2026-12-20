@@ -8,6 +8,7 @@ The leg runs against the real git repository and the in-memory document store of
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -33,6 +34,8 @@ from tests.unit.test_repo_documents import world as world
 pytestmark = pytest.mark.asyncio
 
 COL = "col-handbook"
+# The namespace of a branch that becomes the repository's trunk.
+NEXT = "code-handbook-next"
 SITE = "https://docs.example.com/{doc_path}"
 _MARKDOWN = sorted(p for p in _TREE if p.endswith(".md"))
 _ADDRESSES = [_uri(p) for p in _MARKDOWN]
@@ -274,3 +277,59 @@ async def test_turning_it_off_takes_the_documents_out_of_the_collection(world: W
     assert (world.brought.namespace, world.brought.leaving) == ("", ())
     # the commit that waits is read for in every namespace the comparison read
     assert (COL, docs.address_prefix(RID)) in world.owed_reads
+
+
+def _trunk_option(world: World, **kw: Any) -> None:
+    """Hand the trunk to another branch of the same remote, whose option is `kw`: the
+    world's entry is a former trunk from then on."""
+    world.members = [dataclasses.replace(world.cfg, namespace=NEXT), world.cfg]
+    options = docs.Options(enabled=True, **kw)
+    world.states.setdefault(NEXT, {})[docs.STATE_KEY] = {"value": "on", "detail": options.detail()}
+
+
+async def test_a_former_trunk_leaves_the_new_trunks_documents_in_a_shared_collection(
+    world: World,
+) -> None:
+    """Fails when an entry that stopped being the trunk, still leaving a collection after
+    a cut pass, retires the documents the new trunk's pass wrote at the same addresses
+    there, or keeps the collection on its list once the new trunk's head row names it."""
+    world.commit(_TREE)
+    world.option(collection=COL)
+    await world.run()
+    world.members = [dataclasses.replace(world.cfg, namespace=NEXT), world.cfg]
+    # the leaving read, then one retirement
+    result = await world.run(_Budget(units=2))
+    assert result.partial and world.brought.leaving == ((COL, RID),)
+    left = _in(world, COL)
+    assert len(left) == 2
+
+    # The new trunk's option writes there too: before its head row names the collection,
+    # the former trunk's pass leaves it alone.
+    _trunk_option(world, collection=COL)
+    await world.run()
+    assert _in(world, COL) == left and world.brought.leaving == ((COL, RID),)
+
+    # The new trunk's pass wrote every file there, at the addresses the former one used.
+    for path in _MARKDOWN:
+        world.leg_document(RID, path, ns=COL)
+    there = docs.Brought(head=world.head, count=3, repo_id=RID, namespace=COL, dated=True)
+    world.states[NEXT][docs.HEAD_KEY] = {"value": there.head, "detail": there.detail()}
+    await world.run()
+    assert _in(world, COL) == _ADDRESSES and world.brought.leaving == ()
+    assert not [w for w in world.where if w[1] == COL]
+
+
+async def test_a_former_trunk_leaves_a_collection_the_new_trunk_named_but_never_wrote(
+    world: World,
+) -> None:
+    """Fails when the former trunk's documents stay for good in a collection the new
+    trunk's option named for a while and left before its pass wrote there."""
+    world.commit(_TREE)
+    world.option(collection=COL)
+    await world.run()
+    _trunk_option(world, collection=COL)
+    await world.run()
+    assert _in(world, COL) == _ADDRESSES and world.brought.leaving == ((COL, RID),)
+    _trunk_option(world)
+    await world.run()
+    assert _in(world, COL) == [] and world.brought.leaving == ()

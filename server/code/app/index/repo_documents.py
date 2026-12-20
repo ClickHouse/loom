@@ -12,7 +12,9 @@ leg reads no second clone and no credential.
 
 One comparison brings the tree over. When the head, the option, the entry's deny rules,
 the repository id and the target are the ones `repo_documents_head` records, and every
-document had its creation date, nothing is read.
+document had its creation date, nothing more is read: a collection target costs two
+point reads each pass before that short cut, its directory row and the org's
+collection tree, which say whether it still takes documents.
 Otherwise: one `ls_tree_blobs` at the head, the paths the globs select, the stored
 documents under the address prefix in keyset pages, and only the files whose blob id or
 link differs from the stored one are read and written; a document of this actor whose
@@ -88,6 +90,12 @@ holds none of them. A legal hold that keeps one there keeps the pair, and the ro
 holds version covers each namespace the comparison retires in. A collection that takes
 no documents now (deleted, inactive, a person's own) makes the pass write and retire
 nothing: the head row says `collection_unavailable` until a pass finds it again.
+
+Every entry of a remote writes the same addresses, so an entry that is no longer the
+trunk reads the trunk's state rows before it leaves a collection. A pair the trunk's
+head row names is the trunk's to compare or leave, and drops off the entry's list; one
+the trunk's option writes into stays on it, untouched, until the trunk's head row names
+it. The entry's pass would otherwise retire the documents the trunk's pass wrote there.
 """
 
 from __future__ import annotations
@@ -247,9 +255,10 @@ class _Keeps:
                 )
 
 
-def _is_trunk(cfg: Any) -> bool:
+def _trunk_of(cfg: Any) -> Any | None:
+    """The trunk entry of `cfg`'s repository; None when it has no entry left."""
     members = repo_members(cfg.org, cfg.repo)
-    return bool(members) and members[0].namespace == cfg.namespace
+    return members[0] if members else None
 
 
 def _entry_rules(cfg: Any) -> str:
@@ -363,17 +372,32 @@ def _leaving(was: docs.Brought, place: str, rid: str) -> tuple[tuple[str, str], 
     return tuple(sorted(pairs))
 
 
+async def _beside_the_trunk(
+    trunk: Any, repo: Any, leaving: tuple[tuple[str, str], ...]
+) -> tuple[tuple[tuple[str, str], ...], frozenset[tuple[str, str]]]:
+    """For an entry that is no longer the `trunk` entry: its `leaving` pairs without the
+    ones the trunk's head row names, which the trunk's pass compares or leaves now, and of
+    the rest the ones the trunk's option writes into before its head row names them,
+    which wait untouched. A pair of another id than the trunk's holds none of its
+    documents."""
+    options, was = docs.option_and_head(await repo.all_state(trunk.org, trunk.namespace))
+    rid = docs.repo_id(trunk.git_remote, trunk.repo)
+    theirs = set(_leaving(was, "", rid))
+    kept = tuple(pair for pair in leaving if pair not in theirs)
+    if options is None or not (options.enabled and options.collection and rid):
+        return kept, frozenset()
+    return kept, frozenset(kept) & {(options.collection, rid)}
+
+
 async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIngestResult) -> None:
     """The leg for one entry of the pass, under the pass's lease and budget."""
-    state = await repo.all_state(cfg.org, cfg.namespace)
-    options = docs.parse((state.get(docs.STATE_KEY) or {}).get("detail"))
+    options, was = docs.option_and_head(await repo.all_state(cfg.org, cfg.namespace))
     if options is None:
         return  # the option was never set here: nothing is read
     # Read whatever the option says: unread entries raise here, before any document is
     # read or retired.
-    trunk = _is_trunk(cfg)
-    row = state.get(docs.HEAD_KEY) or {}
-    was = docs.brought(row.get("value"), row.get("detail"))
+    trunk_cfg = _trunk_of(cfg)
+    trunk = trunk_cfg is not None and trunk_cfg.namespace == cfg.namespace
     rid = docs.repo_id(cfg.git_remote, cfg.repo)
     on = options.enabled and trunk and bool(rid)  # no id: its files have no address
     # The collection the documents are written into; '' for the trunk.
@@ -384,16 +408,21 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     target = head if on else ""
     digest = options.digest(_entry_rules(cfg))
     leaving = _leaving(was, place, rid)
+    # The pairs of `leaving` this pass leaves alone: the trunk's pass writes there.
+    waiting: frozenset[tuple[str, str]] = frozenset()
+    if leaving and trunk_cfg is not None and not trunk:
+        leaving, waiting = await _beside_the_trunk(trunk_cfg, repo, leaving)
     settled = (
         (was.head, was.digest, was.repo_id, was.namespace) == (target, digest, rid, place)
         and not was.unavailable
         and (was.dated or not on)
     )
-    if settled and not leaving and not was.holds_version:
+    to_leave = tuple(pair for pair in leaving if pair not in waiting)
+    if settled and not to_leave and leaving == was.leaving and not was.holds_version:
         return
     # Read before any retirement: a hold released after one kept a document moves it.
     holds = await legal_holds.holds_version(
-        cfg.org, [cfg.namespace, *([place] if place else []), *(ns for ns, _ in leaving)]
+        cfg.org, [cfg.namespace, *([place] if place else []), *(ns for ns, _ in to_leave)]
     )
     if settled and was.holds_version and holds == was.holds_version:
         return  # a hold keeps what the last comparison could not retire
@@ -418,7 +447,8 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     keeps = _Keeps(result)
     # The former collections are emptied before the target is written: an org at its
     # documents limit then still moves its documents, one pass without them at most.
-    remaining = await _leave_all(cfg, leaving, budget, keeps)
+    left = await _leave_all(cfg, to_leave, budget, keeps)
+    remaining = None if left is None else tuple(sorted({*left, *waiting}))
     comparison = _Comparison(cfg, rid, options, head, place or cfg.namespace, was.dated)
     counts = (
         await _bring_over(comparison, budget, keeps, on=on, renamed=was.repo_id != rid)
@@ -430,7 +460,7 @@ async def run(cfg: Any, repo: Any, head: str, budget: PassBudget, result: CodeIn
     await keeps.record(cfg)
     if remaining is None or counts is None:
         return
-    for namespace, prefix in _scopes(cfg, rid, place, leaving):
+    for namespace, prefix in _scopes(cfg, rid, place, to_leave):
         if await address_copies.owed(cfg.org, namespace, prefix, ACTOR):
             # A page read now would miss the commit that waits, under whichever id it
             # was written: the head stays, and the next pass compares again.

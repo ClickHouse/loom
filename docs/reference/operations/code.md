@@ -1766,7 +1766,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `enabled` | `bool` | required | True keeps one document for each selected Markdown file; false retires the documents the pass wrote. |
 | `paths` | `list[str]` | *(computed)* | Globs relative to the repository root, at most 20; [] (the default) selects every file whose name ends in `.md`. |
 | `link_template` | `str` | `''` | The template of each document's link, an https URL with `{branch}`, `{path}`, `{commit}` (the commit the file was read at) and `{doc_path}` (the path under the link rules below), such as `https://github.com/owner/name/blob/{commit}/{path}`… |
-| `collection` | `str \| None` | `None` | A collection of this org (`col-...`) the documents are written into instead of the repository's own code namespace, which needs admin on it; '' moves them back there. |
+| `collection` | `str \| None` | `None` | A collection of this org (`col-...`) the documents are written into instead of the repository's own code namespace, '' to move them back there; a collection the call moves them to needs admin on it, and the stored one is kept unchecked. |
 | `link_strip_prefix` | `str \| None` | `None` | Removed from the start of each path before `{doc_path}` is built, such as `docs/src/`. |
 | `link_extension` | `str \| None` | `None` | `keep` (each file's own extension), '' (none) or `.ext`, replacing `.md` or `.markdown` in `{doc_path}`, such as `.html`. |
 | `link_index_names` | `list[str] \| None` | `None` | Basenames, without their extension, written as `index` in `{doc_path}`, such as `README`; at most 8. |

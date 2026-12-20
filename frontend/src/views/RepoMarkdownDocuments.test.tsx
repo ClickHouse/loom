@@ -154,7 +154,15 @@ describe("RepoMarkdownDocuments — where the documents go", () => {
     mount({ ...ON, enabled: false, namespace: "col-team", leaving: true }, false);
     expect(
       screen.getByText(
-        "Leaving the collection: the next ingest pass removes these documents, then the repository can be removed.",
+        "Leaving a collection: the next ingest pass removes the documents from the collection they left. Then the repository can be removed.",
+      ),
+    ).toBeInTheDocument();
+    cleanup();
+    // moved to another collection, still on: removal stays refused, so none is promised
+    mount({ ...ON, collection: "col-next", namespace: "col-next", leaving: true }, false);
+    expect(
+      screen.getByText(
+        "Leaving a collection: the next ingest pass removes the documents from the collection they left.",
       ),
     ).toBeInTheDocument();
     cleanup();

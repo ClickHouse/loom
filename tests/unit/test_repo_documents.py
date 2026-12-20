@@ -177,6 +177,8 @@ class World:
         )
         self.members = [self.cfg]
         self.state: dict[str, dict[str, str]] = {}
+        # The state rows of the repository's other entries, by namespace.
+        self.states: dict[str, dict[str, dict[str, str]]] = {}
         self.docs: dict[str, SimpleNamespace] = {}
         # The documents of every other namespace, by namespace: the collections.
         self.elsewhere: dict[str, dict[str, SimpleNamespace]] = {}
@@ -284,8 +286,9 @@ class World:
 
     # ---- the state rows
     async def all_state(self, org: str, ns: str) -> dict[str, dict[str, str]]:
-        assert (org, ns) == (ORG, self.cfg.namespace)
-        return {k: dict(v) for k, v in self.state.items()}
+        assert org == ORG
+        state = self.state if ns == self.cfg.namespace else self.states.get(ns, {})
+        return {k: dict(v) for k, v in state.items()}
 
     async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
         assert (org, ns) == (ORG, self.cfg.namespace)

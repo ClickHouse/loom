@@ -412,16 +412,13 @@ async def _documents(
     who cannot read the collection the option names, or the one that holds the
     documents, is told neither name nor count (`reads`); a maintainer is (`can_enable`):
     `code.repo.set_documents`, which they may call, answers the option's collection
-    anyway."""
+    anyway. What turning them on does names the readers the documents reach: the
+    trunk's, or the collection's, named as the block names it."""
     if state is None:
         return None
     namespace = trunk[1]
-    options = (
-        repo_documents.parse(_s((state.get(repo_documents.STATE_KEY) or {}).get("detail")))
-        or repo_documents.Options()
-    )
-    row = state.get(repo_documents.HEAD_KEY) or {}
-    was = repo_documents.brought(_s(row.get("value")), _s(row.get("detail")))
+    options, was = repo_documents.option_and_head(state)
+    options = options or repo_documents.Options()
     target = options.collection if options.enabled else ""
     hidden = False
     for collection in sorted({options.collection, was.namespace} - {""}):
@@ -449,8 +446,12 @@ async def _documents(
         can_enable=can_enable,
         notice=""
         if options.enabled or not repo_id
-        else mark_notes.documents_off_notice(namespace, can_enable=can_enable),
-        enable_effects=mark_notes.documents_enable_effects(namespace),
+        else mark_notes.documents_off_notice(
+            namespace, can_enable=can_enable, collection=options.collection, named=not hidden
+        ),
+        enable_effects=mark_notes.documents_enable_effects(
+            namespace, collection=options.collection, named=not hidden
+        ),
     )
 
 

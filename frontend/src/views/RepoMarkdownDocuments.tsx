@@ -63,8 +63,9 @@ const MAX_PATH_SEGMENTS = 8;
 const EXTENSION = /^(keep|\.[A-Za-z0-9]{1,16}|)$/;
 // The select's value for the repository's own code namespace: no collection is named so.
 const CODE_NAMESPACE = ":code";
-const LEAVING =
-  "Leaving the collection: the next ingest pass removes these documents, then the repository can be removed.";
+const LEAVING = "Leaving a collection: the next ingest pass removes the documents from the collection they left.";
+// Only with the documents off: while the option names a collection, removal is refused.
+const LEAVING_OFF = " Then the repository can be removed.";
 const UNAVAILABLE =
   "The collection takes no documents now (deleted, inactive or a person's own): the ingest pass writes and removes none until it is back, or another target is saved.";
 // The words each field's control shows, for a save an older server ignored.
@@ -624,7 +625,12 @@ export function RepoMarkdownDocuments({
       {entry.unavailable === "collection_unavailable" && (
         <Alert role="status" state="warning" size="small" text={UNAVAILABLE} />
       )}
-      {entry.leaving && <p className="text-xs text-text-muted">{LEAVING}</p>}
+      {entry.leaving && (
+        <p className="text-xs text-text-muted">
+          {LEAVING}
+          {!saved.enabled && LEAVING_OFF}
+        </p>
+      )}
       {effects && <p className="text-xs text-text-muted">{effects}</p>}
       {effects && !editable && <p className="text-xs text-text-muted">{docsText("ui.repo.ask_admin", { repo })}</p>}
       {unapplied && <Alert role="status" state="warning" size="small" text={unapplied} />}

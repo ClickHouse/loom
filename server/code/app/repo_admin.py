@@ -648,7 +648,8 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     cfg = repo_for_namespace(input.org, input.namespace)
     if cfg is None:
         raise ValidationError(f"{input.namespace} is not a repository index", code="NOT_A_REPO")
-    await _take_back_card(cfg, await _require_retirable(cfg))
+    await _require_retirable(cfg)
+    await _take_back_card(cfg)
     requester = current_caller()[0] or "code.repo.remove"
     tables = await retire.code_tables_keyed_by_namespace(get_client())
     async with AsyncExitStack() as recorded:
@@ -750,7 +751,8 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     async with AsyncExitStack() as recorded:
         for branch in mine:
             try:
-                await _take_back_card(branch, await _require_retirable(branch))
+                await _require_retirable(branch)
+                await _take_back_card(branch)
                 registry_off, sources_off = await _deactivate_branch(
                     branch,
                     requester=requester,
@@ -827,7 +829,7 @@ def _refusal(
     )
 
 
-async def _require_retirable(cfg: Any) -> docs.Options | None:
+async def _require_retirable(cfg: Any) -> None:
     """Refuse `cfg` when it cannot be retired. A retirement erases its whole namespace. A
     page entry's namespace is the one its add registered; an operator entry's is the one
     the configuration names, refused unless its directory row is a code namespace: the
@@ -835,40 +837,36 @@ async def _require_retirable(cfg: Any) -> docs.Options | None:
     directory row first keeps it and is refused. An operator entry's retirement is a
     registry row (`reg.retire_operator_entry`): with self-service off no registry is read,
     so nothing would keep it retired. An entry whose documents are in a collection is
-    refused too; answers the option whose collection holds the set's card
-    (`_require_no_placed_documents`)."""
+    refused last (`_require_no_placed_documents`): its steps lead to a removal only once
+    nothing else refuses it."""
     from server.core.ch import get_client
 
-    placed = await _require_no_placed_documents(cfg)
-    if cfg.source == "registry":
-        return placed
-    if not settings.code_self_service_enabled:
-        raise ValidationError(
-            f"{cfg.namespace} comes from the deployment's configuration and self-service "
-            "is off, so no retirement would hold; remove the entry from the configuration",
-            code="REPO_FROM_CONFIG",
-        )
-    row = await _directory_row(get_client(), cfg.org, cfg.namespace)
-    if row is None or row.get("kind") != "code":
-        raise ValidationError(
-            f"{cfg.namespace} is not a namespace of its own for the index: retiring it would "
-            "erase what else it holds; remove the entry from the configuration",
-            code="REPO_NAMESPACE_SHARED",
-        )
-    return placed
+    if cfg.source != "registry":
+        if not settings.code_self_service_enabled:
+            raise ValidationError(
+                f"{cfg.namespace} comes from the deployment's configuration and self-service "
+                "is off, so no retirement would hold; remove the entry from the configuration",
+                code="REPO_FROM_CONFIG",
+            )
+        row = await _directory_row(get_client(), cfg.org, cfg.namespace)
+        if row is None or row.get("kind") != "code":
+            raise ValidationError(
+                f"{cfg.namespace} is not a namespace of its own for the index: retiring it "
+                "would erase what else it holds; remove the entry from the configuration",
+                code="REPO_NAMESPACE_SHARED",
+            )
+    await _require_no_placed_documents(cfg)
 
 
-async def _require_no_placed_documents(cfg: Any) -> docs.Options | None:
+async def _require_no_placed_documents(cfg: Any) -> None:
     """Refuse an entry whose Markdown documents are in a collection, or still leave one:
     a retirement erases the entry's own namespace alone, and once it is retired no pass
     is left to retire them there. Turning the documents off moves them out over the next
     passes; `code.repos` says when none is left (`documents.leaving`). Only the trunk's
     option places documents, and only on the trunk can it change, so the option counts
-    there alone; the head row counts on every entry. Answers the option when its
-    collection holds the set's card and no other entry's option names it
-    (`_take_back_card`)."""
-    trunk = trunk_namespace_of(cfg.org, cfg.namespace)
+    there alone; the head row counts on every entry."""
     options, was = await _documents_state(cfg.org, cfg.namespace)
+    trunk = trunk_namespace_of(cfg.org, cfg.namespace)
     placing = cfg.namespace == trunk and options.enabled and options.collection
     if placing or was.namespace or was.leaving:
         raise PreconditionFailedError(
@@ -877,12 +875,20 @@ async def _require_no_placed_documents(cfg: Any) -> docs.Options | None:
             "code.repos no longer shows them leaving (documents.leaving false)",
             code="DOCUMENTS_PLACED",
         )
+
+
+async def _card_to_take_back(cfg: Any) -> docs.Options | None:
+    """The entry's option when the collection it names holds the set's card, which a
+    retirement of the entry takes back; None when it names none, or when the trunk's
+    option, another entry's, names the same one: the card there is the trunk's set's."""
+    options, _ = await _documents_state(cfg.org, cfg.namespace)
     if not options.collection:
         return None
+    trunk = trunk_namespace_of(cfg.org, cfg.namespace)
     if trunk and cfg.namespace != trunk:
         held, _ = await _documents_state(cfg.org, trunk)
         if held.collection == options.collection:
-            return None  # the card there is the trunk's set's
+            return None
     return options
 
 
@@ -891,23 +897,21 @@ async def _documents_state(org: str, namespace: str) -> tuple[docs.Options, docs
     from server.code.store.index import CodeRepo
 
     with own_write_reads():  # an option turned off a moment ago on another replica counts
-        state = await CodeRepo().all_state(org, namespace)
-    row = state.get(docs.HEAD_KEY) or {}
-    return (
-        docs.parse((state.get(docs.STATE_KEY) or {}).get("detail")) or docs.Options(),
-        docs.brought(row.get("value"), row.get("detail")),
-    )
+        options, was = docs.option_and_head(await CodeRepo().all_state(org, namespace))
+    return options or docs.Options(), was
 
 
-async def _take_back_card(cfg: Any, options: docs.Options | None) -> None:
-    """Before a retirement, the set's card leaves the collection `options` names for the
-    entry's namespace, which the retirement erases, and the option names that namespace
-    again: a removal refused after this step leaves the card where the option says."""
+async def _take_back_card(cfg: Any) -> None:
+    """Before a retirement, the set's card leaves the collection the entry's option names
+    for the entry's namespace, which the retirement erases, and the option names that
+    namespace again: a removal refused after this step leaves the card where the option
+    says (`_card_to_take_back`)."""
     from server.code.store.index import CodeRepo
     from server.knowledge.app import catalog_admin  # it imports server.code.app modules
 
     rid = docs.repo_id(cfg.git_remote, cfg.repo)
-    if options is None or not rid:
+    options = await _card_to_take_back(cfg) if rid else None
+    if options is None:
         return
     key = catalog_admin.card_key_of_repository(rid)
     await catalog_admin.move_card(cfg.org, key, options.collection, cfg.namespace)
@@ -1473,10 +1477,11 @@ async def handle_code_repo_set_documents(
     retires the documents it wrote once the option is off. A changed switch or exclusion
     has the anchor worker bring the documents in the repository's scope to it.
 
-    A collection the documents go to needs the caller's admin on it; one the caller cannot
-    administer, and one deleted, inactive or a person's own, reads as a namespace that
-    does not exist. The set's card follows the documents to it. A collection, link rules,
-    path facets or `{doc_path}` wait until every live process reads them."""
+    A collection the call moves the documents to needs the caller's admin on it, and the
+    stored one is kept unchecked; one the caller cannot administer, and one deleted,
+    inactive or a person's own, reads as a namespace that does not exist. The set's card
+    follows the documents to it. A collection, link rules, path facets or `{doc_path}`
+    wait until every live process reads them."""
     require_code_intel()
     from server.code.domain.index.repos import repo_for_namespace
     from server.code.store.index import CodeRepo
@@ -1511,7 +1516,7 @@ async def handle_code_repo_set_documents(
     repo = CodeRepo()
     with own_write_reads():  # the option set a moment ago on another replica is the previous one
         state = await repo.all_state(input.org, input.namespace)
-    previous = docs.parse((state.get(docs.STATE_KEY) or {}).get("detail")) or docs.Options()
+    previous = docs.option_and_head(state)[0] or docs.Options()
     wanted = _anchor_switches(
         replace(previous, enabled=input.enabled, paths=tuple(paths), link_template=template),
         auto_anchors=input.auto_anchors,

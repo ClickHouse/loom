@@ -281,8 +281,16 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.repo.set_documents" \
 
 `collection` and the four link and facet fields, left out of a call or sent as null,
 keep their stored values, so a caller that does not send them, such as `loom docs enable`,
-leaves them as they are. A value out of its bound answers 422 `INVALID_COLLECTION` or
-`INVALID_LINK_RULES` and stores nothing.
+leaves them as they are. Each refusal below answers 422 and stores nothing:
+
+- `INVALID_COLLECTION`: a `collection` that names no collection.
+- `INVALID_LINK_RULES`: a link rule outside its pattern. That is a `link_strip_prefix`
+  that starts with `/`, a `link_extension` that is not `keep`, `""` or a dot and 1-16
+  letters or digits, a `link_index_names` entry that is empty, over 64 characters or
+  holds `/`, and a prefix or entry that holds `\` or a control character.
+- `VALIDATION_FAILED`: a value past a field's wire bound. That is a `collection` or a
+  `link_strip_prefix` too long, a `link_extension` over 17 characters, more than 8
+  `link_index_names`, and a `path_tag_segments` outside 0-8.
 
 What the pass does with the option:
 
@@ -393,7 +401,9 @@ A check that cannot run (an unread grant) answers false and notes
 `identity/documents_enable_unchecked`; the listing still answers.
 `enable_effects` says what turning the option on does, and while it is off `notice` tells
 the person reading it that Loom can mark the repository's docs and who can turn it on:
-the command to run for a caller who can, else to ask an admin. A repository whose remote
+the command to run for a caller who can, else to ask an admin. While the option names a
+collection, both say the documents reach the collection's readers, and name the
+collection only to a caller the block names it to. A repository whose remote
 names no host, owner and name (`repo_id` empty) gets no notice, since its files would have
 no address and the option cannot be turned on. Both are written for a person and shown as
 served. The listing serves it from the repository's
@@ -552,7 +562,9 @@ back from the collection, so it is erased with the repository.
 Only the trunk's option writes documents, and only the trunk can change it. A branch
 that stopped being the trunk (another branch became the trunk) keeps its former option,
 and its pass retires the documents that option placed; the branch is refused only until
-they are gone.
+they are gone. Every branch of a remote writes the same addresses, so a collection the
+trunk's option also writes into is left to the trunk's pass: the branch retires nothing
+there, and drops it from what it leaves once the trunk's pass has written there.
 
 ### Sections whose code changed
 

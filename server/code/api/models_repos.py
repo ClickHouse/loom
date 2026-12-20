@@ -525,8 +525,9 @@ class CodeRepoSetDocumentsInput(BaseModel):
     # `https://docs.example.com/{doc_path}`. '' writes no link.
     link_template: str = Field(default="", max_length=2048)
     # A collection of this org (`col-...`) the documents are written into instead of the
-    # repository's own code namespace, which needs admin on it; '' moves them back there.
-    # None keeps the stored value.
+    # repository's own code namespace, '' to move them back there; a collection the call
+    # moves them to needs admin on it, and the stored one is kept unchecked. None keeps
+    # the stored value.
     collection: str | None = Field(default=None, max_length=NAMESPACE_MAX_LEN)
     # Removed from the start of each path before `{doc_path}` is built, such as
     # `docs/src/`. None keeps the stored value.

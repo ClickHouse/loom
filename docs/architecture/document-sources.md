@@ -164,6 +164,10 @@ the place a source takes:
   to retire, so a cut pass resumes and the repository's removal waits
   (`DOCUMENTS_PLACED`). A move keeps no per-document setting: those settings belong to
   the namespace the document was in.
+- Every branch of a remote writes the same addresses. A branch that stopped being the
+  trunk drops from its `leaving` list a collection the trunk's head row names under the
+  same id, and leaves one the trunk's option writes into alone until then, so it never
+  retires the documents the trunk's pass wrote there.
 - A document in a collection is placed: anchoring reads it as scoping no repository
   (`scope_via` `placed`), so no anchor, mark or automatic anchor follows it, and the
   repository's anchor switches keep governing only the documents that scope it.
