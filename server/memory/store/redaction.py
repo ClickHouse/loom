@@ -472,13 +472,14 @@ async def redact_versions(
     (`profile_keys_built_from`). Under the ClickHouse authority, a tombstone `loom
     restore-carry apply` wrote over the named version or a copy scrubbed with it, which its
     trace names, holds that text past any version of other text, and is scrubbed with the
-    copies (`_carried_over`). Returns the later copies scrubbed."""
+    copies (`_carried_over`); the Postgres authority's copies are its journal's alone.
+    Returns the later copies scrubbed."""
     ch = ch or _default_client()
     org, namespace, agent, user_id, session_id, memory_key = key
     if pg.enabled():
         # ClickHouse's versions of the key, which hold those past the journal's horizon.
         held = await _key_history(key, memory_id, version, settings="", ch=ch)
-        delivered = [v for v, _ in held]
+        delivered = [v for v, _, _ in held]
         leases, copies = await pg_memory.redact(
             key,
             memory_id,
@@ -494,8 +495,8 @@ async def redact_versions(
     else:
         live = head[1] if head and UUID(str(head[0])) == UUID(str(memory_id)) else None
         held = await _key_history(key, memory_id, version, settings=_SEQUENTIAL, ch=ch)
-        copies = later_copies([v for v, _ in held], version, live=live)
-        copies = sorted({*copies, *_carried_over(held, {version, *copies})})
+        copies = later_copies([v for v, _, _ in held], version, live=live)
+        copies = sorted({*copies, *_carried_over(held, {version, *copies}, live=live)})
     params = {
         "org": org,
         "ns": namespace,
@@ -524,16 +525,17 @@ async def _key_history(
     *,
     settings: str,
     ch: _CHClient,
-) -> list[tuple[Version, str]]:
+) -> list[tuple[Version, str, bool]]:
     """The key's versions of the memory in ClickHouse from `version` on, ascending, each
-    with its `source_trace`: what `redaction_lineage.later_copies` follows, and the
-    tombstones `_carried_over` takes. No lock holds the key here: a restore of the
-    redacted text landing during the redaction is a copy and is scrubbed too, so the text
-    does not come back."""
+    with its `source_trace` and whether it is a tombstone: what
+    `redaction_lineage.later_copies` follows, and the tombstones `_carried_over` takes. No
+    lock holds the key here: a restore of the redacted text landing during the redaction
+    is a copy and is scrubbed too, so the text does not come back."""
     org, namespace, agent, user_id, session_id, memory_key = key
     rows = await ch.query_all(
         f"""
-        SELECT version, toStringCutToZero(content_sha256) AS sha, source_trace
+        SELECT version, toStringCutToZero(content_sha256) AS sha, source_trace,
+               tombstoned_at IS NOT NULL AS tombstoned
         FROM loom.memory_versions
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND agent = {{agent:String}}
           AND user_id = {{u:String}} AND session_id = {{sid:String}}
@@ -551,16 +553,29 @@ async def _key_history(
             "v": version,
         },
     )
-    return [(Version(int(r["version"]), str(r["sha"])), str(r["source_trace"])) for r in rows]
+    return [
+        (Version(int(r["version"]), str(r["sha"])), str(r["source_trace"]), bool(r["tombstoned"]))
+        for r in rows
+    ]
 
 
-def _carried_over(held: Sequence[tuple[Version, str]], reached: set[int]) -> set[int]:
-    """The versions in `held` that are tombstones `loom restore-carry apply` wrote over one
-    of the `reached` versions, which each one's trace names (`restore_carry_copied`): it
-    holds that version's text past any version of other text between them, which a backup
-    that copied the history after the head can hold, and under a placeholder hash, which
-    names no text to follow."""
-    return {v.version for v, trace in held if restore_carry_copied(trace) in reached}
+def _carried_over(
+    held: Sequence[tuple[Version, str, bool]], reached: set[int], *, live: int | None
+) -> set[int]:
+    """The versions in `held` below the live head (`live`, None for none) that are
+    tombstones `loom restore-carry apply` wrote over one of the `reached` versions, which
+    each one's trace names (`restore_carry_copied`): it holds that version's text past any
+    version of other text between them, which a backup that copied the history after the
+    head can hold, and under a placeholder hash, which names no text to follow. A row that
+    is no tombstone is left out: a build before the marker was reserved lets a caller write
+    it."""
+    return {
+        v.version
+        for v, trace, tombstoned in held
+        if tombstoned
+        and (live is None or v.version < live)
+        and restore_carry_copied(trace) in reached
+    }
 
 
 async def key_versions(

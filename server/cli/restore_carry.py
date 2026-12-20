@@ -3165,8 +3165,10 @@ async def _held_since(run: _Apply, e: dict[str, Any], done: set[str]) -> str:
     from server.erasure.store.census import STEP_ONLY_TABLES
 
     if rows := await _scope_rows(run, e):
-        held = f"the copy holds {rows} rows of its scope, which no time in them tells"
-        return f"{_since_backup(e)}, and {held} from those it deleted"
+        return (
+            f"{_since_backup(e)}, and the copy holds {rows} rows of its scope, which no time "
+            "in them tells from those it deleted"
+        )
     steps = authority_steps(steps_for(str(e["scope_type"])))
     left = {name for name, _ in steps} - done - _not_restored()
     if not (uncounted := sorted(name for name in left if STEP_ONLY_TABLES.get(name))):

@@ -754,11 +754,11 @@ row.
 A reviewer's reason can quote the value it rejects, so a rejected version that is scrubbed
 loses its `rejection_reason` and stays `rejected`. That holds for the version the call
 names, for the later versions of the key that copy its text and for the profile versions
-it reaches. A tombstone `loom restore-carry apply` wrote over the version or one of those
-copies holds its text too, past any version of other text between them, and its trace
-names that version: it is scrubbed with them. A version with other text keeps its own
-reason. A version that an earlier
-build redacted still stores its reason
+it reaches. Under the ClickHouse authority, a tombstone `loom restore-carry apply` wrote
+over the version or one of those copies holds its text too, past any version of other
+text between them, and its trace names that version: it is scrubbed with them. A version
+with other text keeps its own reason. A version that an earlier build redacted still
+stores its reason
 ([rolling upgrades](../../architecture/rolling-upgrades.md#the-rules)), until the
 redaction is made again: a repeat of `memory.redact` on the same `(memory_id, version)`
 scrubs the named version again, and each copy or profile version it reaches that is

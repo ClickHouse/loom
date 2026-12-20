@@ -411,8 +411,9 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
     holds that text past a version of other text, where the copies its text names stop,
     under the placeholder hash here, which names no text: any redaction of the version
     scrubs it with them, `memory.redact` after the apply too. One over a version the
-    redaction does not reach keeps its value. Fails when the trace is not read, or reaches
-    a version the text does not."""
+    redaction does not reach keeps its value, and so does a row that is no tombstone,
+    whose trace a build before the marker was reserved let a caller write. Fails when the
+    trace is not read, or reaches a version the text does not."""
     from server.memory.domain.delete_marks import restore_carry_trace
     from tests.unit.clickhouse_local import ddl
     from tests.unit.test_profile_redaction import _StatefulLocalCH
@@ -425,6 +426,14 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
         "memory_type, value, memory_id, content_sha256, version, tombstoned_at, source_trace) "
         f"VALUES ('{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{key}', "
         f"'semantic', '{SECRET}', '{_MID}', '0', 7, toDateTime(1700000000), '{trace}')"
+        for t in tables
+    ]
+    written = restore_carry_trace("2026-01-02T00:00:00+00:00", 8, None, 1)
+    tombstone += [
+        f"INSERT INTO loom.{t} (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_type, value, memory_id, content_sha256, version, source_trace) "
+        f"VALUES ('{org}', '{namespace}', '{agent}', '{user_id}', '{session_id}', '{key}', "
+        f"'semantic', '{SECRET}', '{_MID}', '0', 8, '{written}')"
         for t in tables
     ]
     ch = _StatefulLocalCH(
@@ -444,6 +453,8 @@ async def test_a_carried_tombstone_is_scrubbed_past_other_text(over: int, reache
     for table in tables:
         rows = await ch.query_all(f"SELECT value FROM loom.{table} WHERE version = 7")
         assert (rows[0]["value"] == SECRET) is not reached, table
+        rows = await ch.query_all(f"SELECT value FROM loom.{table} WHERE version = 8")
+        assert rows[0]["value"] == SECRET, table
 
 
 @pytest.mark.parametrize("head_live", [True, False])
