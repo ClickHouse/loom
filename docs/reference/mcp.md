@@ -804,9 +804,10 @@ arguments."` followed by each field error, every unknown key with the field
   ([the error envelope](./errors.md#the-error-envelope-over-http)). The text
   shows the first four errors and then `(+N more errors)`, a count of every
   other error, listed or not. Each error is one line of the text: a key of its
-  path or a message that holds a line break or another non-printing character
-  is written quoted with that character escaped, or as `(name not shown)` when
-  it cannot be listed (the rule for a name under Transport errors). The example
+  path or a message that holds a line break, another non-printing character or
+  a character that renders as nothing is written quoted with that character
+  escaped, or as `(name not shown)` when it cannot be listed (the rule for a
+  name under Transport errors), and so is an unknown key. The example
   is left out when it cannot be written as UTF-8. In the example, at any depth,
   a non-empty string, array or object under an argument whose name marks a
   credential (such as `password`, `client_secret` or `access_token`) reads `…`,
@@ -825,7 +826,11 @@ arguments."` followed by each field error, every unknown key with the field
   an op reads as one) is shown as the op reads it, without the user info of a URL
   ([how Loom reads a repository reference](../features/code-index/repositories.md#how-loom-reads-a-repository-reference)),
   in the text and in `structuredContent`, and the line about a hidden value
-  is not added for it. An op that
+  is not added for it. The value of a legal hold target (an entry of `targets`
+  or `if_removed`) reads `…` too, in the text and in `structuredContent`, with
+  the line about a hidden value after the example: the field takes a source
+  name, a document address or a repository, and the retry sends the caller's own
+  value. An op that
   changes state (any op that is not read-only) given a near-miss key is refused before
   validation (`UNKNOWN_ARGUMENT`, nothing written) with `did_you_mean` and the
   op's arguments. Any op given an argument that nests more than 100 arrays and

@@ -564,7 +564,7 @@ async def _screen_tool_call(
         # the one the call named.
         _ledger_refusal(tool_name, auth, error_code="ORG_MISMATCH", consumer=consumer)
         msg = authz.unwielded_note(
-            f"token org {auth.org!r} != request org {quoted_name(req_org)}",
+            f"token org {quoted_name(auth.org)} != request org {quoted_name(req_org)}",
             authz.wielding_admits(auth),
             auth,
         )

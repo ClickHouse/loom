@@ -41,6 +41,7 @@ from typing import NoReturn
 from urllib.parse import quote
 
 from server.core.errors import BackendUnavailableError, LoomServerError, ModelCallRefused
+from server.core.listed_names import quoted_name
 from server.core.polled_copy import PolledCopy
 from server.llm.identity import NAMES_NONE, IdentityUnread, names_agent, split_by, splits
 from server.llm.identity import Attribution as Attribution  # what a job's batch groups by
@@ -254,7 +255,7 @@ async def require() -> Customer:
     who = attribution()
     org = who.org
     if org and await switched_off(org):
-        raise ModelCallsDisabled(f"model calls are switched off for org {org!r}")
+        raise ModelCallsDisabled(f"model calls are switched off for org {quoted_name(org)}")
     if not org and not _system.get() and splits():
         # An identity header names whom a call is for: one that names no org would go
         # out as the gateway's default identity, billed to no one it names.

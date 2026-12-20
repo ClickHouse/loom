@@ -8368,6 +8368,23 @@ class AssistantCitation(TypedDict, total=False):
     reason: NotRequired[str]
     ref: NotRequired[str]
     anchor: NotRequired[str]
+    title: NotRequired[str]
+    link: NotRequired[str]
+    date: NotRequired[str]
+    date_kind: NotRequired[Literal["created", "modified", ""]]
+    modified_at: NotRequired[str]
+    created_at: NotRequired[str]
+    synced_at: NotRequired[str]
+    status: NotRequired[str]
+    authority: NotRequired[str]
+    complete: NotRequired[bool]
+    origin: NotRequired[Optional[dict[str, Any]]]
+    namespace: NotRequired[str]
+    source: NotRequired[str]
+    source_kind: NotRequired[str]
+    tags: NotRequired[list[str]]
+    snippet: NotRequired[str]
+    sql_digest: NotRequired[str]
 
 
 class AuditListInput(TypedDict, total=False):

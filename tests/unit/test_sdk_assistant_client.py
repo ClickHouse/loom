@@ -360,3 +360,83 @@ def test_an_answer_from_a_server_that_sends_no_steps_has_none() -> None:
     )[-1]
     assert isinstance(answer, AssistantAnswer)
     assert (answer.steps, answer.steps_cut) == ((), False)
+
+
+# A verified document citation as the server sends it, with every display field.
+SHOWN = {
+    "kind": "doc",
+    "text": "[doc:handbook/deploys.md § Deploys > Freeze]",
+    "verified": True,
+    "reason": "",
+    "ref": "handbook/deploys.md",
+    "anchor": "",
+    "title": "Deploy handbook",
+    "link": "https://wiki.example.com/handbook/deploys",
+    "date": "2026-03-02T09:30:00+00:00",
+    "date_kind": "modified",
+    "modified_at": "2026-03-02T09:30:00+00:00",
+    "created_at": "2025-11-20T14:00:00+00:00",
+    "synced_at": "2026-03-04T06:00:00+00:00",
+    "status": "current",
+    "authority": "authoritative",
+    "complete": True,
+    "origin": {"page": 3},
+    "namespace": "handbook",
+    "source": "team-wiki",
+    "source_kind": "wiki",
+    "tags": ["deploys", "policy"],
+    "snippet": "Deploys freeze from Friday noon until Monday morning.",
+    "sql_digest": "sha256:5d1c",
+}
+
+
+def _cited(*citations: dict[str, Any]) -> tuple[AssistantCitation, ...]:
+    stream = _sse(_chunk("Seven."), {"object": "loom.citations", "citations": list(citations)})
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=stream)))[-1]
+    assert isinstance(answer, AssistantAnswer)
+    return answer.citations
+
+
+def test_a_citation_carries_the_display_fields_the_server_sends() -> None:
+    (cited,) = _cited(SHOWN)
+    assert cited == AssistantCitation(
+        "doc",
+        SHOWN["text"],
+        True,
+        ref="handbook/deploys.md",
+        title="Deploy handbook",
+        link="https://wiki.example.com/handbook/deploys",
+        date="2026-03-02T09:30:00+00:00",
+        date_kind="modified",
+        modified_at="2026-03-02T09:30:00+00:00",
+        created_at="2025-11-20T14:00:00+00:00",
+        synced_at="2026-03-04T06:00:00+00:00",
+        status="current",
+        authority="authoritative",
+        complete=True,
+        origin={"page": 3},
+        namespace="handbook",
+        source="team-wiki",
+        source_kind="wiki",
+        tags=("deploys", "policy"),
+        snippet="Deploys freeze from Friday noon until Monday morning.",
+        sql_digest="sha256:5d1c",
+    )
+
+
+def test_a_citation_from_a_server_without_display_fields_reads_them_as_empty() -> None:
+    (cited,) = _cited(
+        {"kind": "doc", "text": SHOWN["text"], "verified": True, "ref": "handbook/deploys.md"}
+    )
+    assert cited == AssistantCitation("doc", SHOWN["text"], True, ref="handbook/deploys.md")
+    assert (cited.title, cited.date_kind, cited.origin, cited.tags) == ("", "", None, ())
+
+
+def test_display_fields_of_the_wrong_shape_read_as_empty() -> None:
+    (cited,) = _cited({**SHOWN, "origin": "page 3", "tags": "deploys", "complete": "yes"})
+    assert (cited.origin, cited.tags, cited.complete) == (None, (), False)
+
+
+def test_a_citation_with_a_locator_stays_hashable() -> None:
+    (cited,) = _cited(SHOWN)
+    assert {cited, cited} == {cited}
