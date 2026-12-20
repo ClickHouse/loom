@@ -30,6 +30,7 @@ from server.identity.app.namespace import refuse_unwritable_name
 from server.knowledge.app import anchor_reconcile, code_readers, document_rules
 from server.knowledge.domain import mark_notes
 from server.knowledge.store import document_rules as rules_store
+from server.observability.event_args import bounded_error
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.toolsets import _MCP_HIDDEN_OPS
@@ -649,6 +650,31 @@ async def test_an_unknown_repository_written_with_a_query_or_a_fragment_is_refus
         "document_repo: the repository named is unknown to this server, or you cannot read it"
     )
     assert "value" not in str(refused.value.to_detail())
+    assert world.written == []
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        "ssh://ci:made-up%40git.example/acme/nothing.git",
+        "ci%40git.example:acme/nothing.git",
+        "git.example/acme/nothing%3Fmade-up",
+        "https://git.example/acme/nothing%23made-up",
+    ],
+)
+async def test_an_unknown_repository_written_with_a_percent_encoded_character_is_refused_unnamed(
+    world: _World, reads: list[bool], sent: str
+) -> None:
+    """Fails when the refusal, its detail or the first line the ledger keeps of it names
+    a reference that holds a percent-encoded `@`, `?` or `#`: each then holds a part of
+    the value sent."""
+    with pytest.raises(ValidationError) as refused:
+        await h.handle_collection_document_rules_set(_set(document_repo=sent))
+    refusal = "document_repo: the repository named is unknown to this server, or you cannot read it"
+    assert refused.value.message == refusal
+    assert bounded_error(refused.value) == ("ValidationError", refusal)
+    detail = str(refused.value.to_detail())
+    assert not any(part in detail for part in ("made-up", "git.example", "nothing"))
     assert world.written == []
 
 

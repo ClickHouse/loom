@@ -436,7 +436,8 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * value read (`identityParts`), so none of the three holds a user info or a
  * login, and one longer than a reference may be is no candidate. Neither is a
  * remote or a configured repository with no repository identity: a path on
- * the machine, or an `@`, a `?`, a `#` or a `\` in a part of its reduction.
+ * the machine, or an `@`, a `?` or a `#`, written or percent-encoded, or a
+ * `\` in a part of its reduction.
  * The answer is what one lookup takes (`withinLookup`), so every caller names
  * the candidates that are asked about.
  */

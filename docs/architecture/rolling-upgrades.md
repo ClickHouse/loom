@@ -11340,7 +11340,62 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-541. **A registry entry over a path on the machine has the id of its name** (no
+541. **A percent-encoded `@`, `?` or `#` names no repository** (no migration, no
+     stored form): N derives no `host/owner/name`, no id and no name from a repository
+     reference whose reduction holds `%40`, `%3F` or `%23`, with hex digits in either
+     case, in any part, the first three or one past them: the escape is ruled as the
+     character it spells. An escape inside a user info that the reader cuts is cut
+     with it, and an escaped `%` is none of the three. N-1, the build before this
+     rule, reduces such a reference as it reduces any other text. Every other
+     reference reduces alike on both builds. So does the remote of a registry entry,
+     one that holds such an escape included: the code registry stores an entry's
+     remote, and no entry changes its id, its tag or its key. An operation that is
+     sent such a reference resolves it on N by the name the code index holds, as both
+     builds resolve an `owner/name`: it is matched by its owner and name among the
+     entries of the caller's org, whatever host it wrote. The Python SDK and the
+     coding-agent plugins
+     reduce by N's rule from the release and the plugin version that carry it. A
+     memory, a run, a legal hold and an instruction ref keep what they stored. For a
+     document whose `loom-repo:` is such a reference, a record parsed on N-1 holds
+     the id N-1 derives until the document is parsed again, and N resolves the
+     reference by the name the code index holds, or to no repository. A `%` is a
+     character of a `loom-repo:` reference on N and none on N-1, so the builds read
+     two more values apart where the code index holds no name for them: one of at
+     most 256 characters that N-1 derives no id from and that holds a `%`
+     beside letters, digits, `_`, `.`, `@`, `:`, `/`, `+`, `~` and `-` alone
+     (`acme/api%20team`) is a reference on N, which resolves it to no repository,
+     where N-1 reads it as no
+     reference and leaves the document to its namespace's default repository; and
+     one that N-1 derives an id from and that holds one of the three escapes and
+     either a character outside that set, such as `=`, or more than 256 characters
+     is no reference on N, which leaves the
+     document to that default. A capture by a
+     client with the rule, in a checkout whose remote is such a reference, carries
+     its `project:` tag and no `repo:` tag, as one captured in a checkout before it
+     had a remote: a read that filters by the repository tag does not find it, and
+     every other read does. `LOOM_REPO_REMOTE` set to an address of the repository
+     that has an identity tags such a checkout by it. A `repo:<id>` and an
+     `X-Loom-Repo` are taken as sent on both builds, so a plugin without the rule
+     works against N as it does against N-1. Where the reduction of such a reference
+     has three parts or more, a replica of N-1 takes a legal hold on
+     `repository:<reference>`, and a `memory.instructions_sync` or a
+     `memory.instructions_plan` whose `repo` is the reference, under the id it
+     derives; a replica of N refuses each until every replica runs N; a hold N-1
+     stored keeps holding the rows under the id it stored. A run begun with such a
+     reference as its `repo`, for a repository the registry does not name for the
+     caller, takes from it on N-1 a name where its reduction has two parts or more
+     and an id where it has three or more, and neither on N, and keeps what its begin
+     stored. N answers, and copies into a run's link rows, a stored repository name
+     that holds one of the three escapes as an empty text, where N-1 answers and
+     copies the name. No fleet gate, and no stored row is rewritten. After a rollback
+     N-1 derives its own values again, and a memory captured by a plugin with the
+     rule keeps its `project:` tag alone. `tests/unit/test_checkout.py`,
+     `tests/unit/test_code_remote_spec.py`, `tests/unit/test_repo_ref.py` and
+     `tests/unit/test_anchor_grammar.py` check
+     N's side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
+     plugins; the mixed-version gate does not check this rule.
+
+542. **A registry entry over a path on the machine has the id of its name** (no
      migration, no stored form): N derives the id, the `repo:<id>` tag and the
      `host/owner/name` of a registry entry whose remote is a path on the machine (a path
      or a `file` URL, after any remote-helper prefix, as the rule "A path on the machine

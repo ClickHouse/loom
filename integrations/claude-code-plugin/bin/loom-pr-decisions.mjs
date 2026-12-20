@@ -30,7 +30,7 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-import { onTheMachine, withoutUserInfo } from "../lib/code-shunt.mjs";
+import { NO_IDENTITY, onTheMachine, withoutUserInfo } from "../lib/code-shunt.mjs";
 import {
   git,
   gitToplevel,
@@ -108,13 +108,18 @@ function checkoutOf(cwd) {
   return { root, remote: originOf(root), branch: git(["rev-parse", "--abbrev-ref", "HEAD"], root) };
 }
 
-/** Whether `repo`, a --repo value, names no host/owner/name (`repoIdentity`) and holds
- *  `://`, an `@`, a `?`, a `#` or a `\`, or is a path on the machine (`onTheMachine`):
- *  no line prints a part of such a value, as `loom pr decisions` prints none. Its user
- *  info can be a credential, a query or a fragment is no part of a repository's name,
- *  and the folders of a path name no repository. */
+/** Whether `repo`, a --repo value, names no host/owner/name (`repoIdentity`) and, as
+ *  `withoutUserInfo` reads it, holds `://`, an `@`, a `?` or a `#`, written or
+ *  percent-encoded, or a `\` (`NO_IDENTITY`), or is a path on the machine
+ *  (`onTheMachine`): no line prints a part of such a value, as `loom pr decisions`
+ *  prints none. The value read is the one the identity is reduced from and the one a
+ *  line would print, with every character that renders as nothing removed, so an
+ *  escape such a character splits is tested whole. Its user info can be a credential,
+ *  a query or a fragment is no part of a repository's name, an escape is its
+ *  character in another spelling, and the folders of a path name no repository. */
 function unnamed(repo) {
-  return !repoIdentity(repo) && (/:\/\/|[@?#\\]/.test(repo) || onTheMachine(repo));
+  const read = withoutUserInfo(repo);
+  return !repoIdentity(repo) && (read.includes("://") || NO_IDENTITY.test(read) || onTheMachine(repo));
 }
 
 /** The repository to act on, host/owner/name, and how a line names it when the helper

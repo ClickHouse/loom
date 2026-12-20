@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from server.code.domain.index.remote import identity_parts, repo_id_of
+from server.code.domain.index.remote import ESCAPED, identity_parts, repo_id_of
 from server.tasks.domain.run_text import clean
 
 REF_MAX = 300  # not a setting: run.begin's and run.progress's wire bound on `repo`
@@ -27,10 +27,10 @@ def parse(ref: str) -> RepoRef:
     """The id `ref` names (`repo:<id>`, `<id>`, a remote URL or `host/owner/name`) and its
     `owner/name` (the last two of the first three parts `identity_parts` gives, or both
     of two), cleaned as a run's text is. Neither for a reference with no identity: a
-    path on the machine, or one whose reduction holds an `@`, a `?`, a `#` or a `\\` in
-    any part, names no id and no name by itself. `owner/name` alone or a code namespace
-    names no id here, and neither does a reference with no identity: the registry
-    resolves each by name."""
+    path on the machine, or one whose reduction holds an `@`, a `?` or a `#`, written
+    or percent-encoded, or a `\\` in any part, names no id and no name by itself.
+    `owner/name` alone or a code namespace names no id here, and neither does a
+    reference with no identity: the registry resolves each by name."""
     ref = (ref or "").strip()[:REF_MAX]
     if not ref:
         return NO_REPO
@@ -47,8 +47,9 @@ def parse(ref: str) -> RepoRef:
 
 def run_repo_name(stored: object) -> str:
     """A run's stored `repo_name` as it is answered or copied into a link: '' for one
-    that holds an `@`, a `?`, a `#` or a `\\`, which a row can hold but no answer shows.
-    The row keeps the name alone, so the name is all a read can judge: one taken from
-    folders written with `/` reads as an `owner/name` and is answered as stored."""
+    that holds an `@`, a `?` or a `#`, written or percent-encoded (`ESCAPED`), or a
+    `\\`, which a row can hold but no answer shows. The row keeps the name alone, so
+    the name is all a read can judge: one taken from folders written with `/` reads as
+    an `owner/name` and is answered as stored."""
     name = str(stored or "")
-    return "" if any(c in name for c in "@?#\\") else name
+    return "" if any(c in name for c in "@?#\\") or ESCAPED.search(name) else name

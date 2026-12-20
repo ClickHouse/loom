@@ -426,6 +426,21 @@ def test_an_entry_over_a_path_named_on_an_alias_of_a_host_has_the_id_of_that_hos
         ("https://git.example/acme/api.git?name=value", ""),
         ("https://git.example/acme/api.git#name=value", ""),
         ("acme/api?name=value", ""),
+        # a value that holds a percent-encoded `@`, `?` or `#`, hex digits in either
+        # case, names nothing, with a scheme or without one, wherever the escape stands
+        ("ssh://ci:made-up%40git.example/acme/api.git", ""),
+        ("https://ci:made-up%40git.example/acme/api.git", ""),
+        ("ci%40git.example:acme/api.git", ""),
+        ("https://git.example/acme/api%3Fmade-up", ""),
+        ("git.example/acme/api%3fmade-up", ""),
+        ("https://git.example/acme/api%23made-up", ""),
+        ("git.example/acme/api%40team", ""),
+        ("https://git.example/acme/api/team%40made-up", ""),
+        ("acme/api%3Fteam", ""),
+        ("https://ci%40corp:made-up@git.example/acme/api.git", ""),
+        ("https://ci%3Fcorp:made-up@git.example/acme/api.git", ""),
+        # an escaped `%` is none of the three
+        ("https://git.example/acme/api%2540team", "git.example/acme/api%2540team"),
         # a `file` URL is a path on the machine: its folders name nothing
         ("file:///srv/git/acme/api.git", ""),
     ],
@@ -435,8 +450,9 @@ def test_a_written_ref_keeps_no_scheme_or_user_info(ref: str, shown: str) -> Non
     owner/name, when its user info holds an `@` or a raw `/`, behind a remote-helper
     prefix, and after a character that renders as nothing; one whose reduction holds an
     `@`, in a part it shows or past them, is not named, nor is one that holds a `?` or
-    a `#`, nor a `file` URL. An `@` in the host part is read as the end of a login, and
-    a remote-helper prefix is no part of the name."""
+    a `#`, nor one that holds any of the three percent-encoded, nor a `file` URL. An
+    `@` in the host part is read as the end of a login, and a remote-helper prefix is
+    no part of the name."""
     assert written_ref(ref) == shown
 
 

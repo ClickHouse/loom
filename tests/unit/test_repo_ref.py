@@ -95,6 +95,51 @@ def test_a_reference_with_a_query_or_a_fragment_names_no_id_and_no_name(ref: str
 @pytest.mark.parametrize(
     "ref",
     [
+        "ssh://ci:made-up%40git.example/acme/api.git",
+        "https://ci:made-up%40git.example/acme/api.git",
+        "ci%40git.example:acme/api.git",
+        "https://git.example/acme/api%3Fmade-up",
+        "git.example/acme/api%3fmade-up",
+        "https://git.example/acme/api%23made-up",
+        "git.example/acme/api%40team",
+        "https://git.example/acme/api/team%40made-up",
+        "acme/api%3Fteam",
+    ],
+    ids=[
+        "at-in-the-host-ssh",
+        "at-in-the-host-https",
+        "at-in-the-host-no-scheme",
+        "query",
+        "query-no-scheme",
+        "fragment",
+        "at-in-the-name",
+        "at-past-the-name",
+        "owner-name-with-query",
+    ],
+)
+def test_a_reference_with_a_percent_encoded_at_sign_query_or_fragment_names_no_id_and_no_name(
+    ref: str,
+) -> None:
+    """Fails when an id or a name is derived from a reference whose reduction holds a
+    percent-encoded `@`, `?` or `#`, hex digits in either case, in any part, the first
+    three or one past them: the escape is that character in another spelling."""
+    assert parse(ref) == NO_REPO
+
+
+def test_an_escape_the_reduction_drops_and_an_escaped_percent_keep_the_id_and_the_name() -> None:
+    """Fails when an escape inside a user info the reader cuts costs the reference its
+    id or its name, or when an escaped `%` is read as one of the three characters."""
+    assert parse("https://ci%40corp:made-up@git.example/acme/api.git") == RepoRef(
+        "f838eeb29e", "acme/api"
+    )
+    assert parse("https://git.example/acme/api%2540team") == RepoRef(
+        "f0200cc51b", "acme/api%2540team"
+    )
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
         "/srv/git/acme/api.git",
         "file:///srv/git/acme/api.git",
         "C:\\Users\\ci\\acme\\api",
@@ -154,6 +199,11 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() ->
         ("acme/api?name=made-up", ""),
         ("acme/api#made-up", ""),
         ("c/\\users\\ci\\acme\\api", ""),
+        ("made-up%40git.example/acme", ""),
+        ("acme/api%3fmade-up", ""),
+        ("acme/api%3Fmade-up", ""),
+        ("acme/api%23made-up", ""),
+        ("acme/api%2540team", "acme/api%2540team"),
         ("acme/api", "acme/api"),
         ("", ""),
         (None, ""),
@@ -162,8 +212,9 @@ def test_digits_after_the_colon_of_login_at_host_are_the_owner_a_run_stores() ->
 def test_a_stored_name_with_an_at_sign_a_query_or_a_fragment_is_answered_empty(
     stored: str | None, shown: str
 ) -> None:
-    """Fails when a stored name that holds an `@`, a `?`, a `#` or a `\\` is answered or
-    copied into a link."""
+    """Fails when a stored name that holds an `@`, a `?` or a `#`, written or
+    percent-encoded with hex digits in either case, or a `\\` is answered or copied
+    into a link, or when one that holds an escaped `%` is not answered as stored."""
     assert run_repo_name(stored) == shown
 
 
@@ -272,6 +323,47 @@ async def test_a_reference_that_names_no_id_is_resolved_by_the_registrys_name(
     assert await repo_ref_app.resolve("o", "ci:made/up/more@git.example/acme/other") == NO_REPO
     readable.clear()
     assert await repo_ref_app.resolve("o", ref) == NO_REPO
+
+
+def test_a_reference_with_an_escape_is_matched_by_owner_and_name_in_the_callers_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a reference that names no id, because a part of it holds a
+    percent-encoded `@`, is matched otherwise than an owner/name is: by its last two
+    parts among the entries of the caller's org, whatever host it wrote. Where two
+    entries of the org share that owner and name, the first answers for the remote of
+    either, and an entry of another org answers for none. The registry here is the real
+    resolver over three entries."""
+    elsewhere = code_registry_fake.entry(
+        "code-other", "corp/acme/api%40team", "https://corp/acme/api%40team.git", org="p"
+    )
+    first = code_registry_fake.entry(
+        "code-team", "git.example/acme/api%40team", "https://git.example/acme/api%40team.git"
+    )
+    second = code_registry_fake.entry(
+        "code-team-corp", "corp/acme/api%40team", "https://corp/acme/api%40team.git"
+    )
+    code_registry_fake.configure(monkeypatch, elsewhere, first, second)
+    by_id = repo_scope.repositories_by_id("acme")
+    assert sorted(r.code_namespace for r in by_id.values()) == ["code-team", "code-team-corp"]
+    refs = (
+        "https://git.example/acme/api%40team.git",
+        "https://corp/acme/api%40team.git",
+        "mirror.example/acme/api%40team",
+        "acme/api%40team",
+    )
+    for ref in refs:
+        assert parse(ref) == NO_REPO, ref
+        found = repo_scope.resolve_repository("acme", ref)
+        assert found is not None and found.code_namespace == "code-team", ref
+        other = repo_scope.resolve_repository("p", ref)
+        assert other is not None and other.code_namespace == "code-other", ref
+        assert repo_scope.resolve_repository("q", ref) is None, ref
+    # The second entry is named by its id and by its code namespace.
+    (second_id,) = (rid for rid, r in by_id.items() if r.code_namespace == "code-team-corp")
+    for ref in (f"repo:{second_id}", "code-team-corp"):
+        found = repo_scope.resolve_repository("acme", ref)
+        assert found is not None and found.code_namespace == "code-team-corp", ref
 
 
 @pytest.mark.asyncio

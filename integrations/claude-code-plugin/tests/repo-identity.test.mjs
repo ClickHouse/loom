@@ -328,11 +328,15 @@ test("repoSlug is the last two parts of a reference's reduction, for every row o
 });
 
 // References with no repository identity: an `@` in a part of the reduction
-// (the first three, or one past them), and a query.
+// (the first three, or one past them), a query, and a percent-encoded `@` or
+// `?` in a part.
 const NO_IDENTITY = [
   "ci:made/up/more@git.example/acme/api",
   "https://made/up@git.example/api",
   "https://git.example/acme/api.git?name=made-up",
+  "ssh://ci:made-up%40git.example/acme/api.git",
+  "ci%40git.example:acme/api.git",
+  "https://git.example/acme/api%3Fmade-up",
 ];
 
 /** What the plugin tags, sends and shows for `scope`, as one list. */
@@ -402,12 +406,16 @@ test("a checkout whose remote has no repository identity carries no repo tag and
         url,
       );
     }
-    // A configured value with an `@`, a `?` or a `#` in a part of its reduction is no candidate.
+    // A configured value with an `@`, a `?` or a `#`, written or percent-encoded,
+    // in a part of its reduction is no candidate.
     for (const configured of [
       "acme/api@v2",
       "git.example/acme@corp/api",
       "acme/api?name=made-up",
       "acme/api#made-up",
+      "git.example/acme/api%40team",
+      "acme/api%3Fmade-up",
+      "acme/api%23made-up",
     ]) {
       assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: configured }), [], configured);
     }
