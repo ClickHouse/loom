@@ -54,7 +54,10 @@ the text of a version, and what this module scrubs:
     projected from a transcript, are no version's copy.
   loom.decision_proposals, a version of a decision a source stated that waits for a
     reviewer: a proposal built on a deleted record (`base_record_id`) holds that record
-    with the changes its source stated, and is deleted with it.
+    with the changes its source stated, and is deleted with it. The purge finds a
+    proposal by that record only: no path accepts a proposal yet, and the one that makes
+    an accepted proposal's record the key's new record must also find the proposal by
+    the record it became.
   loom.memory_suggestions, a link or kind suggestion bound to the redacted version at
     either end: its `reason` and `quote` copy or paraphrase that text. A pending one gets
     a `dropped` version with both blanked, and every older version that still holds
@@ -75,7 +78,8 @@ Out of scope, with the reason:
     the memory; erasure owns it.
   loom.decision_sources: a mined decision's lineage edges. `record_ids` names the
     versions an edge supports, and its quotes are the source document's words, not the
-    record; the document's purge and erasure own them.
+    record: the decision cascade empties them once the document is removed for privacy,
+    and so does an erasure.
   memory_belief_sources, memory_chunk_sources: links by id and hash, no text.
   loom.memory_event_refs: a branch ref holds one token of the text it was made from
     (a name with a `/`, `-` or `_`). A ref of text the key no longer holds is a

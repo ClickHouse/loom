@@ -36,7 +36,9 @@ def w(monkeypatch: pytest.MonkeyPatch) -> GovWorld:
     async def no_release(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult()
 
-    async def no_catalog(**_: object) -> catalog_leg.Tally:
+    async def no_catalog(
+        *, refresh_stop_at: float, stop_at: float, reads: object
+    ) -> catalog_leg.Tally:
         return catalog_leg.Tally()
 
     @contextlib.contextmanager

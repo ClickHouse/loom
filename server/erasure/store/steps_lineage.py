@@ -42,6 +42,7 @@ from server.erasure.store.predicates import (
     USER_DOC_EDGE_MATCH,
     USER_DOC_EDGES,
 )
+from server.erasure.store.scope_reads import hashes
 
 TABLE: Final = "loom.decision_sources"
 PROPOSALS: Final = "loom.decision_proposals"
@@ -59,19 +60,15 @@ _KEY_COLUMNS: Final = "namespace, agent, user_id, session_id, memory_key, doc_na
 _KEY: Final = f"({_KEY_COLUMNS})"
 _KEYS: Final = "{keys:Array(Tuple(String, String, String, String, String, String, String))}"
 _CROSS: Final = "doc_namespace IN {ns:Array(String)} AND namespace NOT IN {ns:Array(String)}"
-# A proposal's sort key below org, and the keys of the proposals a step chose.
-_PROPOSAL_KEY_NAMES: Final = (
-    "namespace",
-    "agent",
-    "user_id",
-    "session_id",
-    "memory_key",
-    "proposal_id",
+# The documents a user wrote, every version (`USER_DOCS_SUBQ`), each by its
+# `cityHash64(namespace, source_uri)`: a stored URI can outgrow a form field.
+_USER_DOC_HASHES: Final = (
+    "SELECT DISTINCT cityHash64(namespace, source_uri) AS h FROM loom.documents"
+    " WHERE org = {org:String} AND user_id = {uid:String}"
 )
-_PROPOSAL_KEY_COLUMNS: Final = ", ".join(_PROPOSAL_KEY_NAMES)
-_PROPOSAL_KEYS: Final = (
-    f"({_PROPOSAL_KEY_COLUMNS}) IN "
-    "{keys:Array(Tuple(String, String, String, String, String, String))}"
+# `USER_DOC_EDGE_MATCH` over a proposal, with the documents bound by hash.
+_QUOTING_USER_DOCS: Final = (
+    "(doc_user_id = {uid:String} OR cityHash64(doc_namespace, source_uri) IN {docs:Array(UInt64)})"
 )
 # No expression reads a column, so REPLACE shadows nothing (`steps_principals`' form). The
 # speaker of an edge's outcome quote and its person keys go with the quotes.
@@ -265,18 +262,19 @@ async def delete_proposals_by_namespace(
 
 async def delete_proposals_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Every version of the proposals quoting a document the user wrote: a proposal is
-    mined text, and its reviewer's act lives in the reviews. The proposals are chosen
-    first and deleted by their keys: a mutation of a replicated table reads no subquery."""
+    mined text, and its reviewer's act lives in the reviews. The user's documents are
+    read first and bound by hash, a delete for each slice that fits one form field: a
+    mutation of a replicated table reads no subquery. With no document left, one delete
+    still runs, for the proposals that name the user as their document's writer."""
     client = ch or _default_client()
-    rows = await client.query_all(
-        f"SELECT DISTINCT {_PROPOSAL_KEY_COLUMNS} FROM {PROPOSALS}"
-        f" WHERE org = {{org:String}} AND {USER_DOC_EDGE_MATCH}",
-        {"org": org, "uid": user_id},
-    )
-    keys = [tuple(str(r[c]) for c in _PROPOSAL_KEY_NAMES) for r in rows]
+    rows = await client.query_all(_USER_DOC_HASHES, {"org": org, "uid": user_id})
     total = 0
-    for part in ch_params.chunks(keys):
+    for part in list(ch_params.chunks(hashes(rows))) or [[]]:
         total += await delete_scoped(
-            PROPOSALS, org=org, scope_where=_PROPOSAL_KEYS, params={"keys": part}, ch=client
+            PROPOSALS,
+            org=org,
+            scope_where=_QUOTING_USER_DOCS,
+            params={"uid": user_id, "docs": part},
+            ch=client,
         )
     return total
