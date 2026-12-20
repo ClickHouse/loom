@@ -31,8 +31,9 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   list is a Postgres head, and the step marks nothing in the ledger row, so it runs
   whenever the erasure does. A replay names the second the erasure completed in
   (`completed_scope`), and the step takes the user off the entries they added by then
-  alone: an entry they added in a later second is a new write, which keeps its adder and
-  which `later_writes` does not count. The step's rewrite takes a second above the row
+  alone: an entry they added in a later second is a new write, which keeps its adder
+  (`later_writes` counts no entry of a list, only the registry row that holds one, where
+  that row is the user's own collection). The step's rewrite takes a second above the row
   and never the clock, so a row it rewrites that still names another erased user as its
   owner is no later write to that user's erasure when the reconcile is run again. After a
   ClickHouse restore the step runs against the same head, which that restore left as it

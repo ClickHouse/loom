@@ -953,9 +953,10 @@ so it is not such a write. Nor is its rewrite of a registry row whose attributio
 list names the user as the admin who added an entry: it takes one second above the row's
 `updated_at`, never the clock. An entry the same user added to such a list in a second
 after the erasure completed is a write made after it: the erasure run again leaves that
-entry as it is, its adder included, and the reconcile does not count it. The count dates a
-memory revision by its oldest row in
-`loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
+entry as it is, its adder included. The reconcile counts no entry of a list: adding one
+writes the registry row, which counts only when it is the user's personal collection or a
+collection that names them as its owner. The count dates a memory revision by its oldest
+row in `loom.memory_journal` or `loom.memory_revisions`. A revision committed before the erasure
 that the journal copied after it (a drop's carry-forward, a late delivery's among them)
 keeps only that copy, dated then, once the partition of its commit hour has dropped, so it
 counts. Its `payload->'audit'->>'ts'`, the time it was written, tells it apart: check the
