@@ -1,0 +1,251 @@
+"""The SQL surface under the Postgres authority, on the deployment's ClickHouse and Postgres
+(docs/reference/sql-surface.md#under-the-postgres-authority): a grant is a Postgres row and
+no ClickHouse one, the views read it from its commit on and a rescope narrows them at its
+own, a namespace the directory's or the code registry's head restricts leaves them at once,
+pointing the views again, with a new password, keeps them open, closed views answer no row
+with no read of Postgres, the compute LOOM_CH_ANALYST_HOST names reads the tables too, and
+the tables record the replica count and the limit their pools were split for, which
+`loom doctor` checks.
+Skips without LOOM_CH_HOST or under ClickHouse-only."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from server.cli.sql_access import _login_check
+from server.core import pg, pg_code_repos, pg_mirrors, pg_registry
+from server.core.ch import get_client
+from server.core.ch_names import database
+from server.insights.app import sql_access, sql_surface_pg
+from server.insights.domain import sql_surface_pg as surface_pg
+from server.insights.domain.sql_surface import Scope
+from server.insights.store import sql_surface_pg as store
+from server.settings import settings
+from tests.integration._resources import ch_client_from_env, unique_org
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("ch_target_required"),
+    pytest.mark.lite_differs("SQL access runs as separate ClickHouse users, which chDB lacks"),
+    pytest.mark.skipif(
+        settings.storage_authority != "postgres", reason="the SQL surface reads Postgres only there"
+    ),
+]
+
+_MEMORY = ["org", "namespace", "agent", "user_id", "session_id", "memory_key", "memory_type"]
+_MEMORY += ["value", "version", "status"]
+_MEMORIES = "SELECT namespace, memory_key FROM loom.sql_v1_memories"
+
+
+@pytest.fixture
+async def ch() -> AsyncIterator[Any]:
+    client = get_client()
+    await client.connect()
+    yield client
+    await client.disconnect()
+
+
+def _rows(client: Any, sql: str) -> list[tuple[Any, ...]]:
+    return sorted(tuple(r) for r in client.query(sql).result_rows)
+
+
+async def _unsent(org: str, seqs: list[int]) -> None:
+    return None
+
+
+async def test_a_grant_is_read_from_postgres_at_its_commit(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpg"), f"pg_reader_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, ns, "a", "-", "-", f"k-{ns}", "fact", "v", 1, "active"] for ns in ("one", "two")],
+        column_names=_MEMORY,
+    )
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("one",)), login_check=_login_check, ch=ch
+        )
+        assert granted.password
+        reader = ch_client_from_env(username=user, password=granted.password)
+        assert _rows(reader, _MEMORIES) == [("one", "k-one")]
+        # The grant is Postgres's row alone.
+        held = await pg.fetch_rows(
+            "SELECT org, namespace, granted FROM loom.sql_access WHERE user_name = $1", user
+        )
+        assert held == [{"org": org, "namespace": "one", "granted": True}]
+        mirrored = raw.query(
+            "SELECT count() FROM loom.sql_access WHERE user_name = {u:String}",
+            parameters={"u": user},
+        ).result_rows
+        assert mirrored == [(0,)]
+        # A rescope narrows the views at its commit, on any replica.
+        await sql_access.grant(user, Scope(org, ("two",)), login_check=_login_check, ch=ch)
+        assert _rows(reader, _MEMORIES) == [("two", "k-two")]
+        # So does a namespace the head classifies restricted, before its mirror row lands.
+        monkeypatch.setattr(pg_mirrors, "landed", _unsent)
+        await pg_registry.write([{"org": org, "namespace": "two", "classification": "restricted"}])
+        assert _rows(reader, _MEMORIES) == []
+    finally:
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_a_repository_the_code_registry_restricts_leaves_the_views_at_its_commit(
+    ch: Any,
+) -> None:
+    """The code registry's restricted repositories are read from its Postgres head, as the
+    directory's namespaces are: the registry write waits for no mirror row."""
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpgrepo"), f"pg_repo_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, ns, "a", "-", "-", f"k-{ns}", "fact", "v", 1, "active"] for ns in ("code", "notes")],
+        column_names=_MEMORY,
+    )
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("code", "notes")), login_check=_login_check, ch=ch
+        )
+        reader = ch_client_from_env(username=user, password=granted.password)
+        assert _rows(reader, _MEMORIES) == [("code", "k-code"), ("notes", "k-notes")]
+        repo = {"org": org, "namespace": "code", "repo": "example/repo"}
+        await pg_code_repos.put({**repo, "classification": "restricted"})
+        assert _rows(reader, _MEMORIES) == [("notes", "k-notes")]
+    finally:
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_pointing_the_views_again_keeps_them_open(ch: Any) -> None:
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpgrot"), f"pg_rotated_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, "one", "a", "-", "-", "k", "fact", "v", 1, "active"]],
+        column_names=_MEMORY,
+    )
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("one",)), login_check=_login_check, ch=ch
+        )
+        reader = ch_client_from_env(username=user, password=granted.password)
+        # A boot finds them pointed; `loom migrate` gives the role a new password.
+        assert await sql_surface_pg.point(ch, rotate=False) == sql_surface_pg.Verdict()
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        found = await store.read_surface(ch)
+        assert found.pointed(surface_pg.collection(database()))
+        assert _rows(reader, _MEMORIES) == [("one", "k")]
+    finally:
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+
+
+async def test_closed_views_answer_no_row_while_the_link_fails(ch: Any) -> None:
+    """A closed surface reads no PostgreSQL table, so a granted user's query answers no row
+    rather than the failed connection; `loom migrate`'s run opens it again."""
+    raw = ch_client_from_env()
+    org, user = unique_org("sqlpgclosed"), f"pg_closed_{uuid.uuid4().hex[:8]}"
+    raw.insert(
+        "loom.memory",
+        [[org, "one", "a", "-", "-", "k", "fact", "v", 1, "active"]],
+        column_names=_MEMORY,
+    )
+    name = surface_pg.collection(database())
+    try:
+        granted = await sql_access.grant(
+            user, Scope(org, ("one",)), login_check=_login_check, ch=ch
+        )
+        reader = ch_client_from_env(username=user, password=granted.password)
+        await store.close_views(ch)
+        # Every table now logs in with a password the role does not have.
+        await store.run(ch, [f"ALTER NAMED COLLECTION `{name}` SET password = 'wrong'"])
+        await store.make_tables(
+            ch, name, replace=True, split=surface_pg.Split(1, settings.sql_surface_pg_connections)
+        )
+        assert _rows(reader, _MEMORIES) == []
+    finally:
+        reopened = await sql_surface_pg.point(ch, rotate=True)
+        await sql_access.revoke(user, ch=ch)
+        raw.close()
+    assert reopened == sql_surface_pg.Verdict()
+    assert (await store.read_surface(ch)).pointed(name)
+
+
+async def test_the_analyst_compute_reads_the_tables_on_a_client_of_its_own(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With LOOM_CH_ANALYST_HOST set, the setup reads the tables on that compute too; here it
+    names the same server, so the surface opens as before."""
+    other = "127.0.0.1" if settings.ch_host == "localhost" else settings.ch_host
+    monkeypatch.setattr(settings, "ch_analyst_host", other)
+    raw = ch_client_from_env()
+    try:
+        started = raw.command("SELECT toString(now64(3))")
+        assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        raw.command("SYSTEM FLUSH LOGS query_log")
+        tables = raw.query(
+            "SELECT DISTINCT extract(query, 'sql_surface_[a-z]+_pg') FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND event_time_microseconds >= toDateTime64({t:String}, 3) "
+            "AND position(http_user_agent, ' analyst') > 0",
+            parameters={"t": started},
+        ).result_rows
+    finally:
+        raw.close()
+    assert sorted(t for (t,) in tables if t) == sorted(surface_pg.TABLES)
+
+
+async def test_the_tables_record_their_split_and_the_doctor_checks_it(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each table's comment records the replicas `loom migrate` counted and the role's limit.
+    A doctor run that counts more replicas than that, or finds the comment changed, fails
+    and asks for `loom migrate`, which records the split again."""
+    db = database()
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    _, counted = await store.replicas(ch)
+    rows = await ch.query_all(
+        "SELECT name, comment FROM system.tables "
+        "WHERE database = {db:String} AND name IN {names:Array(String)}",
+        params={"db": db, "names": list(surface_pg.TABLES)},
+    )
+    limit = settings.sql_surface_pg_connections
+    recorded = surface_pg.split_comment(surface_pg.Split(len(counted), limit))
+    assert sorted((r["name"], r["comment"]) for r in rows) == [
+        (t, recorded) for t in sorted(surface_pg.TABLES)
+    ]
+
+    real = store.replicas
+
+    async def added(client: Any) -> tuple[bool, dict[str, str]]:
+        replicated, storage = await real(client)
+        return replicated, {**storage, **{f"added-{i}": "keeper" for i in range(5)}}
+
+    monkeypatch.setattr(store, "replicas", added)
+    split = surface_pg.pool_size(limit, len(counted))
+    sessions = len(surface_pg.TABLES) * (len(counted) + 5) * split
+    name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert (
+        f"split for {len(counted)} replica(s) under the role's limit of {limit}, and the "
+        f"{len(counted) + 5} that read them could open {sessions} sessions, past it: "
+        "run `loom migrate`"
+    ) in text
+    monkeypatch.setattr(store, "replicas", real)
+
+    try:
+        await store.run(ch, [f"ALTER TABLE {db}.{t} MODIFY COMMENT ''" for t in surface_pg.TABLES])
+        name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert "the source tables record no split, or differing ones: run `loom migrate`" in text
+    finally:
+        reopened = await sql_surface_pg.point(ch, rotate=True)
+    assert reopened == sql_surface_pg.Verdict()
+    assert (await store.read_surface(ch)).split() == (len(counted), limit)
+    name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+    assert "source tables" not in text

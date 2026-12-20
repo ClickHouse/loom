@@ -47,6 +47,9 @@ async def write(
         return await pg_registry.change_all(
             org, namespaces, edit, grants=grants, journal=_journalled
         )
+    if pg.enabled():
+        # Before governed_write records a narrowing that never commits.
+        pg_registry.refuse(whole)
 
     async def run() -> None:
         if not pg.enabled():

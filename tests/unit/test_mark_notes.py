@@ -496,6 +496,8 @@ _CATALOGUE = frozenset(
         "checkout.still_names",
         "checkout.predates",
         "documents_enable_effects",
+        "documents_enable_effects.collection",
+        "documents_enable_effects.unnamed",
         "documents_off_notice",
         "documents_off.can_enable",
         "documents_off.ask_admin",
@@ -794,6 +796,23 @@ def test_enable_effects_are_the_notices_effects_without_also() -> None:
     )
     notice = mark_notes.documents_off_notice("widgets", can_enable=True)
     assert effects.replace("Turning it on ", "Turning it on also ") in notice
+
+
+def test_effects_of_a_collection_name_its_readers_and_no_file_hook() -> None:
+    """Fails when documents written into a collection are said to reach the repository's
+    readers or the file hook, or when a person not told the collection's name reads it."""
+    named = mark_notes.documents_enable_effects("widgets", collection="col-handbook")
+    assert named == (
+        "Turning it on puts widgets' Markdown in loom_search for everyone who reads "
+        "col-handbook, and makes Loom's copies read-only (you edit the file and commit)."
+    )
+    unnamed = mark_notes.documents_enable_effects("widgets", collection="col-handbook", named=False)
+    assert "col-handbook" not in unnamed
+    assert "everyone who reads the collection the documents go to," in unnamed
+    notice = mark_notes.documents_off_notice(
+        "widgets", can_enable=True, collection="col-handbook", named=False
+    )
+    assert unnamed.replace("Turning it on ", "Turning it on also ") in notice
 
 
 def test_mirrored_refusal_is_prd_text() -> None:

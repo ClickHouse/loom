@@ -9,9 +9,10 @@ kind's listing is proven per person.
 
 The contract is pure code with no I/O and no settings: a caller passes the bounds it
 reads. `loom knowledge source worker-capabilities` prints its eight worker words in
-contract order. No path stores a qualification report, serves by mode, computes a
-clock's state or opens a deletion incident, so a source reads as its kind and its
-settings decide.
+contract order. No path stores a qualification report or serves by mode, so a source
+reads as its kind and its settings decide. The catalogue shows each source's mode, from
+the words its kind declares with none proven, and its clocks
+([clocks on a card](#clocks-on-a-card)).
 
 ## Capability words
 
@@ -156,6 +157,70 @@ cannot be read.
 `tighter_bounds` keeps, per clock, the smaller of the spec's bound and a positive admin
 value, so an admin may tighten a bound and never loosen it. `clamp_deletion` caps a
 declared deletion bound at the caller's `deletion_max_s`.
+
+### Clocks on a card
+
+The governance worker's catalogue leg computes each source's clocks at every refresh
+(`catalog_stats.clocks_of`) and keeps them in the source's clocks row of
+`loom.knowledge_source_stats`. `knowledge.catalog` answers them on its card
+([catalogue](../features/knowledge.md#catalogue)) with each state judged again at read
+from the clock's time and bound (`catalog_stats.judged`), so a state never outlives the
+refresh that wrote it. The bounds come from the settings:
+content three times `knowledge_source_sync_interval_seconds`, permissions and
+discoverability `knowledge_source_acl_stale_seconds`, and deletion
+`knowledge_source_deletion_lag_max_seconds`, a worker source's
+`knowledge_source_worker_copy_withhold_seconds` clamped to it. Content reads the last
+complete turn, else the last sync; deletion reads the last full listing; a worker
+source's both read its last verified turn. Permissions applies to a mirrored source
+alone, discoverability to none yet. Mirrored and worker copies always withhold on the
+deletion clock. A source shown to every reader of its namespace flags it, and with no
+full listing within twice its bound is an `ops.incidents` incident of kind
+`source_contract` with reason `deletion_lag`; a source with no full listing yet is judged
+from when it was added, so a new one raises none before its first listing could
+complete. The clocks row keeps from when the source raises it, and `ops.incidents`
+compares that time with its own, so the incident starts on time between refreshes. A
+removed source, or a source of a deactivated namespace, raises none: no pass refreshes
+it, and its last clocks row stays until the table's TTL.
+
+### Card examples
+
+A card's examples are the questions its admin says the source answers, each with the
+facet tags it filters by and the fields it relies on
+([card examples](../features/knowledge.md#card-examples-and-field-checks)).
+`catalog_probe.run` searches each example the card shows over the source's copies as a
+viewer of the namespace in no group, so it proves what any reader finds and nothing a
+mirror's access lists keep to their readers; its results index the shown list, so an
+example the lint now catches is neither run nor shown. It calls the search past the
+transport, so it passes the namespace's gate itself first: a collection admits only
+through grants and a restricted namespace only through a grant of the reader's own, and
+the probe holds none, so there every example is `unknown`. It takes no lease: it writes
+only its probe row in the source's namespace, and of two runs at once the newest row is
+read. The update that changes the examples starts a run without waiting for it; the
+catalogue leg's probe lane runs the examples again when the probe row was made for other
+examples (it names their digest) or is a day old, one card at a time beside the retags. A
+run that could not search an example, or whose search found nothing while it noted a part
+it could not read (a mirror's unread evidence), records it as `unknown`, which flags
+nothing, so an embedder or evidence outage raises no incident. A failed check of a
+mirror's candidates is noted for no reader, so that the answer says nothing of what
+matched, and the probe reads it as any reader does: `no_hit`.
+
+A source's fields come from the server, not from its worker. At the end of a full
+listing that completed (a worker's `done` commit of a whole listing, or a native turn
+that was full, complete and `ok`), `catalog_probe.record_fields` starts a task that reads
+the distinct tag prefixes of the source's live copies and keeps them in its fields row,
+so neither the commit's answer nor the sync turn waits for the read. After such a
+listing those copies are the documents it listed, the unchanged ones a worker did not
+send included, so a field only unchanged documents carry is never flagged as missing.
+An example field outside that set is missing. When it changes the verdict, or the last
+probe flags the card, the examples run again, so a card flagged before its source's
+first listing clears once that listing ends. A mirrored source's fields are not read:
+the governance figures are public and nothing of a mirror leaves it.
+
+A probe row that flags its card is an `ops.incidents` incident of kind `source_contract`
+with reason `card_probe_failing`, in the same statement as `deletion_lag`
+(`catalog_store.contract_incidents`), and each governance pass publishes the count of
+active sources whose newest probe row flags their card as
+`loom.catalog.cards_probe_failing`, which the alert `LoomCatalogCardProbeFailing` reads.
 
 ## Native kinds
 
@@ -355,6 +420,8 @@ A result reads `proven`, `failed: <probe> (<rule>)` or `not run`, and enumeratio
   `PersonObservation`, `Verdict`, `TruthRefused`, `judge`, `PERSONS_MAX`, `IDS_MAX`.
 - `source_worker/qualification/record_person_listing.py`: `record`, `neutralize`,
   `judge_set`, `walk`, `Replay`, `content_digest`.
+- `server/knowledge/app/catalog_stats.py`: `bounds_for`, `clocks_of`, `refresh`; and
+  `server/knowledge/app/catalog.py`: the card's mode and clocks.
 
 ## Invariants
 

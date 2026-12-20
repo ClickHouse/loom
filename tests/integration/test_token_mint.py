@@ -396,7 +396,8 @@ async def _personal_token_row(
     control_plane_url: str, ch_client: Any, org: str, name: str
 ) -> dict[str, Any] | None:
     """The token's row in the store the server keeps it in: Postgres under the Postgres
-    authority, with naive UTC times and no `version`, and ClickHouse otherwise."""
+    authority, as ClickHouse's columns with naive UTC times and no `version`, and
+    ClickHouse otherwise."""
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=10.0) as c:
         authority = (await c.get("/v1/health")).json()["storage_authority"]
     if authority != "postgres":
@@ -410,10 +411,15 @@ async def _personal_token_row(
         return dict(rows[0]) if rows else None
     import asyncpg
 
+    from server.auth import pg_service_accounts
+
     conn = await asyncpg.connect(os.environ["LOOM_PG_DSN"])
     try:
         found = await conn.fetchrow(
-            "SELECT * FROM loom.service_accounts WHERE org = $1 AND name = $2", org, name
+            f"SELECT {', '.join(pg_service_accounts.COLUMNS)} FROM loom.service_accounts "
+            "WHERE org = $1 AND name = $2",
+            org,
+            name,
         )
     finally:
         await conn.close()

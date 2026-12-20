@@ -144,6 +144,39 @@ the markers with the table's other rows.
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### A repository's own documents in a collection
+
+A repository's Markdown files are no source: the code ingest pass writes them from the
+mirror it holds ([Markdown files as documents](../features/code-index/repositories.md#markdown-files-as-documents)).
+Its option can name a collection instead of the trunk code namespace, and the pass takes
+the place a source takes:
+
+- The collection is checked as a source's namespace is (`sources.place_refusal`): a
+  personal, inactive or unknown one takes no documents. `code.repo.set_documents` answers
+  such a collection, and one the caller does not administer, as a missing namespace; the
+  pass, finding it so later, writes and retires nothing and records
+  `collection_unavailable`.
+- In a collection the pass reads only its own addresses, `repo-doc:<repo id>:`, under its
+  own actor, so it never retires a source's copies or another repository's documents.
+  In the trunk, which belongs to one repository, it reads every address it wrote.
+- A move between namespaces retires first and writes after, across passes when the
+  budget runs out; the head row's `leaving` lists each (namespace, repository id) still
+  to retire, so a cut pass resumes and the repository's removal waits
+  (`DOCUMENTS_PLACED`). A move keeps no per-document setting: those settings belong to
+  the namespace the document was in.
+- Every branch of a remote writes the same addresses. A branch that stopped being the
+  trunk drops from its `leaving` list a collection the trunk's head row names under the
+  same id, and leaves one the trunk's option writes into alone until then, so it never
+  retires the documents the trunk's pass wrote there.
+- A document in a collection is placed: anchoring reads it as scoping no repository
+  (`scope_via` `placed`), so no anchor, mark or automatic anchor follows it, and the
+  repository's anchor switches keep governing only the documents that scope it.
+- The repository's document set card follows the documents
+  (`catalog_admin.repository_card`), so the collection's catalogue describes the set where
+  it is read. The card moves in the same checked write as any card field the call sends,
+  so a refused field moves nothing, and the repository's removal takes it back from the
+  collection before the erasure of its namespace.
+
 ### A file a required suite holds
 
 A file whose write a [required regression suite](regression-suites.md#every-write-of-a-document)
@@ -1949,6 +1982,23 @@ same code for any cause. The exceptions are these:
    spend, and its erasure counts, as codes and counts, through `loom doctor`,
    `knowledge.source.inspect` and the erasure ops.
 
+The catalogue (`knowledge.catalog`) applies the rule item by item through one function,
+`catalog_card.visible_item`. An item of a mirrored source shows in full to a reader one of
+its copies' access lists admits, counted from those copies alone (exception 1), and to a
+platform admin with every copy counted (exception 4). An administrator of a source no
+person owns whom the lists do not admit sees its name, confirmation, follow state and
+listing state, each a code (exception 3), and nothing counted; anyone else sees nothing of
+it, an administrator of a connected source or of a worker's source included. A reader is
+admitted to an item through the copies counted under it, which only an item a copy's
+address names has (a chat channel): an item whose copies no address names, such as a
+folder, admits no reader and shows only to the two kinds of administrator, while the
+copies a reader may read still count toward the source's total. With sign-in off, or on a
+call that carries no principal, the grant check passes any role, so there no caller is
+such an administrator. The source's counts and clocks are written in its mirror at the end
+of its sync turn and read in the request's private scope once the request is marked; an
+administrator gets the clocks a listing sets as codes, and their times go to a platform
+admin alone.
+
 The rule covers Loom's records, application logs, spans, metrics and caller-visible
 answers. Database-native query, error, mutation, text, profile and trace logs remain
 privileged deployment infrastructure, under the same trust as the plaintext tables
@@ -2994,12 +3044,34 @@ failed`). A cut listing, or an unread list of the older sources or notice, keeps
 the channels already `reading` that the listing shows and the patterns still match
 (`slack_follow.still_read`), the channel check reusing that listing; a failed listing
 reads none. One the listing misses waits for a complete listing, which alone can count it
-missing. A complete resolution and a confirmation store how many channels wait for their notice
-and the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
-since) in the sync state, for a reader of the state alone; a notice changed since moves
-them only at the next turn. A list or inspect answer, which builds the notice, counts the
-waiting channels itself, from the entries and the confirmations against the notice as it
-reads now, so a confirmation or a notice change shows at once. A channel item the patterns match is read as the item.
+missing. A channel item the patterns match is read as the item.
+
+Every reader of the waiting channels applies one rule (`slack_follow.waits`): the entry
+is `pending_notice`, the current patterns still match its name (one whose name no
+listing gave yet counts as matched), and no confirmation of the notice as it reads now
+started it. A new `exclude` pattern therefore takes a waiting channel out of the count,
+the source's details and the worklist at once, and a confirmation naming it is refused
+(`not_pending`), before a resolution that lists it drops it with nothing read. A
+complete resolution and a confirmation store how many channels wait for their notice and
+the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
+since) in the sync state, for a reader of the state alone; a notice or follow patterns
+changed since move them only at the next complete resolution or confirmation, a removed
+follow item clears them at once, and a follow item change asks for a turn at once. A
+list or inspect answer, which builds the notice, counts the waiting channels itself,
+from the entries, the patterns and the confirmations against the notice as it reads now,
+so a confirmation, a notice change or a new pattern shows at once.
+
+Three readers take the waiting channels from the sync state. The namespace worklist's
+`channel_pending_notice` kind lists each one to an admin of the namespace by the same
+rule (`slack_follow.waiting`), so neither a confirmation nor a new `exclude` pattern
+waits for a turn.
+`ops.incidents` reads `follow_pending_oldest` of the org's served Slack sources and
+names each whose oldest wait began
+`knowledge_source_pending_notice_incident_days` ago or earlier (`notice_waiting`). Under
+the Postgres authority that read casts only the extracted `follow_pending_oldest` object
+to `jsonb`, as the rest of the detail may hold text `jsonb` refuses. The gauge
+`loom.knowledge.slack_follow_lag_seconds` reads the same time for its `notice_overdue`
+check, the seconds past that bound.
 
 ### Reading and following a channel
 
@@ -3392,7 +3464,7 @@ source's turns come once per sweep of the rotation rather than once per pass, it
 times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
 a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
 `knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
-The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
+The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`; `notice_overdue` is the notice wait described above)
 reads the oldest follow time of the active Slack sources from their sync state. Under the
 Postgres authority the source sync worker reads those times from Postgres after each pass,
 since the ClickHouse rows are the first boot's frozen copy. The process that runs the

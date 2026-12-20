@@ -107,6 +107,34 @@ Soft-delete multiple documents by source_uri, in one commit.
 | `deleted` | `list[_KnowledgeBulkDeleteResult]` | One result per input URI, in input order, with its tombstoned chunk count (0 if none). |
 | `total_chunks_tombstoned` | `int` | Sum of each source's count, a source named twice counted once (`deleted` repeats it). |
 
+## `knowledge.catalog`
+
+Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is.
+
+`POST /v1/knowledge.catalog` · MCP `loom_knowledge_catalog` · role `viewer` · read · stable
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace to read. |
+| `namespaces` | `list[str]` | *(computed)* | More namespaces to read, at most 20; one you cannot read is left out. |
+| `sources` | `list[str]` | *(computed)* | Source names to keep, at most 200; [] keeps every source. |
+| `kinds` | `list[str]` | *(computed)* | Source kinds to keep, such as slack; [] keeps every kind. |
+| `fields` | `list[Literal['items', 'mode', 'capabilities', 'clocks', 'data_sets', 'card_lint', 'lifecycle', 'pending_notice', 'rate', 'cost_30d', 'contract', 'progress', 'probe', 'mode_advice']]` | *(computed)* | Optional card parts to fill; [] fills every part, and a part left out is not read. |
+| `include_items` | `bool` | `True` | Whether each card lists its items; true by default. |
+| `lint` | `bool` | `False` | Namespace admins only: add the stored card's lint findings to each card. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `coverage` | `Coverage \| None` |  |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` |  |
+| `cut` | `Cut \| None` |  |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the caller may read that the read did not. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
+| `sources` | `list[CatalogCard]` | One card a source, in namespace and name order. |
+
 ## `knowledge.citations.check`
 
 Check, without a model, whether each quote is in the document revision it cites.
@@ -905,7 +933,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `document_anchors` | `list[AnchorOut]` | The anchors of the whole document, of its preamble and of sections no entry of `sections` lists, each naming its `section`. |
 | `document_marks` | `list[MarkOut]` | The open marks of the whole document, of its preamble and of sections no entry of `sections` lists, each naming its `section`. |
 | `anchor_warnings` | `list[AnchorWarningOut]` | What is wrong with the anchors the document's last write declared. |
-| `scope_via` | `Literal['none', 'trunk', 'tag', 'frontmatter', 'default']` | Where the document's repository scope comes from: its namespace's repository (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its namespace's default repository (`default`), or none (`none`). |
+| `scope_via` | `Literal['none', 'trunk', 'tag', 'frontmatter', 'default', 'placed']` | Where the document's repository scope comes from: its namespace's repository (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its namespace's default repository (`default`), or none (`none`; `placed` for a… |
 | `repositories` | `list[str]` | The names of the scope's repositories the caller reads. |
 | `anchors_current` | `bool` | True when the anchors were recorded from the document's current text; False while its parse is behind, or for a document read from a source. |
 | `automatic` | `AutomaticOut \| None` | Whether the names the document writes as code become anchors and what turned them off, for a caller who reads every repository of its scope; None otherwise. |
@@ -1310,7 +1338,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `source_classes` | `list[str]` | *(computed)* | Only chunks of these classes, e.g. ["asserted"] for what people and their agents wrote as their own, without what an agent derived or fetched. |
 | `formats` | `list[str]` | *(computed)* | Only chunks of documents in these formats: an ingested file's `format` (`sql`, `toml`, `markdown`, ...), or '' for every other document, a synced one included whatever `knowledge.inspect` names it (`knowledge.get` returns null for those). |
 | `block_types` | `list[str]` | *(computed)* | Only chunks of these block types (`sql_statement`, `toml_table`, `toml_key`, `heading`, `paragraph`, `code`, `mixed`, ...). |
-| `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL). |
+| `rerank` | `str` | `''` | Reranker for the fused head: "" = the deployment default (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]", "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in… |
 | `brute_force` | `bool` | `False` | Rank this request by brute force even where a namespace's index is on: slower, highest recall. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
 | `glossary` | `bool` | `False` | Experimental: also return, after the hits, passages that hold another name of a governed definition the query names (docs/features/knowledge.md). |
@@ -1845,6 +1873,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key such as channel:<id>, each at most 300 characters; '' removes one and null keeps all. |
 | `item_tags` | `dict[str, list[str]] \| None` | `None` | An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. |
 | `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated'] \| None` | `None` | How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. |
+| `examples` | `list[CardExample] \| None` | `None` | Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

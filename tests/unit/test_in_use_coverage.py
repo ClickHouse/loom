@@ -91,8 +91,9 @@ EXEMPT: dict[str, str] = {
         "name, which the check reads"
     ),
     "loom.speaker_erasure_items": (
-        "a speaker erasure's write-ahead lists: addresses, revisions and decision keys, no "
-        "content; read only by the saga of the erasure id they were written for, which a "
+        "a speaker erasure's write-ahead lists and a person preview's record: addresses, "
+        "revisions, hashes and decision keys, no content; read only by the saga of the "
+        "erasure id, or the confirmation of the preview id, they were written for, which a "
         "later owner of the name does not carry, and aged out by their TTL"
     ),
     "loom.idempotency": _STORED_ANSWER,

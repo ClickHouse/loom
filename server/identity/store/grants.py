@@ -59,7 +59,10 @@ async def insert_rows(
 
 async def _governed(rows: list[dict[str, Any]], *, announce: bool, ch: _CHClient | None) -> None:
     """The rows through the governance journal (`governed_write`): a revocation's record
-    before it, a grant's after it."""
+    before it, a grant's after it. Under Postgres a row the head cannot store is refused
+    before the journal reads or records anything."""
+    if pg.enabled():
+        pg_grants.refuse(rows)
 
     async def write() -> None:
         if pg.enabled():

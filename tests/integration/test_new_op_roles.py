@@ -59,6 +59,7 @@ _REFUSES_AS: dict[str, tuple[int, str, dict[str, Any], str]] = {
 # Op → the fields that make the body built from its input model one the op accepts: a list
 # the model wants filled, a field with a pattern, or a field the builder leaves out.
 _PAYLOADS: dict[str, dict[str, Any]] = {
+    "code.repo.remove_all": {"namespaces": ["canary"]},
     "cost.summary": {"from_date": "2026-01-01", "to_date": "2026-01-02"},
     "knowledge.bulk_add": {"entries": [{"content": "canary", "source_uri": "doc://canary"}]},
     "knowledge.query": {"datasets": [{"source_uri": "doc://canary.csv", "dataset_id": "canary"}]},

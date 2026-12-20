@@ -119,6 +119,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.code_readers import readable_repo
 from server.knowledge.domain import kinds
+from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain import source_controls as controls_domain
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -434,7 +435,7 @@ def _probe_answer(found: source_probes.Probe, checked: int, of: int) -> Knowledg
     )
 
 
-async def _source_refusal(org: str, namespace: str) -> ValidationError | None:
+async def place_refusal(org: str, namespace: str) -> ValidationError | None:
     """Why `namespace` takes no source, or None. A person's own place (PERSONAL_NAMESPACE):
     a user erasure erases what the person wrote there, and a source's documents are the
     sync worker's, so they would stay. A namespace whose directory row is inactive, or a
@@ -481,7 +482,7 @@ async def _require_no_erasure(org: str, namespace: str, *, ch: Any = None) -> No
 
 
 async def _require_source_namespace(org: str, namespace: str) -> None:
-    if refusal := await _source_refusal(org, namespace):
+    if refusal := await place_refusal(org, namespace):
         raise refusal
 
 
@@ -955,13 +956,10 @@ async def _source_access(src: KnowledgeSource, caller: _Caller) -> tuple[bool, b
 
 async def _admin_reads(src: KnowledgeSource, viewer: _WorkerViewer) -> bool:
     """Whether the caller reads `src` as an administrator of its namespace: who connected
-    it, and the listing state of a source no person owns. Never with sign-in off or on
-    a call that carries no principal, which the grant check passes; never for a worker
-    source; and only on a request that can be marked, as the worker binding an
-    administrator is shown."""
-    if not settings.auth_actually_required() or current_auth() is None:
-        return False
-    if domain.is_worker_source(src):
+    it, and the listing state of a source no person owns. Only where an administrator may
+    read a listing at all (`source_access.admin_reads_listing`), and only on a request
+    that can be marked, as the worker binding an administrator is shown."""
+    if not source_access.admin_reads_listing(current_auth(), src):
         return False
     return request_work.mark_mirrored() and await viewer.admin(src)
 
@@ -1057,7 +1055,7 @@ async def handle_knowledge_source_list(
     _fill_governance(found, entries, views)
     await _fill_cascades(input.org, input.namespace, found, entries)
     return KnowledgeSourceListOutput(
-        accepts_sources=await _source_refusal(input.org, input.namespace) is None,
+        accepts_sources=await place_refusal(input.org, input.namespace) is None,
         sources=entries,
         copy_counts=_copy_counts(found, entries, now),
         enabled=bool(settings.knowledge_source_sync_enabled),
@@ -1128,6 +1126,23 @@ async def failing_sources(
     failure first. A mirrored source is not counted. The caller decides who may read
     them: they span every namespace of the org."""
     return await store.failing_sources(org, sample=sample, scope=scope, scope_params=scope_params)
+
+
+async def notice_waiting_sources(
+    org: str, *, sample: int, cutoff: datetime, scope: str, scope_params: dict[str, Any]
+) -> tuple[int, list[dict[str, str]]]:
+    """How many of the org's sources that every reader of their namespace sees have a
+    followed channel waiting for its notice since `cutoff` or earlier, and `sample` of them
+    ({namespace, name, channel_id, channel_name, waiting_since}, the channel the one
+    waiting longest), the longest waiting first. A mirrored source is not counted. The
+    caller decides who may read them: they span every namespace of the org."""
+    return await store.notice_waiting_sources(
+        org,
+        sample=sample,
+        cutoff=slack_domain.iso_second(cutoff),
+        scope=scope,
+        scope_params=scope_params,
+    )
 
 
 async def slack_team_ids(org: str, namespace: str) -> tuple[str, ...]:
@@ -3624,6 +3639,7 @@ __all__ = [
     "document_address",
     "document_addresses_in",
     "failing_sources",
+    "notice_waiting_sources",
     "retire_sources_of",
     "request_full_sync",
     "save_sync_detail",

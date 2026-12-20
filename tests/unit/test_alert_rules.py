@@ -56,6 +56,8 @@ CLOSED = {
     "heir",
     "scope",
     "unit",
+    # The Slack follow gauge's check: walk, recent_replies or notice_overdue.
+    "check",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

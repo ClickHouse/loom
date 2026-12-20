@@ -1201,7 +1201,9 @@ the generation row only at the judged generation, writes nothing and judges agai
 missing from the gap was erased, or was an erasure's or a redaction's own advance of the
 generation, and has nothing left to be a peer; a verdict that links the written row to a
 memory an erasure removed (its canonical, a conflict) is refused at commit and reached
-again on peers read anew, whatever the gap:
+again on peers read anew, whatever the gap. Each key the gap wrote is judged by its newest
+revision there, the row the commit lands over, so a revision within reach that the gap then
+deleted, relabelled `high` or redacted is no peer:
 
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
   (rechecked under its head lock), the key a `memory.move` renames, a row not live or
@@ -1214,23 +1216,45 @@ again on peers read anew, whatever the gap:
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
-- a gap that changed one of the verdict's peers never clears: for `memory.bulk_set`, any
-  row one of its entries' checks read.
+- a gap that changed one of the verdict's peers never clears, whatever that key's newest
+  revision: for `memory.bulk_set`, any row one of its entries' checks read.
 
-A cleared gap commits at the new generation. A gap that does not clear on the local
-vectors sends the write back to its verdict outside the transaction: `memory.set`
-measures the gap rows that could be its peers on ClickHouse's copy, adds the ones within
-reach to its peer rows (`pg_admission.absorb`) and reaches its verdict again on them,
-without reading its peers anew; `memory.bulk_set` starts over at once when the gap
-changed one of its verdicts' peers, else measures the rows that could be an entry's peer
-the same way and starts over if one is within that entry's reach or holds no live vector
-of the embedder's model to measure (deleted since, or not embedded yet under it). Before
-measuring, a write waits for every gap revision of the measured keys to be published: a
-revision that copies its key's content (an unpin, a status change) reuses the search
-document of the one before it. Other keys' revisions are not waited for, so another
-writer's unpublished write to another key does not hold the wait, which ends with 503
-`PROJECTION_BEHIND` at the write's admission deadline (`LOOM_PG_ADMISSION_DEADLINE_MS`
-from its first verdict, or from a batch's first commit).
+A cleared gap commits at the new generation. A gap that does not clear on the local vectors
+sends the write back to its verdict outside the transaction: `memory.set` measures the gap
+rows that could be its peers on their stored vectors, adds the ones within reach to its peer
+rows (`pg_admission.absorb`) and reaches its verdict again on them, without reading its
+peers anew; `memory.bulk_set` starts over at once when the gap changed one of its verdicts'
+peers, else measures the rows that could be an entry's peer the same way and starts over if
+one is within that entry's reach or has no vector to measure (a placeholder hash, below).
+
+A key is measured by the search document its newest gap revision serves: its own, or for a
+revision that copies its key's content (an unpin, a status change) the one before it. While
+that document is unpublished, its vectors are read from the stage its commit wrote
+(`loom.memory_vector_stage`, in BFloat16 as ClickHouse stores them, so the distance is the
+one ClickHouse's copy gives), with no wait: one statement for the measured keys, where a
+copy is served by the newest earlier stage row of its memory with its content hash
+(`pg_memory.staged_vectors`). A key with no stage row to read waits until ClickHouse holds
+every search document its gap revisions owe, then is measured on ClickHouse's copy. The
+delivery that publishes a document deletes its stage row, so a key whose document is
+published finds nothing to wait for and is read at once; a key whose stage a crash emptied,
+or whose stage row is a stub, waits for its documents. Nothing else is waited for: not a
+copy's memory row, as the measure reads none, and not a retirement of older vectors, which
+tombstones only the versions below its own, never a newer document's vectors. ClickHouse's
+copy measures a key only on a vector of its newest gap revision's text, told by content hash
+(`embeddings.published_vectors`). A key with no live row of the model, or whose live row is
+a stub or holds another text, has no vector of that text and is no peer, as a check reading
+ClickHouse finds. A revision committed with no search document, such as a
+`namespace.restore`'s rows, leaves its key as it was until its send writes the stub that
+queues it for the embedding worker: the replaced text's vector live, or no live row for a
+key deleted since or new to the namespace. A key deleted after the gap holds no live row
+either, and its delete moved the generation, so the commit writes nothing and judges the
+delete in the next gap. A placeholder hash, on the revision or on the key's live vector,
+proves neither a shared text nor another, so the key has no vector to measure and
+`memory.set` reads its peers anew; a key with no live vector is no peer whatever its hash.
+Other keys' revisions are not waited for, so another writer's unpublished write to another
+key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission
+deadline (`LOOM_PG_ADMISSION_DEADLINE_MS` from its first verdict, or from a batch's first
+commit).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503
@@ -2976,7 +3000,7 @@ such table and runs no statement on it.
 | A row ClickHouse keeps refusing                      | parked after `LOOM_PG_DELIVERY_MAX_ATTEMPTS` failed publishes; the namespace's other revisions publish, and while the parked revision is its key's live head a `memory.search` of the namespace scores it from Postgres, or, when it cannot (no staged vectors, vectors of another model, or past `LOOM_PG_SEARCH_OVERLAY_ROWS`), answers with `memory.search: writes_parked` in `degraded`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | A write built from an erased memory                  | 404 `RESOURCE_NOT_FOUND`, nothing committed: the erasure's deletion evidence refuses it at the commit                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | A string holding a NUL character or a lone surrogate | 422 `VALIDATION_FAILED` before the commit: Postgres text and jsonb cannot store it (a knowledge document keeps such text in base64, and refuses it only in a source URI or a writer's id)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 539)                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| A recheck time during a rolling upgrade              | a commit of a row with a recheck time answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`) with a 30-second retry, nothing committed, while a live process of a build without the recheck columns serves, or when no live process was read (ClickHouse did not answer, or no server runs), or while a process of such a build beat within the live window and the shutdown drain budget; once a process has seen every live process keep the columns and no such beat within that margin, it checks no more ([rolling upgrades](rolling-upgrades.md#the-rules), rule 547)                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | An erasure's idempotency fence                       | a request with an `Idempotency-Key` in that org answers 503 `IDEMPOTENT_IN_PROGRESS` while the fence's two statements run, and retries                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ## No impact between modes

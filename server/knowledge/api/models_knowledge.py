@@ -628,7 +628,8 @@ class KnowledgeSearchInput(BaseModel):
     )
     # Reranker for the fused head: "" = the deployment default
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
-    # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
+    # LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
     # Rank this request by brute force even where a namespace's index is on: slower,
     # highest recall. Default false.
@@ -1181,7 +1182,8 @@ class KnowledgeOutlineOutput(BaseModel):
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Where the document's repository scope comes from: its namespace's repository
     # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
-    # namespace's default repository (`default`), or none (`none`).
+    # namespace's default repository (`default`), or none (`none`; `placed` for a
+    # repository's own document written into a collection, which anchors nothing).
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)

@@ -84,11 +84,13 @@ One process opens at most
 pool + short sessions + long sessions + 1
 ```
 
-and a web process 4 more: the latch proof connection (a pooled connection its mirror latch
+and a web process 5 more: the latch proof connection (a pooled connection its mirror latch
 proofs take in turn and no request takes, [the session
-rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)), 2 for
-the pool's [tenant reserve](../architecture/failure-and-recovery.md#tenant-reserve), which
-it opens only while `LOOM_TENANT_POOL_RESERVE` is above 0 and only for an org holding fewer
+rule](../architecture/document-sources.md#the-latch-under-the-postgres-authority)), the
+heartbeat connection (a pooled connection its instance heartbeat takes and no request takes,
+so a pool full of requests never ages the process's row out of the live window), 2 for the
+pool's [tenant reserve](../architecture/failure-and-recovery.md#tenant-reserve), which it
+opens only while `LOOM_TENANT_POOL_RESERVE` is above 0 and only for an org holding fewer
 than 2 pooled connections once the rest of the pool is in use, and under the Postgres
 authority its listen session (below). The pool is `LOOM_PG_POOL_MAX_SIZE`, opened on first
 use. A request that finds every connection in use waits `LOOM_PG_ACQUIRE_WAIT_MS` and
@@ -100,8 +102,11 @@ holds its long session, wait up to `LOOM_PG_STATEMENT_TIMEOUT_MS`. Opening a con
 bounded apart, by the statement timeout, and a connect that fails answers 503
 `POSTGRES_UNAVAILABLE`, never `OVERLOADED`. Boot refuses a pool of fewer than 2, which one
 request can hold at once. `loom.pg.pool.latch_proof_in_use` and
-`loom.pg.pool.latch_proof_max` report the latch proof connection on its own:
-`loom.pg.pool.size` counts it, and `loom.pg.pool.in_use` and `loom.pg.pool.max` do not.
+`loom.pg.pool.latch_proof_max` report the latch proof connection on its own, and
+`loom.pg.pool.heartbeat_in_use` and `loom.pg.pool.heartbeat_max` the heartbeat connection:
+`loom.pg.pool.size` counts them, and `loom.pg.pool.in_use` and `loom.pg.pool.max` do not. A
+chart workers pod runs the same process with `LOOM_SERVES_TRAFFIC=false`: it beats, so it
+opens the heartbeat connection too.
 
 Sessions outside the pool take a place of their class first, waiting as above (the
 election's without a wait: a renewal that finds its place held fails at once):
@@ -113,6 +118,11 @@ election's without a wait: a renewal that finds its place held fails at once):
 | proof    | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | election | 1                                     | the workers election's renewals and release, on the process that holds it: one per deployment, so its 1 is counted once, beside the processes' figures                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | listen   | 1                                     | each web process's cache generations listener under the Postgres authority, held while it serves; a lost one opens again                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+ClickHouse opens sessions of its own, as the SQL surface's role, to read the surface's
+grants: at most `LOOM_SQL_SURFACE_PG_CONNECTIONS` (32) for the whole cell, the role's
+connection limit, so the budget counts it once beside the processes' figures ([SQL
+surface](../reference/sql-surface.md#under-the-postgres-authority)).
 
 The election's session opens with the holder's first renewal and closes at its release, at a
 renewal that fails (the next one opens another) and at one that finds the row taken over or
@@ -188,13 +198,14 @@ margin for that window when nodes come and go often.
 
 The chart sets every size and counts what the release can open:
 
-| Value                                                                           | Default | For                                                                                                                           |
-| ------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process (13 connections, the reserved 2, the latch proof connection and the listen session included) and Job pod (9) |
-| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13                                                           |
-| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it                                                               |
-| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                                                                             |
-| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster                                                       |
+| Value                                                                           | Default | For                                                                                                                                          |
+| ------------------------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process (14 connections, the reserved 2, the latch proof and heartbeat connections and the listen session included) and Job pod (9) |
+| `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers pod (14, its heartbeat connection included) and the web leader's child (13)                                                     |
+| `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it                                                                              |
+| `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                                                                                            |
+| `postgres.sqlSurfaceConnections`                                                | 32      | the SQL surface role's connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which ClickHouse's sessions share                                |
+| `postgres.previousConnections`                                                  | unset   | the running release's figure, for a render that cannot read the cluster                                                                      |
 
 A web pod runs `webWorkers` processes (the chart counts 8, the image's most, while it is
 unset, and a set budget requires it). With `workers.enabled` false the web pod that leads
@@ -206,13 +217,15 @@ Deployment also records the pods it counts in `loom.clickhouse.com/pg-pods`:
 
 ```text
 web      = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
-workers  = workers.replicaCount x workers process
-jobs     = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 4)
+workers  = workers.replicaCount x workers pod  (a workers process and its heartbeat connection)
+jobs     = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 5)
 election = 1, the workers election's session, which one process of the release holds
+surface  = postgres.sqlSurfaceConnections, the SQL surface role's sessions, which ClickHouse opens
 ```
 
-No annotation carries `election`: the holder of the workers election opens it, a web or a
-workers process, one at a time, so the budget counts it once.
+No annotation carries `election` or `surface`: the holder of the workers election opens it,
+a web or a workers process, one at a time, and ClickHouse opens the SQL surface's, so the
+budget counts each once.
 
 `pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. A rollout runs
 more web pods than that. Kubernetes starts `maxSurge` new pods beside the old ones and stops
@@ -231,8 +244,8 @@ rest, and an unset one at Kubernetes' 25%), and a publish, which surges every po
 pods. With the budget set, every render refuses values that do not fit, and names each term:
 
 ```text
-web through a rollout + workers + jobs + election + operator reserve <= budget
-running pods + new web pods + workers peak + jobs + election + operator reserve <= budget
+web through a rollout + workers + jobs + election + surface + operator reserve <= budget
+running pods + new web pods + workers peak + jobs + election + surface + operator reserve <= budget
 ```
 
 The first covers the next rollout from these values: the rollout pods at the web figure a
@@ -258,8 +271,9 @@ ended (evicted, completed) holds no connection and is not counted. The chart rea
 StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, `maxSurge: 1`, the workers child, one
-hook Job and the reserve) the release opens 3 x 8 x 13 + 13 = 325, a rollout's web pods 2 x
-104 + 13 more, and it needs 325 + 221 + 9 + 1 + 16 = 572. A budget of 900 holds 6 such pods.
+hook Job and the reserve) the release opens 3 x 8 x 14 + 13 = 349, a rollout's web pods 2 x
+112 + 13 more, and it needs 349 + 237 + 9 + 1 + 32 + 16 = 644. A budget of 900 holds 5 such
+pods.
 With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
@@ -680,9 +694,12 @@ guards on the cell's primary:
   time a session sits idle in a transaction. Each applies to the role's new sessions. The
   roles Loom's servers, workers and commands connect as (`LOOM_PG_DSN`, for `loom migrate`
   and `loom cell attach` too) are left out: an erasure page or a migration's index build
-  runs past 60 seconds. `LoomSnapshotHeld` reports such a transaction; nothing ends it.
+  runs past 60 seconds. `LoomSnapshotHeld` reports such a transaction; nothing ends it. The
+  SQL surface's role carries its own bounds, which `loom migrate` sets or checks.
 - Analytics, `pg_dump` and a replication tool's initial snapshot run against a replica or a
-  restored copy, never the primary: ClickHouse already holds the copies analytics read.
+  restored copy, never the primary: ClickHouse already holds the copies analytics read. The
+  one exception is the SQL surface's role: ClickHouse reads a SQL user's grants from the
+  primary at each query, a few rows by the user's name, so a revoke answers at its commit.
 - Standbys and read replicas run with `hot_standby_feedback = off`, so a query on one holds
   no snapshot on the primary.
 

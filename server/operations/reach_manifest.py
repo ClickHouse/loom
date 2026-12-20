@@ -616,6 +616,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.catalog": ("sdk_method",),
     "knowledge.citations.check": (
         "sdk_method",
         "dashboard",
@@ -975,10 +976,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "live.source.add": ("sdk_method",),
+    "live.source.approve": ("sdk_method",),
     "live.source.check": ("sdk_method",),
     "live.source.list": ("sdk_method",),
     "live.source.remove": ("sdk_method",),
     "live.source.rotate": ("sdk_method",),
+    "live.source.set_spec": ("sdk_method",),
     "memory.agents_list": (
         "sdk_method",
         "dashboard",

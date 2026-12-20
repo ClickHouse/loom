@@ -22,7 +22,7 @@ from server.code.app.index.pass_budget import PassBudget
 from server.core import leases, org_registry
 from server.core.ch import current_query_tag
 from server.core.errors import OverloadedError
-from server.knowledge.app import catalog_leg, catalog_tags
+from server.knowledge.app import catalog_leg, catalog_stats, catalog_tags
 from server.knowledge.app.catalog_tags import Owner, RetagResult
 from server.knowledge.app.source_governance import PassReads
 from server.knowledge.domain.card_tag_state import Cursor, OwnerState, tags_pending
@@ -241,14 +241,29 @@ class _Leg:
         monkeypatch.setattr(catalog_tags, "retag", retag)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
         monkeypatch.setattr(catalog_leg.metrics_gauges, "set_tags_pending", self.gauge.append)
+        # The refresh's own tests, a turn's included, are test_catalog_refresh_phase.py.
+        monkeypatch.setattr(catalog_leg, "refresh_phase", _no_refresh)
+        monkeypatch.setattr(catalog_stats, "require_stats_fleet", _fleet_behind)
 
     def stored(self, src: KnowledgeSource, state: OwnerState) -> None:
         self.states[(src.org, src.namespace, f"catalog_tags:{src.source_id}")] = state.detail()
 
     def run(self, seconds: float = 60.0, reads: PassReads | None = None) -> catalog_leg.Tally:
         return asyncio.run(
-            catalog_leg.run_once(stop_at=time.monotonic() + seconds, reads=reads or PassReads())
+            catalog_leg.run_once(
+                refresh_stop_at=time.monotonic(),
+                stop_at=time.monotonic() + seconds,
+                reads=reads or PassReads(),
+            )
         )
+
+
+async def _no_refresh(*_: Any, **__: Any) -> None:
+    return None
+
+
+async def _fleet_behind() -> bool:
+    return False
 
 
 @pytest.fixture
@@ -285,7 +300,12 @@ def test_the_leg_takes_every_namespace_wide_source_and_repository_set_of_an_acti
         ]
     )
     assert (tally.owners, tally.rewritten, tally.pending, tally.behind) == (3, 9, 0, False)
-    assert tally.counts() == {"tags_rewritten": 9, "tags_pending": 0}
+    assert tally.counts() == {
+        "tags_rewritten": 9,
+        "tags_pending": 0,
+        "cards_refreshed": 0,
+        "cards_probed": 0,
+    }
     assert leg.gauge == [0]
 
 

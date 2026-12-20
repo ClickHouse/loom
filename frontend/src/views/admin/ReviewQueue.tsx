@@ -244,6 +244,7 @@ export const OTHER_KINDS = [
   "recheck_due",
   "review",
   "suite_draft",
+  "channel_pending_notice",
   "question",
 ];
 

@@ -160,7 +160,9 @@ def test_a_module_imported_under_a_patch_is_imported_again_with_the_real_names(
     monkeypatch.setenv("PYTHONPATH", str(_REPO))
     pytester.makeconftest(_INNER_CONFTEST)
     pytester.makepyfile(test_inner=_INNER_TESTS)
-    result = pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
     result.assert_outcomes(passed=3)
 
 
@@ -180,7 +182,9 @@ def test_a_function_left_in_the_llm_cache_fails_the_test(
         "from tests.unit.conftest import _provider_clients_left_as_found  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_PROVIDER_TESTS)
-    result = pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
     result.assert_outcomes(passed=1, errors=1)
     result.stdout.fnmatch_lines(["*test double in a provider cache: server.llm.client._cached*"])
 
@@ -207,5 +211,7 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
         "from tests.unit.conftest import _provider_keys_left_empty  # noqa: F401\n"
     )
     pytester.makepyfile(test_inner=_PROVIDER_KEY_TESTS)
-    result = pytester.runpytest_subprocess("-p", "no:randomly", "-p", "no:cacheprovider")
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
     result.assert_outcomes(passed=2)

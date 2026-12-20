@@ -58,6 +58,9 @@ LEARNING = "learning"
 # The kind of the pending link and kind suggestions the suggestion pass made
 # (`server.memory.app.link_suggestions`).
 LINK_SUGGESTION = "link_suggestion"
+# The kind of the Slack channels a follow item matched that wait for their notice, listed
+# by the knowledge plane: one entry a channel.
+CHANNEL_PENDING_NOTICE = "channel_pending_notice"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -314,6 +317,20 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=CHANNEL_PENDING_NOTICE,
+        reason=(
+            "The source's app joined a channel its follow item matches, and nothing of the "
+            "channel is read until a namespace admin posts the source's notice in it and "
+            "confirms it with knowledge.source.update confirm_channels and members_notified. A "
+            "channel not to be read leaves the list, with nothing read, after two syncs once the "
+            "app is removed from it, or at once under an exclude pattern."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="question",
         reason=(
             "An agent asked a person a question and waits for the answer. A writer of the "
@@ -494,7 +511,7 @@ class Entry:
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction` or `task`.
+    # `correction`, `task` or `channel` (its key is the Slack source).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.

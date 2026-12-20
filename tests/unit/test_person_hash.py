@@ -33,6 +33,15 @@ def test_a_blank_identifier_is_refused() -> None:
         ph.person_hash("acme", "email", "   ")
 
 
+# Fails when the preview record, a request's narrowing and the stored scope hash one
+# label two ways, so a confirmation's hash or selection no longer matches the preview's.
+def test_labels_hash_sorted_and_distinct_as_one_name_each_and_a_blank_one_is_dropped() -> None:
+    hashes = ph.label_hashes("acme", ["Ben Ode", "ana  ruiz", "Ana Ruiz", " ", ""])
+    names = {ph.person_hash("acme", "name", n) for n in ("Ana Ruiz", "Ben Ode")}
+    assert hashes == sorted(names)
+    assert ph.label_hashes("acme", ["  "]) == []
+
+
 def test_the_words_of_a_name_drop_its_punctuation() -> None:
     assert ph.name_tokens("Ana R.") == ("ana", "r")
     assert ph.local_part_tokens("ana.ruiz@acme.com") == ("ana", "ruiz")

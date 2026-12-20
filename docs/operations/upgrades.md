@@ -511,10 +511,10 @@ are. In that release:
 - A request carries the preview's `preview_id`, a `selection` holding only the documents left out
   and the names deselected, `mirrors`, which includes or leaves each source line of mirrored items
   the preview lists, and `added_left_out`; `preview_turns` is ignored and named in `ignored_args`.
-- A request is confirmed only from a preview Loom still holds. A preview Loom no longer holds
-  answers `preview_stale`: one taken by an earlier release (one saved with
-  `loom erasure speaker preview --save` included), or one past the 90 days Loom keeps a preview.
-  Preview again.
+- A request is confirmed only from a preview Loom holds that is at most 89 days old: Loom keeps
+  a preview 90 days, and its erasure needs a day of them. Any other preview answers
+  `preview_stale`: one taken by an earlier release (one saved with
+  `loom erasure speaker preview --save` included), or one more than 89 days old. Preview again.
 - A request also removes the person's words from the code-host, issue-tracker and wiki items and
   the code index rows the preview lists, which `selection` narrows as it narrows meeting and chat
   documents, and from the mirrored items of each source line that `mirrors` includes.
@@ -1768,7 +1768,7 @@ serves (rule 219). Under the Postgres authority, a rollback to a build without r
 times loses the times the newer build set: the previous build's next version of such a
 memory drops them, and its delivery worker parks a revision that holds one; once the
 newer build serves again, retry the parked deliveries and set the lost times again
-(rule 539). A namespace erasure the previous build runs leaves the
+(rule 547). A namespace erasure the previous build runs leaves the
 namespace's promoted rows live; step 14 of the upgrade procedure lists them once the newer build serves again (rule 45).
 After a rollback to a build without bot token maximums, every bot's tokens last an hour,
 and a bot that build saves keeps 3600 as its maximum; reapply a shorter or longer one

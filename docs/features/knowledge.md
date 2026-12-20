@@ -17,16 +17,41 @@ be allowed to read that namespace. See [document sources](#document-sources) and
 
 A repository's own Markdown files need no source. With
 `code.repo.set_documents` the code ingest pass keeps one document for each selected file
-in the same namespace, at `repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and
-`repo:<id>`, with a link to the code host and the date of the commit that last changed
-the file. `knowledge.search` reads them when `namespaces` names that namespace, beside
-any collection the call names. A [legal hold](memory/retention-and-erasure.md#legal-holds)
+in the same namespace, or in a collection the option names, at
+`repo-doc:<repo id>:<path>`, tagged `source-kind:repo_file` and `repo:<id>`, with a link
+to the code host or the documentation site, the date of the commit that last changed the
+file and the date of the commit that added it (`source_created_at`). `knowledge.search`
+reads them when `namespaces` names the namespace they are in, beside any collection the
+call names. A [legal hold](memory/retention-and-erasure.md#legal-holds)
 can keep the whole set (a `repository` target). See
 [Markdown files as documents](code-index/repositories.md#markdown-files-as-documents).
 
 This groups the repository's documents for retrieval. The
 [memory-to-symbol links](../concepts/memory.md#memories-linked-to-code) track memories
 against changing definitions; they do not turn every document into a symbol-linked memory.
+
+### Searching a repository's documents
+
+A collection can hold the documents of several repositories beside documents of its own.
+Three filters of `knowledge.search` and `knowledge.list` narrow a call to one
+repository's documents or a part of them:
+
+- `tags: ["repo:<id>"]` keeps one repository's documents, by the id `code.repos` names in
+  `documents.repo_id`.
+- `tags: ["path:<directory>"]` keeps the documents under a directory, when the option
+  writes [path facets](code-index/repositories.md#path-facets-and-creation-dates)
+  (`path_tag_segments`). With `tags_every: true` beside `repo:<id>`, a call keeps one
+  directory of one repository.
+- `uri_prefix: ["repo-doc:<id>:docs/guides/"]` keeps the documents under one path of one
+  repository, as a primary-key range rather than a filter after the read, since a
+  document's address is `repo-doc:<id>:<path>`.
+
+```bash
+curl -fsS -X POST "$LOOM_BASE_URL/v1/knowledge.search" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org":"acme","namespace":"col-handbook","agent":"docs","query":"rotate the signing key",
+       "namespace_scope":"this","tags":["repo:f60ecdb16e","path:operations"],"tags_every":true}'
+```
 
 ## How do agents connect a memory to a source document?
 
@@ -277,22 +302,30 @@ operation.
   `loom docs cat`; `loom call knowledge.get`; over MCP, the `loom_fetch` tool. Each Slack
   turn says whether a person or a bot wrote it in `author_kind`; a meeting's turns, and
   the turns of a map written before author kinds were kept, answer an empty string.
+- `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
+  `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
+  Each card shows a mirrored source's items as its copies' access lists allow
+  ([catalogue](#catalogue)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
 - `knowledge.source.update` ([reference](../reference/operations/knowledge.md#knowledgesourceupdate)):
   in the dashboard, a source's Edit items, which also changes a Slack source's backfill
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
-  update that sends `members_notified` or a new `optout_reaction` is refused: only a
-  person gives them.
+  update that sends `confirm_channels`, `members_notified` or a new `optout_reaction` is
+  refused: only a person gives them.
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
   `loom knowledge source list` counts the channels waiting for their notice, and
   `loom knowledge source inspect` names them and prints the
   `loom knowledge source update --confirm-channel <id> --notice-sha256 <hex> --members-notified`
-  command that starts reading them once the notice is posted in each. The dashboard has
-  no follow control. Over MCP a confirmation is refused, as it sends `members_notified`.
+  command that starts reading them once the notice is posted in each. In the dashboard,
+  Add a source and Edit items have a Follow channels switch with its patterns, and the
+  source's details list the channels waiting for their notice to an admin, who confirms
+  them there; `loom worklist --kind channel_pending_notice` lists them too. Over MCP a
+  confirmation is refused, and the refusal names the dashboard place and the
+  `loom knowledge source update --confirm-channel` command.
 - `knowledge.source.set_rules` ([reference](../reference/operations/knowledge.md#knowledgesourceset_rules)):
   in the dashboard, a document's Exclude from its source… → Delete for good now on the
   Documents page, or a source's Privacy and retention… → Exclusion rules;
@@ -1652,7 +1685,9 @@ including the preview hash and the pass, is in
 
 A namespace admin describes a source for the people and agents who choose where to look:
 what it holds, what its dates mean and where it stops. The card holds that description,
-the admin's tags, descriptions and tags of single items, and an authority grade.
+the admin's tags, descriptions and tags of single items, an authority grade, and example
+questions the source answers, which Loom runs to check the card still holds
+([card examples](#card-examples-and-field-checks)).
 
 | Field               | Bound                                                     | Clearing                 |
 | ------------------- | --------------------------------------------------------- | ------------------------ |
@@ -1661,6 +1696,7 @@ the admin's tags, descriptions and tags of single items, and an authority grade.
 | `item_descriptions` | 300 characters each, by item key such as `channel:<id>`   | `''` removes one item's  |
 | `item_tags`         | 8 tags each, by item key; only `channel:` items take tags | `[]` removes one item's  |
 | `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`  | `unrated` is the default |
+| `examples`          | 5 examples, each a question with its tags and fields      | `[]` clears them         |
 
 A card holds at most 2,100 item descriptions and 2,100 tagged items. An item key is
 `<type>:<id>`: the type 1-31 of `a-z`, `0-9`, `_` and `-`, starting with a letter, and an
@@ -1713,7 +1749,9 @@ loom knowledge source update --namespace support --name team-chat \
 
 `--tag` replaces the stored tags, `--add-tag` and `--remove-tag` change them, and
 `--clear-tags` removes them all; the command prints the tags the card holds after the
-write, each advisory finding, and each stored text the card now hides.
+write, each advisory finding, and each stored text the card now hides. `--example-json`
+sets the examples, one per flag, replacing the stored list, and `--clear-examples`
+removes them.
 
 #### What the grades mean
 
@@ -1802,6 +1840,136 @@ operation's name, now catches is left out of the card (`description` is null, an
 description is left out of its map) and named to a namespace admin in `card_lint` until
 the admin rewrites it. A list reads no item map, so it names a caught description alone;
 `inspect` and a card write name caught item descriptions too.
+
+#### Card examples and field checks
+
+A card holds up to 5 `examples`, each a question the source answers: a `query` of at most
+200 characters, up to 4 `tags` the search keeps to, and up to 8 `fields`, the tag prefixes
+the answer relies on, such as `severity` or `state`. An example's tags count as fields it
+relies on too. `knowledge.source.update` with `examples` replaces the stored list. A query
+takes the lint's refusing rules and no advice. An example's tag takes the tag syntax; a
+prefix Loom writes on copies is allowed, since examples filter by such facets, except
+`source:`, `source-kind:`, `source-id:`, `repo:` and `repository:`, which name no field of
+the source. `knowledge.source.list` and `.inspect` answer the examples beside the
+description, and leave out one whose query the lint now catches, as they do a caught
+description.
+
+Loom runs the examples the card shows, each as a plain reader of the source's namespace,
+a viewer in no group, over the source's own copies: a search for the query, kept to the
+example's tags, with no reranker. The examples run when an update changes them, without
+holding up its answer; daily from the governance worker's catalogue leg; and after a
+complete listing of a source whose card they flag. An example finds something when a hit
+answers it: one as close to the query as the search's noise threshold, or an exact-key
+match. One that finds nothing, however near its nearest copy ranks, is `no_hit` and flags
+the card. One the probe could not run within 20 seconds or during an embedder outage, or
+whose search found nothing while it noted a part it could not read, is `unknown` and flags
+nothing. A mirrored source's examples find only what any reader of the namespace finds,
+so an example that only a private item answers is `no_hit`, and the card says so to any
+reader without naming the item. A restricted namespace admits a reader only through a
+grant of its own, and a collection only through grants; the probe holds none, so there
+each example is `unknown`, except in a collection that grants everyone in the org at
+least `viewer`.
+
+When a full listing of a source shown to every reader of its namespace completes, Loom
+reads the fields its copies carry, the copies that listing left, without holding up the
+listing. A field an example relies on that none of them carries is missing and flags the
+card. An incremental turn reads only what changed, so it changes no verdict, and a field
+only a few copies carry is not missing. A mirrored source's fields are not read, since
+they would come from its mirror.
+
+`knowledge.catalog` with the `probe` part answers the card's `examples`, the last run in
+`probe` (`ran_at`, `failing`, and each example's `outcome`, with the error's kind, or
+`partial`, as `reason` when it is `unknown`) and `missing_fields`. `probe` holds only a
+run of the examples the card shows: after an update changes them, or the lint leaves one
+out, it is null until they run again. A flagged card is an `ops.incidents` incident of
+kind `source_contract` with reason `card_probe_failing`, its detail such as "1 of 3
+examples found nothing; fields missing: severity", until a probe passes. The gauge
+`loom.catalog.cards_probe_failing` counts such sources
+([`LoomCatalogCardProbeFailing`](../operations/alerts.md#loomcatalogcardprobefailing)).
+
+```bash
+loom knowledge source update --namespace support --name tickets \
+  --example-json '{"query": "open incidents this week", "tags": ["state:open"], "fields": ["severity"]}'
+```
+
+### Catalogue
+
+`knowledge.catalog` answers each active source of the namespaces a caller reads as one
+card: what it holds and how far to rely on it (its [card](#source-cards)), its items, how
+it is read and how current it is. An agent reads it to choose where to search.
+
+- `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
+  and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
+  sources named. `fields` fills only the optional parts it lists (`items`, `mode`,
+  `capabilities`, `clocks`, `data_sets`, `card_lint`, `probe`, and parts later releases
+  fill), and a part left out is not read. `include_items: false` lists no items. `lint`
+  adds the stored card's findings for a namespace admin; from anyone else it is named in
+  `ignored_args`.
+- Each card names the source, its namespace and kind, its `engine` (`native` or
+  `worker`), what kind of `owner` its copies have (`namespace`, `person` or `worker`,
+  never who), its `state` as a read's coverage names it, the card's `description`,
+  `tags` and `authority`, the copies the caller may read (`documents`), the tag prefixes
+  its copies carry (`facet_prefixes`, which `tags` filters on), `mode` and
+  `quality_tier`, each capability word's state, its data sets, its `clocks` and its
+  items. Nothing of a source's configuration or credential is in it.
+- Items come described first by name, then by documents, then by name. An item answers
+  its key, name, follow state, confirmation, listing state, description and tags, its
+  copies' count and date range, and `content_state` (`behind` past the content bound). A
+  chat channel's `tags` end with the `channel:<name>` facet its copies carry, so a search
+  can be kept to the channel the card lists.
+  Copies are counted per item only where a copy's address names its item, as a chat
+  channel's does; another item, such as a folder, answers its count and dates as null,
+  and its copies count toward its source's `documents` alone.
+- An answer carries at most 5,000 items: past that `truncated` is true and `cut` says
+  how many were left out (`reason` `cap`).
+
+An item of a source shown to every reader of its namespace shows in full to each of them.
+An item of a mirrored source shows as its copies' access lists allow:
+
+| Reader                                   | What it sees of the item                                    |
+| ---------------------------------------- | ----------------------------------------------------------- |
+| One a copy's access list admits          | the item, counted from the copies that reader may read      |
+| A platform admin                         | the item, every copy counted                                |
+| A namespace admin the lists do not admit | its name, confirmation, follow state and listing state      |
+| Anyone else                              | nothing: the item is not listed, nor counted in `documents` |
+
+A reader is admitted to a mirrored item through the copies counted under it, so an item
+whose copies no address names, such as a folder, admits no reader: it shows in full to a
+platform admin and by name to a namespace admin, and to nobody else, while the copies a
+reader may read still count toward the source's `documents`. A namespace admin's view by
+name holds codes of the source's listing, so for a connected source, whose codes are its
+owner's, and for a worker's source, a namespace admin sees what any reader sees. So does
+every caller on a deployment that does not require sign-in.
+
+| Clock             | Its evidence                                                              | Past its bound                                                                                  |
+| ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `content`         | the last complete turn, else the last sync; a worker's last verified turn | `behind`, after three sync intervals                                                            |
+| `permissions`     | a mirrored source's last complete access listing                          | `withheld`, after `knowledge_source_acl_stale_seconds`: its copies are served to no one         |
+| `discoverability` | none yet                                                                  | `not_applicable`                                                                                |
+| `deletion`        | the last complete listing; a worker's last verified turn                  | `behind`, or `withheld` for mirrored and worker copies, which are held back by their own bounds |
+
+The deletion bound is `knowledge_source_deletion_lag_max_seconds` (3 days by default), or
+a worker source's copy withhold bound when that is lower. A source shown to every reader
+of its namespace, not a worker's, with no complete listing within twice its deletion bound
+is an `ops.incidents` incident of kind `source_contract` with reason `deletion_lag`; a new
+source is judged from when it was added. A mirrored source's clocks go to its admins as
+codes, with their times to a platform admin alone; anyone else sees its content clock,
+from the last sync its entry shows.
+
+The counts and clocks come from the governance worker's catalogue leg, which refreshes a
+source shown to every reader of its namespace every 15 minutes, and a mirrored source at
+the end of its sync turn, in its mirror: a read counts nothing. A read judges each clock's
+state, and each item's content and listing state, from the times and bounds the last
+refresh kept, so no state outlives the refresh that wrote it. A source's copies are
+counted again when they changed since the last count, and at least once a day. A source
+whose copies fall into more than 20,000 item and access-list groups shows no count. When
+part of a namespace could not be read, `coverage` names the `catalog` leg `partial` with
+the namespaces concerned and the most telling reason: `reach_unverified` when a mirror's
+access evidence could not be read and its items are left out, `sources_unread` when the
+sources' states or catalogue rows could not be read, `cards_unread` when their cards could
+not be read and the cards answer without a description or tags, and `hits` when the
+catalogue rows passed the bound one read returns and the sources it may have cut answer no
+item and no count.
 
 ### Excluding documents from a source
 
@@ -2756,7 +2924,9 @@ the worker's failure streak only as part of an outage of most orgs:
 
 Counted or not, a source whose last sync turn failed shows in its `status`, one every
 reader of its namespace sees also in its org's `ops.incidents` `sources` (a mirrored or
-a person's connected source never does), and a document that failed to mine shows in
+a person's connected source never does), a Slack source whose followed channel waits for
+its notice past `knowledge_source_pending_notice_incident_days` shows there apart from the
+failing ones (`notice_waiting`), and a document that failed to mine shows in
 its source's `extract_error`. A removed source whose documents could not be retired shows
 in the server's log, and `add` with its name answers `SOURCE_DELETE_PENDING` until its
 documents are retired; the next pass tries again.
@@ -3784,14 +3954,16 @@ written as; one written before they were recorded reads revision 0 and format `"
 its document is written again.
 
 **Reranking.** `rerank` names a reranker (`builtin:openai[:<model>]`,
-`builtin:cohere[:<model>]` or an endpoint in `LOOM_RERANK_ENDPOINTS_JSON`; a URL is
-refused), or the deployment sets `LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`, which the op and
-`loom_search`'s knowledge section take; `memory.ask`, `context.pack` and `loom_search`'s
-repository-docs leg read knowledge without a rerank call. The legs then fetch at least
+`builtin:cohere[:<model>]`, `builtin:local[:<alias>]` or an endpoint in
+`LOOM_RERANK_ENDPOINTS_JSON`; a URL is refused), or the deployment sets
+`LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT`, which the op and `loom_search`'s knowledge
+section take; `memory.ask`, `context.pack` and `loom_search`'s repository-docs leg read
+knowledge without a rerank call. The legs then fetch at least
 `LOOM_KNOWLEDGE_SEARCH_RERANK_TOP` hits (30), and the reranker reads each one's context
 (title, description, breadcrumb; at most half the excerpt) and text,
 `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` characters (800), and orders them before
-sections collapse and the page is cut. `reranked_by` on the response names the reranker
+sections collapse and the page is cut; `builtin:local` reads and orders only the first 30,
+and the rest follow them in fused order. `reranked_by` on the response names the reranker
 that produced the order; it is empty when no reranker ran, it failed (fail-open), it took
 longer than `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S` (8 s) or it kept the fused order. A
 model call the gateway holds or refuses fails the search instead. An LLM-free read

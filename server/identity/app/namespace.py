@@ -844,6 +844,10 @@ async def _write_registered(
     (`pg_registry.landing`); ClickHouse-only writes the types after the admin grant. A
     changed rule is in the table before the call answers: the next write, through any
     replica, reads it."""
+    if pg.enabled():
+        # The types are written inside the row's write (`beside`): before governed_write
+        # records a narrowing that never commits.
+        pg_namespace_types.refuse(types)
     await namespace_rows.write(
         org,
         [row],

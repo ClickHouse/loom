@@ -71,6 +71,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "decision.review",
         # A person removes a live source and its stored credential.
         "live.source.remove",
+        # A person approves a live source's spec by its digest: what agents may run.
+        "live.source.approve",
         # A person decides a deletion of stored documents; an agent reads the state with
         # knowledge.source.inspect.
         "knowledge.source.set_retention",

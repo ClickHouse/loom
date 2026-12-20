@@ -430,7 +430,8 @@ For each source, under its turn lease:
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`, with the catalogue leg's `tags_rewritten` and `tags_pending`;
+`sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending`,
+`cards_refreshed` and `cards_probed`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -537,6 +538,57 @@ more than one full listing interval, and a source that misses turns takes longer
 every reader of its namespace, true while its copies may not all carry the card's tags;
 the gauge `loom.source.tags_pending` counts the owners the last pass left so
 ([telemetry](../features/observability/telemetry.md)).
+
+Before its retags, the leg refreshes the [catalogue](../features/knowledge.md#catalogue)'s
+rows of each source it takes (`server/knowledge/app/catalog_stats.py`): its items, its
+copies counted per item and access list, and its four clocks, one generation of
+`loom.knowledge_source_stats` rows. A source is due when its newest clocks row is missing
+or 15 minutes old; missing rows go first, then the oldest, four at a time, each under its
+sync turn's lease, and none starts past 85% of the pass's deadline, a share no retag can
+take, so a large retag never holds a source's clocks back. A due source left marks the
+pass behind. The clocks row is written at every refresh and names the item and count
+generations that stand, so a read takes their rows by key rather than grouping over every
+generation the TTL keeps; the item rows and the count rows are written only when they
+changed or the generation that stands is a day old. A generation stands six days at most:
+a count kept through failed count reads stops standing then, and the card answers no count
+rather than one of rows the table's 7-day TTL took. A failed read of the stats themselves
+is noted and marks the pass behind, and the retags run all the same.
+
+Counting the copies is the costly read: a `FINAL` read of the copy namespace's documents.
+The first visit of a copy namespace reads it once for every due source whose count is due
+there, the groups split by ownership tag and writer, at most 20,001 groups a source; the
+namespace's other visits wait for that read. The due sources are visited one copy
+namespace at a time in turn, so the four visits running at once start in different
+namespaces and their count reads run side by side. A visit that starts writes its clocks
+row however long the count takes, so a slow count never leaves a pass with nothing
+refreshed. A count is due when there is none, when it is a day old, or when the source's
+copies changed since: one cheap read per namespace gives each source's mark, the row count
+and newest row version of the rows that carry its ownership tag, which any write or delete
+of its copies moves, whichever path made it, and another source's write does not. A
+background merge that drops a copy's older versions moves the row count too, so a write can
+cause one more count of its source once its versions merge. A mark that merges leave alone
+would count distinct addresses, about twice the read and six times the memory on every
+pass, to save one count after a write. A sync turn that wrote nothing leaves the mark as
+it was, so it causes no count. A source with
+more than 20,000 item and access-list groups gets no count rows and is not counted again
+for a day. A mirrored source's rows are refreshed at the end of its sync turn, in its
+mirror, after its retag, its copies counted there under the same rule, so one mirrored
+source's write recounts that source alone. Nothing is written until every live replica
+runs the table's migration, so every build that erases a namespace deletes its rows; the
+pass counts the sources it refreshed as `cards_refreshed`.
+
+Beside the retags, a probe lane runs the examples of each active source's card
+([card examples](../features/knowledge.md#card-examples-and-field-checks)) when they
+changed since their last run or that run is a day old, and once more for a card that no
+longer has examples while its last probe still flags it, which clears it. Mirrored
+sources are included: the probe searches as a plain reader of the namespace, which a
+mirror's access list admits only where it admits anyone. One probe runs at a time, the
+oldest first, in no retag slot, so a probe waiting on the embedder holds no owner back;
+none starts past 95% of the pass's deadline, and one still running then is cut with
+nothing written and marks the pass behind. A retag that raises stops the lane too, so no
+probe outlives the pass. The pass counts the cards it probed as `cards_probed`, and the
+gauge `loom.catalog.cards_probe_failing` counts the active sources whose newest probe
+flags their card ([telemetry](../features/observability/telemetry.md)).
 
 ### Audit rows and pass ids
 

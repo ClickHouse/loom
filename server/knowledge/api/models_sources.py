@@ -22,6 +22,7 @@ from server.knowledge.api.models_catalog import (
     AuthorityField,
     CardDescriptionField,
     CardTagsField,
+    ExamplesField,
     ItemDescriptionsField,
     ItemTagsField,
     SourceCardSummary,
@@ -673,8 +674,9 @@ class KnowledgeSourceFollow(BaseModel):
     # How the last resolution's listing ended: ok or failed (nothing new followed, nothing
     # retired); '' before one.
     read: str = ""
-    # Channels waiting for their notice that no confirmation of the notice as it reads now
-    # started yet, and since when the longest has waited, ISO UTC ('' when none waits).
+    # Channels waiting for their notice (`slack_follow.waits`: the patterns still match and
+    # no confirmation of the notice as it reads now started them), and since when the
+    # longest has waited, ISO UTC ('' when none waits).
     pending: int = 0
     oldest_pending_since: str = ""
     # The channels left out past knowledge_source_follow_max_channels, and their names in
@@ -1572,10 +1574,11 @@ class KnowledgeSourceUpdateInput(BaseModel):
     owner, with writer, or a namespace admin, and a source assigned to a worker subject
     for the subject that assigned it (SOURCE_MANAGED_BY_REGISTRANT for anyone else),
     whose resume also needs admin. The card fields (`description`, `tags`,
-    `item_descriptions`, `item_tags`, `authority`) set the source's card, of any kind,
-    for a namespace admin, sent with no other change; a text that instructs agents or
-    links to another origin, or a tag Loom sets itself, is refused and nothing is
-    written."""
+    `item_descriptions`, `item_tags`, `authority`, `examples`) set the source's card, of
+    any kind, for a namespace admin, sent with no other change; a text that instructs
+    agents or links to another origin, or a tag Loom sets itself, is refused and nothing
+    is written. Changed `examples` are run at once, as a plain reader of the namespace,
+    and the catalogue card shows the outcome."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -1715,6 +1718,7 @@ class KnowledgeSourceUpdateInput(BaseModel):
     item_descriptions: ItemDescriptionsField = None
     item_tags: ItemTagsField = None
     authority: AuthorityField = None
+    examples: ExamplesField = None
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
