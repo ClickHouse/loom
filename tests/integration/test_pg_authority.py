@@ -5901,6 +5901,7 @@ async def test_the_entity_pass_lands_the_keys_that_did_not_move(
     assert (await _head_row(pg_conn, org, ns, "k1"))["entities"] == ["k1"]
     k2 = await _head_row(pg_conn, org, ns, "k2")
     assert k2["value"] == '"k2 works with Bob"' and "k2" not in (k2.get("entities") or [])
+    await _published(pg_conn, org, ns)  # the writes answered at their commits
     documents = ch_client.query(
         "SELECT memory_key, entities FROM loom.memory_embeddings FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
