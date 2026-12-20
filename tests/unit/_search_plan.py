@@ -4,10 +4,12 @@
 request's connection stood in by the fields a test names. The fan-out and the knowledge
 scope are read as `build_plan` reads them, so a test that patches them reads its own.
 Consent is not narrowed: a test that checks it patches `narrow_to` and calls the handler.
+`section_plan` builds a plan by hand, for a test of the section runner.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import math
 from collections.abc import Sequence
 from types import SimpleNamespace
@@ -112,6 +114,13 @@ def knowledge_plan(agent: str = "a", **fields: Any) -> SearchPlan:
     """A plan built by hand for the knowledge section's helpers: the caller `agent`, a
     `SearchInput` of `fields` in `acme`/`home`, and the default similarity floor."""
     return plan_of(SearchInput(org="acme", namespace="home", agent=agent, query="cache", **fields))
+
+
+def section_plan(*names: str, **fields: Any) -> SearchPlan:
+    """`plan_of` "deploy day" in acme/home, with `fields` in its input, running the
+    sections `names` as caller `a`."""
+    input = SearchInput(org="acme", namespace="home", query="deploy day", **fields)
+    return dataclasses.replace(plan_of(input), agent="a", sections=frozenset(names))
 
 
 def turns_found(hits: Sequence[Any] = ()) -> ConversationSearchOutput:

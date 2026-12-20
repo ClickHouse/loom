@@ -6,7 +6,8 @@ A statement whose answer decides access, erasure or existence sends
 statement outside the block, a caller's own value that turns the cache back on inside it,
 a task spawned in the block that loses it, and the block tied to sequential reads, which
 would take the cache from the mirror candidate stream too. A new decision statement adds
-its funnel to `FUNNELS`.
+its funnel to `FUNNELS`; the provisioning census, which needs the attach fixtures, has its
+case in `tests/unit/test_cell_scim_precondition.py`.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import aliases, authz, revocation, scim_people
+from server.auth import aliases, authz, revocation, scim, scim_people
 from server.auth.reader_identity import ReaderIdentity
 from server.core import ch, control_state, grant_cache, idempotency
 from server.core.ch_params import chunks
@@ -331,6 +332,15 @@ async def _provisioning_decision(client: _SettingsRecorder) -> None:
     assert "loom.sso_links" in client.sent[-1][0]
 
 
+async def _scim_deactivation(client: _SettingsRecorder) -> None:
+    """The SCIM deactivation check of one address under the ClickHouse authority, whose
+    row refuses the address."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(scim.pg, "enabled", lambda: False)
+        assert await scim.any_deactivated(["ada@example.com"], org="acme")
+    assert "loom.scim_users" in client.sent[-1][0]
+
+
 async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
     """A read of the restricted or closed directory rows, which every restricted check
     stands on, with no snapshot kept: a fresh one answers with no statement."""
@@ -375,6 +385,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     "org deletion count": _org_deletion_count,
     "provisioning decision": _provisioning_decision,
+    "scim deactivation check": _scim_deactivation,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
@@ -517,7 +528,7 @@ async def test_every_statement_of_a_decision_funnel_sends_the_cache_off(
     funnel: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client = _SettingsRecorder()
-    for module in ("server.core.ch", "server.core.idempotency"):
+    for module in ("server.core.ch", "server.core.idempotency", "server.auth.scim"):
         monkeypatch.setattr(f"{module}.get_client", lambda: client)
     await FUNNELS[funnel](client)
     assert client.sent, "the funnel sent no statement"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from collections.abc import Iterator
 from typing import Any
 
@@ -21,6 +22,7 @@ from pydantic import ValidationError
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.clients import _http, _retry
+from server.core.diagnostics import public_log
 from server.core.errors import ModelCallDeferred, ModelCallRefused, ProviderUnavailableError
 from server.llm import client as llm_client
 from server.llm import customer, gateway, identity
@@ -28,6 +30,7 @@ from server.observability import genai, provider_health
 from server.settings import Settings, settings
 from tests.unit.clock_fake import ManualClock
 from tests.unit.model_client import through_the_model_client
+from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
 from tests.unit.switch_state import switch_off
 
 _BUSY = "The agent has too many inference requests in progress. Retry later."
@@ -220,6 +223,25 @@ def test_a_budget_refusal_is_the_requests_error_and_touches_nothing_else(wire) -
     with pytest.raises(ModelCallRefused):
         _complete()  # a request always asks the gateway: no hold on the request path
     assert wire.agents == ["agent-a", "agent-b", "agent-a"]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_refusal_while_diagnostics_are_not_public_leaves_the_minutes_line_to_a_public_one(
+    wire, caplog, monkeypatch, kind: NotPublic
+) -> None:
+    caplog.set_level(logging.WARNING, logger=gateway.log.name)
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    lines = unfiltered_lines(monkeypatch, gateway.log)  # what caplog's filter would hide
+
+    _as("agent-a")
+    with not_public(kind), pytest.raises(ModelCallRefused):
+        _complete()
+    assert lines == []
+    with pytest.raises(ModelCallRefused):
+        _complete()  # the same answer within the minute, under an ordinary request
+    assert len(lines) == 1
+    assert "refused a model call for its identity (429 budget_exceeded)" in lines[0]
+    assert [r.getMessage() for r in caplog.records if r.name == gateway.log.name] == lines
 
 
 @pytest.mark.parametrize(

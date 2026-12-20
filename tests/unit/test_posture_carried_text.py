@@ -1,4 +1,3 @@
-# ruff: noqa: F811 — the `sent` fixture is imported from test_model_client_posture and named in signatures
 """A model call that sends text another namespace stores is judged by that namespace too
 (`endpoint_posture.carrying`): a restricted namespace's text never reaches a keyless
 plain-HTTP endpoint, and an ordinary namespace's call still goes. Each path degrades on a
@@ -19,16 +18,10 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.llm import customer
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.test_endpoint_posture import ORG
-from tests.unit.test_model_client_posture import (  # noqa: F401 — fixture reuse
-    URL,
-    _client,
-    _memory_hit,
-    _unit,
-    _WireLLM,
-    reranker,
-    sent,
-)
+from tests.unit.posture_world import ORG, WireLLM, memory_hit, wire_client
+from tests.unit.posture_world import sent as sent  # the fixture
+from tests.unit.test_model_client_posture import URL, _unit
+from tests.unit.test_model_client_posture import reranker as reranker  # the fixture
 
 
 class _WireEmbedder:
@@ -45,7 +38,7 @@ class _WireEmbedder:
         return (await self.embed_many([text]))[0]
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        async with _client(self.seen) as client:
+        async with wire_client(self.seen) as client:
             await client.post(URL, json={"input": list(texts)})
         return [[1.0, 0.0, 0.0] for _ in texts]
 
@@ -296,7 +289,7 @@ async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_orde
     from server.tracker.domain import bisect as bi
 
     monkeypatch.setattr(
-        llm_client, "get_llm_client_for_model", lambda m: _WireLLM(sent, '{"ranking": []}')
+        llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, '{"ranking": []}')
     )
     pool = [bi.Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
 
@@ -339,7 +332,7 @@ async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracke
 
     monkeypatch.setattr("server.tracker.app.source.nearest_items", nearest)
     monkeypatch.setattr(
-        llm_client, "get_llm_client_for_model", lambda m: _WireLLM(sent, '{"ranking": []}')
+        llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, '{"ranking": []}')
     )
     pool = [bi.Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
 
@@ -418,7 +411,7 @@ async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, m
         retrieval = SimpleNamespace(
             units=[_unit("a")], history={"items": items}, history_tracker=read_from
         )
-        return await answers._grounded_answer(ctx, _WireLLM(sent), retrieval, ["#7 is an issue"])
+        return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, ["#7 is an issue"])
 
     with customer.for_org(ORG, namespace="code-open"):
         with pytest.raises(ModelEndpointInsecure):
@@ -487,7 +480,7 @@ async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_b
         bound["code-x"] = rebound_to  # between the read and the synthesis
         ctx = SimpleNamespace(repo=None, org=ORG, ns="code-x", question="q", model="m")
         history = answers.history_lines(retrieval.history)
-        return await answers._grounded_answer(ctx, _WireLLM(sent), retrieval, history)
+        return await answers._grounded_answer(ctx, WireLLM(sent), retrieval, history)
 
     with customer.for_org(ORG, namespace="code-x"):
         with pytest.raises(ModelEndpointInsecure):
@@ -510,7 +503,7 @@ async def test_a_draft_docs_purpose_is_judged_by_the_trunk_whose_facts_it_sends(
         return SimpleNamespace(
             org=ORG,
             trunk=trunk,
-            model=_WireLLM(sent, "Unanswered."),
+            model=WireLLM(sent, "Unanswered."),
             repo_label="acme/shop",
             elapsed=lambda: 0.0,
             degrade=degraded.append,
@@ -535,7 +528,7 @@ async def test_a_memory_search_rerank_is_judged_in_the_searched_org(reranker) ->
             input=SimpleNamespace(org=ORG, query="q", namespace=namespace, search_mode="semantic"),
             endpoint="lab",
             prompt_template="",
-            all_hits=[_memory_hit("k0"), _memory_hit("k1")],
+            all_hits=[memory_hit("k0"), memory_hit("k1")],
             chronological_intent=None,
             actual_work={},
         )
@@ -573,7 +566,7 @@ async def test_a_memory_search_judge_is_judged_in_the_searched_org(sent, monkeyp
             input=SimpleNamespace(
                 org=ORG, recipe="quality", query="q", namespace=namespace, _pass_depth=0
             ),
-            final_hits=[_memory_hit("k0", distance=0.5)],
+            final_hits=[memory_hit("k0", distance=0.5)],
             chronological_intent=None,
             llm_free=False,
             search_budget=_Budget(),
@@ -581,7 +574,7 @@ async def test_a_memory_search_judge_is_judged_in_the_searched_org(sent, monkeyp
             actual_work={},
         )
 
-    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: _WireLLM(sent, "{}"))
+    monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda m: WireLLM(sent, "{}"))
     with customer.for_org("beta", namespace="open"):
         await fallbacks._maybe_iterative_retry(ctx("secret"))
         assert sent == []  # a held judge counts as answered: the hits stand
@@ -600,7 +593,7 @@ async def test_a_code_link_judge_is_judged_by_the_code_namespace_it_reads(
     monkeypatch.setattr(
         llm_client,
         "get_llm_client_for_model",
-        lambda m: _WireLLM(sent, '{"verdict": "unsure"}'),
+        lambda m: WireLLM(sent, '{"verdict": "unsure"}'),
     )
 
     async def judge(code_namespace: str) -> object:
