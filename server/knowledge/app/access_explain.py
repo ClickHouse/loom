@@ -129,7 +129,7 @@ async def handle_knowledge_access_explain(
             )
     except LoomServerError:
         raise
-    except Exception as e:  # an unread grant, list or membership answers no code
+    except Exception as e:  # an unread grant, role, list, membership or directory row: no code
         raise BackendUnavailableError(_UNREAD) from e
     if fail_closed.unreadable():
         # A grant read failed and was read as none: never answer `no_namespace_grant` on it.
@@ -149,7 +149,7 @@ async def _explain(
     person = await _person(org, principal)
     if person is None:
         return KnowledgeAccessExplainOutput(reads=False, codes=["identity_ambiguous"])
-    admitted = await _admitted(org, namespace, person)
+    admitted = await _admitted(org, namespace, person, every_source=every_source)
     codes: set[AccessCode] = {admitted or "no_namespace_grant"}
     listed = False
     if held:
@@ -212,56 +212,65 @@ async def _person(org: str, principal: str) -> _Person | None:
     return None if reader is None else _Person(reader.subject, reader)
 
 
-async def _admitted(org: str, namespace: str, person: _Person) -> AccessCode | None:
-    """What gives the person viewer on `namespace`, as the gate admits a sign-in of theirs:
-    a grant or their personal namespace, else the org admin or platform admin role the
-    sign-in carries; None when nothing does."""
-    if await _granted(org, namespace, person.subject):
+async def _admitted(
+    org: str, namespace: str, person: _Person, *, every_source: bool
+) -> AccessCode | None:
+    """What gives the person viewer on `namespace`, as the gate (`authz.check_authorized`)
+    admits a sign-in of theirs; None when nothing does. A shared collection opens to its
+    grants and to a platform admin (`sharing.check`). A restricted namespace, while
+    restricted reads are served, opens to a direct grant, never a service account's
+    creator's, and to a platform admin where it is a configured repository
+    (`authz._check_restricted`). Any other opens to a grant, a platform admin, and an org
+    admin unless it is a repository (`authz._platform_covers`). Not counted: a configured
+    repository the deployment opens to the whole org, and a role an identity provider's
+    group gives at sign-in, which is stored nowhere. A read that fails raises, or is noted
+    (`fail_closed`)."""
+    collection = sharing.is_collection(namespace)
+    restricted = not collection and await directory().is_restricted(org, namespace)
+    if restricted and not settings.restricted_serve:
+        return None
+    if await _granted(org, namespace, person.subject, direct=restricted):
         return "namespace_grant"
-    return await _admin_role(org, namespace, person) if person.named else None
+    if not person.named or org in ORG_FREE:
+        return None
+    if _platform_admin(person.reader, every_source=every_source):
+        if restricted and directory().code_entry(org, namespace) is None:
+            return None
+        return "platform_admin"
+    if collection or restricted or not await _org_admin(org, person.subject):
+        return None
+    repository = await directory().is_repository(org, namespace, self_service_off_too=True)
+    return None if repository else "org_admin"
 
 
-async def _granted(org: str, namespace: str, subject: str) -> bool:
+async def _granted(org: str, namespace: str, subject: str, *, direct: bool) -> bool:
     """Whether `namespace` is `subject`'s own personal collection, or a grant gives them
-    viewer on it. A grant read that fails is noted (`fail_closed`), never read as none."""
+    viewer on it: with `direct`, one held under their own spellings alone. A grant read
+    that fails is noted (`fail_closed`), never read as none."""
     if principal_id(subject, USER) and namespace == personal_name(org, subject):
         return True
-    role = await authz.subject_grant_role(org, namespace, subject)
+    read = authz.grant_role_for if direct else authz.subject_grant_role
+    role = await read(org, namespace, subject)
     return role is not None and role >= Role.VIEWER
 
 
-async def _admin_role(org: str, namespace: str, person: _Person) -> AccessCode | None:
-    """`platform_admin` or `org_admin` where that role reads `namespace` with no grant, as
-    the gate admits it (`authz._platform_covers`, `sharing.check`). A platform admin reads
-    any namespace of a tenant org but a restricted one. An org admin, by a live org admin
-    row, reads one that is also not a repository or a shared collection. A role that an
-    identity provider's group gives at sign-in is stored nowhere, so it is not counted. A
-    read that fails raises."""
-    if org in ORG_FREE:
-        return None
-    platform = _platform_admin(person.reader)
-    if sharing.is_collection(namespace):
-        return "platform_admin" if platform else None
-    if platform:
-        role: AccessCode = "platform_admin"
-    elif await org_admins.is_admin(org, person.subject):
-        role = "org_admin"
-    else:
-        return None
-    if await directory().is_restricted(org, namespace):
-        return None
-    if role == "org_admin" and await directory().is_repository(
-        org, namespace, self_service_off_too=True
-    ):
-        return None
-    return role
+async def _org_admin(org: str, subject: str) -> bool:
+    """Whether a live org admin row of `org` names `subject`. A sign-in reads the row under
+    the login handle as stored, which `subject` may spell in another case: compared in any
+    case, as grants are."""
+    lowered = subject.lower()
+    return any(admin.lower() == lowered for admin in await org_admins.admins(org))
 
 
-def _platform_admin(reader: ReaderIdentity) -> bool:
+def _platform_admin(reader: ReaderIdentity, *, every_source: bool) -> bool:
     """Whether a sign-in of the person carries platform_admin (`login.platform_roles`): the
-    deployment's list names their login handle or one of their verified emails."""
+    deployment's list names one of their verified emails, or their login handle. The list
+    is the deployment's, so a caller who is no platform admin is told of a handle entry
+    only for a person with a verified email in the org: an address with no account there
+    is answered as one with no admin role."""
+    handle = reader.subject if every_source or reader.emails else ""
     return any(
-        platform_roles(reader.subject, verified_email=email) == ["platform_admin"]
+        platform_roles(handle, verified_email=email) == ["platform_admin"]
         for email in reader.emails or ("",)
     )
 

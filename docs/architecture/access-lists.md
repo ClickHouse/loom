@@ -187,16 +187,26 @@ a read applies. The person reads the namespace as the gate would admit a sign-in
 theirs, from what is stored, never from a token's claim:
 
 - a grant: their own on the namespace, on a shared collection also a group's or
-  everyone's, there or on a collection above it; or the namespace is their personal one;
+  everyone's, there or on a collection above it; or the namespace is their personal one.
+  On a restricted namespace only a grant held directly counts, never the one a service
+  account reads through its creator;
 - else their org admin row in the org, for a namespace that is not restricted, a
   repository or a shared collection;
 - else the deployment's platform admin list naming their login handle or a verified email,
-  for a namespace that is not restricted.
+  for a namespace that is not restricted or is a configured repository.
 
-A role that an identity provider's group gives at sign-in is stored nowhere, so it is not
-counted. A copy a worker keeps for its owner admits its owner alone, as a read admits it.
-A source's own authority, such as a crawl's delegation or a connection, is not checked
-again.
+The platform admin list is the deployment's. A caller who is not a platform admin is told
+that it names a person's login handle only when the person has a verified email in the
+org: an address with no account in the org is answered as one with no admin role, so a
+namespace admin cannot test names against the list.
+
+While restricted reads are switched off (`LOOM_RESTRICTED_SERVE=false`), a restricted
+namespace admits nobody. Two reads the gate allows are not counted, so the answer is
+`no_namespace_grant` for a person only they admit: a role that an identity provider's group
+gives at sign-in, which is stored nowhere, and a read of a configured repository the
+deployment opens to the whole org, which needs no grant. A copy a worker keeps for its
+owner admits its owner alone, as a read admits it. A source's own authority, such as a
+crawl's delegation or a connection, is not checked again.
 
 A namespace admin explains the items of the namespace's shared sources, the ones no person
 owns; a platform admin explains any item, a person's connected source included. Which
@@ -211,7 +221,8 @@ access decision:
 - whether the address ties to more than one account (`identity_ambiguous`) and, with a
   copy held, whether the person has a verified email (`no_verified_email`);
 - whether the person is an org admin or a platform admin, when no grant admits them
-  (`org_admin`, `platform_admin`);
+  (`org_admin`, `platform_admin`), the second for a person with a verified email in the
+  org unless the caller is a platform admin;
 - whether a group a copy's list names holds the person (`listed_group`,
   `membership_stale`), never which group.
 

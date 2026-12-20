@@ -1537,8 +1537,8 @@ class BackendUnavailableError(LoomServerError):
     build that would still serve the org: resend once the rollout ends.
     `live.source.check` answers it, with a 30 s wait, under `outbound_hosts_mode=enforce`
     while its process has not read the approved live source hosts: nothing was checked.
-    `knowledge.access.explain` answers it when a grant, an access list, a membership or a
-    directory row that decides its answer could not be read: resend the call.
+    `knowledge.access.explain` answers it when a grant, an org admin row, an access list, a
+    membership or a directory row that decides its answer could not be read: resend the call.
 
     The proof is not read when it runs past its deadline, or when the store is too busy
     to run one of its statements: every pooled connection in use, or ClickHouse short of
