@@ -477,13 +477,13 @@ async def _copied(repo: Any, cfg: Any, base_ns: str, head: str, wanted: dict[str
     displaced = await repo.seed_displaced(org, base_ns)
     while gone := {p for p, owner in displaced if p in same and owner not in same}:
         same -= gone
-    same = sorted(same)
+    paths = sorted(same)
     copied: dict[str, int] = {}
     try:
         for t in seed_tables():
             check_held()
             copied[t.table] = await repo.seed_copy_table(
-                t, org, base_ns, ns, head, same, ceilings[t.table]
+                t, org, base_ns, ns, head, paths, ceilings[t.table]
             )
     except SeedCopyMismatch as e:
         logger.info("seed: %s: the base moved during the copy: %s", cfg.label, e)
