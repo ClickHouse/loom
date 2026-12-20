@@ -1384,6 +1384,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # An erasure's status is served either way; this picks whether its legal hold
         # fields are shown.
         ("server/erasure/app/hold_waits.py", "admin_namespaces", never),
+        # A hit, a source's card or a namespace's settings are served either way; this
+        # picks which of an archive's replacements are named.
+        ("server/identity/app/namespace_lifecycle.py", "reaches", never),
         # A meeting or chat document is served either way; this picks whether its
         # participants' emails are shown.
         ("server/knowledge/app/discussion_hits.py", "document_discussion", never),

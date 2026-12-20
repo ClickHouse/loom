@@ -748,7 +748,7 @@ export interface CodeLesson {
 
 export interface UseGuidance {
   next_step: "inspect_only" | "clarify_dispute" | "recheck_source" | "obtain_review" | "validate_lead" | "follow_if_applicable";
-  reasons: Array<"diagnostic_only" | "evidence_refuted" | "not_pursued" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "upstream_recheck_needed" | "decision_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided" | "document_replaced" | "discussion_unconfirmed" | "check_flags_open" | "source_removed">;
+  reasons: Array<"diagnostic_only" | "evidence_refuted" | "not_pursued" | "dispute_unresolved" | "source_recheck_needed" | "code_recheck_needed" | "event_recheck_needed" | "upstream_recheck_needed" | "decision_recheck_needed" | "review_pending" | "review_hash_mismatch" | "required_evidence_unknown" | "procedure_candidate" | "human_review_current" | "process_review_current" | "no_attestation" | "review_unknown" | "source_asserted" | "source_unchanged" | "code_unchanged" | "freshness_unknown" | "dispute_unknown" | "stage_undecided" | "document_replaced" | "discussion_unconfirmed" | "check_flags_open" | "source_removed" | "source_archived">;
   source_class: "asserted" | "extracted" | "observed" | "derived" | "imported" | "external" | "unknown";
   lifecycle: GuidanceLifecycle;
   review: "human" | "process" | "stale" | "none" | "unknown";
@@ -761,6 +761,8 @@ export interface GuidanceLifecycle {
   status: string;
   procedure_status: "candidate" | "exercised" | "authored" | "quarantined" | "template" | "not_applicable" | "unknown";
   review_requirement: "pending" | "none" | "unknown";
+  archived_on?: string | null;
+  preferred?: string[] | null;
 }
 
 export interface GuidanceFreshness {
@@ -2575,6 +2577,7 @@ export interface SourceCardSummary {
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
   tags_pending?: boolean | null;
   examples?: CardExample[];
+  lifecycle?: CardLifecycle | null;
 }
 
 export interface CardLintFinding {
@@ -2591,6 +2594,12 @@ export interface CardExample {
   tags?: string[];
   /** Fields the question relies on, at most 8, each a facet tag's prefix such as label or state. */
   fields?: string[];
+}
+
+export interface CardLifecycle {
+  status?: "current" | "archived";
+  archived_on?: string | null;
+  preferred?: string[];
 }
 
 export interface CodeRepoSetDocumentsOutput {
@@ -3506,6 +3515,9 @@ export interface CollectionEntry {
   /** Whether you took the collection up, so the coding plugins' file hook offers its documents; null when the state could not be read, or where the knowledge fan-out */
   in_sessions?: boolean | null;
   document_rules?: DocumentRulesOut | null;
+  archived_on?: string | null;
+  preferred_namespaces?: string[];
+  archived_down_rank_factor?: number | null;
 }
 
 export interface CollectionListOutput {
@@ -3527,6 +3539,29 @@ export interface CollectionMoveOutput {
   /** The collection it now sits in; '' once detached. */
   parent: string;
   moved: boolean;
+}
+
+export interface CollectionSettingsSetInput {
+  org: string;
+  namespace: string;
+  /** The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. Sync continues. */
+  archived_on?: string | null;
+  /** The namespaces that replace this one, at most 8; [] clears them and null keeps them. Readers see only those they can reach. */
+  preferred_namespaces?: string[] | null;
+  /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
+  archived_down_rank_factor?: number | null;
+}
+
+export interface CollectionSettingsSetOutput {
+  namespace: string;
+  /** Whether the stored settings differed and a new row was written. */
+  changed: boolean;
+  /** The stored archive date; null when none is set. */
+  archived_on?: string | null;
+  /** The stored replacements, only those the caller reaches. */
+  preferred_namespaces?: string[];
+  /** The stored down-rank factor; null uses the server's setting. */
+  archived_down_rank_factor?: number | null;
 }
 
 export interface ConflictsAllowlistListInput {
@@ -6842,6 +6877,7 @@ export interface CatalogCard {
   data_sets?: DataSetView[];
   items?: CatalogItem[];
   tags_pending?: boolean | null;
+  lifecycle?: CardLifecycle | null;
   card_lint?: CardLintFinding[] | null;
   examples?: CardExample[];
   probe?: ProbeView | null;
@@ -9526,6 +9562,7 @@ export interface KnowledgeSearchInput {
   /** Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. Empty runs  */
   live_sources?: LiveSourceRef[];
   coverage?: "summary" | "full";
+  lifecycle?: "include" | "down_rank" | "exclude_archived";
   include_hidden?: boolean;
 }
 
@@ -9665,6 +9702,7 @@ export interface KnowledgeSearchOutput {
   coverage?: Coverage | null;
   code_note?: string;
   glossary?: GlossaryResult | null;
+  applied?: Applied[];
 }
 
 export interface KnowledgeSourceCrawlOptions {
@@ -9759,6 +9797,10 @@ export interface KnowledgeSourceAddInput {
   item_tags?: Record<string, string[]> | null;
   /** How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. */
   authority?: "primary" | "authoritative" | "corroborating" | "unrated" | null;
+  /** The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. Sync continues. */
+  archived_on?: string | "" | null;
+  /** The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another n */
+  preferred_sources?: string[] | null;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -10830,6 +10872,10 @@ export interface KnowledgeSourceUpdateInput {
   authority?: "primary" | "authoritative" | "corroborating" | "unrated" | null;
   /** Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. */
   examples?: CardExample[] | null;
+  /** The date the source is archived from: searches label its hits archived and name its replacements; '' clears it and null keeps it. Sync continues. */
+  archived_on?: string | "" | null;
+  /** The sources that replace this one, at most 8: a bare name, or this namespace's namespace/name, must be an active source of this namespace, an entry of another n */
+  preferred_sources?: string[] | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -16878,6 +16924,9 @@ export interface NamespaceGetOutput {
   guide_summary?: string | null;
   document_rules?: DocumentRulesOut | null;
   document_rules_note?: string;
+  archived_on?: string | null;
+  preferred_namespaces?: string[] | null;
+  archived_down_rank_factor?: number | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -17245,6 +17294,12 @@ export interface NamespaceRegisterInput {
   curator_mode?: "off" | "findings" | "assist" | null;
   /** Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_requir */
   review_policy?: "off" | "independent" | null;
+  /** The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. Sync continues. */
+  archived_on?: string | null;
+  /** The namespaces that replace this one, at most 8; [] clears them and null keeps them. Readers see only those they can reach. */
+  preferred_namespaces?: string[] | null;
+  /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
+  archived_down_rank_factor?: number | null;
 }
 
 export interface NamespaceRegisterOutput {
@@ -19842,6 +19897,7 @@ export interface SearchQueryInput {
   include_turns?: boolean;
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker"> | null;
   coverage?: "summary" | "full";
+  lifecycle?: "include" | "down_rank" | "exclude_archived";
 }
 
 export interface LiveSearchResults {
@@ -21736,6 +21792,7 @@ export type OpName =
   | "collection.document_rules_set"
   | "collection.list"
   | "collection.move"
+  | "collection.settings_set"
   | "conflicts.allowlist_list"
   | "conflicts.allowlist_remove"
   | "conflicts.bulk_accept"
@@ -22299,6 +22356,7 @@ export interface OpMap {
   "collection.document_rules_set": { input: CollectionDocumentRulesSetInput; output: CollectionDocumentRulesSetOutput };
   "collection.list": { input: CollectionListInput; output: CollectionListOutput };
   "collection.move": { input: CollectionMoveInput; output: CollectionMoveOutput };
+  "collection.settings_set": { input: CollectionSettingsSetInput; output: CollectionSettingsSetOutput };
   "conflicts.allowlist_list": { input: ConflictsAllowlistListInput; output: ConflictsAllowlistListOutput };
   "conflicts.allowlist_remove": { input: ConflictsAllowlistRemoveInput; output: ConflictsAllowlistRemoveOutput };
   "conflicts.bulk_accept": { input: ConflictsBulkAcceptInput; output: ConflictsBulkAcceptOutput };
@@ -22862,6 +22920,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -23002,8 +23061,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "include_hidden": "", "include_turns": ""} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"contains_whole": "", "include_hidden": "", "include_turns": "", "lifecycle": ""} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.import_archive", group: "knowledge", method: "sourceImportArchive", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
@@ -23019,7 +23078,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "tags": "card"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -23183,7 +23242,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": ""} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "link_suggestions": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -23264,7 +23323,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"include_turns": "", "lifecycle": "", "live_deadline_ms": "", "since": "", "until": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },

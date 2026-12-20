@@ -232,6 +232,23 @@ def _no_speaker_suppressions() -> Iterator[None]:
     ) = real  # type: ignore[assignment]
 
 
+@pytest.fixture(autouse=True)
+def _no_lifecycle_read() -> Iterator[None]:
+    """A search reads no archive of its hits' sources and namespaces, so they stay
+    unlabelled, with no read and no note; a test of archives replaces the read with
+    `monkeypatch.setattr(lifecycle, "read", ...)`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import lifecycle
+
+    async def unread(org: str, hits: Any, reach: Any) -> None:
+        return None
+
+    real = lifecycle.read
+    lifecycle.read = unread  # type: ignore[assignment]
+    yield
+    lifecycle.read = real  # type: ignore[assignment]
+
+
 @pytest.fixture
 def seed_relations(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every namespace's relation registry is the seed vocabulary, with no read: for a

@@ -173,6 +173,9 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `guide_summary` | `str \| None` | The guide's one-line summary; empty when there is no guide or it was cleared. |
 | `document_rules` | `DocumentRulesOut \| None` | The repository the namespace's documents describe when they name none, whether their names written as code become anchors, its protected prefixes and whether Agent drafts hold agents' edits. |
 | `document_rules_note` | `str` | To a person whose token writes as a person where documents are protected or Agent drafts is on: that neither holds that token's writes. '' otherwise. |
+| `archived_on` | `date \| None` | The date the namespace is archived from; None when none is set. |
+| `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
+| `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
 | `created_at` | `datetime \| None` | When the namespace was first registered (UTC). |
 | `updated_at` | `datetime \| None` | When the registry row was last written (UTC). |
 
@@ -464,6 +467,9 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `code_change_policy` | `Literal['retire_removed', 'flag', 'revise'] \| None` | `None` | How reads treat this namespace's code-linked memories when their code changes: `retire_removed` (the default: search leaves out a memory whose code is all gone, and serves it again when the code returns), `flag` (only the links are marked)… |
 | `curator_mode` | `Literal['off', 'findings', 'assist'] \| None` | `None` | `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's guide, the text of each pending proposal of its shared scope that is not… |
 | `review_policy` | `Literal['off', 'independent'] \| None` | `None` | Whether new shared memory (no `user_id` and no `session_id`) from a service account or a pipeline is refused with 403 `AUTH_INSUFFICIENT`, reason `review_required`: `off` (the default) or `independent`. |
+| `archived_on` | `date \| None` | `None` | The date the namespace is archived from: searches label its hits archived and name its replacements; null clears it. |
+| `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
+| `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

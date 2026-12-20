@@ -4520,6 +4520,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:glossary"
     );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.search:applied"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -10461,6 +10466,21 @@ fn namespace_get() {
         "namespace.get:document_rules_note"
     );
     assert_eq!(
+        encoded["archived_on"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:archived_on"
+    );
+    assert_eq!(
+        encoded["preferred_namespaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:preferred_namespaces"
+    );
+    assert_eq!(
+        encoded["archived_down_rank_factor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "namespace.get:archived_down_rank_factor"
+    );
+    assert_eq!(
         encoded["created_at"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "namespace.get:created_at"
@@ -11530,6 +11550,32 @@ fn collection_document_rules_set() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn collection_settings_set() {
+    let value: clickhouse_loom::CollectionSettingsSetInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CollectionSettingsSetOutput =
+        serde_json::from_str("{\"namespace\":\"sample\",\"changed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["archived_on"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:archived_on"
+    );
+    assert_eq!(
+        encoded["preferred_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "collection.settings_set:preferred_namespaces"
+    );
+    assert_eq!(
+        encoded["archived_down_rank_factor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "collection.settings_set:archived_down_rank_factor"
+    );
 }
 #[test]
 fn collection_move() {

@@ -45975,6 +45975,8 @@
                 "authority",
                 "example_json",
                 "clear_examples",
+                "archived_on",
+                "preferred",
                 "kind_option"
                ]
               }
@@ -46497,6 +46499,36 @@
                "required": false,
                "help": "Remove every example of the card",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--archived-on"
+               ],
+               "dest": "archived_on",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The date the source is archived from: searches label its hits archived and name its replacements; sync continues. '' clears it",
+               "metavar": "YYYY-MM-DD"
+              },
+              {
+               "option_strings": [
+                "--preferred"
+               ],
+               "dest": "preferred",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "A source that replaces this one, name or namespace/name; repeatable. A bare name must be an active source of the namespace; a namespace/name entry is not checked, and readers see only those they can reach. The sources given replace the stored list; --preferred '' clears it",
+               "metavar": "SOURCE"
               },
               {
                "option_strings": [

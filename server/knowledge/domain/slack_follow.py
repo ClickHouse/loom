@@ -205,6 +205,27 @@ def pending_summary(
     return len(found), {"id": cid, "name": name, "since": since}
 
 
+def cleared_state() -> dict[str, Any]:
+    """A sync state's follow keys as a source that holds no follow item keeps them, built
+    new on each call so a caller may change them in place."""
+    return {
+        "follow_confirmed": {},
+        "follow_resolved_at": "",
+        "follow_read": "",
+        "follow_skipped": [],
+        "follow_skipped_count": 0,
+        "follow_pending_count": 0,
+        "follow_pending_oldest": {},
+        "follow_lookup_cursor": "",
+    }
+
+
+def clear_follow_state(detail: dict[str, Any]) -> None:
+    """Clear the follow keys `detail` holds: a turn that resolved the follow item before its
+    removal and ended after it writes them back, and no later turn writes them."""
+    detail.update((key, value) for key, value in cleared_state().items() if key in detail)
+
+
 def confirmed_waiting(detail: Mapping[str, Any]) -> bool:
     """Whether a channel of a sync state's `detail` that waits for its notice was confirmed
     since it began to wait: only then does the current notice decide what `waiting`

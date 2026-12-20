@@ -71,6 +71,7 @@ CACHE_NAMES = frozenset(
         "budget.namespace",
         "code.agent_use",
         "code.as_of",
+        "code.as_of_unread_logged",
         "code.barrels",
         "code.blame",
         "code.blame_wide",

@@ -52,6 +52,7 @@ from server.core.naming import (
     is_reserved_name,
     reserved_for_sso,
 )
+from server.core.numbers import float32_shown
 from server.core.principals import COLLECTION_PREFIX
 from server.core.retention_stamps import EPOCH
 from server.identity.api.models import (
@@ -71,6 +72,7 @@ from server.identity.api.models import (
 from server.identity.app import (
     capture_switches,
     namespace_kinds,
+    namespace_lifecycle,
     registration,
     retention_stamp,
 )
@@ -364,6 +366,9 @@ def registry_row(
         "contact_email": ((existing or {}).get("contact_email") or ""),
         "password_hash": ((existing or {}).get("password_hash") or ""),
         "released_aliases": list((existing or {}).get("released_aliases") or []),
+        # An omitted lifecycle field keeps the stored column (`namespace_lifecycle.patch_of`).
+        **namespace_lifecycle.stored(existing),
+        **namespace_lifecycle.patch_of(input),
         # Not on the form: a re-register keeps the namespace's own override and birth date.
         "duplicate_threshold": (existing or {}).get("duplicate_threshold"),
         "created_at": (existing or {}).get("created_at") or now,
@@ -906,6 +911,7 @@ async def handle_namespace_register(
             input, existing, now, retention_lowered=lowers, retention_lengthened=lengthens
         )
         refuse_curator_mode(row)
+        await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         rule_was = str((existing or {}).get("review_policy") or "")
@@ -1200,6 +1206,9 @@ _GET_COLUMNS = (
     "user_corrections",
     "link_suggestions",
     "classification",
+    "archived_on",
+    "preferred_namespaces",
+    "archived_down_rank_factor",
     "created_at",
     "updated_at",
 )
@@ -1238,6 +1247,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                user_corrections,
                link_suggestions,
                toString(classification) AS classification,
+               archived_on, preferred_namespaces, archived_down_rank_factor,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1267,12 +1277,15 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides, ownership, rules, completes = await asyncio.gather(
+    tag_registry, guides, ownership, rules, completes, preferred = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
         document_rules.served_of(input.org, input.namespace),
         _caller_completes(input.org, input.namespace, row),
+        namespace_lifecycle.served_preferred(
+            row.get("preferred_namespaces") or [], namespace_lifecycle.reach_of(input.org)
+        ),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     rules_note = await document_rules.rules_note(input.org, input.namespace, rules)
@@ -1335,6 +1348,9 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         guide_summary=str(guide["summary"]),
         document_rules=rules,
         document_rules_note=rules_note,
+        archived_on=row.get("archived_on"),
+        preferred_namespaces=preferred,
+        archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )

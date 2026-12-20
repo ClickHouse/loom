@@ -139,6 +139,7 @@ OpName = Literal[
     "collection.document_rules_set",
     "collection.list",
     "collection.move",
+    "collection.settings_set",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -702,6 +703,7 @@ OP_NAMES: tuple[str, ...] = (
     "collection.document_rules_set",
     "collection.list",
     "collection.move",
+    "collection.settings_set",
     "conflicts.allowlist_list",
     "conflicts.allowlist_remove",
     "conflicts.bulk_accept",
@@ -2224,6 +2226,18 @@ OPS: dict[str, OpSpec] = {
         "admin",
         "experimental",
         80,
+        True,
+        False,
+    ),
+    "collection.settings_set": OpSpec(
+        "collection.settings_set",
+        "CollectionSettingsSetInput",
+        "CollectionSettingsSetBody",
+        "CollectionSettingsSetOutput",
+        True,
+        "admin",
+        "experimental",
+        800,
         True,
         False,
     ),
@@ -8063,10 +8077,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "decision.record": {"depends_on": "", "supersedes": ""},
     "erasure.list": {"person_email": ""},
     "namespace.register": {
+        "archived_down_rank_factor": "",
+        "archived_on": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
         "link_suggestions": "",
+        "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
     },
     "namespace.list_mine": {"include_review_counts": ""},
@@ -8075,11 +8092,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "members_notified": "",
         "backfill_days": "",
         "recording_links": "",
+        "archived_on": "",
         "authority": "card",
         "description": "card",
         "item_descriptions": "card",
         "item_tags": "card",
         "kind_options": "",
+        "preferred_sources": "",
         "tags": "card",
     },
     "knowledge.source.update": {
@@ -8090,12 +8109,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recording_links": "",
         "confirm": "",
         "optout_reaction": "",
+        "archived_on": "",
         "authority": "card",
         "description": "card",
         "examples": "",
         "item_descriptions": "card",
         "item_tags": "card",
         "kind_options": "",
+        "preferred_sources": "",
         "tags": "card",
     },
     "knowledge.add": {
@@ -8148,7 +8169,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.ingest": {"recheck_hidden": ""},
     "knowledge.outline": {"include_hidden": ""},
-    "knowledge.search": {"contains_whole": "", "include_hidden": "", "include_turns": ""},
+    "knowledge.search": {
+        "contains_whole": "",
+        "include_hidden": "",
+        "include_turns": "",
+        "lifecycle": "",
+    },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
@@ -8174,7 +8200,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.set_from_messages": {"source_class": ""},
     "namespace.worklist": {"upstream_key": ""},
     "run.active": {"my_repos": "", "pr_number": ""},
-    "search.query": {"include_turns": "", "live_deadline_ms": "", "since": "", "until": ""},
+    "search.query": {
+        "include_turns": "",
+        "lifecycle": "",
+        "live_deadline_ms": "",
+        "since": "",
+        "until": "",
+    },
     "session.brief_list": {
         "branch": "",
         "key_prefixes": "",
@@ -9201,6 +9233,7 @@ class UseGuidance(TypedDict, total=False):
                 "discussion_unconfirmed",
                 "check_flags_open",
                 "source_removed",
+                "source_archived",
             ]
         ]
     ]
@@ -9228,6 +9261,8 @@ class GuidanceLifecycle(TypedDict, total=False):
         ]
     ]
     review_requirement: Required[Literal["pending", "none", "unknown"]]
+    archived_on: NotRequired[Optional[str]]
+    preferred: NotRequired[Optional[list[str]]]
 
 
 class GuidanceFreshness(TypedDict, total=False):
@@ -11656,6 +11691,7 @@ class SourceCardSummary(TypedDict, total=False):
     authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
     tags_pending: NotRequired[Optional[bool]]
     examples: NotRequired[list["CardExample"]]
+    lifecycle: NotRequired[Optional["CardLifecycle"]]
 
 
 class CardLintFinding(TypedDict, total=False):
@@ -11669,6 +11705,12 @@ class CardExample(TypedDict, total=False):
     query: Required[str]
     tags: NotRequired[list[str]]
     fields: NotRequired[list[str]]
+
+
+class CardLifecycle(TypedDict, total=False):
+    status: NotRequired[Literal["current", "archived"]]
+    archived_on: NotRequired[Optional[str]]
+    preferred: NotRequired[list[str]]
 
 
 class CodeRepoSetPrDecisionsInput(TypedDict, total=False):
@@ -12953,6 +12995,9 @@ class CollectionEntry(TypedDict, total=False):
     document_count: NotRequired[Optional[int]]
     in_sessions: NotRequired[Optional[bool]]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
+    archived_on: NotRequired[Optional[str]]
+    preferred_namespaces: NotRequired[list[str]]
+    archived_down_rank_factor: NotRequired[Optional[float]]
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -12975,6 +13020,34 @@ class CollectionMoveOutput(TypedDict, total=False):
     namespace: Required[str]
     parent: Required[str]
     moved: Required[bool]
+
+
+class CollectionSettingsSetInput(TypedDict, total=False):
+    "Change only a collection's archive: the date it is archived from, the namespaces"
+
+    org: Required[str]
+    namespace: Required[str]
+    archived_on: NotRequired[Optional[str]]
+    preferred_namespaces: NotRequired[Optional[list[str]]]
+    archived_down_rank_factor: NotRequired[Optional[float]]
+
+
+class CollectionSettingsSetBody(TypedDict, total=False):
+    "Change only a collection's archive: the date it is archived from, the namespaces"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    archived_on: NotRequired[Optional[str]]
+    preferred_namespaces: NotRequired[Optional[list[str]]]
+    archived_down_rank_factor: NotRequired[Optional[float]]
+
+
+class CollectionSettingsSetOutput(TypedDict, total=False):
+    namespace: Required[str]
+    changed: Required[bool]
+    archived_on: NotRequired[Optional[str]]
+    preferred_namespaces: NotRequired[list[str]]
+    archived_down_rank_factor: NotRequired[Optional[float]]
 
 
 class ConflictsAllowlistListInput(TypedDict, total=False):
@@ -17746,6 +17819,7 @@ class CatalogCard(TypedDict, total=False):
     data_sets: NotRequired[list["DataSetView"]]
     items: NotRequired[list["CatalogItem"]]
     tags_pending: NotRequired[Optional[bool]]
+    lifecycle: NotRequired[Optional["CardLifecycle"]]
     card_lint: NotRequired[Optional[list["CardLintFinding"]]]
     examples: NotRequired[list["CardExample"]]
     probe: NotRequired[Optional["ProbeView"]]
@@ -21186,6 +21260,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
+    lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     include_hidden: NotRequired[bool]
 
 
@@ -21230,6 +21305,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
     coverage: NotRequired[Literal["summary", "full"]]
+    lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
     include_hidden: NotRequired[bool]
 
 
@@ -21248,6 +21324,7 @@ class KnowledgeSearchOutput(TypedDict, total=False):
     coverage: NotRequired[Optional["Coverage"]]
     code_note: NotRequired[str]
     glossary: NotRequired[Optional["GlossaryResult"]]
+    applied: NotRequired[list["Applied"]]
 
 
 class SearchHit(TypedDict, total=False):
@@ -21418,6 +21495,8 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     authority: NotRequired[
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
+    archived_on: NotRequired[Union[str, Literal[""], None]]
+    preferred_sources: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
 
 
@@ -21503,6 +21582,8 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     authority: NotRequired[
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
+    archived_on: NotRequired[Union[str, Literal[""], None]]
+    preferred_sources: NotRequired[Optional[list[str]]]
     dry_run: NotRequired[bool]
 
 
@@ -22487,6 +22568,8 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
     examples: NotRequired[Optional[list["CardExample"]]]
+    archived_on: NotRequired[Union[str, Literal[""], None]]
+    preferred_sources: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -22521,6 +22604,8 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
         Optional[Literal["primary", "authoritative", "corroborating", "unrated"]]
     ]
     examples: NotRequired[Optional[list["CardExample"]]]
+    archived_on: NotRequired[Union[str, Literal[""], None]]
+    preferred_sources: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -31021,6 +31106,9 @@ class NamespaceGetOutput(TypedDict, total=False):
     guide_summary: NotRequired[Optional[str]]
     document_rules: NotRequired[Optional["DocumentRulesOut"]]
     document_rules_note: NotRequired[str]
+    archived_on: NotRequired[Optional[str]]
+    preferred_namespaces: NotRequired[Optional[list[str]]]
+    archived_down_rank_factor: NotRequired[Optional[float]]
     created_at: NotRequired[Optional[str]]
     updated_at: NotRequired[Optional[str]]
 
@@ -31462,6 +31550,9 @@ class NamespaceRegisterInput(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    archived_on: NotRequired[Optional[str]]
+    preferred_namespaces: NotRequired[Optional[list[str]]]
+    archived_down_rank_factor: NotRequired[Optional[float]]
 
 
 class NamespaceRetrievalDefaults(TypedDict, total=False):
@@ -31548,6 +31639,9 @@ class NamespaceRegisterBody(TypedDict, total=False):
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
     review_policy: NotRequired[Optional[Literal["off", "independent"]]]
+    archived_on: NotRequired[Optional[str]]
+    preferred_namespaces: NotRequired[Optional[list[str]]]
+    archived_down_rank_factor: NotRequired[Optional[float]]
 
 
 class NamespaceRegisterOutput(TypedDict, total=False):
@@ -35076,6 +35170,7 @@ class SearchQueryInput(TypedDict, total=False):
         Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
+    lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
 
 
 class SearchQueryBody(TypedDict, total=False):
@@ -35109,6 +35204,7 @@ class SearchQueryBody(TypedDict, total=False):
         Optional[list[Literal["memory", "knowledge", "profile", "conversations", "tracker"]]]
     ]
     coverage: NotRequired[Literal["summary", "full"]]
+    lifecycle: NotRequired[Literal["include", "down_rank", "exclude_archived"]]
 
 
 class SearchQueryOutput(TypedDict, total=False):

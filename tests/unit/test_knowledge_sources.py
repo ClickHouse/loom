@@ -2589,6 +2589,22 @@ def test_a_request_made_again_in_the_same_second_is_a_new_request(
     assert detail["status"] == "ok" and detail["requested_at"] == again
 
 
+def test_a_turn_recorded_for_a_source_that_never_followed_writes_no_follow_key(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when recording a turn of a source that never held a follow item adds the
+    follow keys a removed one is cleared to."""
+    from server.knowledge.app import source_sync
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    monkeypatch.setattr(source_sync, "store", fake)
+    src = fake.rows[(ORG, NS, "design-decks")]
+    asyncio.run(source_sync._write_state(src, {}, source_sync.TurnResult()))
+    detail = json.loads(fake.states["design-decks"]["detail"])
+    assert detail["status"] == "ok"
+    assert [key for key in detail if key.startswith("follow_")] == []
+
+
 @pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])
 def test_every_request_stamp_has_microseconds(
     fake: _Store, fleet: Any, monkeypatch: pytest.MonkeyPatch, writer: str

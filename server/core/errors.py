@@ -1339,7 +1339,9 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a legal hold on a mirrored source or a
     repository's documents, a repository documents option with a collection, link rules,
-    path facets or `{doc_path}` (`code.repo.set_documents`), a
+    path facets or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
+    `collection.settings_set` that sets an archive field (`archived_on`,
+    `preferred_namespaces`, `archived_down_rank_factor`), a
     `namespace.register_ontology` that sends a relation field,
     an archive import (`knowledge.source.import_archive`), and a live source's add, rotate
     or remove while a live replica lacks the live source tables; a live source's add,

@@ -1259,9 +1259,10 @@ def _gate(world: _World, src: KnowledgeSource) -> source_gate.Gate:
     return gate
 
 
-def _turn(
+def _ran(
     world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
 ) -> Any:
+    """A turn of `src` from its stored state, its result not yet written."""
     monkeypatch.setattr(source_sync_slack.source_ops, "credential_of", lambda s: TOKEN)
     state = world.store.states.get(src.name) or {}
     world.slack.requests.clear()
@@ -1274,12 +1275,29 @@ def _turn(
     ):
         result = asyncio.run(source_sync_slack.turn(src, state, run))
     source_sync._budget_ending(src, result, d)
-    # The turn's state as `_write_state` keeps it: the stored state read again, a write
-    # made during the turn included, with the turn's own keys and the file waits.
-    stored = world.store.states.get(src.name) or {}
-    detail = json.loads(stored.get("detail") or "{}") | result.kind_state
-    detail["file_waits"] = result.waits
-    world.store.states[src.name] = {"state_value": "", "detail": json.dumps(detail)}
+    return result
+
+
+def _record(
+    world: _World,
+    src: KnowledgeSource,
+    read: dict[str, str],
+    result: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Record `result`, a turn of `src` that started from the sync state `read`, as the
+    sync records a turn (`_write_state`)."""
+    monkeypatch.setattr(source_sync, "store", world.store)
+    asyncio.run(source_sync._write_state(src, read, result))
+
+
+def _turn(
+    world: _World, src: KnowledgeSource, monkeypatch: pytest.MonkeyPatch, *, left: int = 40
+) -> Any:
+    """A turn of `src` from its stored state, recorded."""
+    read = dict(world.store.states.get(src.name) or {})
+    result = _ran(world, src, monkeypatch, left=left)
+    _record(world, src, read, result, monkeypatch)
     return result
 
 
