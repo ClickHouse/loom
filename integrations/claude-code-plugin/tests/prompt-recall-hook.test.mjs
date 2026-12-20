@@ -812,3 +812,16 @@ test("a record a subagent got whole is not added again at its read of the file; 
   assert.deepEqual(await start(FILE_HOOK, "PostToolUse", { ...read, agent_id: "agent-7" }), SILENT);
   assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
 });
+
+test("a subagent start that names no agent holds nothing for the main thread", async (t) => {
+  const { start, tmp } = await checkoutFixture(t);
+  const transcript_path = parentTranscript(tmp, [agentCall("t1", QUESTIONS[0])]);
+  const started = { transcript_path, agent_type: "general-purpose" };
+  assert.match(recalled(await start(SUBAGENT_HOOK, "SubagentStart", started)), /dropped the last row of a file/);
+  const read = {
+    tool_name: "Read",
+    tool_input: { file_path: path.join(tmp, "src/loader.py") },
+    tool_response: { type: "text" },
+  };
+  assert.match(recalled(await start(FILE_HOOK, "PostToolUse", read)), /- k: `load_rows` dropped the last row/);
+});

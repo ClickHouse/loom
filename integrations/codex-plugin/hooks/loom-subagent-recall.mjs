@@ -61,7 +61,7 @@ async function recall() {
   const accepted = acceptedSections(res, minConf);
   if (!accepted.size) return undefined;
   const held = await heldCommits(res, cwd);
-  const { text, whole } = renderRecall(res, [], { cap: 3, maxChars, holds: (commit) => held.has(commit), accepted });
+  const { text, whole } = renderRecall(res, [], { maxChars, holds: (commit) => held.has(commit), accepted });
   if (payload.agent_id && envSwitch("LOOM_FILE_CONTEXT", true))
     holdPromptRecords(payload.session_id, whole, { agentId: payload.agent_id });
   return text ? recallPayload(text, "SubagentStart") : undefined;

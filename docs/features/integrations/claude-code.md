@@ -77,6 +77,9 @@ end of this section are the exceptions. The plugin sends:
   index, to search that index (`code.search`; `prompt_pack=off` stops it);
   `LOOM_PROMPT_CONTEXT=off` stops both, and the server keeps the text of a code-index
   search for 180 days ([what a prompt gets](#what-a-prompt-gets));
+- each subagent's task at its start: the prompts of the parent's pending `Agent` calls of
+  its type, 2,000 characters together, for the same recall (`context.pack`);
+  `prompt_recall=off` or `LOOM_PROMPT_CONTEXT=off` stops it;
 - each tool call's input, output or error (`observe.record`), and the paths of files read
   or edited, for the code shunt, file rules and blast radius; a symbol name taken from a
   redirected grep pattern (`code.symbol`); and the search query of a `gh` issue search the

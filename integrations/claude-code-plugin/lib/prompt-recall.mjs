@@ -70,6 +70,8 @@ const RECORD_SECTIONS = [...MEMORY_SECTIONS, TAKEN_UP_SECTION];
 export const SEEN_CAP = 60;
 // Room for one whole record of the size a session capture writes, in its block.
 export const DEFAULT_MAX_CHARS = 1600;
+// The most of a recall's search text the hooks send.
+const QUERY_CHARS = 2000;
 
 /** The recall's bounds, for a prompt and for a subagent's task alike. */
 export function recallSettings(env = process.env) {
@@ -842,7 +844,7 @@ export function recallBody(
     namespace: scope.namespace,
     agent: scope.agent,
     // Redacted like every text the plugin sends (search_trace_log may keep it).
-    query: redactHead(query || "", 2000).slice(0, 2000),
+    query: redactHead(query || "", QUERY_CHARS).slice(0, QUERY_CHARS),
     mode: "task",
     token_budget: budget,
     top_k: topK,
@@ -878,8 +880,8 @@ export function recallPayload(text, event = "UserPromptSubmit") {
  *  (or Task) calls of `agentType` that have no result yet, in the parent
  *  transcript's `objs`. The host starts a subagent after its call is written
  *  and writes the result after the start. Calls started together share the
- *  query, each redacted and cut to an equal part of the 2000 characters
- *  context.pack takes: the event does not say which call the subagent runs. "" for none. */
+ *  query, each redacted and cut to an equal part of the QUERY_CHARS
+ *  characters context.pack takes: the event does not say which call the subagent runs. "" for none. */
 export function subagentQuery(objs, agentType) {
   const pending = new Map();
   for (const obj of objs) {
@@ -892,6 +894,6 @@ export function subagentQuery(objs, agentType) {
     }
   }
   // Redacted before the cut, so a secret the cut splits is still matched whole.
-  const each = Math.floor((2000 - Math.max(0, pending.size - 1)) / Math.max(1, pending.size));
+  const each = Math.floor((QUERY_CHARS - Math.max(0, pending.size - 1)) / Math.max(1, pending.size));
   return [...pending.values()].map((prompt) => redactHead(prompt, each).slice(0, each)).join("\n");
 }
