@@ -110,7 +110,7 @@ BASELINE = {
     "server/erasure/domain/scopes.py": 1,
     "server/erasure/store/org_deletions.py": 1,
     "server/identity/app/account_admin.py": 13,
-    "server/identity/app/admin_account_routes.py": 2,
+    "server/identity/app/admin_account_routes.py": 1,
     "server/identity/app/agent_shares.py": 6,
     "server/identity/app/claim_release.py": 2,
     "server/identity/app/collections.py": 8,

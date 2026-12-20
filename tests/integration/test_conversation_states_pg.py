@@ -238,15 +238,20 @@ async def test_tombstones_skip_saved_and_tombstoned_messages_and_keep_the_newer_
     assert moved.version > first
 
 
-async def test_a_release_supersedes_the_saved_version(stores: str, ch_client: Any) -> None:
+@pytest.mark.parametrize("user", ["u", "-"])
+async def test_a_release_supersedes_the_saved_version(
+    stores: str, ch_client: Any, user: str
+) -> None:
+    """For the saver '-' too: its removing unsave names '-' as its releaser, and its job
+    names no user for a user erasure to find."""
     org = unique_org("states")
     key = ("t", "a", "m1")
-    assert await _save(org, key, "u")
+    assert await _save(org, key, user)
     async with pg.transaction() as conn:
-        head = await states.release_saved(conn, org, NS, key, user_id="u")
+        head = await states.release_saved(conn, org, NS, key, user_id=user)
         assert head is not None
         held = await states.publish(conn, org, NS, [head], held=True)
-    assert [j.payload["users"] for j in held] == [{"u": {}}]
+    assert [j.payload["users"] for j in held] == [{} if user == "-" else {user: {}}]
     await state_publish.send(held)
     stored = await _head(org, key)
     assert stored is not None
@@ -254,7 +259,7 @@ async def test_a_release_supersedes_the_saved_version(stores: str, ch_client: An
         "-",
         False,
         True,
-        "u",
+        user,
     )
     assert stored.released_ts == stored.ts
     assert _served(ch_client, org) == {"m1": ("-", False, False)}

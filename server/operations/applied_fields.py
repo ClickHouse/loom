@@ -69,6 +69,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "kind_options": "",
         "tags": "card",
     },
+    # As the add; a server whose card holds no examples answers `card` too, so
+    # `ignored_args` alone tells whether `examples` was applied.
     "knowledge.source.update": {
         "repo": "",
         "members_notified": "",
@@ -79,6 +81,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "optout_reaction": "",
         "authority": "card",
         "description": "card",
+        "examples": "",
         "item_descriptions": "card",
         "item_tags": "card",
         "kind_options": "",

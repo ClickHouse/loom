@@ -3,7 +3,8 @@ document source or a repository document set, with its item descriptions and tag
 (docs/features/knowledge.md, Source cards); the catalogue leg's reads of the copies its
 tags reach and of the state it keeps per card owner (`catalog_tags`); and
 `loom.knowledge_source_stats`, the items, copy counts and clocks the catalogue shows of
-each source, one generation per refresh (`catalog_stats`).
+each source, one generation per refresh (`catalog_stats`), and the last probe of a card's
+examples with the fields its source's last complete listing provided (`catalog_probe`).
 
 A source's card is keyed by its name and the source id it was written for, so a source
 re-added under the same name starts with a card of its own; a repository set's by
@@ -47,6 +48,7 @@ CARD_DEFAULTS: dict[str, Any] = {
     "item_descriptions": {},
     "item_tags": {},
     "authority": "unrated",
+    "examples": "[]",
 }
 ROW_COLUMNS = (
     "org",
@@ -66,7 +68,9 @@ CARD_COLUMNS = (*ROW_COLUMNS, *CARD_DEFAULTS)
 register(TABLE_CARDS, key=("org", "namespace", "card_key", "source_id"), columns=CARD_COLUMNS)
 ITEM_MAPS = ("item_descriptions", "item_tags")  # a card's largest columns
 STATE_TABLE = "loom.code_index_state"
-CARDS_FLEET_READ = 100_000  # not a setting: one row per repository set of the deployment
+# not a setting: rows of one deployment-wide card read, a card per repository set
+# (`repository_cards`) or per source card with examples (`cards_with_examples`)
+CARDS_FLEET_READ = 100_000
 # `catalog_card.item_key_of` over `source_uri`: `channel:<id>` of a chat address that
 # names a channel, else ''.
 _CHANNEL_SQL = f"splitByChar('/', substring(source_uri, {len(CHAT_PREFIX) + 1}))[2]"
@@ -98,6 +102,7 @@ class CardRow(TypedDict):
     item_descriptions: dict[str, str]
     item_tags: dict[str, list[str]]
     authority: str
+    examples: str
 
 
 def card_row(
@@ -380,7 +385,7 @@ TABLE_STATS = "loom.knowledge_source_stats"
 STATS_MIGRATION = 301  # the migration that creates the stats table
 STATS_READ_MAX = 100_000  # not a setting: rows one read of the stats returns, a statement's bound
 STATS_SOURCES_READ_MAX = 100_000  # not a setting: an org's sources one per-source read returns
-StatKind = Literal["item", "count", "clocks"]
+StatKind = Literal["item", "count", "clocks", "probe", "fields"]
 # Every column a stats row is written with but STAT_IDENTITY and the version (the column's
 # DEFAULT), with the value of a row that does not set it.
 STAT_DEFAULTS: dict[str, Any] = {
@@ -598,26 +603,26 @@ async def read_stats(
 Clocked = tuple[datetime, str]
 
 
-def _newest_clocks_where(where: str) -> str:
-    """A WHERE clause that keeps the newest clocks row of each (org, namespace, source id)
-    that `where`, which names the orgs, keeps: the newest times are found over the key's
-    columns, then the body is read of those rows alone, never of the older rows the TTL
-    keeps."""
-    clocks = f"kind = 'clocks' AND {where}"
+def _newest_where(where: str) -> str:
+    """A WHERE clause that keeps the newest row of each kind of each (org, namespace, source
+    id) that `where`, which names the kinds and the orgs, keeps: the newest times are found
+    over the key's columns, then the body is read of those rows alone, never of the older
+    rows the TTL keeps."""
     return (
-        f"{clocks} AND (org, namespace, source_id, computed_at) IN ("
-        f"SELECT org, namespace, source_id, max(computed_at) FROM {TABLE_STATS} WHERE {clocks}"
-        " GROUP BY org, namespace, source_id)"
+        f"{where} AND (org, namespace, source_id, kind, computed_at) IN ("
+        f"SELECT org, namespace, source_id, kind, max(computed_at) FROM {TABLE_STATS}"
+        f" WHERE {where} GROUP BY org, namespace, source_id, kind)"
     )
 
 
-def _newest_clocks_sql(where: str) -> str:
+def _newest_sql(where: str) -> str:
     # One row per source without FINAL: a retried insert carries its batch's deduplication
     # token, so ClickHouse keeps one copy, and two refreshes of a source, one after the
-    # other under its lease, never share a computed_at.
+    # other under its lease, never share a computed_at; of two probes that ran at once the
+    # newest stands.
     return (
         f"SELECT org, namespace, source_id, computed_at, body FROM {TABLE_STATS}"
-        f" WHERE {_newest_clocks_where(where)}"
+        f" WHERE {_newest_where(where)}"
         " LIMIT 1 BY org, namespace, source_id LIMIT {limit:UInt64}"
     )
 
@@ -641,12 +646,12 @@ async def newest_clocks_of(
 ) -> dict[tuple[str, str], Clocked]:
     """{(namespace, source id): newest clocks row} of `source_ids` in `namespaces`, which
     says when each source was last refreshed and which item and count generations stand.
-    No FINAL: a generation has one clocks row (`_newest_clocks_sql`)."""
+    No FINAL: a generation has one clocks row (`_newest_sql`)."""
     if not namespaces or not source_ids:
         return {}
     rows = await (ch or _default_client()).query_all(
-        _newest_clocks_sql(
-            "org = {org:String} AND namespace IN {nss:Array(String)}"
+        _newest_sql(
+            "kind = 'clocks' AND org = {org:String} AND namespace IN {nss:Array(String)}"
             " AND source_id IN {ids:Array(String)}"
         ),
         params={
@@ -671,7 +676,9 @@ async def newest_clocks(
     if not wanted:
         return {}
     rows = await (ch or _default_client()).query_all(
-        _newest_clocks_sql("org IN {orgs:Array(String)} AND namespace = home_namespace"),
+        _newest_sql(
+            "kind = 'clocks' AND org IN {orgs:Array(String)} AND namespace = home_namespace"
+        ),
         params={"orgs": wanted, "limit": STATS_SOURCES_READ_MAX * len(wanted)},
     )
     return _clocked(rows)
@@ -683,8 +690,96 @@ async def write_stats(rows: Sequence[StatRow], *, ch: _CHClient | None = None) -
         await (ch or _default_client()).insert(TABLE_STATS, [dict(r) for r in rows])
 
 
+async def newest_of(
+    org: str,
+    namespace: str,
+    source_ids: Sequence[str],
+    kinds: Sequence[StatKind],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, StatKind], Clocked]:
+    """{(source id, kind): newest row} of each of `kinds` of `source_ids` in `namespace`, in
+    one statement: a card's last probe and the fields its last complete listing provided.
+    No FINAL, as `_newest_sql`."""
+    ids, wanted = sorted(set(source_ids)), sorted(set(kinds))
+    if not ids or not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_id, kind, computed_at, body FROM {TABLE_STATS} WHERE "
+        + _newest_where(
+            "kind IN {kinds:Array(String)} AND org = {org:String} AND namespace = {ns:String}"
+            " AND source_id IN {ids:Array(String)}"
+        )
+        + " LIMIT 1 BY source_id, kind LIMIT {limit:UInt64}",
+        params={
+            "kinds": wanted,
+            "org": org,
+            "ns": namespace,
+            "ids": ids,
+            "limit": len(ids) * len(wanted),
+        },
+    )
+    return {(str(r["source_id"]), r["kind"]): (r["computed_at"], str(r["body"])) for r in rows}
+
+
+async def newest_probes(
+    orgs: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str, str], Clocked]:
+    """{(org, namespace, source id): newest probe row} of every source of `orgs`, within
+    the table's TTL: when each card's examples last ran and whether they flag it. A probe
+    row is in its source's own namespace, a mirrored source's too: it holds what a plain
+    reader of the namespace finds. One statement, bounded as `newest_clocks`."""
+    wanted = sorted(set(orgs))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        _newest_sql(
+            "kind = 'probe' AND org IN {orgs:Array(String)} AND namespace = home_namespace"
+        ),
+        params={"orgs": wanted, "limit": STATS_SOURCES_READ_MAX * len(wanted)},
+    )
+    return _clocked(rows)
+
+
+async def cards_with_examples(*, ch: _CHClient | None = None) -> dict[tuple[str, str, str], str]:
+    """{(org, namespace, source id): stored examples} of every source card of the
+    deployment that holds examples, at most CARDS_FLEET_READ: the cards the catalogue
+    leg's probe lane runs. FINAL before the filter, so a card whose examples were cleared
+    is none."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT org, namespace, source_id, examples FROM {TABLE_CARDS} FINAL"
+        " WHERE source_id != '' AND examples != '[]'"
+        " ORDER BY org, namespace, card_key LIMIT {limit:UInt32}",
+        params={"limit": CARDS_FLEET_READ},
+    )
+    return {
+        (str(r["org"]), str(r["namespace"]), str(r["source_id"])): str(r["examples"]) for r in rows
+    }
+
+
+FIELDS_READ_MAX = 1_000  # not a setting: distinct tag prefixes one read of a source's copies takes
+
+
+async def copy_fields(
+    org: str, namespace: str, *, tag: str, actor: str, ch: _CHClient | None = None
+) -> list[str]:
+    """The distinct prefixes of the tags on the live copies of `namespace` that carry the
+    ownership `tag` and that `actor` wrote, at most FIELDS_READ_MAX + 1, so the caller
+    tells a read the bound cut. FINAL: the prefixes of the newest versions, not of one a
+    later write replaced."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT splitByChar(':', t)[1] AS prefix FROM loom.documents FINAL"
+        " ARRAY JOIN tags AS t"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND superseded_at IS NULL"
+        " AND has(tags, {tag:String}) AND actor = {actor:String} AND position(t, ':') > 1"
+        " LIMIT {n:UInt32}",
+        params={"org": org, "ns": namespace, "tag": tag, "actor": actor, "n": FIELDS_READ_MAX + 1},
+    )
+    return [str(r["prefix"]) for r in rows]
+
+
 # The reasons a source breaks its contract, each read by one arm of `contract_incidents`.
-CONTRACT_REASONS = ("deletion_lag",)
+CONTRACT_REASONS = ("deletion_lag", "card_probe_failing")
 
 
 async def contract_incidents(
@@ -696,24 +791,30 @@ async def contract_incidents(
 ) -> list[dict[str, Any]]:
     """Every source of the org, newest first, that breaks its contract now, each once a
     reason ({namespace, source_id, source_name, reason, detail, computed_at}), at most
-    STATS_SOURCES_READ_MAX: `deletion_lag`, a source shown to every reader of its namespace
-    whose newest clocks row says it raises the deletion incident by now (its
-    `deletion_incident_at`, judged at read), the deletion bound in seconds the detail.
-    `scope` is a WHERE fragment on `namespace` with its `scope_params`
+    STATS_SOURCES_READ_MAX in all: `deletion_lag`, a source shown to every reader of its
+    namespace whose newest clocks row says it raises the deletion incident by now (its
+    `deletion_incident_at`, judged at read), the deletion bound in seconds the detail; and
+    `card_probe_failing`, a source whose newest probe row flags its card, that row's body
+    the detail. `scope` is a WHERE fragment on `namespace` with its `scope_params`
     (`collection_clause`), Loom's text, never a caller's. Whether each source is still
     active is the caller's to read, which cuts the rows to its own bound once the
     inactive ones are left out."""
-    newest = _newest_clocks_where(
-        f"org = {{org:String}} AND namespace = home_namespace AND {not_reserved_sql()}{scope}"
-    )
+    where = f"org = {{org:String}} AND namespace = home_namespace AND {not_reserved_sql()}{scope}"
+    clocks = _newest_where(f"kind = 'clocks' AND {where}")
+    probes = _newest_where(f"kind = 'probe' AND {where}")
     rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_id, source_name, reason, detail, computed_at FROM ("
         "SELECT namespace, source_id, source_name, 'deletion_lag' AS reason,"
         " toString(JSONExtractUInt(body, 'clocks', 'deletion', 'bound_s')) AS detail,"
-        f" computed_at FROM {TABLE_STATS} WHERE {newest}"
+        f" computed_at FROM {TABLE_STATS} WHERE {clocks}"
         " AND parseDateTime64BestEffortOrNull("
         "JSONExtractString(body, 'deletion_incident_at'), 3, 'UTC') <= now64(3)"
-        " ORDER BY computed_at DESC, namespace, source_name"
-        " LIMIT 1 BY namespace, source_id LIMIT {n:UInt32}",
+        " UNION ALL "
+        "SELECT namespace, source_id, source_name, 'card_probe_failing' AS reason,"
+        f" body AS detail, computed_at FROM {TABLE_STATS} WHERE {probes}"
+        " AND JSONExtractBool(body, 'failing'))"
+        " ORDER BY computed_at DESC, namespace, source_name, reason"
+        " LIMIT 1 BY namespace, source_id, reason LIMIT {n:UInt32}",
         params={**scope_params, "org": org, "n": STATS_SOURCES_READ_MAX},
     )
     return [dict(r) for r in rows]

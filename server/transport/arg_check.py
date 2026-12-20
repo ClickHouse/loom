@@ -23,7 +23,8 @@ defined in `server.operations.arguments`, which `skill.check` reads too.
 MCP's `loom_search` answer names one more: the `namespace` the screen dropped from the
 call (`search_ignored_block`).
 
-An identity field UTF-8 cannot encode is refused by name (`unencodable_identity`).
+An identity field UTF-8 cannot encode, and an org or a namespace name past its bound, is
+refused by its field's name (`unservable_name`).
 
 A call whose unread argument names cannot all be listed is refused
 (`unlisted_names_refusal`), so `ignored_args` always names every key the op did not read.
@@ -46,8 +47,10 @@ from pydantic import BaseModel, TypeAdapter
 from server.core.errors import ValidationError
 from server.core.hashing import valid_unicode
 from server.core.listed_names import names_fit
+from server.core.naming import sent_name_refusal
 from server.core.nesting import ANSWER_CUT, ANSWER_WRAP, MAX_NESTING, cut_copy, nests_past
 from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
+from server.transport._common import NAMESPACE_FIELDS
 
 
 def asks_namespace(op_name: str) -> bool:
@@ -58,12 +61,20 @@ def asks_namespace(op_name: str) -> bool:
     return op_name.startswith("tracker.")
 
 
-def unencodable_identity(args: Any) -> ValidationError | None:
-    """The 422 for a call whose identity field holds a lone surrogate (half of a UTF-16
-    pair, which JSON can carry and UTF-8 cannot encode), else None. It names the first
-    such field in alphabetical order and never the value: no stored row holds such a
-    name, and no ledger row can carry it. A value that is not a string is the model's to
-    refuse."""
+# The input fields in which a call names one org.
+ORG_FIELDS: tuple[str, ...] = ("org", "from_org")
+
+
+def unservable_name(args: Any) -> ValidationError | None:
+    """The 422 for a call no gate may read a name of, else None: an identity field that
+    holds a lone surrogate (half of a UTF-16 pair, which JSON can carry and UTF-8 cannot
+    encode), named first in alphabetical order, then an org (`ORG_FIELDS`) or a namespace
+    (`NAMESPACE_FIELDS`) past the bound a call may send (`sent_name_refusal`). It names the
+    field and never the value: no stored row holds a lone surrogate, and no limiter key,
+    cache entry, statement or ledger row is to hold a name past its bound. The bound is the
+    length alone, of a new name and of one in use: which names may start a namespace is
+    judged after it, where the name is registered (`namespace_autoregister.refuse_new_name`).
+    A value that is not a string is the model's to refuse."""
     if not isinstance(args, dict):
         return None
     for name in sorted(IDENTITY_KEYS):
@@ -74,6 +85,14 @@ def unencodable_identity(args: Any) -> ValidationError | None:
                 "cannot encode",
                 field=name,
             )
+    for name in ORG_FIELDS:
+        value = args.get(name)
+        if isinstance(value, str) and (reason := sent_name_refusal("org", value)):
+            return ValidationError(f"`{name}`: {reason}", field=name)
+    for name in NAMESPACE_FIELDS:
+        value = args.get(name)
+        if isinstance(value, str) and (reason := sent_name_refusal("namespace", value)):
+            return ValidationError(f"`{name}`: {reason}", field=name)
     return None
 
 

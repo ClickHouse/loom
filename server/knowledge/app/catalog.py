@@ -41,11 +41,12 @@ from server.knowledge.api.models_catalog import (
     KnowledgeCatalogInput,
     KnowledgeCatalogOutput,
     ModeView,
+    ProbeView,
     RungView,
     SourceCardSummary,
     WordView,
 )
-from server.knowledge.app import catalog_admin, catalog_stats, mirrors
+from server.knowledge.app import catalog_admin, catalog_probe, catalog_stats, mirrors
 from server.knowledge.app import source_access as access
 from server.knowledge.app.source_access import AccessSet
 from server.knowledge.domain import card_tags, kinds, modes
@@ -54,6 +55,8 @@ from server.knowledge.domain.catalog_card import (
     ShownVisibility,
     Viewer,
     counted_per_item,
+    missing,
+    named_fields,
     visible_item,
 )
 from server.knowledge.domain.coverage_state import source_state
@@ -74,7 +77,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import sources as source_store
-from server.knowledge.store.catalog import GenerationKey, ShownStat, StatKind
+from server.knowledge.store.catalog import Clocked, GenerationKey, ShownStat, StatKind
 from server.observability import degradations
 from server.observability.metrics import record_catalog_request
 from server.operations.base import Role
@@ -235,6 +238,44 @@ async def _stats(
     except Exception as e:  # noqa: BLE001 — the stats must not fail the cards
         degradations.partial(OP, "stats_unread", e)
         return None
+
+
+# {(source id, kind): newest row} of the `probe` and `fields` kinds.
+_Probes = Mapping[tuple[str, StatKind], Clocked]
+
+
+async def _probes(
+    org: str, namespace: str, srcs: Sequence[KnowledgeSource], want: _Want
+) -> _Probes | None:
+    """The newest probe and fields rows of the namespace's sources, kept in the namespace
+    for a mirrored one too; None when they could not be read."""
+    if not srcs or not want.has("probe"):
+        return {}
+    try:
+        return await catalog_store.newest_of(
+            org, namespace, [s.source_id for s in srcs], ("probe", "fields")
+        )
+    except Exception as e:  # noqa: BLE001 — the probe rows must not fail the cards
+        degradations.partial(OP, "stats_unread", e)
+        return None
+
+
+def _probe(
+    src: KnowledgeSource, summary: SourceCardSummary, rows: _Probes, card: CatalogCard
+) -> None:
+    """The card's examples, their last probe and the fields its source's last complete
+    listing did not provide, which a mirrored source's card never names. A probe made for
+    other examples is not shown, as before the first: its results index another list."""
+    card.examples = list(summary.examples)
+    ran = rows.get((src.source_id, "probe"))
+    probe = catalog_probe.parse_probe(ran[1]) if ran else None
+    if ran and probe and probe.examples_sha256 == catalog_probe.examples_sha256(summary.examples):
+        card.probe = ProbeView(
+            ran_at=as_aware_utc(ran[0]), failing=probe.failing, examples=list(probe.results)
+        )
+    if src.access == NAMESPACE_ACCESS and (listed := rows.get((src.source_id, "fields"))):
+        seen = catalog_probe.parse_seen(listed[1])
+        card.missing_fields = missing(named_fields(summary.examples), seen)
 
 
 async def _mirrored(
@@ -494,6 +535,7 @@ def _card(
     summary: SourceCardSummary,
     detail: Mapping[str, Any] | None,
     seen: _Seen,
+    probes: _Probes,
     *,
     want: _Want,
     lint: bool,
@@ -554,6 +596,8 @@ def _card(
         card.clocks = _clocks(src, clocks, detail or {}, viewer, now)
     if lint and want.has("card_lint"):
         card.card_lint = summary.card_lint
+    if want.has("probe"):
+        _probe(src, summary, probes, card)
     return card
 
 
@@ -606,14 +650,15 @@ async def _namespace_cards(
     async def admin() -> bool:  # the grants `_viewer` read
         return _admin(viewer)
 
-    summaries, details, stats = await asyncio.gather(
+    summaries, details, stats, probes = await asyncio.gather(
         catalog_admin.cards_of(srcs, op=OP, admin=admin, items=want.items, item_maps_for_all=True),
         _details(org, namespace, srcs),
         _stats(org, namespace, shared, want),
+        _probes(org, namespace, srcs, want),
     )
     if not summaries:  # `cards_of` answers {} for sources it could not read
         out.left("cards_unread", namespace)
-    if details is None or stats is None:
+    if details is None or stats is None or probes is None:
         out.left("sources_unread", namespace)
     held, (rows, cut) = details or {}, stats or ({}, False)
     mirrored = await _mirrored(
@@ -634,6 +679,7 @@ async def _namespace_cards(
                 summary,
                 held.get(src.name),
                 seen,
+                probes or {},
                 want=want,
                 lint=lint,
                 now=now,
@@ -788,7 +834,8 @@ async def contract_incidents(
     """Up to `limit` of the org's active sources that break their contract now, newest
     first (`catalog_store.contract_incidents`): a source removed since its last refresh,
     or one of a deactivated namespace, which no pass refreshes, is none, and is left out
-    before the rows are cut to `limit`. The sources are read without their secrets,
+    before the rows are cut to `limit`. A failing probe's detail is its line, such as
+    "1 of 3 examples found nothing". The sources are read without their secrets,
     items or options (`coverage_sources_in`)."""
     rows = await catalog_store.contract_incidents(org, scope=scope, scope_params=scope_params)
     if not rows:
@@ -801,4 +848,9 @@ async def contract_incidents(
         source_store.inactive_namespaces([(org, ns) for ns in namespaces]),
     )
     active = {(s.namespace, s.source_id) for s in sources if (org, s.namespace) not in inactive}
-    return [r for r in rows if (r["namespace"], r["source_id"]) in active][:limit]
+    kept = [r for r in rows if (r["namespace"], r["source_id"]) in active][:limit]
+    for r in kept:
+        if r["reason"] == "card_probe_failing":
+            probe = catalog_probe.parse_probe(str(r["detail"]))
+            r["detail"] = probe.line() if probe else ""
+    return kept

@@ -76,7 +76,10 @@ from server.operations.base import Operation, Role
 
 
 def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
-    named = ["members_notified"] if input.members_notified else []
+    # The refusal says what to do for the first field: a confirmation names its own place.
+    named = ["confirm_channels"] if input.confirm_channels else []
+    if input.members_notified:
+        named.append("members_notified")
     # A new reaction removes stored threads; clearing one ('' or ':') removes nothing.
     if input.optout_reaction and input.optout_reaction.strip(" :"):
         named.append("optout_reaction")

@@ -144,6 +144,39 @@ the markers with the table's other rows.
 On the dashboard, the Documents page's Sources button opens the sources of the namespace or
 collection in view; the repository card keeps its own.
 
+### A repository's own documents in a collection
+
+A repository's Markdown files are no source: the code ingest pass writes them from the
+mirror it holds ([Markdown files as documents](../features/code-index/repositories.md#markdown-files-as-documents)).
+Its option can name a collection instead of the trunk code namespace, and the pass takes
+the place a source takes:
+
+- The collection is checked as a source's namespace is (`sources.place_refusal`): a
+  personal, inactive or unknown one takes no documents. `code.repo.set_documents` answers
+  such a collection, and one the caller does not administer, as a missing namespace; the
+  pass, finding it so later, writes and retires nothing and records
+  `collection_unavailable`.
+- In a collection the pass reads only its own addresses, `repo-doc:<repo id>:`, under its
+  own actor, so it never retires a source's copies or another repository's documents.
+  In the trunk, which belongs to one repository, it reads every address it wrote.
+- A move between namespaces retires first and writes after, across passes when the
+  budget runs out; the head row's `leaving` lists each (namespace, repository id) still
+  to retire, so a cut pass resumes and the repository's removal waits
+  (`DOCUMENTS_PLACED`). A move keeps no per-document setting: those settings belong to
+  the namespace the document was in.
+- Every branch of a remote writes the same addresses. A branch that stopped being the
+  trunk drops from its `leaving` list a collection the trunk's head row names under the
+  same id, and leaves one the trunk's option writes into alone until then, so it never
+  retires the documents the trunk's pass wrote there.
+- A document in a collection is placed: anchoring reads it as scoping no repository
+  (`scope_via` `placed`), so no anchor, mark or automatic anchor follows it, and the
+  repository's anchor switches keep governing only the documents that scope it.
+- The repository's document set card follows the documents
+  (`catalog_admin.repository_card`), so the collection's catalogue describes the set where
+  it is read. The card moves in the same checked write as any card field the call sends,
+  so a refused field moves nothing, and the repository's removal takes it back from the
+  collection before the erasure of its namespace.
+
 ### A file a required suite holds
 
 A file whose write a [required regression suite](regression-suites.md#every-write-of-a-document)
@@ -3018,6 +3051,19 @@ them only at the next turn. A list or inspect answer, which builds the notice, c
 waiting channels itself, from the entries and the confirmations against the notice as it
 reads now, so a confirmation or a notice change shows at once. A channel item the patterns match is read as the item.
 
+Three readers take the waiting channels from the sync state. The namespace worklist's
+`channel_pending_notice` kind lists each one to an admin of the namespace, from the
+entries less the confirmations given since each began to wait
+(`slack_follow.waiting`), and leaves out at once a named channel the current patterns no
+longer match, so neither a confirmation nor a new `exclude` pattern waits for a turn.
+`ops.incidents` reads `follow_pending_oldest` of the org's served Slack sources and
+names each whose oldest wait began
+`knowledge_source_pending_notice_incident_days` ago or earlier (`notice_waiting`). Under
+the Postgres authority that read casts only the extracted `follow_pending_oldest` object
+to `jsonb`, as the rest of the detail may hold text `jsonb` refuses. The gauge
+`loom.knowledge.slack_follow_lag_seconds` reads the same time for its `notice_overdue`
+check, the seconds past that bound.
+
 ### Reading and following a channel
 
 A readable channel has two legs, each listing whole UTC days of `conversations.history`
@@ -3409,7 +3455,7 @@ source's turns come once per sweep of the rotation rather than once per pass, it
 times stop advancing, and `LoomSlackFollowBehind` fires; the remedies are more Slack apps,
 a longer `knowledge_source_sync_max_pass_seconds`, or a shorter
 `knowledge_source_sync_full_interval_seconds` ([sizing](../guides/slack-channels.md#sizing)).
-The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`)
+The gauge `loom.knowledge.slack_follow_lag_seconds` (`check`: `walk` or `recent_replies`; `notice_overdue` is the notice wait described above)
 reads the oldest follow time of the active Slack sources from their sync state. Under the
 Postgres authority the source sync worker reads those times from Postgres after each pass,
 since the ClickHouse rows are the first boot's frozen copy. The process that runs the

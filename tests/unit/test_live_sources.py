@@ -45,6 +45,7 @@ from server.live.app import sources as handlers
 from server.live.domain import checks
 from server.live.domain.model import LegFailure, Limits, SourceRow
 from server.live.store import remote_clickhouse, sources
+from server.live.store import specs as spec_store
 from server.settings import settings
 from tests.fixtures.live.engine import Hang, ScriptedEngine
 from tests.fixtures.live.registrations import leg, operation, reach
@@ -259,6 +260,12 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     async def row_reach(org: str, ns: str, role: Any = None) -> bool | None:
         return True
 
+    class NoSpecs:
+        """The spec store's reads: no spec rows."""
+
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            return []
+
     for name, fake in {
         "head": head,
         "next_version": next_version,
@@ -280,6 +287,7 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[Store]:
     monkeypatch.setattr(remote_clickhouse, "connection", connection)
     monkeypatch.setattr(remote_clickhouse, "query", s.target.query)
     monkeypatch.setattr(authz, "row_reach", row_reach)
+    monkeypatch.setattr(spec_store, "_default_client", NoSpecs)
     yield s
 
 
@@ -878,6 +886,7 @@ async def test_admin_row_carries_edit_fields(store: Store, monkeypatch: pytest.M
         "cluster_reads",
         "active_spec",
         "pending_spec",
+        "operations",
     }
 
 
@@ -1112,7 +1121,9 @@ async def test_no_password_anywhere(store: Store, caplog: pytest.LogCaptureFixtu
         (_first(credential=canary), added),
         (_rotate(credential=canary), rotated),
     ):
-        texts.append(json.dumps(handlers.audit_subject(request, response), default=str))
+        subject = handlers.audit_subject(request, response.model_dump(mode="json"))
+        assert subject["generation"] == response.generation
+        texts.append(json.dumps(subject, default=str))
         texts.append(repr(request))
     texts += [repr(SourceRow.of(store.rows[-1]))]
     for record in caplog.records:

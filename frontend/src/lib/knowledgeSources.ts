@@ -6,7 +6,7 @@
 
 import { PROVIDER_LABELS } from "./connections";
 import { NotAppliedError, notApplied } from "./notApplied";
-import { listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
+import { fmtInt, listTimeTitle, momentAhead, relativeTime, sentenceCase, utcDate } from "./format";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
 import { wieldedRoles } from "./role";
@@ -161,6 +161,26 @@ export interface KnowledgeSourceChannel {
   /** A channel the follow item found: pending_notice, reading, stopped, follow_capped or
    *  overlap; "" or absent for a channel the source names. */
   follow?: string;
+  /** With `follow`: when the follow item first matched the channel, when it began to wait
+   *  for its notice and when its notice was confirmed, ISO UTC; "" when not. */
+  followed_since?: string;
+  pending_since?: string;
+  confirmed_at?: string;
+}
+
+/** A Slack source's follow item and how its last resolution went, as list and inspect
+ *  answer it to a caller shown the items; null without a follow item. */
+export interface KnowledgeSourceFollow {
+  include: string[];
+  exclude: string[];
+  resolved_at: string;
+  read: string;
+  /** The channels waiting for their notice, and since when the longest has waited. */
+  pending: number;
+  oldest_pending_since: string;
+  skipped_count: number;
+  skipped: string[];
+  overlap: string[];
 }
 
 /** Documents by item type, as a retention preview and a pending change count them. */
@@ -365,6 +385,8 @@ export interface KnowledgeSource {
   /** A slack source's channels, its days of earlier threads and the notice to post in
    *  them; absent on any other source and from an older server. */
   channels?: KnowledgeSourceChannel[];
+  /** A slack source's follow item; null without one, absent from an older server. */
+  follow?: KnowledgeSourceFollow | null;
   backfill_days?: number | null;
   /** The backfill window in days, or the source retention when shorter, which counts back
    *  from today, not from a channel's `read_from`; each channel's `read_floor` is the day it
@@ -2092,6 +2114,10 @@ export interface SourceForm {
   membersNotified: boolean;
   /** slack: a contact for removal requests, added to the notice shown; never sent. */
   contact: string;
+  /** slack: Follow channels, and its include and exclude patterns as typed, one a line. */
+  follow: boolean;
+  followInclude: string;
+  followExclude: string;
   /** Held in the dialog only: sent with add, never shown back. */
   credential: string;
   /** Shared credential only: whether decisions are mined from the documents. */
@@ -2138,6 +2164,9 @@ export function emptySourceForm(): SourceForm {
     backfillDays: "30",
     membersNotified: false,
     contact: "",
+    follow: false,
+    followInclude: "",
+    followExclude: "",
     credential: "",
     mineDecisions: true,
     repo: "",
@@ -2260,6 +2289,102 @@ const CLIENT_RE = /^https:\/\/app\.slack\.com\/client\/T[A-Za-z0-9]{6,20}\/(C[A-
 const MESSAGE_LINK_RE = /\/p\d{16}|thread_ts=/;
 /** A slack source's channels: the server's MAX_SLACK_CHANNELS. */
 export const MAX_SLACK_CHANNELS = 50;
+/** A follow item's patterns in each of its lists, and one pattern: the server's
+ *  MAX_FOLLOW_GLOBS and _GLOB_RE (MAX_GLOB_CHARS characters at most). */
+export const MAX_FOLLOW_GLOBS = 20;
+export const FOLLOW_GLOB_RE = /^[a-z0-9_*?-]{1,100}$/;
+/** The channels one update confirms: the server's MAX_CONFIRM_CHANNELS. */
+export const MAX_CONFIRM_CHANNELS = 100;
+/** The channels the waiting list and the confirm dialog show a page. */
+export const CHANNEL_PAGE = 50;
+
+/** The patterns typed one a line, as the server stores them: trimmed, lower-cased, each
+ *  once, empty lines left out. */
+export function followPatterns(text: string): string[] {
+  return [
+    ...new Set(
+      text
+        .split(/\r?\n/)
+        .map((line) => line.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/** A follow item of the patterns typed. */
+export function followItem(include: string, exclude: string): { type: "follow"; include: string[]; exclude: string[] } {
+  return { type: "follow", include: followPatterns(include), exclude: followPatterns(exclude) };
+}
+
+/** What the server would refuse in one list of patterns, each line named by its number. */
+function patternListProblems(label: string, text: string): string[] {
+  const problems: string[] = [];
+  text.split(/\r?\n/).forEach((line, index) => {
+    const pattern = line.trim().toLowerCase();
+    if (!pattern || FOLLOW_GLOB_RE.test(pattern)) return;
+    problems.push(
+      pattern.length > 100
+        ? `${label}, line ${index + 1}: at most 100 characters.`
+        : `${label}, line ${index + 1}: use a-z, 0-9, -, _, * and ?.`,
+    );
+  });
+  if (followPatterns(text).length > MAX_FOLLOW_GLOBS) problems.push(`${label}: at most ${MAX_FOLLOW_GLOBS} patterns.`);
+  return problems;
+}
+
+/** What the server would refuse in a follow item's patterns; [] when it takes them. */
+export function followPatternProblems(include: string, exclude: string): string[] {
+  return [...patternListProblems("Include", include), ...patternListProblems("Exclude", exclude)];
+}
+
+/** A source's follow item from its items: its patterns, or null without one. */
+export function storedFollowItem(items: readonly Record<string, unknown>[] | undefined): {
+  include: string[];
+  exclude: string[];
+} | null {
+  const item = (items ?? []).find((i) => i.type === "follow");
+  if (!item) return null;
+  const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  return { include: list(item.include), exclude: list(item.exclude) };
+}
+
+/** Whether a slack form follows channels by name and names none, so its add needs no
+ *  statement: nothing of a followed channel is read before its notice is confirmed. */
+export function slackFollowOnly(f: SourceForm): boolean {
+  return f.kind === "slack" && f.follow && slackChannelIds(f.channels).length === 0;
+}
+
+/** The `follow` states of the channels the waiting list shows, and is shown for. */
+export const WAITING_STATES: readonly string[] = ["pending_notice"];
+
+/** The waiting list's heading in a source's details, which the form, the work list and the
+ *  CLI's words name. */
+export const WAITING_HEADING = "Channels waiting for their notice";
+
+/** How to settle a waiting channel without reading it, wherever waiting channels are
+ *  listed. */
+export const SETTLE_WITHOUT_READING =
+  "Not to be read? Remove the app from the channel (it leaves this list after two syncs, nothing read), or add an exclude pattern.";
+
+/** A source's channels waiting for their notice, the longest waiting first. */
+export function waitingChannels(source: Pick<KnowledgeSource, "channels">): KnowledgeSourceChannel[] {
+  return (source.channels ?? [])
+    .filter((c) => WAITING_STATES.includes(c.follow ?? ""))
+    .sort((a, b) => (a.pending_since ?? "").localeCompare(b.pending_since ?? "") || a.name.localeCompare(b.name));
+}
+
+/** A Slack row's note of the channels waiting for their notice; "" when none waits. */
+export function waitingNote(source: Pick<KnowledgeSource, "kind" | "follow">): string {
+  const n = source.kind === "slack" ? (source.follow?.pending ?? 0) : 0;
+  return n > 0 ? `${fmtInt(n)} waiting` : "";
+}
+
+/** The count a reader below the place's administrator is shown of the waiting channels. */
+export function waitingCountLine(n: number): string {
+  return n === 1
+    ? "1 channel waits for an admin to confirm its notice."
+    : `${fmtInt(n)} channels wait for an admin to confirm their notice.`;
+}
 /** The most days of earlier threads a slack source reads: the server's MAX_BACKFILL_DAYS. */
 export const MAX_BACKFILL_DAYS = 3650;
 /** A slack form's backfill window refused: outside 0 to MAX_BACKFILL_DAYS. */
@@ -2285,10 +2410,12 @@ export function slackChannelIds(text: string): string[] {
   });
 }
 
-/** What keeps a slack form's channels and window from being checked. */
+/** What keeps a slack form's channels, follow patterns and window from being checked: a
+ *  source with Follow channels on may name no channel. */
 function slackProblems(f: SourceForm): string[] {
   const ids = slackChannelIds(f.channels);
-  const problems = ids.length === 0 ? ["Add at least one channel."] : [];
+  const problems = ids.length === 0 && !f.follow ? ["Add at least one channel."] : [];
+  if (f.follow) problems.push(...followPatternProblems(f.followInclude, f.followExclude));
   if (ids.length > MAX_SLACK_CHANNELS) problems.push(`At most ${MAX_SLACK_CHANNELS} channels.`);
   for (const line of ids.filter((id) => !CHANNEL_ID_RE.test(id))) {
     problems.push(
@@ -2436,9 +2563,19 @@ function sourceConfig(f: SourceForm): Record<string, unknown> {
 
 /** Whether anything but the kind was typed, so the problems list can wait. */
 export function sourceFormTouched(f: SourceForm): boolean {
-  return [f.name, f.links, f.folders, f.projects, f.pages, f.databases, f.meetings, f.channels, f.credential].some(
-    (v) => v !== "",
-  );
+  return [
+    f.name,
+    f.links,
+    f.folders,
+    f.projects,
+    f.pages,
+    f.databases,
+    f.meetings,
+    f.channels,
+    f.followInclude,
+    f.followExclude,
+    f.credential,
+  ].some((v) => v !== "");
 }
 
 /** Preserve each selected address; the server resolves and checks its provider and type. */
@@ -2466,7 +2603,10 @@ export function sourceAddBody(org: string, namespace: string, f: SourceForm, dry
       namespace,
       name: normalisedName(f.name),
       kind: f.kind,
-      items: slackChannelIds(f.channels).map((id) => ({ type: "channel", id })),
+      items: [
+        ...slackChannelIds(f.channels).map((id) => ({ type: "channel", id })),
+        ...(f.follow ? [followItem(f.followInclude, f.followExclude)] : []),
+      ],
       credential: f.credential.trim(),
       backfill_days: Number(f.backfillDays.trim()),
       members_notified: f.membersNotified,

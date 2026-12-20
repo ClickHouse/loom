@@ -287,7 +287,8 @@ def create_collection_sql(name: str, keys: Sequence[str]) -> str:
 
 
 def alter_collection_sql(name: str, keys: Sequence[str]) -> str:
-    """Every key again: a DSN moved to another database moves the collection with it."""
+    """The keys again, each set over its old value; a key `keys` leaves out keeps the value
+    it had."""
     return f"ALTER NAMED COLLECTION `{name}` SET {', '.join(keys)}"
 
 

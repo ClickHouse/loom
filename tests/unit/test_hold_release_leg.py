@@ -1165,6 +1165,7 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "tags_rewritten": 7,
         "tags_pending": 2,
         "cards_refreshed": 0,
+        "cards_probed": 0,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30

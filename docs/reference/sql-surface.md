@@ -433,12 +433,20 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper
-  (`named_collections_storage.type`), so that every replica holds the same password.
+  (`named_collections_storage.type`), so that every replica holds the same password. A
+  replica logs in with the old password until the collection's change reaches it, so when a
+  replica fails to connect to Postgres, Loom makes the tables again and reads them again,
+  three reads at most, 5 s apart: a replica that cannot reach Postgres fails the setup on
+  the third read.
 - ClickHouse reaches Postgres at the first host of `LOOM_PG_DSN`, or at
   `LOOM_SQL_SURFACE_PG_HOST`, with the DSN's `sslmode`; `verify-ca` and `verify-full` need
   the CA, from the file the DSN's `sslrootcert` names or from `LOOM_SQL_SURFACE_PG_CA_PEM`.
-  Each `loom migrate` writes all of it into the collection again, the DSN's database
-  included, so a Postgres restored under another database name is read from then on.
+  Each `loom migrate` writes every key it has a value for into the collection again, the
+  DSN's database included, so a Postgres restored under another database name is read from
+  then on. A key it no longer has a value for, an `sslmode` the DSN dropped or a CA neither
+  source names, stays in the collection until an admin deletes it, with
+  `ALTER NAMED COLLECTION <database>_sql_surface DELETE sslmode` (or `sslrootcert_pem`),
+  and runs `loom migrate` again, which makes the three tables again from the collection.
 - Last, Loom logs in as the surface's probe user, `loom_sql_surface_probe_<id>` (a name
   `loom sql-access` refuses), which holds the six views and no scope row, and reads each
   view: an error or a row fails the setup. When the probe cannot run (`LOOM_CH_USER` lacks
