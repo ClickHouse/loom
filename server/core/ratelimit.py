@@ -72,12 +72,13 @@ _OP_CLASS_OVERRIDES: dict[str, str] = {
     # row of the skill, and a part holds every org's skills: its own bucket, sized by
     # that rewrite and not by the request.
     "skill.delete": "skill.delete",
-    # A worker subject's reads (its poll for a turn, a page of what its source holds)
-    # and its writes (an upload, a commit): their own buckets, so a fleet of workers
-    # never spends a namespace's knowledge.add budget, and a poll storm never refuses a
-    # commit.
+    # A worker subject's reads (its poll for a turn, a page of what its source holds, a
+    # renewal of its turn's upstream share) and its writes (an upload, a commit): their
+    # own buckets, so a fleet of workers never spends a namespace's knowledge.add
+    # budget, and a poll storm never refuses a commit.
     "knowledge.source.worker.claim": "source.worker.poll",
     "knowledge.source.worker.stored": "source.worker.poll",
+    "knowledge.source.worker.renew": "source.worker.poll",
     "knowledge.source.worker.put": "source.worker.write",
     "knowledge.source.worker.commit": "source.worker.write",
     # A client's reports of its run's live state: their own bucket, so reports never
@@ -114,18 +115,17 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # the whole namespace (knowledge.dedup_list groups every live document, and on request
 # every live chunk, by content hash), so the tight bucket bounds it. knowledge.grep stays
 # there too: it scans the text of the documents of the namespaces it names. Every op named
-# here is `read_only` except eleven that change nothing. Nine are idempotent and read above
-# the viewer floor: the three knowledge.suites reads, knowledge.gaps.list,
-# knowledge.query_history.list and knowledge.source.worker_profiles (admin);
-# knowledge.corrections.get and knowledge.corrections.list (writer); and
-# knowledge.source.worker_resources (writer), where a person pages and searches an
-# account several times in a row, and the worker channel's four slots bound each call.
-# Two are not idempotent, so that an answer is never replayed:
-# knowledge.source.push_status (admin) and knowledge.source.worker_assign_preview (admin).
-# With the preview here, a dialog that previews before each save leaves the bucket the
-# assignment itself draws on full.
+# here is `read_only` except eleven that change nothing and read above the viewer floor:
+# the three knowledge.suites reads, knowledge.gaps.list, knowledge.query_history.list,
+# knowledge.source.worker_profiles, knowledge.source.push_status and
+# knowledge.source.worker_assign_preview (admin); knowledge.corrections.get and
+# knowledge.corrections.list (writer); and knowledge.source.worker_resources (writer),
+# where a person pages and searches an account several times in a row, and the worker
+# channel's four slots bound each call. With the preview here, a dialog that previews
+# before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
+        "knowledge.catalog",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
         "knowledge.covering",

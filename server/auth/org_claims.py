@@ -33,6 +33,7 @@ from server.core.errors import (
     LoomServerError,
     WrongCellError,
 )
+from server.core.naming import sent_name_refusal
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -353,7 +354,9 @@ async def _checked(form: dict[str, str], address: str) -> org_admins.Claimable |
     if await _failed_by_address.blocked(address):
         return _page("<h2>Too many tries from here</h2><p>Try again in 15 minutes.</p>", 429)
     org, claim, email = (form.get(k, "").strip() for k in ("org", "claim", "email"))
-    found = await org_directory().claimable(org) if org else None
+    # An org name past the bound a call may send is no org's: the directory is not asked.
+    named = bool(org) and not sent_name_refusal("org", org)
+    found = await org_directory().claimable(org) if named else None
     claim_email = email if found is not None and found.binds_email else ""
     if found is None or not found.admits(claim, claim_email):
         await _failed_by_address.record(address)
@@ -745,7 +748,7 @@ async def _redeem_for_email(
             )
         # The checks a sign-in makes: an offboarded person's account can still be active,
         # and a subject that cannot sign in gets no org admin row either.
-        if await subjects_revoked([subject], issued_at=int(time.time())) or (
+        if await subjects_revoked([subject], issued_at=int(time.time()), org=org) or (
             await scim.refuses_subject(subject, org=org, verified_email=ident)
         ):
             return _page(

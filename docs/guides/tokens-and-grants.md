@@ -37,7 +37,7 @@ refuses to start with it (except the `make dev` stack).
 
 | Flag                       | Default      | Meaning                                                                                                                                                                                                                                                                                                                                                               |
 | -------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name and a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) are refused.                                                                                                                                                                                             |
+| `--subject`                | _(required)_ | The principal (`sub`), recorded on every ledger row. `-`, an empty or padded name, a grant principal's spelling (`user:`, `group:`, `agent:`, `everyone`) and `unmapped:` are refused.                                                                                                                                                                                |
 | `--org`                    | _(required)_ | The org. `*` is a cross-org wildcard.                                                                                                                                                                                                                                                                                                                                 |
 | `--namespaces`             | none         | Readable namespaces, space- or comma-separated; `*` reads every namespace of the org. `-` names no namespace and is refused. Exclusive with `--namespace-role`.                                                                                                                                                                                                       |
 | `--roles`                  | `writer`     | `viewer`, `writer` and/or `admin`, applied to every namespace the token names.                                                                                                                                                                                                                                                                                        |
@@ -98,9 +98,12 @@ it: the client refuses it when it is built, and a command ends with a line
 that says how to write the address or, for `loom init` and `loom demo`, that
 the address holds a credential. A bot login of the Python SDK is refused the
 same way when it is built. A session of the Python or TypeScript SDK stored
-under an address that holds an `@` is sent nothing: reading its token, a call
-through it and a `loom` command that takes it name the `loom login` to run
-again, and signing out forgets it without asking the server.
+under an address that holds an `@`, or `%40` in its host part, is sent
+nothing: reading its token, a call through it and a `loom` command that takes
+it name the `loom login` to run again, and signing out forgets it without
+asking the server. The TypeScript SDK leaves the host part to `URL`, the
+parser its requests are sent with: a session stored under an address that
+holds `%40` and that `URL` does not read is sent nothing.
 
 A command `loom` prints for you to run next repeats the `--server` you gave as
 the address without any `user:password@`, query or fragment. Where it cannot
@@ -132,7 +135,7 @@ loom mint-token --service-account --subject sa:ci --org acme \
 
 | Claim                                                  | Meaning                                                                                                                                                                                                                                       |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`. A token whose `sub` is `-`, is empty or has whitespace around it, or is spelled like a grant principal is refused (401 `AUTH_INVALID`).                  |
+| `sub`                                                  | The principal. Service-account subjects created from the dashboard start with `sa:`. A token whose `sub` is `-`, is empty or has whitespace around it, or is spelled like a grant principal or `unmapped:` is refused (401 `AUTH_INVALID`).   |
 | `org`                                                  | The org; `*` reaches every org.                                                                                                                                                                                                               |
 | `namespaces`                                           | The readable set, in order; `["*"]` reads every namespace of the org.                                                                                                                                                                         |
 | `roles`                                                | The flat role list, applied to every readable namespace.                                                                                                                                                                                      |
@@ -210,8 +213,8 @@ Grants carry only `viewer`, `writer` or `admin`, and so do tokens, except a
 `loom mint-token --platform-admin --subject sa:<name> --ttl-days <n>`, which refuses a token
 that never expires. The role spans every org, so `/v1/admin/bots.create` registers such a
 bot only for a person every org of the namespace directory, and on a cell every org the
-cell holds, admits, and an operator on the host registers it otherwise
-(`loom bot create --platform-admin`).
+cell holds, admits ([whom an org admits](../operations/sso.md#platform-admins)), and an
+operator on the host registers it otherwise (`loom bot create --platform-admin`).
 
 ### Org admins
 
@@ -694,7 +697,10 @@ resolves to `approval`, which takes their request.
 
 A request waits for an admin of the namespace: `grants.pending_for_me` lists it to each of
 them, the dashboard's pending-approvals bell shows it, and, when the server sends mail, the
-first four are emailed. A namespace can have no admin: one registered by its first write (a
+first four are emailed. From a terminal, `loom namespace requests` lists the requests you
+may decide, `loom namespace approve <ns> <subject>` approves one (`--role` gives another
+role) and `loom namespace deny <ns> <subject>` denies one; `loom worklist` ends with how
+many wait. A namespace can have no admin: one registered by its first write (a
 harness or bot writing to a new name), or one whose last admin's grants were revoked when
 their account was erased. A request there waits on the org's admins instead, who can adopt the
 namespace (`POST /v1/admin/namespace.adopt`): `grants.pending_for_me` lists it, marked
@@ -970,7 +976,9 @@ person sign up again, under a new subject.
 `X-Loom-On-Behalf-Of: <subject>`: the call runs as that subject and every ledger row records
 the real caller in `impersonated_by`. A subject spelled like a grant principal (`user:`,
 `group:`, `agent:`, `everyone`, in any case, bare or after a `/`) is refused: end users are
-signed in by their own issuer. `-` is refused too (403): it stands for no caller, and a
+signed in by their own issuer. So is one spelled `unmapped:`, which
+[a read receipt](../architecture/read-receipts.md#an-unmapped-person) keeps for a person
+with no Loom account. `-` is refused too (403): it stands for no caller, and a
 call that names it is not run as the trusted caller itself. A grant principal's spelling
 is no directory address either, nor is a service account's subject (`sa:`, in any case):
 `loom sso link` refuses it (422), and a sign-in whose provider sends it has no verified
@@ -1116,7 +1124,8 @@ those tokens and of the subject's sign-in sessions it ends. Run again, it writes
 says the subject is already revoked: the first revocation's reason and author stay. A
 platform admin every org admits does the same with `POST /v1/admin/revoke_subject`
 ([Deprovisioning without SCIM](../operations/sso.md#deprovisioning-without-scim)); one that
-an org refuses is answered 403 `AUTH_INSUFFICIENT` for a subject that is not an end user's.
+an org refuses ([whom an org admits](../operations/sso.md#platform-admins)) is answered 403
+`AUTH_INSUFFICIENT` for a subject that is not an end user's.
 A platform admin reads
 the revocations with `GET /v1/admin/revocations`, narrowed to one subject with
 `?subject=<subject>`. The route leaves out a row that names an org that refuses the caller

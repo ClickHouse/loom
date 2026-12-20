@@ -1,8 +1,8 @@
 """Knowledge plane operations.
 
-Chunking is configurable via `knowledge_chunk_size` /
-`knowledge_chunk_stride` settings; short payloads are one chunk per doc,
-sliding-window kicks in past the configured size threshold.
+A document is cut into windows sized in the serving embedder's tokens per content class
+(`knowledge_window_tokens_<class>`, `knowledge_window_stride_share`); a short one is one
+window.
 """
 
 from __future__ import annotations
@@ -23,7 +23,14 @@ from pydantic import (
 
 from server.code.domain.index.remote import RepoReference
 from server.core.naming import NAMESPACE_MAX_LEN
-from server.core.read_envelope import Coverage
+from server.core.read_envelope import (
+    Applied,
+    Coverage,
+    CoverageNotes,
+    CoverageView,
+    SourceCoverage,
+)
+from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -68,6 +75,7 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_KEY_CHARS_MAX,
     PROPERTY_VALUE_CHARS_MAX,
 )
+from server.knowledge.domain.lifecycle import LifecycleOption
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.write_outcome import (
@@ -77,7 +85,9 @@ from server.knowledge.domain.write_outcome import (
     DocumentCurrent,
     Outcome,
 )
+from server.live.domain.model import LegResult
 from server.memory.api.models_crud import CodeLink
+from server.memory.domain.read_receipts import ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -530,10 +540,13 @@ class KnowledgeSearchInput(BaseModel):
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
     # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
-    # filter.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # filter. A blank tag is dropped.
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` on the chunk's document instead of any one; default off.
     tags_every: bool = False
+    # Leave out chunks whose document carries any one of these tags, exact case, at most
+    # 64; empty (the default) leaves none out. A blank tag is dropped.
+    exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
     # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
     # the source's date. Unset = any age.
     since_seconds: int | None = None
@@ -588,7 +601,7 @@ class KnowledgeSearchInput(BaseModel):
     lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0)
     # Needle reads: also return, per hit, the two-sentence
     # window of the chunk nearest the query as `span`, so a caller after one
-    # fact reads a sentence instead of a 1,500-character section. One extra
+    # fact reads a sentence instead of the whole chunk. One extra
     # batched embed call over the returned hits' windows; the chunk is kept.
     narrow_spans: bool = False
     # List every cited turn of a meeting or chat hit, up to 20, instead of the first and
@@ -626,7 +639,8 @@ class KnowledgeSearchInput(BaseModel):
     )
     # Reranker for the fused head: "" = the deployment default
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
-    # "builtin:cohere[:<model>]" or an endpoint name in LOOM_RERANK_ENDPOINTS_JSON (no URL).
+    # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
+    # LOOM_RERANK_ENDPOINTS_JSON (no URL).
     rerank: RerankName = ""
     # Rank this request by brute force even where a namespace's index is on: slower,
     # highest recall. Default false.
@@ -654,6 +668,13 @@ class KnowledgeSearchInput(BaseModel):
             "each. Empty runs no live search."
         ),
     )
+    # How much the coverage block lists: `summary` keeps it within 1,000 characters,
+    # `full` lists every source and namespace; default `summary`.
+    coverage: CoverageView = "summary"
+    # How hits of archived sources and namespaces rank: `include` (the default) keeps
+    # their rank, `down_rank` multiplies their score by the namespace's factor,
+    # `exclude_archived` leaves them out and counts them in coverage.
+    lifecycle: LifecycleOption = "include"
     # Hidden text
     # Also return text the original file hid (white text, hidden runs, invisible PDF
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
@@ -788,18 +809,41 @@ class KnowledgeSearchOutput(BaseModel):
     # when the request named none. It is not paged: a request that sends `cursor` and
     # `live_sources` searches the live sources again.
     live: KnowledgeLiveResults | None = None
-    # What an answer covers and may leave out; only on an answer to a request that sent
-    # `known_as_of`, or one whose keyword ranking read a sample (`lexical_capped`).
+    # What the answer covers and may leave out: the documents leg, the sources of the
+    # namespaces read and how current each is, the copies left out for their state, and
+    # one sentence. An answer to a request that sent `known_as_of` carries the past-time
+    # block instead.
     coverage: Coverage | None = None
     # What the served hits' code states compare and, when a repository document's section
     # is marked, that a branch fix clears at the merge; '' when no hit names code.
     code_note: str = ""
     # What the request's `glossary` did; absent when the request did not send it.
     glossary: GlossaryResult | None = None
+    # Each request option served otherwise than sent, such as the factor a `lifecycle:
+    # down_rank` used; absent when there is none.
+    applied: list[Applied] = Field(default_factory=list)
     # Not on the wire: the query's vector, which the glossary's pass reuses, and whether
     # these hits miss the query (a knowledge gap), which the glossary judges again.
     _query_vec: list[float] = PrivateAttr(default_factory=list)
     _missed: bool = PrivateAttr(default=False)
+    # The live legs of the `live` section, as served: its read receipts. Not served.
+    _live_legs: tuple[LegResult, ...] = PrivateAttr(default=())
+    # Not on the wire: the sources of the namespaces searched, read beside the search,
+    # and whether that read failed; the op's handler puts them in `coverage`.
+    _sources: list[SourceCoverage] = PrivateAttr(default_factory=list)
+    _sources_unread: bool = PrivateAttr(default=False)
+    # Not on the wire: how the keyword ranking scored (`lexical_leg.LexicalPath`; None
+    # when none ranked), which the coverage's documents leg names.
+    _lexical: str | None = PrivateAttr(default=None)
+    # Not on the wire: the coverage notes of these results, which the op's handler puts in
+    # `coverage`. Every producer extends them with `add`; none assigns the slot, so the
+    # notes of every producer on one render reach the answer. `model_copy` shares the
+    # slot, so an output that merges several searches' hits takes a new one
+    # (`CoverageNotes.joined`).
+    _coverage_notes: CoverageNotes = PrivateAttr(default_factory=CoverageNotes)
+    # Not on the wire: the hits `lifecycle: exclude_archived` left out of the ranking,
+    # which the op's handler counts in `coverage.trimmed`.
+    _archived_trimmed: int = PrivateAttr(default=0)
 
     @property
     def query_vec(self) -> list[float]:
@@ -818,11 +862,13 @@ class KnowledgeSearchOutput(BaseModel):
         # carries the key.
         if "next_cursor" not in self.model_fields_set:
             data.pop("next_cursor", None)
-        # `coverage` only on an answer that sets it.
+        # `coverage` only on an answer that sets it: a search's own answer always does.
         if self.coverage is None:
             data.pop("coverage", None)
         if self.glossary is None:
             data.pop("glossary", None)
+        if not self.applied:
+            data.pop("applied", None)
         return data
 
 
@@ -947,10 +993,13 @@ class DocumentChecksHeld(BaseModel):
     # The state of the text under that revision; '' for a token narrowed below the
     # namespace, which also reads no counts (null).
     state: str = ""
-    # The deciding result set's cases by outcome.
+    # The deciding result set's cases by outcome, and the revision's cases whose pinned
+    # evidence changed or is gone, left out of those counts: only a publish that pins
+    # the current evidence clears them.
     passed: int | None = None
     failed: int | None = None
     unavailable: int | None = None
+    drifted: int | None = None
     # The hash of the document's title and text, to record results under with
     # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
     content_sha256: str = ""
@@ -1156,7 +1205,8 @@ class KnowledgeOutlineOutput(BaseModel):
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
     # Where the document's repository scope comes from: its namespace's repository
     # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
-    # namespace's default repository (`default`), or none (`none`).
+    # namespace's default repository (`default`), or none (`none`; `placed` for a
+    # repository's own document written into a collection, which anchors nothing).
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)
@@ -1442,6 +1492,9 @@ class KnowledgeGetOutput(BaseModel):
     # The ranges of the stored text the read left out, for the marks' heading lines; not
     # served.
     _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
+    # A source's copy the read served, as its read receipt names it (in its mirror); None
+    # for a namespace's own document. Not served.
+    _source_copy: ReceiptedDocument | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
     # Whether a legal hold preserves the document: it can't be deleted or moved.
@@ -1680,6 +1733,10 @@ class _KnowledgeListEntry(ProjectedRow):
     past_retention: bool = False
     # That retention in days when `past_retention` is true; 0 otherwise.
     retention_days: int = 0
+    # The document as its read receipt names it (a source's copy is listed at another
+    # address than it is stored at); None names the listed address at revision 0. Not
+    # served.
+    _receipt: ReceiptedDocument | None = PrivateAttr(default=None)
 
     @model_serializer(mode="wrap")
     def _project(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -1850,9 +1907,17 @@ class KnowledgeRestoreOutput(BaseModel):
     # the caller may read it; "" otherwise.
     moved_to: str = ""
     # With reason `purged`: what removed it: retention, store_deleted, rule,
-    # channel_change, optout or erasure; "" otherwise.
+    # channel_change, optout, erasure, credential_revoked or source_removed; "" otherwise.
     purge_cause: Literal[
-        "", "retention", "store_deleted", "rule", "channel_change", "optout", "erasure"
+        "",
+        "retention",
+        "store_deleted",
+        "rule",
+        "channel_change",
+        "optout",
+        "erasure",
+        "credential_revoked",
+        "source_removed",
     ] = ""
     # With reason `purged`: when it was purged, or when it was removed while its purge is
     # still to run (UTC); null otherwise.

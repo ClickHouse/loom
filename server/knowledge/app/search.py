@@ -1,7 +1,7 @@
 """knowledge.search's legs over `loom.chunks`: the vector leg, the BM25 lexical leg
-and the exact-key leg, each under the same filters (tags, recency, the document's
-date, URI prefix, session, class, format, block type, every word of the query, a
-literal string), and their reciprocal-rank fusion.
+and the exact-key leg, each under the same filters (tags required and excluded,
+recency, the document's date, URI prefix, session, class, format, block type, every
+word of the query, a literal string), and their reciprocal-rank fusion.
 A search ordered by date runs the lexical leg alone, newest document first. The vector
 leg of an unfiltered request reads a namespace's verified vector index where it has one
 (`vector_index_read`).
@@ -18,8 +18,10 @@ from typing import Any, Protocol, TypedDict
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.repo_base import _default_client
+from server.core.tag_sql import exact_tag_filter, tag_where
 from server.core.vectors.search_settings import vector_search_settings
 from server.knowledge.app import copy_freshness
+from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.date_range import DateRange
 from server.knowledge.domain.docset import DocSetFilter, docset_sql
@@ -50,6 +52,8 @@ class HybridSearchQuery:
     tags: list[str] = field(default_factory=list)
     # Every one of `tags` must be on the chunk, not any one.
     tags_every: bool = False
+    # No chunk carrying any one of these tags; empty leaves none out.
+    exclude_tags: list[str] = field(default_factory=list)
     # Only chunks written in the last this many seconds (`ingested_at`).
     since_seconds: int | None = None
     # Only chunks of documents dated inside the range (`dated_at`); None = any date.
@@ -281,25 +285,34 @@ async def _no_hits() -> list[ChunkHit]:
 
 async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
     """One vector-ranked scan over loom.chunks with optional tag + recency
-    filters. Returns top-K by cosineDistance ascending.
+    filters. Returns top-K by cosineDistance ascending. An answer that reports
+    coverage counts the copies the scan withheld (`copy_freshness.counted_rows`).
     """
-    where, params = await _where(q, ch)
+    scope, params, held = await _held_where(q, ch)
+    where = _leaving_out(scope, params, held)
 
-    sql = f"""
+    async def nearest_rows(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        filters = where if counted is None else scope
+        columns, rows = counted_columns(counted)
+        # A statement that counts its withheld copies reads twice the rows.
+        limit = q.top_k * (2 if rows else 1)
+        sql = f"""
         SELECT
             namespace,
             source_uri,
             chunk_idx,
             doc_version,
             {source_candidates.HIT_FIELDS},
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
+            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance{columns}
         FROM loom.chunks
-        WHERE {" AND ".join(where)}
+        WHERE {" AND ".join(filters)}
         ORDER BY distance ASC
-        LIMIT {{top_k:UInt32}}
-        {vector_search_settings(limit=q.top_k, table="loom.chunks")}
+        LIMIT {{top_k:UInt32}}{rows}
+        {vector_search_settings(limit=limit, table="loom.chunks")}
     """
-    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
+        return await ch.query_all(sql, params=params, **lexical.text_index_settings(filters))
+
+    rows = await copy_freshness.counted_rows(held, params, int(q.top_k), nearest_rows)
     return [vector_hit(r, float(r["distance"])) for r in rows]
 
 
@@ -340,14 +353,30 @@ async def _where(
 ) -> tuple[list[str], dict[str, Any]]:
     """The scope and filters of a statement that reads the request's namespaces'
     chunks, without the copies of an assigned source nobody verified within the bound
-    (`copy_freshness`). Every such statement takes its WHERE from here, so none can
-    read without the check. `other_models` turns the scope to the chunks no leg reads:
-    those stored under any embedding model but the request's."""
+    (`copy_freshness`). Every such statement takes its WHERE from here or from
+    `_held_where` and `_leaving_out`, so none can read without the check. `other_models`
+    turns the scope to the chunks no leg reads: those stored under any embedding model
+    but the request's."""
+    where, params, held = await _held_where(q, ch, other_models=other_models)
+    return _leaving_out(where, params, held), params
+
+
+async def _held_where(
+    q: HybridSearchQuery, ch: _CHClient, *, other_models: bool = False
+) -> tuple[list[str], dict[str, Any], copy_freshness.Withheld]:
+    """`_where` before the term that leaves the withheld copies out, and what that term
+    leaves out: a ranked statement that counts them (`copy_freshness.counted_rows`)
+    selects the term's positive form instead."""
     where, params = _common_where(q, other_models=other_models)
-    withheld = (await copy_freshness.withheld(q.org, q.namespaces, ch=ch)).sql(params)
-    if withheld:
-        where.append(withheld)
-    return where, params
+    return where, params, await copy_freshness.withheld(q.org, q.namespaces, ch=ch)
+
+
+def _leaving_out(
+    where: list[str], params: dict[str, Any], held: copy_freshness.Withheld
+) -> list[str]:
+    """`where` with the term that leaves out the copies `held` names, bound in `params`."""
+    term = held.sql(params)
+    return [*where, term] if term else where
 
 
 def _common_where(
@@ -400,10 +429,9 @@ def _filters(q: HybridSearchQuery) -> tuple[list[str], dict[str, Any]]:
     params: dict[str, Any] = {}
     if q.shared_only:
         where.append("user_id = '-'")
-    if q.tags:
-        match = "hasAll" if q.tags_every else "hasAny"
-        where.append(f"{match}(tags, {{tags:Array(String)}})")
-        params["tags"] = q.tags
+    tag_filter = exact_tag_filter(q.tags, every=q.tags_every, exclude=q.exclude_tags)
+    if tag_filter is not None:
+        where.append(tag_where(tag_filter, params))
     if q.since_seconds is not None:
         # Counted back from the time a search at a past time reads at.
         read_at = datetime.now(UTC) if q.record_ns is None else bound_time(q.record_ns)
@@ -495,11 +523,22 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     if not q.tokens and q.docset.contains is None:
         return RecentPage([])
     ch = ch or _default_client()
-    where, params = await _where(q, ch)
-    sql, params = source_candidates.recent_statement(
-        where, {**params, "toks": q.tokens}, page_k=q.top_k, after=q.after
-    )
-    page = await ch.query_all(sql, params=params)
+    scope, params, held = await _held_where(q, ch)
+    params["toks"] = q.tokens
+    where = _leaving_out(scope, params, held)
+
+    async def read_order(counted: tuple[str, str] | None) -> list[dict[str, Any]]:
+        sql, bound = source_candidates.recent_statement(
+            where if counted is None else scope,
+            params,
+            page_k=q.top_k,
+            after=q.after,
+            held=counted,
+        )
+        return await ch.query_all(sql, params=bound)
+
+    # An answer that reports coverage counts the copies the order withheld.
+    page = await copy_freshness.counted_rows(held, params, int(q.top_k), read_order)
     cut_at = None
     if page and len(page) >= q.top_k:
         last = page[-1]

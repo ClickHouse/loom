@@ -40,6 +40,7 @@ from server.core.listed_names import (
     quoted_name,
     shown_name,
 )
+from server.live.api.models_sources import APPROVE_COMMAND, APPROVE_PLACE
 from server.observability import invocation
 from server.operations.base import Operation
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME, retains_no_payload
@@ -300,6 +301,8 @@ def catalog(
 
 
 _NO_WORKAROUND = "Don't look for another route, token or credential to do it yourself"
+# How every refusal built below ends.
+_TELL_THE_USER = f"Tell the user. {_NO_WORKAROUND}"
 
 # The opening of the refusal of an op whose input can carry an upstream credential: no
 # route takes a secret from a chat. Each op's row goes on with where the user sets it.
@@ -307,11 +310,39 @@ _CREDENTIAL_INPUT = (
     "this operation takes a credential (a password, token or secret), and a credential "
     "never passes through a chat"
 )
+# The openings of the refusals of an admin's or operator's read and of a person's decision.
+OPERATOR_READ = "an admin or operator reads this outside the chat"
+PERSON_DECISION = "only a person decides this, outside the chat"
 
 
 def _credential_instead(where: str) -> str:
     """The refusal of a credential op: the shared opening, then who sets it and where."""
-    return f"{_CREDENTIAL_INPUT}; {where}. Tell the user. {_NO_WORKAROUND}"
+    return f"{_CREDENTIAL_INPUT}; {where}. {_TELL_THE_USER}"
+
+
+def _names_no_op(command: str) -> str:
+    """`command` unchanged. A hidden op's refusal sends the user to a page or a command a
+    person runs, never to an op or a tool, which a read-only connection may not reach: a
+    command naming one raises ValueError when the module loads."""
+    named = [
+        m.group(1)
+        for m in _NAMED_OP.finditer(command)
+        if m.group(1) in OPERATIONS_BY_NAME or m.group(1) in TOOLS_BY_NAME
+    ]
+    if named:
+        raise ValueError(f"a refusal's command names {named}: name the command a person runs")
+    return command
+
+
+def person_decision(place: str, command: str) -> str:
+    """The refusal of an op only a person decides: the dashboard place, then the command,
+    its dedicated one or "the CLI's `loom call` with this operation"."""
+    return f"{PERSON_DECISION}: {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
+
+
+def operator_read(place: str, command: str) -> str:
+    """The refusal of an admin's or operator's read, in the same form."""
+    return f"{OPERATOR_READ}, {place}, or {_names_no_op(command)}. {_TELL_THE_USER}"
 
 
 # One text for the three tracker ops: the Trackers list takes the credential.
@@ -370,10 +401,20 @@ _INSTEAD: dict[str, str] = {
         "dashboard's Documents page: tell the user, and read the retention with "
         "knowledge.source.inspect"
     ),
-    "knowledge.source.set_rules": (
-        "only a person adds or removes a source's exclusion rules, in the dashboard (Privacy "
-        "and retention… → Exclusion rules) or with `loom sources rules` (the SDK CLI): tell "
-        "the user, and read the counts with knowledge.source.inspect"
+    "knowledge.source.set_rules": person_decision(
+        "in the dashboard, a document's Exclude from its source… → Delete for good now on the "
+        "Documents page, or a source's Privacy and retention… → Exclusion rules",
+        "`loom sources rules add --name <source> --document <address> --reason privacy "
+        "--dry-run`, then the same command with `--confirm <source> --preview-sha256 <hash>` "
+        "(the SDK CLI)",
+    ),
+    "knowledge.source.import_archive": person_decision(
+        "over HTTP or an SDK, where a namespace admin previews a chat source's archive "
+        "import or cancels one",
+        "the CLI's `loom call` with this operation",
+    ),
+    "cost.summary": operator_read(
+        "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
     "erasure.suppressions_remove": (
         "a namespace admin removes a words-kept-out entry on the Erasures tab of Holds and "
@@ -401,9 +442,30 @@ _INSTEAD: dict[str, str] = {
         "page, or with `loom knowledge query-history add`, which reads the password from "
         "standard input or from the variable --password-env names"
     ),
+    # `loom call --data -` reads the body, credential included, from standard input, so
+    # the credential is never an argument.
+    "live.source.add": _credential_instead(
+        "a namespace admin registers the source through the API, an SDK or the CLI's "
+        "`loom call` with this operation and `--data -`, which reads the body from standard "
+        "input"
+    ),
+    "live.source.rotate": _credential_instead(
+        "a namespace admin replaces it through the API, an SDK or the CLI's `loom call` "
+        "with this operation and `--data -`, which reads the body from standard input"
+    ),
+    "live.source.remove": person_decision(
+        "over HTTP or an SDK, where a namespace admin removes a live source and its stored "
+        "credential",
+        "the CLI's `loom call` with this operation",
+    ),
+    "live.source.approve": person_decision(APPROVE_PLACE, APPROVE_COMMAND),
     "tracker.source.add": _TRACKER_CREDENTIAL,
     "tracker.source.inspect": _TRACKER_CREDENTIAL,
     "tracker.source.rotate": _TRACKER_CREDENTIAL,
+    "tracker.source.set_audience": person_decision(
+        "the dashboard's Trackers list on the Repositories page (Edit audience)",
+        "the CLI's `loom call` with this operation",
+    ),
     # The dashboard sets no sign-in connection.
     "org.sso.set": _credential_instead(
         "an org admin sets the org's sign-in secret through the API or an SDK"
@@ -475,17 +537,52 @@ _READ_ONLY_CONNECTION = (
 )
 
 
+_ATTRIBUTION_OPT_OUT = (
+    "A namespace or collection admin changes the attribution opt-out list, previewed and "
+    "confirmed, with the SDK CLI: `loom namespace set <ns> --org <org> "
+    "attribution_opt_out_add:='[\"Name <email>\"]'` prints how many stored meeting maps the "
+    "change rewrites and the command that confirms it with its preview_sha256; for a "
+    "collection, `loom call collection.settings_set org=<org> namespace=<collection> "
+    "attribution_opt_out_add:='[\"Name <email>\"]' dry_run:=true`, then the same call with "
+    "`preview_sha256=<hash>` in place of `dry_run:=true`. Tell the user which people to add "
+    f"or remove. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "attribution_opt_out_add": _ATTRIBUTION_OPT_OUT,
+    "attribution_opt_out_remove": _ATTRIBUTION_OPT_OUT,
+    "confirm_channels": (
+        "A person confirms a channel's notice: in the dashboard (Document sources → the "
+        "source → Channels waiting for their notice) or with `loom knowledge source update "
+        "--namespace <ns> --name <source> --confirm-channel <id>`, which prints the notice to "
+        f"post and the command that confirms it, pinned to that notice. {_NO_WORKAROUND}"
+    ),
     "members_notified": (
-        "A person confirms that channel members were told, in the dashboard or with "
-        "`loom knowledge source update --members-notified`. Show the person the notice the "
-        f"same update answers without members_notified and ask them. {_NO_WORKAROUND}"
+        "A person confirms that channel members were told, in the dashboard or by running "
+        "`loom knowledge source update --namespace <ns> --name <source>` with the change's "
+        "flags and `--members-notified`. Show the person the notice the same "
+        f"call answers without members_notified and ask them. {_NO_WORKAROUND}"
     ),
     "optout_reaction": (
         "A person sets the opt-out reaction, in the dashboard (Privacy and retention… → "
         "Exclusion rules) or with `loom sources optout-reaction --reaction` (the "
         f"clickhouse-loom CLI, signed in with `loom login`). {_NO_WORKAROUND}"
+    ),
+    "mode": (
+        "A person removes a document for good, which cannot be restored: in the dashboard, "
+        "the document's Exclude from its source… → Delete for good now on the Documents "
+        "page, or with `loom sources rules add --name <source> --document <address> --reason "
+        "privacy --dry-run`, then the same command with `--confirm <source> --preview-sha256 "
+        "<hash>` (the SDK CLI). The same call without mode is served: it excludes the "
+        f"document restorably. {_NO_WORKAROUND}"
+    ),
+    "delete_documents": (
+        "A person removes a source's documents for good, which cannot be restored: in the "
+        "dashboard, the source's Retire under Sources on the Documents page with \"Remove "
+        'its documents for good", or with `loom knowledge source remove --namespace <ns> '
+        "--name <source> --confirm <source> --delete-documents --reason privacy` (the server "
+        "CLI). The same call without delete_documents is served: it retires the source and "
+        f"keeps a namespace source's documents. {_NO_WORKAROUND}"
     ),
 }
 
@@ -629,6 +726,16 @@ def op_of(req: Any) -> tuple[Operation | None, Any]:
     if name == LOOM_OP_TOOL_NAME and isinstance(args, dict):
         return _named(str(args.get("op") or "").strip()), args.get("arguments")
     return TOOLS_BY_NAME.get(str(name or "")), args
+
+
+def envelope_of(req: Any) -> Any:
+    """The arguments of a `loom_op` call itself, which hold the op's own (`op_of`): on an
+    assistant connection `route` leaves the call as it is, and the screen reads their
+    `org` and `namespace`. None for any other call."""
+    params = req.get("params") if isinstance(req, dict) else None
+    if isinstance(params, dict) and params.get("name") == LOOM_OP_TOOL_NAME:
+        return params.get("arguments")
+    return None
 
 
 def route(

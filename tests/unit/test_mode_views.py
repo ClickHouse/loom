@@ -14,15 +14,28 @@ from tests.unit import clickhouse_local
 from tests.unit.clickhouse_local import CLICKHOUSE, ROOT, ddl
 
 NAME = "sql_v1_conversations"
-TABLES = [ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads]
+SOURCES = ("sql_surface_scope", "sql_surface_restricted")
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
 
 
-def _clickhouse_only_view() -> str:
+def _schema_view(name: str) -> str:
     """The view as schema.sql has it, under the user running the statement."""
     schema = (ROOT / "schemas" / "schema.sql").read_text()
-    head = f"CREATE VIEW IF NOT EXISTS loom.{NAME}\n"
+    head = f"CREATE VIEW IF NOT EXISTS loom.{name}\n"
     return mig.definer_rewrite(head + schema.split(head, 1)[1].split(";\n", 1)[0])
+
+
+def _clickhouse_only_view() -> str:
+    return _schema_view(NAME)
+
+
+# What the variant reads: its two tables, and the SQL surface's sources with the
+# ClickHouse-only tables they read.
+TABLES = [
+    *(ddl(t) for t in mode_views.MODE_VIEWS[NAME].reads if t not in SOURCES),
+    *(ddl(t) for t in ("sql_access", "namespaces", "code_repos")),
+    *(_schema_view(v) for v in SOURCES),
+]
 
 
 class _Local:
@@ -54,13 +67,17 @@ def test_the_variant_has_the_columns_of_the_clickhouse_only_view() -> None:
 def test_the_variant_leaves_out_tombstoned_turns_and_shows_the_saver() -> None:
     """A key a state version tombstones is out, another agent's copy of it stays, a
     stamped key stays out, an ungranted namespace stays out, and a state row that names a
-    user is the turn's user. clickhouse-local's current user is ''."""
+    user is the turn's user. The grant names whoever `currentUser()` is inside a definer
+    view: on clickhouse-local that is '' on some releases and the definer, `default`, on
+    others."""
     rows = clickhouse_local.run(
         [
             *TABLES,
             mode_views.statement(NAME),
+            "CREATE VIEW loom.viewer DEFINER = CURRENT_USER SQL SECURITY DEFINER "
+            "AS SELECT currentUser() AS user_name",
             "INSERT INTO loom.sql_access (user_name, org, namespace, granted) "
-            "VALUES ('', 'o', 'n', true)",
+            "SELECT user_name, 'o', 'n', true FROM loom.viewer",
             "INSERT INTO loom.conversations (org, namespace, agent, user_id, thread_id, "
             "msg_id, content, ts, tombstoned_at) VALUES "
             "('o', 'n', 'a', '-', 't', 'm1', 'kept', '2026-01-01 00:00:00', NULL), "
@@ -159,6 +176,8 @@ def runner(monkeypatch, tmp_path):
     monkeypatch.setattr(mig, "ledger_uses_replicated_mergetree", lambda ch, configured: False)
     monkeypatch.setattr(mig, "_run_file", statements)
     monkeypatch.setattr(mig, "_record", record)
+    # the table holds the wanted merge exclusion (test_chunks_text_index_merges.py)
+    monkeypatch.setattr(mig.chunks_text_index_merges, "pending", lambda ch: None)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     state.run = lambda: mig.main(["--migrations-dir", str(tmp_path)], check_server=False)
     return state

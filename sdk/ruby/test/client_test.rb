@@ -120,8 +120,19 @@ class ClientTest < LoomTest
     refute_includes io.string, "ada@example.com"
   end
 
+  def test_a_present_time_block_does_not_answer_a_time_field
+    # search.query answers a coverage block on every request; with no clock it is today's.
+    respond_json(200, { results: [], coverage: { complete: true, summary: "Searched memory." } })
+
+    error = assert_raises(Loom::PastTimeNotAnswered) do
+      client.call("search.query", { query: "q", as_of: "2030-01-01T00:00:00Z" })
+    end
+
+    assert_equal %w[as_of], error.fields
+  end
+
   def test_an_answer_with_coverage_is_returned
-    respond_json(200, { found: false, verdict: "no_recorded_assertion", coverage: { complete: true } })
+    respond_json(200, { found: false, verdict: "no_recorded_assertion", coverage: { clock: "record", complete: true } })
 
     out = client.call("memory.get", { memory_key: "deploy_window", version: 7 })
 

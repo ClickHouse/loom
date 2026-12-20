@@ -1241,9 +1241,20 @@ numbers may name other lines: it says so on standard error, and `--json` adds
 `at_commit_refused` (the commit and the refusal) to the answer. Any other refusal exits 2.
 Outside a checkout, with `--namespace` and no `--repo`, or with a `--repo` that names
 another repository than the checkout's origin, `--repo` or `--namespace` names the
-repository and the path is sent as given. A remote URL in `--repo` is sent as its
-host/owner/name, and one that names no repository exits 2 unsent: its user info can be a
-credential. `loom catch-up` and `loom runs --repo` read `--repo` the same way.
+repository and the path is sent as given. A remote URL in `--repo` is sent as its host
+and path, the host/owner/name and any part of the path after it, and one that names no
+`host/owner/name` exits 2 unsent: its user info can be a credential. So does any value
+with an `@`, a `?` or a `#` that names no `host/owner/name`
+([how Loom reads a repository reference](repositories.md#how-loom-reads-a-repository-reference)).
+The line names the forms that work: `repo:<id>`, a code namespace (as `--repo` or
+`--namespace`), an `owner/name` or `host/owner/name` with none of the three, or a URL of
+a host, an owner and a name with none of the three after the host.
+`loom catch-up` reads `--repo` and `--namespace` the same way. `loom runs --repo` reads
+`--repo` the same way, and takes a code namespace there alone: its `--namespace` names
+the namespaces whose runs are listed. Every `loom docs` command reads a `--repo` and
+the checkout's origin by the same rule, and `loom pr decisions`, whose `--repo` takes a
+`host/owner/name` or a URL that names one, cannot name a repository whose remote names
+no `host/owner/name`; the same section says what each command does.
 When the runs could not be read (`links_unread`), the command still prints the pull
 requests and names the missing part on standard error. In Python,
 `await agent.code.why("src/billing/rounding.py", 40, 60)`.
@@ -1272,7 +1283,7 @@ as presence linked to it, its decisions and a summary of those runs' checks.
 | `receipt`        | after your position here                                                                                                                           |
 | `date`           | the date, the date and time, or after the pull request a `next_since` token names                                                                  |
 | `commit`         | after the commit's time on the repository's git mirror; a commit the mirror does not hold, or a host with no mirror, is refused (422): pass a date |
-| `default`        | the last 30 days: you kept no position here in the last 190 days, or read receipts are off                                                         |
+| `default`        | the last 30 days: you kept no position here inside the receipt retention (190 days by default), or read receipts are off                           |
 
 The list holds the pull requests merged into the namespace's branch, inside the indexed
 head ([the bound](#history-stays-inside-the-indexed-head)), after the start and up to
@@ -1304,7 +1315,8 @@ Each pull request carries:
 
 A read moves no position. With `remember: true` the newest pull request listed becomes
 your position for the scope: one read receipt of kind `code_catch_up` under your token's
-subject, kept 190 days and erased with your other receipts
+subject, kept `retention_read_receipts_days` (190 days by default) and erased with your
+other receipts
 ([catch-up cursors](../../architecture/read-receipts.md#catch-up-cursors)). A position is
 kept per person, code namespace and scope, so `src/` and `src/billing/` have one each, and
 it never moves back: the newest pull request a position names wins. An agent sets

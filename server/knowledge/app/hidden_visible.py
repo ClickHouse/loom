@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 from server.auth import machines
 from server.core.ch import get_client
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import ValidationError
 from server.knowledge.app import document_rules
 from server.knowledge.domain import hidden_text, mark_notes
 from server.knowledge.store import chunks as chunks_repo
@@ -45,10 +45,7 @@ async def require_person_on_fleet() -> None:
 async def require_fleet() -> None:
     """503 `rollout_incomplete` until every live replica runs `HIDDEN_VISIBLE_MIGRATION`:
     an older replica drops a person's choice and publishes a recheck as a new revision."""
-    if not await machines.fleet_at(get_client(), hidden_text.HIDDEN_VISIBLE_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(get_client(), hidden_text.HIDDEN_VISIBLE_MIGRATION)
 
 
 def _chosen(asked: list[str], detected: set[str]) -> set[str]:

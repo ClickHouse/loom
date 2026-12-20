@@ -10,6 +10,11 @@ not change is carried, and the saga holds the claim an online writer of the same
 rows holds; it moves the groups watermark after a group change. The grant rows,
 already revoked under each grant's claim, are deleted
 (server/erasure/app/saga_steps.py).
+
+Under the Postgres authority the grants, the groups, the directory and the tree are heads,
+which the steps of `server.erasure.store.steps_pg` erase: these steps change only the rows
+the heads' copies left frozen in ClickHouse, which a copy run again after a Postgres restore
+reads.
 """
 
 from __future__ import annotations
@@ -50,6 +55,39 @@ async def rewrite_live_rows(
     return n
 
 
+async def opt_out_lists(org: str, *, ch: _CHClient | None = None) -> dict[str, str]:
+    """{namespace: its stored attribution opt-out list} of the org's namespaces that hold
+    one, read from the registry under either authority."""
+    if pg.enabled():
+        rows = await pg_registry.select(
+            ("namespace", "attribution_opt_out"),
+            "org = $1 AND attribution_opt_out <> ALL($2::text[])",
+            org,
+            ["", "[]"],
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            "SELECT namespace, attribution_opt_out FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND attribution_opt_out NOT IN ('', '[]')",
+            params={"org": org},
+        )
+    return {str(r["namespace"]): str(r["attribution_opt_out"] or "") for r in rows}
+
+
+async def namespace_row(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The registry row of (org, namespace), every column; None for no row."""
+    if pg.enabled():
+        return await pg_registry.row(org, namespace)
+    row = await (ch or _default_client()).query_one(
+        "SELECT * FROM loom.namespaces FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} LIMIT 1",
+        params={"org": org, "ns": namespace},
+    )
+    return dict(row) if row else None
+
+
 async def groups_of_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> list[str]:
     """The live groups that list the user."""
     ch = ch or _default_client()
@@ -83,14 +121,6 @@ async def retire_personal_collection_by_user(
     steps erased them."""
     from server.core.principals import personal_name
 
-    if pg.enabled():
-        retired = await pg_registry.rewrite(
-            org,
-            "namespace = $2 AND active",
-            "active = false, owner_email = '', description = '', title = ''",
-            personal_name(org, "user:" + user_id),
-        )
-        return len(retired)
     ch = ch or _default_client()
     return await rewrite_live_rows(
         "loom.namespaces",
@@ -109,18 +139,6 @@ async def collections_created_by(
     """The collections whose tree row or directory row names the user as their
     creator (a create cut short has the first without the second)."""
     ch = ch or _default_client()
-    if pg.enabled():
-        # The directory is a Postgres head; the tree is still ClickHouse's.
-        principal = "user:" + user_id
-        tree = await ch.query_all(
-            "SELECT namespace FROM loom.collections FINAL WHERE org = {org:String}"
-            " AND owner = {p:String}",
-            params={"org": org, "p": principal},
-        )
-        directory = await pg_registry.select(
-            ["namespace"], "org = $1 AND kind = 'collection' AND owner_email = $2", org, principal
-        )
-        return sorted({str(r["namespace"]) for r in [*tree, *directory]})
     rows = await ch.query_all(
         "SELECT namespace FROM ("
         " SELECT namespace FROM loom.namespaces FINAL WHERE org = {org:String}"
@@ -148,11 +166,6 @@ async def forget_collection_owner_by_user(
         params,
         ch,
     )
-    if pg.enabled():
-        forgotten = await pg_registry.rewrite(
-            org, "kind = 'collection' AND owner_email = $2", "owner_email = ''", params["p"]
-        )
-        return tree + len(forgotten)
     directory = await rewrite_live_rows(
         "loom.namespaces",
         "org = {org:String} AND kind = 'collection' AND owner_email = {p:String}",
@@ -163,18 +176,52 @@ async def forget_collection_owner_by_user(
     return tree + directory
 
 
+async def remove_from_frozen_groups(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """Under Postgres, take the user out of the ClickHouse groups the head's copy left
+    frozen; how many rows."""
+    return await _mutate(
+        "loom.principal_groups",
+        "UPDATE members = arrayFilter(m -> m != {p:String}, members)",
+        "has(members, {p:String})",
+        org,
+        user_id,
+        ch,
+    )
+
+
+async def forget_frozen_owner(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """Under Postgres, blank the user as a creator in the ClickHouse tree the head's copy
+    left frozen; how many rows."""
+    return await _mutate(
+        "loom.collections", "UPDATE owner = ''", "owner = {p:String}", org, user_id, ch
+    )
+
+
 async def delete_grant_rows_of_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Every row naming the user (`user:<user_id>`) as a grant's subject, once
     those grants are revoked: a revoked row caps an older token's namespace
     claim, and no end-user token carries one, so it holds nothing but the
-    user's id."""
+    user's id. Under Postgres, the rows the head's copy left frozen that name
+    the user as subject or issuer: a copy run again after a Postgres restore
+    leaves out the grants the user gave."""
+    match = "subject = {p:String}"
+    if pg.enabled():
+        match = "(subject = {p:String} OR granted_by = {p:String})"
+    return await _mutate("loom.namespace_grants", "DELETE", match, org, user_id, ch)
+
+
+async def _mutate(
+    table: str, mutation: str, match: str, org: str, user_id: str, ch: _CHClient | None
+) -> int:
+    """`mutation` on the rows of `table` in `org` that `match`, with the user bound as `p`,
+    after their count; how many."""
     from server.erasure.store.mutations import count_then_mutate
 
-    where = "org = {org:String} AND subject = {p:String}"
+    where = "org = {org:String} AND " + match
     return await count_then_mutate(
-        "loom.namespace_grants",
+        table,
         count_where=where,
-        mutation="DELETE",
+        mutation=mutation,
         mutation_where=where,
         params={"org": org, "p": "user:" + user_id},
         final=False,

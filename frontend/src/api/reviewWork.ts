@@ -27,6 +27,7 @@ export const REVIEW_KINDS = [
   "skill_draft",
   "document_draft",
   "suite_draft",
+  "channel_pending_notice",
   "question",
   "correction",
 ];
@@ -101,4 +102,10 @@ export function settles(role: NamespaceRole | null, settleRole: string): boolean
  *  none counts 0. */
 export function reviewBadge(work: ReviewWork, role: NamespaceRole | null): number {
   return Object.values(work.counts).reduce((n, k) => n + (settles(role, k.settleRole) ? k.n : 0), 0);
+}
+
+/** The badge's name and tooltip: the Review queue's tabs count every kind, the badge only
+ *  what the caller's role settles. */
+export function reviewBadgeLabel(n: number): string {
+  return `${n} item${n === 1 ? "" : "s"} you can decide`;
 }

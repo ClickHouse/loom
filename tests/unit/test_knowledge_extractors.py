@@ -30,6 +30,7 @@ from server.knowledge.domain.extract import (
     parse_artifact,
     refuse_past_source,
 )
+from tests.unit.embedder_tokens import window_spec
 
 TOKEN = "s" * 24
 
@@ -668,12 +669,12 @@ def test_a_refused_value_is_not_repeated_whole_in_the_error() -> None:
 def test_the_windows_of_a_long_block_share_its_keys_and_chunk_in_linear_time() -> None:
     from server.knowledge.domain.extract import structural
 
-    text = ("word " * 15 + "\n") * 13_000  # about 1 MB, about 850 windows
+    text = ("word " * 15 + "\n") * 13_000  # about 1 MB, about 800 windows
     keys = [f"k{i}" for i in range(10_000)]
     big = _artifact(blocks=[_block(text=text, keys=keys, section_path=["s"] * 64)])
     a = parse_artifact(json.dumps(big).encode(), fmt="pdf", max_bytes=1 << 26)
     start = time.perf_counter()
-    chunks = structural.chunk_artifact(a, size=1500, stride=1230)
+    chunks = structural.chunk_artifact(a, spec=window_spec(300))
     assert time.perf_counter() - start < 5 and len(chunks) > 500
     assert all(c.keys is chunks[0].keys for c in chunks) and len(chunks[0].keys) == 10_000
     assert _parse(_artifact(blocks=[_block(keys=["a", "b", "a"])])).blocks[0].keys == ("a", "b")

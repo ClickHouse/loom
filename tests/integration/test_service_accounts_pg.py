@@ -2,13 +2,13 @@
 (LOOM_PG_DSN) and ClickHouse (LOOM_CH_HOST), each test in a Postgres database of its own:
 the upgrade's one-time steps move every token and bot, revoked and disabled ones too, and
 both tables refuse every read before they pass; tokens are read, made and revoked in
-Postgres by their own routes, the agent sign-up and a revocation's passes, and ClickHouse
-is sent no statement on either table; a revocation's passes with no org read two indexes
-on a million rows; a bot replaced into another org leaves one row and is found by its
-issuer; the reads split across the stores answer as on main; and the agent-trust totals
-equal main's statement on the same rows (`server/auth/service_accounts.py`,
-`server/auth/pg_service_accounts.py`, `server/auth/machines.py`,
-`server/auth/pg_machines.py`)."""
+Postgres by their own routes, the agent sign-up and a revocation's passes, and ClickHouse is
+sent no statement on either table; a revocation's passes with no org read two indexes on a
+million rows; a bot replaced into another org leaves one row and is found by its issuer; the
+reads split across the stores answer as on main; a creator is folded as ClickHouse-only
+folds it, under the C locale and another; and the agent-trust totals equal main's statement
+on the same rows (`server/auth/service_accounts.py`, `server/auth/pg_service_accounts.py`,
+`server/auth/machines.py`, `server/auth/pg_machines.py`)."""
 
 from __future__ import annotations
 
@@ -32,8 +32,10 @@ from server.auth import (
 )
 from server.auth.delegation import Delegated
 from server.cli import cell_scim
-from server.core import grant_cache, mode_steps, pg
+from server.core import grant_cache, mode_steps, pg, pg_grants
 from server.core.ch import query_tag
+from server.erasure.store import writes_left
+from server.erasure.store.exports import Shown
 from server.identity.app import me_service_accounts, token_grants
 from server.observability import otel_probes
 from server.settings import settings
@@ -55,11 +57,14 @@ async def ch() -> AsyncIterator[Any]:
 
 
 @pytest.fixture
-async def admin(monkeypatch: pytest.MonkeyPatch, ch: Any) -> AsyncIterator[Any]:
-    """The server's pool on a migrated database of the test's own, and a connection to it."""
+async def admin(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, ch: Any
+) -> AsyncIterator[Any]:
+    """The server's pool on a migrated database of the test's own, of the locale a test
+    names (an indirect parameter), and a connection to it."""
     import asyncpg
 
-    async with own_database() as dsn:
+    async with own_database(locale=getattr(request, "param", "")) as dsn:
         await pg.close_pool()
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "pg_dsn", dsn)
@@ -366,12 +371,13 @@ async def test_the_agent_sign_up_writes_its_token_row_in_postgres(
 async def test_a_revocation_pass_reads_two_indexes_on_a_million_tokens(admin: Any) -> None:
     """1,000,000 tokens over 1,000 orgs, nearly all revoked or expired: a pass with no
     org, and the lineage hand-down's reads within one, read the matching rows through the
-    (created_by) and GIN (lineage) indexes, not the table."""
+    (created_by) and GIN (lineage) indexes, not the table, and a person's inheriting tokens
+    are read through the index of the creator the server lowered, not the org's rows."""
     await admin.execute(
-        "INSERT INTO loom.service_accounts (org, name, sa_subject, created_by, created_at, "
-        "expires_at, revoked_at, lineage) "
+        "INSERT INTO loom.service_accounts (org, name, sa_subject, created_by, "
+        "created_by_folded, created_at, expires_at, revoked_at, lineage) "
         "SELECT 'org-' || (i % 1000), 't-' || i, 'sa:t-' || i, 'p-' || (i % 200000) || '@x.io', "
-        "now() - interval '1 day', "
+        "'p-' || (i % 200000) || '@x.io', now() - interval '1 day', "
         "CASE WHEN i % 3 = 0 THEN now() - interval '1 hour' END, "
         "CASE WHEN i % 3 = 1 THEN now() END, "
         "ARRAY['p-' || (i % 200000) || '@x.io', 'sa:t-' || (i / 7)] "
@@ -390,10 +396,16 @@ async def test_a_revocation_pass_reads_two_indexes_on_a_million_tokens(admin: An
             f"SELECT name FROM loom.service_accounts WHERE {pg_service_accounts._BELOW}",
             ["org-17", "p-17@x.io", ["p-17@x.io"]],
         ),
+        (
+            f"SELECT name FROM loom.service_accounts WHERE {pg_service_accounts._INHERITING}",
+            ["org-17", "p-17@x.io"],
+        ),
     ):
         found = await admin.fetch("EXPLAIN (ANALYZE, BUFFERS) " + sql, *args)
         plans.append("\n".join(r[0] for r in found))
-    made, below = plans
+    made, below, inheriting = plans
+    assert "service_accounts_creator_folded" in inheriting, inheriting
+    assert "Seq Scan" not in inheriting, inheriting
     assert "BitmapOr" in made, made
     assert "service_accounts_made_by" in made and "service_accounts_lineage" in made, made
     assert "Seq Scan" not in made and "Seq Scan" not in below, below
@@ -481,11 +493,11 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
     person = f"p-{uuid.uuid4().hex[:6]}@x.io"
     token = _account(org, "ci", created_by=person, namespaces=["docs"])
     other = _account(org, "theirs", created_by="bob@x.io", namespaces=["ops"])
-    for t in (token, other):
+    gone = _account(org, "gone", created_by="carol@x.io", revoked_at=_now())
+    for t in (token, other, gone):
         await pg_service_accounts.upsert(t)
-    now = _now()
-    await ch.insert(
-        "loom.namespace_grants",
+    # The grant goes to its head, as every grant write does under the Postgres authority.
+    await pg_grants.write(
         [
             {
                 "org": org,
@@ -493,20 +505,58 @@ async def test_the_split_reads_answer_as_on_main(admin: Any, ch: Any) -> None:
                 "subject": person,
                 "role": "admin",
                 "granted_by": "test",
-                "granted_at": now,
-                "revoked_at": None,
-                "version": time.time_ns(),
+                "granted_at": _now(),
             }
-        ],
-        settings={"async_insert": 0},
+        ]
     )
     # The list: the caller's own token and the one naming a namespace they administer.
     listed = await me_service_accounts._listed_postgres(org, [person])
     assert {r["name"] for r in listed} == {"ci", "theirs"}
-    # The name-in-use read holds a person with an unrevoked token.
-    with pytest.raises(Exception, match=person):
-        await self_signup.refuse_empowered(ch, org, person)
+    # The name-in-use read holds a person whose only standing is an unrevoked token they
+    # made, and passes one whose only token is revoked.
+    with pytest.raises(Exception, match="bob@x.io"):
+        await self_signup.refuse_empowered(ch, org, "bob@x.io")
+    await self_signup.refuse_empowered(ch, org, "carol@x.io")
     await self_signup.refuse_empowered(ch, org, f"nobody-{uuid.uuid4().hex[:6]}@x.io")
+
+
+@pytest.mark.parametrize("admin", ["C", "en_US.utf8"], indirect=True)
+@pytest.mark.usefixtures("copied")
+async def test_a_creator_is_folded_as_clickhouse_only_folds_it(admin: Any) -> None:
+    """Each read of a token's creator folds case as its ClickHouse-only statement does,
+    whatever the database's locale: as lowerUTF8 for a person's inheriting tokens and the
+    tokens a user erasure counts, so an accented capital matches its lower case, and as
+    lower() for the rest, which folds ASCII letters alone, so it does not."""
+    org = unique_org("sa-fold")
+    capital = _account(org, "capital", created_by="JOSÉ@x.io", lineage=["JOSÉ@x.io"])
+    small = _account(org, "small", created_by="josé@x.io", lineage=["josé@x.io"])
+    child = _account(
+        org, "child", created_by=capital["sa_subject"], lineage=["JOSÉ@x.io", capital["sa_subject"]]
+    )
+    for token in (capital, small, child):
+        await pg_service_accounts.upsert(token)
+        await pg.execute(
+            "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+            "memory_key, memory_id, version, seq, content_sha256, row) "
+            "VALUES ($1, 'docs', 'a', '-', '-', $2, $3, 1, 1, '', $4)",
+            org,
+            token["name"],
+            uuid.uuid4(),
+            {"actor": f"process:{token['sa_subject']}"},
+        )
+    both = {capital["sa_subject"], small["sa_subject"]}
+    for person in ("josé@x.io", "JOSÉ@X.IO"):
+        assert set(await pg_service_accounts.inheriting_tokens(org, person, 10)) == both
+    # Every token above is the person's: made by either spelling, or below one.
+    left = await writes_left.memories_written_left(org, "u", ["josé@x.io"], shown=Shown())
+    assert left == ([("docs", 3)], False)
+    for spelling, token in (("josé@x.io", small), ("josÉ@x.io", capital)):
+        assert await pg_service_accounts.unrevoked_of(org, [spelling]) == [token["sa_subject"]]
+        listed = await pg_service_accounts.listed_for(org, [spelling], 10)
+        assert [r["name"] for r in listed] == [token["name"]]
+        assert await pg.fetchval(self_signup._HEADS_HELD, org, spelling)
+    await pg_service_accounts.revoke(org, "small", revoked_at=_now(), revoked_by="test")
+    assert not await pg.fetchval(self_signup._HEADS_HELD, org, "josé@x.io")
 
 
 @pytest.mark.usefixtures("copied")

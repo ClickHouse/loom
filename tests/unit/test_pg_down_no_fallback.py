@@ -198,6 +198,8 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.ingest": ("knowledge.ingest", {**_DOC, "upload_id": _ID}),
     "knowledge.ingest_status": ("knowledge.ingest_status", _JOB),
     "knowledge.ingest_cancel": ("knowledge.ingest_cancel", _JOB),
+    # The registry its cards are read from is Postgres's under its authority.
+    "knowledge.catalog": ("knowledge.catalog", {"org": "o", "namespace": "n"}),
     "knowledge.source.remove": (
         "knowledge.source.remove",
         {"org": "o", "namespace": "n", "name": "src", "confirm": "src"},
@@ -276,6 +278,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.source.update",
             "knowledge.source.worker.claim",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
             "knowledge.suites.add_draft",
             "knowledge.suites.dismiss_drafts",
@@ -362,6 +365,7 @@ EXEMPT: dict[str, str] = {
             "knowledge.reports.update",
             "knowledge.schema_checks.run",
             "knowledge.schema_checks.set",
+            "knowledge.source.import_archive",
             "knowledge.suites.publish",
             # Its kinds gate reads the test's ClickHouse, which holds no live replica.
             "memory.set_aside",

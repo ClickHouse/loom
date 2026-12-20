@@ -187,6 +187,15 @@ async def grant_restricted_to_token(
 async def _live_grants(
     ch: Any, org: str, subject: str, namespace: str | None
 ) -> list[dict[str, Any]]:
+    if pg.enabled():
+        return await pg.fetch_rows(
+            "SELECT namespace, role, status, granted_at, granted_by FROM loom.namespace_grants"
+            " WHERE org = $1 AND subject = $2 AND revoked_at IS NULL"
+            " AND ($3::text IS NULL OR namespace = $3)",
+            org,
+            subject,
+            namespace,
+        )
     sql = """
         SELECT namespace, role, status, granted_at, granted_by
         FROM loom.namespace_grants FINAL

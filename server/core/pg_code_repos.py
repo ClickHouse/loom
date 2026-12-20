@@ -2,14 +2,14 @@
 that holds each self-service repository entry with its sealed fetch token, and its
 ClickHouse table of the same name a security mirror (`server.core.pg_mirrors`) without
 `github_token_enc`, which only the table's sender writes (docs/architecture/storage-layout.md,
-"Mirrors"). The SQL surface views read the mirror's restricted rows.
+"Mirrors"). The SQL surface views read the head's restricted rows, through Postgres
+(`server.insights.app.sql_surface_pg`).
 
 Every write is one transaction: the head row, versioned under its row lock above both its
 last version and the Postgres clock in nanoseconds, its mirror delivery, and its org's mark
 in `loom.code_repos_changes` (`mark`), through which a process re-reads only the orgs whose
-rows changed. A write that leaves a row active and restricted answers once the sender
-landed it, at the end of the enclosing `pg_registry.landing` block if any (a code op's);
-any other only owes its delivery.
+rows changed. A write only owes its delivery, and nothing waits for it: the SQL surface
+views read the head.
 
 The first boot of this build copies ClickHouse's rows here and swaps in the mirror without
 the token column (`copy_step`, the one-time step `STEP`). Until that step has passed every
@@ -222,16 +222,16 @@ async def changes_after(cursor: int) -> list[tuple[str, int]]:
     return [(str(r["org"]), int(r["change_seq"])) for r in rows]
 
 
-async def active_count(org: str) -> int:
-    """The org's active rows but a maintainer's access rows."""
+async def active_counts(orgs: Sequence[str]) -> dict[str, int]:
+    """The active rows but a maintainer's access rows of each of `orgs` holding one, in
+    one statement."""
     await _copied()
-    if pg.unstorable(org):
-        return 0
-    n = await pg.fetchval(
-        "SELECT count(*) FROM loom.code_repos WHERE org = $1 AND active AND row_kind <> 'access'",
-        org,
+    rows = await pg.fetch(
+        "SELECT org, count(*) AS n FROM loom.code_repos "
+        "WHERE org = ANY($1::text[]) AND active AND row_kind <> 'access' GROUP BY org",
+        pg.storable(orgs),
     )
-    return int(n or 0)
+    return {str(r["org"]): int(r["n"]) for r in rows}
 
 
 async def row(org: str, namespace: str) -> dict[str, Any] | None:
@@ -341,10 +341,27 @@ def _upsert_sql(columns: Sequence[str]) -> str:
     )
 
 
-async def _answer(org: str, seq: int, *, narrowing: bool) -> None:
-    # A row registered or made restricted answers once the views can leave it out.
-    if narrowing:
-        await pg_registry.land({org: [seq]})
+def refuse(row: Mapping[str, Any]) -> None:
+    """ValidationError (422) for a row `put` would refuse. A governed write's caller runs it
+    before `governed_write`."""
+    head_values(row)
+
+
+def refuse_access(
+    org: str, namespace: str, *, classification: str, join_policy: str, created_by: str
+) -> None:
+    """ValidationError (422) for an access change holding text Postgres cannot store.
+    `change_access` runs it, and a governed write's caller runs it before
+    `governed_write`."""
+    pg.refuse_unstorable(
+        {
+            "org": org,
+            "namespace": namespace,
+            "classification": classification,
+            "join_policy": join_policy,
+            "created_by": created_by,
+        }
+    )
 
 
 async def put(row: Mapping[str, Any]) -> None:
@@ -356,10 +373,8 @@ async def put(row: Mapping[str, Any]) -> None:
     head.pop("updated_at", None)
     async with pg.transaction() as conn:
         await conn.execute(_upsert_sql(list(head)), *head.values())
-        seq = await pg_mirrors.owe(conn, head["org"], TABLE, [head["namespace"]])
+        await pg_mirrors.owe(conn, head["org"], TABLE, [head["namespace"]])
         await mark(conn, head["org"])
-    narrowing = head.get("active", True) and head.get("classification") == "restricted"
-    await _answer(head["org"], seq, narrowing=bool(narrowing))
 
 
 async def change_access(
@@ -368,14 +383,12 @@ async def change_access(
     """Set the active row's access fields in place, so every other column (a token a reseal
     rewrote since it was read included) stays as stored; False when the key has no row."""
     await _copied()
-    pg.refuse_unstorable(
-        {
-            "org": org,
-            "namespace": namespace,
-            "classification": classification,
-            "join_policy": join_policy,
-            "created_by": created_by,
-        }
+    refuse_access(
+        org,
+        namespace,
+        classification=classification,
+        join_policy=join_policy,
+        created_by=created_by,
     )
     async with pg.transaction() as conn:
         changed = await conn.fetchval(
@@ -390,16 +403,14 @@ async def change_access(
         )
         if not changed:
             return False
-        seq = await pg_mirrors.owe(conn, org, TABLE, [namespace])
+        await pg_mirrors.owe(conn, org, TABLE, [namespace])
         await mark(conn, org)
-    await _answer(org, seq, narrowing=classification == "restricted")
     return True
 
 
 async def deactivate(org: str, namespace: str) -> bool:
     """The active row set `active = false` with no fetch token, every other column kept;
-    False when the namespace has no active row. A removal narrows nothing the views read:
-    they leave out a restricted row whether or not it is active."""
+    False when the namespace has no active row."""
     await _copied()
     if pg.unstorable((org, namespace)):
         return False

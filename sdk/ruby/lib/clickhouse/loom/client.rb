@@ -59,10 +59,10 @@ module ClickHouse
     # is left out of the body, so the server's default applies. set, get, search and
     # delete are the hand-written memory calls with typed answers.
     #
-    # A call is resent as RetryPolicy describes, a 429 is waited out, and an op the server
-    # deduplicates gets one Idempotency-Key that every resend repeats. The client does not
-    # follow redirects, so a memory body and token never go to another origin: a 3xx
-    # answer raises an Error.
+    # A call is resent as RetryPolicy describes, a 429 is waited out, and an idempotent op
+    # that is not read-only gets one Idempotency-Key that every resend repeats. The client
+    # does not follow redirects, so a memory body and token never go to another origin: a
+    # 3xx answer raises an Error.
     #
     # Given a session protection store (see SessionProtection), the client checks every
     # answer for the mirrored mark before it returns it, and refuses a call the
@@ -186,9 +186,9 @@ module ClickHouse
       # repeats +op+ only when it is 1 to 64 characters of printable ASCII.
       #
       # +idempotency_key+ is sent as its text (to_s), in place of the key the client makes
-      # for an op the server deduplicates. A text that is not printable ASCII, or that has
-      # a space at either end, raises ArgumentError before anything is sent and before the
-      # store is read; the message holds no part of the key.
+      # for an idempotent op that is not read-only. A text that is not printable ASCII, or
+      # that has a space at either end, raises ArgumentError before anything is sent and
+      # before the store is read; the message holds no part of the key.
       def call(op, input = nil, idempotency_key: nil, retry_policy: nil, automatic_capture: false)
         # One frozen plain copy: the name that is checked is the name every attempt sends.
         op = String.new(op).freeze if op.is_a?(String)
@@ -295,8 +295,10 @@ module ClickHouse
         headers["Authorization"] = "Bearer #{@api_key}" if @api_key
         headers["X-Loom-Run-Id"] = @run_label if @run_label
         headers[SessionProtection::HEADER] = SessionProtection::DECLARATION if @declare_protection
-        # The server keeps no replay of a read-only op: its resend just runs again.
-        key = idempotency_key || (SecureRandom.uuid if spec&.deduplicated?)
+        # The client makes a key only for an idempotent op that is not read-only, one that
+        # declares replays false included (the server ignores that key); a caller's key is
+        # sent for any op.
+        key = idempotency_key || (SecureRandom.uuid if spec&.resendable?)
         headers["Idempotency-Key"] = idempotency_key_text(op, key) if key
         headers
       end
@@ -519,11 +521,14 @@ module ClickHouse
         true
       end
 
-      # Raises when +sent+ asked +op+ for another time and +answer+ has no coverage block.
-      # An op whose answer never carries the block is not checked.
+      # Raises when +sent+ asked +op+ for another time and +answer+ has no past-time
+      # coverage block, one whose clock is set. Some ops answer a present-time block on
+      # every request, so the block alone proves nothing. An op whose answer never
+      # carries the block is not checked.
       def require_coverage(op, sent, answer, request_id)
         fields, block = Generated::PAST_TIME_OPS[op]
-        return if fields.nil? || !answer.is_a?(Hash) || !answer[block].nil?
+        return if fields.nil? || !answer.is_a?(Hash)
+        return if answer[block].is_a?(Hash) && !answer[block]["clock"].nil?
 
         asked = fields.reject { |field| sent[field].nil? }
         return if asked.empty?
@@ -567,7 +572,7 @@ module ClickHouse
         raise Error.network(op, e) if e.is_a?(OpenSSL::SSL::SSLError)
 
         unsent = UNSENT_ERRORS.any? { |klass| e.is_a?(klass) }
-        # A timeout or a cut-off answer may follow a write: resent only where the server dedups.
+        # A timeout or a cut-off answer may follow a write: resent only for an idempotent op.
         resend = unsent ? policy.retry_connection_errors : may_rerun?(policy, spec)
         # The error raised in the end stays not retryable either way, as before: the call may have run.
         raise Error.network(op, e) unless resend && pause_before_next(policy, state, nil, e.message)
@@ -608,7 +613,7 @@ module ClickHouse
       end
 
       def may_rerun?(policy, spec)
-        policy.retry_timeouts == :always || (policy.retry_timeouts == :idempotent && spec&.deduplicated?)
+        policy.retry_timeouts == :always || (policy.retry_timeouts == :idempotent && spec&.resendable?)
       end
 
       # Sleeps before the next attempt and counts it, or returns false when the policy says

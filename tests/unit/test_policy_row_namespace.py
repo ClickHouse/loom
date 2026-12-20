@@ -13,8 +13,9 @@ a case says otherwise.
 The agent, user and session a rule's leaves over the event trace are bound to, and the
 ones its decision row carries, are those of the call's ledger row, for a call judged
 before its handler and for one judged in it; a `breadth_within` leaf is bound to those of
-the call's validated input, which the exposure rows it counts carry, and reads the marked
-calls recorded under those and under the ledger row's. A sweep with a
+the call's validated input, a user and a session without the white space around them (`-`
+when nothing is left), which are the labels the exposure rows it counts carry, and reads
+the marked calls recorded under those and under the ledger row's. A sweep with a
 namespace's pattern is judged by that namespace's rules, and so is a status read of a
 namespace's or a session's erasure sent with no token."""
 
@@ -360,7 +361,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> _Served:
     monkeypatch.setattr(blacklist_app.blacklist_repo, "tombstone_pattern", reaches("write"))
     monkeypatch.setattr(blacklist_app, "_bump_version", reaches("version marker"))
     monkeypatch.setattr(blacklist_app.blacklist_repo, "insert_row", reaches("write"))
-    monkeypatch.setattr(blacklist_app, "invalidate_cache", lambda: None)
+    monkeypatch.setattr(blacklist_app, "invalidate_cache", lambda org: None)
     monkeypatch.setattr("server.memory.app.blacklist_sweep.sweep_pattern", _swept)
     # A served `blacklist.add` or `blacklist.sweep` writes its op audit row.
     monkeypatch.setattr("server.observability.audit.emit_unawaited", _nothing)
@@ -448,6 +449,7 @@ _NAMES_IT: dict[str, tuple[str, dict[str, Any], str]] = {
 }
 _LABELS = ("agent", "user_id", "session_id")
 _SENT = {"agent": "bot", "user_id": "u7", "session_id": "s9"}
+_PADDED = {"agent": "bot", "user_id": " u7 ", "session_id": "\ts9 "}
 _ADD = {"org": "o", "namespace": "n", "pattern": _TEXT}
 _SWEEP = {"org": "o", "namespace": "mine", "pattern_id": _PATTERN}
 _SEARCH = {"org": "o", "namespace": "n", "query": "q"}
@@ -1067,9 +1069,12 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
     leaves and the decision row read, holds others. Fails also when it keeps no call for
     the handler, keeps other labels than it asked with or another pair than it asked, or
     hands the gate other labels for a `breadth_within` leaf (`exposed_as`) than the
-    validated input's three; or when it asks another namespace than the one the role gate
-    checked the caller's role on, and none where that gate checked none. With `off` it
-    asks nothing and keeps no call."""
+    validated input's agent and session and, for its user, the one the token is pinned to
+    or else the validated input's; or when it asks another namespace than the one the
+    role gate checked the caller's role on, and none where that gate checked none. With
+    `off` it asks nothing and keeps no call. Fails also when, in any of the three modes,
+    it notes another agent for the call's exposure rows (`request_work.exposed_agent`)
+    than the validated input's."""
     monkeypatch.setattr(settings, "policy_mode", mode)
     asked = _asked(monkeypatch)
     target = gates.Target(org="o", namespace=checked, named_namespace="n", register_namespace="n")
@@ -1081,6 +1086,8 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
         declared = {k: v for k, v in sent.items() if k in op.input_model.model_fields}
         payload = gates.read_scope(op, auth, op.input_model.model_construct(**declared))
         await gates.policy(op, target, payload, dict(sent), request_id="r")
+        agent, user, session = (str(getattr(payload, k, None) or "-") for k in _LABELS)
+        assert request_work.exposed_agent() == agent, op.name
         kept = request_work.policy_call()
         if mode == "off":
             assert kept is None and asked == [], op.name
@@ -1098,8 +1105,8 @@ def test_the_gate_asks_with_the_labels_the_calls_row_is_filed_under(
         assert {k: identity[k] for k in _LABELS} == kept.labels == filed, (op.name, sent)
         judged_as = policy_gate.context_for(op, identity, dict(sent))
         assert {k: getattr(judged_as, k) for k in _LABELS} == filed, (op.name, sent)
-        validated = tuple(str(getattr(payload, k, None) or "-") for k in _LABELS)
-        assert identity["exposed_as"] == validated, (op.name, sent)
+        counted = (agent, user if auth is None else "u1", session)
+        assert identity["exposed_as"] == counted, (op.name, sent)
 
     async def every_op() -> int:
         pinned = 0
@@ -1140,15 +1147,18 @@ _PIN_OF = {
 }
 
 
-@pytest.mark.parametrize("sent", [{}, _SENT], ids=["none sent", "three sent"])
+@pytest.mark.parametrize(
+    "sent", [{}, _SENT, _PADDED], ids=["none sent", "three sent", "white space around two"]
+)
 @pytest.mark.parametrize("key", sorted(_PIN_OF))
 def test_a_breadth_leaf_keeps_the_labels_of_the_calls_input(
     served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch, key: str, sent: dict[str, str]
 ) -> None:
     """Fails when a `breadth_within` leaf keyed by agent, user or session, read for
     `memory.search` before its handler, is bound to another label than the exposure row
-    of that search carries: the one of its validated input, `*` for a search that names
-    no agent, where the call's ledger row is filed under `-`. A leaf bound to the ledger
+    of that search carries: the one of its validated input, a user and a session without
+    the white space around them, `*` for a search that names no agent, where the call's
+    ledger row is filed under `-`. A leaf bound to the ledger
     row's label would count no exposure row of such a caller. Fails also when the leaf
     reads the marked calls under another set of labels than the exposure row's and the
     ledger row's, sorted: `*` and `-` for a search that names no agent, one label where
@@ -1162,13 +1172,14 @@ def test_a_breadth_leaf_keeps_the_labels_of_the_calls_input(
     parameter, column = _PIN_OF[key]
     (pin,) = rules.pins()
     exposed = _exposure_row(monkeypatch, body)
-    assert pin[parameter] == exposed[column] == sent.get(column, "*" if key == "agent" else "-")
+    label = sent.get(column, "*" if key == "agent" else "-")
+    assert pin[parameter] == exposed[column] == (label if key == "agent" else label.strip())
     assert {"p_agent", "p_user", "p_session"} & set(pin) == {parameter}
     (decision,) = rules.decisions
     row = served.row()
     filed = (row.agent, row.user_id, row.session_id)
     assert tuple(decision[k] for k in _LABELS) == filed == tuple(sent.get(k, "-") for k in _LABELS)
-    both = ["*", "-"] if key == "agent" and not sent else [exposed[column]]
+    both = ["*", "-"] if key == "agent" and not sent else sorted({exposed[column], label})
     assert pin["p_recorded"] == sorted({exposed[column], getattr(row, column)}) == both
 
 
@@ -1398,6 +1409,28 @@ def test_an_mcp_call_judged_in_its_handler_counts_and_reads_under_the_agent_of_i
     assert _event_agents(rules) == ["client"]
     (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
     assert (breadth["p_agent"], breadth["p_recorded"]) == ("client", ["client"])
+
+
+def test_an_http_call_judged_in_its_handler_and_sent_an_empty_agent_counts_under_the_dash(
+    served: _Served, rules: _Rules, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `memory.get_by_id`, whose handler asks the rules of the row's namespace
+    (`gate_row`), sent over HTTP with an empty agent, is recorded or judged under another
+    agent than the empty one; or when the `breadth_within` leaf keyed by agent counts the
+    exposure rows under another label than `-`, which the row of a read that names no
+    agent carries, or reads the marked calls under another pair than the empty label and
+    `-`."""
+    rules.stored[("o", "n")] = [_rule(_BY_AGENT)]
+    op, body = _by_id(served, monkeypatch, "memory.get_by_id")
+    _is_refusal(served.send("http", op, {**body, "agent": ""}), op, "http")
+    assert served.reached == []
+    (decision,) = rules.decisions
+    row = served.row()
+    filed = (row.agent, row.user_id, row.session_id)
+    assert tuple(decision[k] for k in _LABELS) == filed == ("", "-", "-")
+    assert _event_agents(rules) == [""]
+    (breadth,) = [pin for pin in rules.pins() if "p_recorded" in pin]
+    assert (breadth["p_agent"], breadth["p_recorded"]) == ("-", ["", "-"])
 
 
 @pytest.mark.parametrize("name", sorted(_FAMILIES))

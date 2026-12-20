@@ -19,6 +19,15 @@ _real_require_ready = preflight.require_ready
 
 
 @pytest.fixture(autouse=True)
+def analyst_writes(monkeypatch: pytest.MonkeyPatch) -> list[None]:
+    """Setup's last step writes the analyst user over a connection of its own, to the
+    configured ClickHouse; test_analysis_app.py tests that step. Each call is recorded."""
+    calls: list[None] = []
+    monkeypatch.setattr(ch_setup, "_write_analyst", lambda: calls.append(None))
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def _migrations_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every check here is about to migrate unless a test says otherwise."""
     monkeypatch.setattr(preflight, "_migrations_pending", lambda ch, journal: True)
@@ -670,13 +679,14 @@ def test_ch_setup_checks_for_the_next_migration_even_with_nothing_pending(
 
 
 def test_a_reader_that_logs_in_with_loom_s_password_is_rebuilt(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, analyst_writes: list[None]
 ) -> None:
     monkeypatch.setattr(ch_setup, "reader_status", lambda r: (True, "its profile does not match"))
     monkeypatch.setattr(ch_setup, "reader_objects", lambda ch, r: "user")
     ch = FakeCH()
     assert ch_setup._set_up(ch, "loom", "loom_reader") == 0
     assert any(sql.startswith("CREATE USER OR REPLACE `loom_reader`") for sql in ch.ran)
+    assert analyst_writes == [None]
 
 
 def test_a_bundled_reader_whose_caps_differ_is_a_failure(
@@ -1187,3 +1197,21 @@ def test_an_unknown_owner_gets_the_recreate_hint_only_for_a_reader_that_exists(
     monkeypatch.setattr(ch_setup, "reader_status", lambda r: (logged_in, problem))
     assert ch_setup._set_up(FakeCH(), "loom_app", "loom_reader") == 1
     assert ("recreate Loom" in capsys.readouterr().err) is hint
+
+
+def test_the_setup_sql_grants_the_sql_surfaces_postgres_tables_under_postgres_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.core import pg
+    from server.settings import settings
+
+    wanted = [
+        "GRANT NAMED COLLECTION ADMIN ON `loom_sql_surface` TO `loom_app`",
+        "GRANT TABLE ENGINE ON PostgreSQL TO `loom_app`",
+        "GRANT SELECT ON system.server_settings TO `loom_app`",
+    ]
+    monkeypatch.setattr(settings, "ch_database", "loom")
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not set(wanted) & set(ch_setup.admin_sql("loom_app", "loom_reader"))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert set(wanted) <= set(ch_setup.admin_sql("loom_app", "loom_reader"))

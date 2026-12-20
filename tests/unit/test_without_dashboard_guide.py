@@ -56,6 +56,8 @@ VIEW_COMMANDS = {
     "docs/features/memory/conflicts-and-refusal.md": (
         "loom definitions",
         "loom guardrails never-save",
+        "loom memory consolidate",
+        "loom memory consolidations",
     ),
     "docs/features/memory/procedures-and-learnings.md": ("loom learnings",),
     "docs/features/namespaces-and-sharing.md": (
@@ -72,7 +74,11 @@ VIEW_COMMANDS = {
         "loom knowledge source check",
         "loom reports list",
     ),
-    "docs/features/memory/extraction.md": ("loom memory extractions", "loom guardrails rules"),
+    "docs/features/memory/extraction.md": (
+        "loom memory extractions",
+        "loom guardrails rules",
+        "loom guardrails rules clear",
+    ),
     "docs/features/memory/history-and-provenance.md": (
         "loom stewardship",
         "loom reports file",
@@ -148,6 +154,7 @@ _NO_VIEW = {
     "git-hook": "installs a hook in a checkout; it calls no operation",
     "rename-plan": "its operation has no dashboard control",
     "pr": "its operation has no dashboard control",
+    "parity": "replays recorded reads against a server and checks thresholds; no page shows a replay",
 }
 # The operation of each family whose reason is that it has no dashboard control.
 _NO_VIEW_OPS = {"rename-plan": "code.rename_plan", "pr": "decision.pr_block"}

@@ -34,8 +34,8 @@ async def _walk(call: Any, key: str, rows_field: str = "rows") -> tuple[list[lis
         cursor = out.next_cursor
 
 
-# ann, bob, cat and eve own a namespace with a contact email or a password; svc owns one
-# with neither, and dan holds only a grant: both are service accounts.
+# ann, bob, cat and eve own a namespace with a contact email or a password; the service
+# accounts `sa:svc` and `sa:dan` own one with neither and hold only a grant.
 _PEOPLE = (
     ddl("namespaces"),
     ddl("namespace_grants"),
@@ -47,10 +47,10 @@ _PEOPLE = (
     " ('o', 'bob', 'bob', '', 'x', 1, now(), now()),"
     " ('o', 'cat', 'cat', 'cat@example.com', '', 1, now(), now()),"
     " ('o', 'eve', 'eve', 'eve@example.com', '', 1, now(), now()),"
-    " ('o', 'svc-home', 'svc', '', '', 1, now(), now()),"
+    " ('o', 'svc-home', 'sa:svc', '', '', 1, now(), now()),"
     " ('other', 'zed', 'zed', 'zed@example.com', '', 1, now(), now())",
     "INSERT INTO loom.namespace_grants (org, namespace, subject, role, status, granted_by,"
-    " version) VALUES ('o', 'ann', 'dan', 'writer', 'active', 'ann', 1),"
+    " version) VALUES ('o', 'ann', 'sa:dan', 'writer', 'active', 'ann', 1),"
     " ('o', 'ann', 'cat', 'viewer', 'active', 'ann', 1)",
 )
 
@@ -90,7 +90,7 @@ async def test_admin_users_pages_service_accounts_and_binds_the_cursor(
         return await _users(monkeypatch, cursor=cursor, include_service_accounts=True)
 
     pages, last = await _walk(page, "subject", "users")
-    assert pages == [["ann", "bob"], ["cat", "dan"], ["eve", "svc"]]
+    assert pages == [["ann", "bob"], ["cat", "eve"], ["sa:dan", "sa:svc"]]
     assert last.total == 6
     humans = await _users(monkeypatch)
     with pytest.raises(ValidationError):

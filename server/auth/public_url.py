@@ -1,4 +1,4 @@
-"""The base URL the server hands to clients, and which hosts count as local.
+"""The base URL the server hands to clients, and which Host headers name this server.
 
 The client setups a new token comes with, the `claude mcp add` line, a bot's
 `claim_url` and the OAuth metadata all carry the server's own address.
@@ -11,10 +11,11 @@ X-Forwarded-Host is ignored.
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from typing import Any
 from urllib.parse import urlsplit
+
+from server.core.hosts import is_loopback_host
 
 # A host header is echoed into URLs clients follow and paste; only a
 # hostname or IP literal with an optional port is.
@@ -59,21 +60,6 @@ def on_own_host(request: Any) -> str:
     org host sends there: one whose upstream provider calls back on the own host."""
     query = f"?{request.url.query}" if request.url.query else ""
     return f"{public_base_url(request)}{request.url.path}{query}"
-
-
-def is_loopback_host(host: str) -> bool:
-    """True for `localhost`, a `.localhost` name (RFC 6761), 127.0.0.0/8, ::1 and an
-    IPv4-mapped loopback address (a bind address or hostname); never resolved, so a name
-    that resolves to loopback is not one."""
-    host = host.strip().strip("[]").lower().rstrip(".")
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    mapped = getattr(address, "ipv4_mapped", None)
-    return address.is_loopback or (mapped is not None and mapped.is_loopback)
 
 
 def host_header_allowed(host_header: str, public_base: str) -> bool:

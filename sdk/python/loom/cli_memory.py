@@ -730,7 +730,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
 # --- `loom memory copy` ---
 
 COPY_OP = "memory.copy_to"
-COPY_DOC = """`loom memory copy`: copy one memory into another namespace.
+COPY_DOC = """`loom memory copy`: write a live copy of one memory into another namespace now,
+with no review. A copy rule (`loom copy-rule`) proposes memories for review instead.
 
   loom memory copy deploy/runbook --namespace team --to ops
   loom memory copy deploy/runbook --namespace team --to ops --as ops/runbook \\
@@ -753,7 +754,7 @@ Exit codes: 0 when the copy was written, 1 when the server refused the call (404
 def _copy_parser(commands: Any) -> None:
     p = commands.add_parser(
         "copy",
-        help="copy a memory into another namespace",
+        help="write a live copy of a memory into another namespace now, with no review",
         description=COPY_DOC,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

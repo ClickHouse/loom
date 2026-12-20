@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -72,7 +73,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def queued(src: KnowledgeSource) -> Retirement:
+    async def queued(src: KnowledgeSource, **_: Any) -> Retirement:
         return Retirement(src.org, src.namespace, src.name, src.source_id, src.kind, "mirror")
 
     async def state(_src: KnowledgeSource) -> dict[str, str]:
@@ -177,7 +178,7 @@ async def test_a_listing_shows_crawl_options_only_to_an_operator_from_cached_gra
     monkeypatch.setattr(crawl_sources, "require_operator", checked)
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", states)
-    monkeypatch.setattr(sources, "_source_refusal", nothing_refused)
+    monkeypatch.setattr(sources, "place_refusal", nothing_refused)
     out = await sources.handle_knowledge_source_list(
         KnowledgeSourceListInput(org="org", namespace="team")
     )
@@ -330,7 +331,7 @@ async def test_every_source_answer_states_its_access_rule(
     monkeypatch.setattr(crawl_sources, "require_operator", checked)
     monkeypatch.setattr(sources.store, "list_sources", listed)
     monkeypatch.setattr(sources.store, "read_states", nothing)
-    monkeypatch.setattr(sources, "_source_refusal", nothing)
+    monkeypatch.setattr(sources, "place_refusal", nothing)
     monkeypatch.setattr(sources.source_access, "prepare", plan)
     monkeypatch.setattr(sources.source_titles, "collect", nothing)
     request = KnowledgeSourceAddInput(
@@ -504,6 +505,7 @@ async def test_the_local_single_user_is_the_crawl_sources_creator(
     set_current_auth(None)
     monkeypatch.setattr(crawl_sources, "_approve", approve)
     monkeypatch.setattr(crawl_sources, "_commit", commit)
+    monkeypatch.setattr(crawl_sources.source_gates, "require_fleet", AsyncMock())
     request = KnowledgeSourceAddInput(
         org="org",
         namespace="team",

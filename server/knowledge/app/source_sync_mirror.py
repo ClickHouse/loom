@@ -152,7 +152,7 @@ async def _in_mirror(
         return  # the store refused the account: nothing more is read or written
     lists_good = all_written and whole
     vouched = cycle.advance(started, stopped_at, result) if lists_good else None
-    stored = sync.index_with_room(result, [c for c in copies if c["searchable"]])
+    stored = sync.index_with_room(result, copies)
     try:
         for f in files:
             read_access = functools.partial(_source_access, src, token, f, result)
@@ -314,11 +314,7 @@ async def _source_access(
     access = await _file_access(token, f, result)
     if src.credential_mode != "connected":
         return access
-    # Being listed by this person's own account proves the owner arm even when
-    # the provider withholds its share list. Discoverable explicit shares remain.
-    return dataclasses.replace(
-        access if not access.unread else access_list.AccessList(), owner=src.owner_subject
-    )
+    return access_list.owned_by(access, src.owner_subject)
 
 
 async def _file_access(

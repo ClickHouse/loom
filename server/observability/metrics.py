@@ -37,9 +37,10 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from itertools import product
-from typing import Any
+from typing import Any, get_args
 
 from server.core.diagnostics import public_only
+from server.core.read_envelope import Coverage, NoteReason, selected_legs
 from server.observability.token_estimate import estimate_value
 from server.settings import settings as _settings
 
@@ -56,6 +57,7 @@ _search_plane_hits: Any = None
 _search_assist: Any = None
 _search_session_truncated: Any = None
 _search_session_hits: Any = None
+_search_coverage_incomplete: Any = None
 _memory_writes: Any = None
 _paid_errors: Any = None
 _meter_lost: Any = None
@@ -64,6 +66,7 @@ _meter_unmetered: Any = None
 _org_usage_drift: Any = None
 _org_usage_timeouts: Any = None
 _process_refusals: Any = None
+_egress_refused: Any = None
 _memory_build_tokens: Any = None
 _memory_extraction_yield: Any = None
 _extract_cost_per_row: Any = None
@@ -85,6 +88,10 @@ _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
+_catalog_lint_findings: Any = None
+_catalog_requests: Any = None
+_source_clock_lag: Any = None
+_revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _enumeration_shaped: Any = None
@@ -105,6 +112,8 @@ _llm_fallback: Any = None
 _provider_retries: Any = None
 _tracker_sections: Any = None
 _tracker_section_ms: Any = None
+_tracker_not_provided: Any = None
+_tracker_edges_dropped: Any = None
 _llm_response_cache: Any = None
 _worker_passes: Any = None
 _worker_pass_duration: Any = None
@@ -118,11 +127,41 @@ _budget_backoff_served: Any = None
 _budget_unverified: Any = None
 _embed_inputs_cut: Any = None
 _embed_inputs_refused: Any = None
+_embed_reuse: Any = None
+_embed_calls_saved: Any = None
 _listing_tokens: Any = None
+_knowledge_windows: Any = None
+_live_legs: Any = None
+_live_leg_duration: Any = None
+_live_breaker_transitions: Any = None
+_live_cache: Any = None
+_live_check_failures: Any = None
+_live_registrations_unsafe: Any = None
+_live_owner_notices: Any = None
+_live_verifies: Any = None
+_upstream_draws: Any = None
+_upstream_throttles: Any = None
+_upstream_headers_unparsed: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
+# The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
+_LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
+# A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
+# a few days.
+_CLOCK_LAG_BOUNDS = (
+    900.0,
+    1800.0,
+    3600.0,
+    7200.0,
+    14400.0,
+    43200.0,
+    86400.0,
+    172800.0,
+    259200.0,
+    604800.0,
+)
 
 _initialized = False
 
@@ -174,6 +213,8 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
+        _init_catalog_instruments(meter)
+        _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
@@ -182,15 +223,22 @@ def init_domain_metrics(meter: Any) -> None:
         _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
+        _init_tracker_check_instruments(meter)
         _init_embed_input_instruments(meter)
+        _init_embed_reuse_instruments(meter)
+        _init_knowledge_window_instruments(meter)
         _init_worker_instruments(meter)
         _init_auth_instruments(meter)
+        _init_egress_instruments(meter)
         _init_assistant_instruments(meter)
         _init_usage_meter_instruments(meter)
         _init_org_usage_instruments(meter)
         _init_org_delete_instruments(meter)
         _init_org_identity_instruments(meter)
         _init_task_instruments(meter)
+        _init_read_batch_instruments(meter)
+        _init_live_instruments(meter)
+        _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -205,6 +253,7 @@ def _init_search_instruments(meter: Any) -> None:
     global _search_results, _search_top_similarity, _search_confidence
     global _search_judged_relevance, _search_judge_verdict, _search_abstain
     global _search_plane_hits, _search_assist, _search_session_truncated, _search_session_hits
+    global _search_coverage_incomplete
     # --- Retrieval quality -------------------------------------------
     # The core question: did the search find anything, and did it know
     # how sure it was?
@@ -279,6 +328,14 @@ def _init_search_instruments(meter: Any) -> None:
     _search_session_hits = meter.create_counter(
         name="loom.search.session_hits",
         description="Session search hits served, by source and match",
+        unit="1",
+    )
+    # A search answer whose coverage is not complete, once per reason: a leg not fully
+    # searched, a source not current or copies withheld. Tells which part of the data
+    # plane leaves answers short.
+    _search_coverage_incomplete = meter.create_counter(
+        name="loom.search.coverage_incomplete",
+        description="Search answers whose coverage is incomplete, by operation and reason",
         unit="1",
     )
 
@@ -432,18 +489,52 @@ def _init_governance_instruments(meter: Any) -> None:
     _governance_removed = meter.create_counter(
         name="loom.knowledge.governance.removed",
         description="Documents source governance deleted for good, and chat threads it "
-        "removed messages past retention from, by source kind and cause",
+        "removed messages past retention from, by source kind, cause and reason",
         unit="1",
     )
     _governance_deferred = meter.create_counter(
         name="loom.knowledge.governance.deferred",
         description="Documents source governance recorded as deferred by a legal hold, by "
-        "source kind and cause",
+        "source kind, cause and reason",
         unit="1",
     )
     _store_check_checked = meter.create_counter(
         name="loom.knowledge.store_check.checked",
         description="Stored transcripts the store check asked the store about, by mode and verdict",
+        unit="1",
+    )
+
+
+def _init_catalog_instruments(meter: Any) -> None:
+    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    global _catalog_lint_findings, _catalog_requests, _source_clock_lag
+    _catalog_lint_findings = meter.create_counter(
+        name="loom.catalog.lint.findings",
+        description="Findings the source card lint made of a card write, by rule and action "
+        "(refuse or advise)",
+        unit="1",
+    )
+    _catalog_requests = meter.create_counter(
+        name="loom.catalog.requests",
+        description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_clock_lag = meter.create_histogram(
+        name="loom.source.clock_lag",
+        description="Seconds each clock of a source lagged when the catalogue refreshed it, "
+        "by clock (content, deletion)",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
+    )
+
+
+def _init_revalidation_instruments(meter: Any) -> None:
+    """The instrument of the revalidation pass at the end of a source's sync turn."""
+    global _revalidation
+    _revalidation = meter.create_counter(
+        name="loom.knowledge.revalidation",
+        description="Revalidation pass outcomes by kind: checked, changed, gone, moved, "
+        "skipped, partial, error",
         unit="1",
     )
 
@@ -608,7 +699,8 @@ def _init_build_cost_instruments(meter: Any) -> None:
 
 def _init_cost_instruments(meter: Any) -> None:
     """The spend, token, tracker and LLM instruments."""
-    global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _llm_fallback
+    global _op_cost, _op_tokens, _tracker_sections, _tracker_section_ms, _tracker_not_provided
+    global _llm_fallback
     global _llm_response_cache, _budget_backoff_served, _budget_unverified, _listing_tokens
     global _provider_retries
     # --- Cost / tokens ------------------------------------------------
@@ -625,7 +717,7 @@ def _init_cost_instruments(meter: Any) -> None:
         description="Tokens consumed, by kind (embed/llm_input/llm_output)",
         unit="1",
     )
-    _tracker_sections, _tracker_section_ms = _tracker_instruments(meter)
+    _tracker_sections, _tracker_section_ms, _tracker_not_provided = _tracker_instruments(meter)
     # A primary LLM provider gave up after its retries and another model
     # answered (server/llm/fallback.py). Attributes: from/to model, reason.
     _llm_fallback = meter.create_counter(
@@ -686,6 +778,35 @@ def _init_embed_input_instruments(meter: Any) -> None:
     _embed_inputs_refused = meter.create_counter(
         name="loom.embed.inputs_refused",
         description="Embedding inputs refused past the embedder's limit, by model",
+        unit="1",
+    )
+
+
+def _init_embed_reuse_instruments(meter: Any) -> None:
+    """How often a knowledge write's embedding inputs keep a stored vector
+    (`server/knowledge/app/vector_reuse.py`), and the provider calls that saved."""
+    global _embed_reuse, _embed_calls_saved
+    _embed_reuse = meter.create_counter(
+        name="loom.embed.reuse",
+        description="Embedding inputs of knowledge writes checked against stored vectors, "
+        "by write path, model and outcome",
+        unit="1",
+    )
+    _embed_calls_saved = meter.create_counter(
+        name="loom.embed.calls_saved",
+        description="Knowledge write embeddings answered wholly by stored vectors, so no "
+        "provider call was sent",
+        unit="1",
+    )
+
+
+def _init_knowledge_window_instruments(meter: Any) -> None:
+    """How documents are cut: the windows of each stored document version, by the content
+    class they were sized by."""
+    global _knowledge_windows
+    _knowledge_windows = meter.create_counter(
+        name="loom.knowledge.windows",
+        description="Document windows of each stored document version, by content class",
         unit="1",
     )
 
@@ -778,6 +899,147 @@ def _init_auth_instruments(meter: Any) -> None:
         description=(
             "Posts to the router's email-to-org index that failed and were left to the"
             " daily reconcile"
+        ),
+        unit="1",
+    )
+
+
+def _init_egress_instruments(meter: Any) -> None:
+    """The outbound host check's instrument."""
+    global _egress_refused
+    # Each outbound call to a host the outbound host allowlist does not list, reported or
+    # refused. `host` is the host for the first 50 a process sees, then `other`: the
+    # ledger rows Health reads keep the real host.
+    _egress_refused = meter.create_counter(
+        name="loom.egress.refused",
+        description=(
+            "Outbound calls to a host the outbound host allowlist does not list, by host"
+            " (the first 50 a process sees, then other), mode (report: sent, enforce:"
+            " refused) and component (web, workers, cli)"
+        ),
+        unit="1",
+    )
+
+
+# `upstream_budget.STATS` keys, by the `event` each counts as.
+_BUDGET_STORE_EVENTS: Mapping[str, str] = {
+    "conflicts": "conflict",
+    "contended": "contended",
+    "unavailable": "unavailable",
+    "unwritten_reports": "unwritten_report",
+}
+
+
+def _init_upstream_budget_instruments(meter: Any) -> None:
+    """The instruments of the upstream budgets document-source clients draw from
+    (docs/architecture/upstream-budgets.md). `kind` is the upstream, a source kind;
+    `method_class` and `principal_class` come from closed sets: never an org, a
+    namespace, a credential or a subject. A draw under private work, such as a connected
+    source's, is not counted (`public_only`)."""
+    from opentelemetry.metrics import CallbackOptions, Observation
+
+    from server.core import upstream_budget
+
+    global _upstream_draws, _upstream_throttles, _upstream_headers_unparsed
+    _upstream_draws = meter.create_counter(
+        name="loom.upstream_budget.draws",
+        description="Draws of upstream calls from their budget, by kind, method class, "
+        "principal class and outcome: granted, waited (granted after a wait), refused or "
+        "unavailable (the budget store did not answer)",
+        unit="{draw}",
+    )
+    _upstream_throttles = meter.create_counter(
+        name="loom.upstream_budget.throttles",
+        description="Upstream answers that were a rate limit, by kind and method class",
+        unit="{answer}",
+    )
+    _upstream_headers_unparsed = meter.create_counter(
+        name="loom.upstream_budget.headers_unparsed",
+        description="Rate-limit headers of upstream answers that could not be read, by kind",
+        unit="{header}",
+    )
+
+    def store_events(_options: CallbackOptions) -> list[Observation]:
+        return [
+            Observation(upstream_budget.STATS[key], {"event": event})
+            for key, event in _BUDGET_STORE_EVENTS.items()
+        ]
+
+    meter.create_observable_counter(
+        name="loom.upstream_budget.store_events",
+        callbacks=[store_events],
+        description="Budget store events in a process, by event: conflict (a write lost to "
+        "another), contended (a draw left undecided), unavailable (no answer) or "
+        "unwritten_report (an observation not stored)",
+        unit="{event}",
+    )
+
+
+def _init_live_instruments(meter: Any) -> None:
+    """The live broker's instruments. `kind` is the engine (or a re-read leg's source
+    kind), `state` the leg's or breaker's state, `reason` the leg's from a closed set:
+    never a registration, a source name or an org. A leg or transition under private
+    work, such as a connected source's search, is not counted (`public_only`)."""
+    global _live_legs, _live_leg_duration, _live_breaker_transitions, _live_cache
+    global _live_check_failures, _live_registrations_unsafe, _live_owner_notices
+    global _live_verifies
+    _live_legs = meter.create_counter(
+        name="loom.live.legs",
+        description="Live legs the broker ran, by kind, final state and reason",
+        unit="1",
+    )
+    _live_leg_duration = meter.create_histogram(
+        name="loom.live.leg_duration",
+        description="Seconds from a live run's start to each leg's end, by kind and state",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_LIVE_LEG_BOUNDS,
+    )
+    # A registration that keeps failing opens its breaker again after each cooldown, so a
+    # rising count of `open` names an upstream that stays down.
+    _live_breaker_transitions = meter.create_counter(
+        name="loom.live.breaker_transitions",
+        description="Live breaker transitions in a process, by kind and the state entered",
+        unit="1",
+    )
+    # A low share of hits beside misses says the operations' cache times, or the
+    # registrations' permission lag, are shorter than the reads' repeat interval; a high
+    # share of `left` beside `shared` says upstream calls outlast the legs that join them.
+    _live_cache = meter.create_counter(
+        name="loom.live.cache",
+        description=(
+            "Live legs looked up in a process's result cache, by outcome: hit, miss, shared"
+            " (served by an identical leg in flight), left (stopped waiting for it) or stored"
+        ),
+        unit="1",
+    )
+    # `reason` is a checklist item's code, or `timeout` for a run cut at its bound.
+    _live_check_failures = meter.create_counter(
+        name="loom.live.check_failures",
+        description="Failing items of live source checklist runs, by item, and runs cut at "
+        "their bound (timeout)",
+        unit="1",
+    )
+    # Set by the check worker's pass, on the process that holds the workers lease; 0 on
+    # one that lost it.
+    _live_registrations_unsafe = meter.create_gauge(
+        name="loom.live.registrations_unsafe",
+        description="Live sources that do not serve: refused by their last checklist run, or "
+        "ready with no passing run within live_registration_check_max_age_s",
+        unit="{registration}",
+    )
+    _live_owner_notices = meter.create_counter(
+        name="loom.live.owner_notices",
+        description="Notices to a live source's owners, by kind: a source its checklist refused",
+        unit="1",
+    )
+    # Every `fresh.verify` outside private work. A rising share of `unavailable` or
+    # `rate_limited` beside the item states says more fresh reads end with no current
+    # state read: the upstream fails, or its budget holds the calls.
+    _live_verifies = meter.create_counter(
+        name="loom.live.verifies",
+        description=(
+            "Fresh reads of one cited item, by its source kind and outcome: the item's state"
+            " upstream, or why none was read"
         ),
         unit="1",
     )
@@ -879,6 +1141,17 @@ def record_process_refusal(code: str, *, transport: str, surface: str) -> None:
                 "loom.surface": surface if surface in SURFACES else "other",
             },
         )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_egress_refused(host: str, *, mode: str, component: str) -> None:
+    """One tick of `loom.egress.refused`; `host` is already bounded. Never raises."""
+    if _egress_refused is None:
+        return
+    try:
+        _egress_refused.add(1, attributes={"host": host, "mode": mode, "component": component})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1201,12 +1474,13 @@ def record_cost(
         pass
 
 
-def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
+def _tracker_instruments(meter: Any) -> tuple[Any, Any, Any]:
     """One tracker-source read per planned section of tracker.answer: served | empty |
     tracker_unavailable | restricted_required | not_provided, by template — the rate of
     `tracker_unavailable` per template is what says a budget is wrong; `empty` per template
-    says a statement is wrong — and the read's wall time by template (a section that
-    read nothing has none)."""
+    says a statement is wrong — the read's wall time by template (a section that
+    read nothing has none), and each section or part a source could not provide, by
+    template and part, which says what a source's data lacks."""
     sections = meter.create_counter(
         name="loom.tracker.sections",
         description="tracker.answer sections by template and status",
@@ -1217,7 +1491,13 @@ def _tracker_instruments(meter: Any) -> tuple[Any, Any]:
         description="Wall time of one tracker.answer section's read, by template",
         unit="ms",
     )
-    return sections, section_ms
+    not_provided = meter.create_counter(
+        name="loom.tracker.template_not_provided",
+        description="tracker.answer sections and parts a source could not provide, "
+        "by template and part",
+        unit="1",
+    )
+    return sections, section_ms, not_provided
 
 
 @public_only
@@ -1241,12 +1521,80 @@ def record_tracker_section(*, template: str, status: str, ms: float, restricted:
         pass
 
 
+@public_only
+def record_tracker_not_provided(*, template: str, part: str) -> None:
+    """One tracker.answer section (`part` "") or part of one that the source could not
+    provide. Labels are bounded: the template and its parts come from the catalogue;
+    no namespace, no source name."""
+    if _tracker_not_provided is None:
+        return
+    try:
+        _tracker_not_provided.add(
+            1, attributes={"loom.tracker.template": template, "loom.tracker.part": part}
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def _init_tracker_check_instruments(meter: Any) -> None:
+    """The tracker source check's instruments."""
+    global _tracker_edges_dropped
+    # Edges of a check's sample whose end matches no item row, by the reason of the first
+    # unmatched end: issue, change, restricted or unknown_type. Only the admin check
+    # counts them; a read drops such an edge uncounted.
+    _tracker_edges_dropped = meter.create_counter(
+        name="loom.tracker.edges_dropped",
+        description="Dangling edges a tracker source check found in its sample, by reason",
+        unit="1",
+    )
+
+
+@public_only
+def record_tracker_edges_dropped(*, reason: str, n: int) -> None:
+    """`n` dangling edges of one check's sample under `reason`. The label is bounded: four
+    reasons, no namespace, no source name."""
+    if _tracker_edges_dropped is None or n <= 0:
+        return
+    try:
+        _tracker_edges_dropped.add(int(n), attributes={"loom.tracker.reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_coverage(op: str, cov: Coverage) -> None:
+    """One `loom.search.coverage_incomplete` count per distinct reason of an answer of
+    `op` whose coverage is not complete: `leg_<state>` for a selected leg not searched,
+    `source_<state>` for a source not current, `connect_to_read` and `source_withheld`
+    for a source that served the caller nothing, `withheld_<reason>` for copies left
+    out. Labels are bounded: the op is one of the search ops, the reasons come from the
+    coverage vocabularies. Never raises."""
+    if _search_coverage_incomplete is None or cov.complete:
+        return
+    try:
+        for reason in coverage_reasons(cov):
+            _search_coverage_incomplete.add(1, attributes={"loom.operation": op, "reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def coverage_reasons(cov: Coverage) -> list[str]:
+    """Why `cov` is not complete, each reason once, in the block's order."""
+    reasons = [
+        *(f"leg_{leg.state}" for leg in selected_legs(cov.legs) if leg.state != "searched"),
+        *(f"source_{source.state}" for source in cov.sources if source.state != "current"),
+        *(reason for reason in get_args(NoteReason) if getattr(cov, reason)),
+        *(f"withheld_{reason}" for reason, n in cov.withheld.items() if n > 0),
+    ]
+    return list(dict.fromkeys(reasons))
+
+
 UNLISTED_MODEL = "unlisted"
 
 
 def model_label(model: str) -> str:
     """A model name as a metric label: a model the pricing table lists or the
-    deployment's own LLM / fallback model keeps its name, anything else is
+    deployment's own LLM / fallback / embedding model keeps its name, anything else is
     `unlisted`. A model name can arrive from a request (`memory.ask`'s
     `mid_model`) or a namespace's rerank endpoint, and as a raw label every
     distinct string would mint series."""
@@ -1256,6 +1604,7 @@ def model_label(model: str) -> str:
     if name in PRICE_PER_1K_TOKENS or name in (
         _settings.llm_model,
         _settings.llm_fallback_model.strip(),
+        _settings.embedding_model,
     ):
         return name
     return UNLISTED_MODEL
@@ -1384,6 +1733,127 @@ def record_worker_pass(name: str, *, success: bool, duration_ms: float) -> None:
 
 
 @public_only
+def record_live_leg(*, kind: str, state: str, reason: str, seconds: float) -> None:
+    """One live leg's end: `loom.live.legs` and `loom.live.leg_duration`. `reason` is
+    already bounded. Never raises."""
+    try:
+        if _live_legs is not None:
+            _live_legs.add(1, attributes={"kind": kind, "state": state, "reason": reason})
+        if _live_leg_duration is not None:
+            _live_leg_duration.record(seconds, attributes={"kind": kind, "state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_breaker_transition(*, kind: str, state: str) -> None:
+    """One tick of `loom.live.breaker_transitions`. Never raises."""
+    if _live_breaker_transitions is None:
+        return
+    try:
+        _live_breaker_transitions.add(1, attributes={"kind": kind, "state": state})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_live_check_failure(*, reason: str) -> None:
+    """One tick of `loom.live.check_failures`. Never raises."""
+    if _live_check_failures is None:
+        return
+    try:
+        _live_check_failures.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_upstream_draw(
+    *, kind: str, method_class: str, principal_class: str, outcome: str
+) -> None:
+    """One tick of `loom.upstream_budget.draws`. Never raises."""
+    if _upstream_draws is None:
+        return
+    try:
+        _upstream_draws.add(
+            1,
+            attributes={
+                "kind": kind,
+                "method_class": method_class,
+                "principal_class": principal_class,
+                "outcome": outcome,
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_upstream_answer(*, kind: str, method_class: str, throttled: bool, unparsed: int) -> None:
+    """What one upstream answer counts: a tick of `loom.upstream_budget.throttles` when it
+    was a rate limit, and its unreadable rate-limit headers in
+    `loom.upstream_budget.headers_unparsed`. Never raises."""
+    try:
+        if throttled and _upstream_throttles is not None:
+            _upstream_throttles.add(1, attributes={"kind": kind, "method_class": method_class})
+        if unparsed and _upstream_headers_unparsed is not None:
+            _upstream_headers_unparsed.add(unparsed, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def set_live_registrations_unsafe(count: int) -> None:
+    """`loom.live.registrations_unsafe`, as the check worker's pass counted it. Never
+    raises."""
+    if _live_registrations_unsafe is None:
+        return
+    try:
+        _live_registrations_unsafe.set(int(count))
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def clear_live_registrations_unsafe() -> None:
+    """`loom.live.registrations_unsafe` at 0: this process runs no more check passes, and
+    a gauge keeps exporting its last value. Never raises."""
+    set_live_registrations_unsafe(0)
+
+
+def record_live_owner_notice(*, kind: str) -> None:
+    """One tick of `loom.live.owner_notices`. Never raises."""
+    if _live_owner_notices is None:
+        return
+    try:
+        _live_owner_notices.add(1, attributes={"kind": kind})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_cache(*, outcome: str) -> None:
+    """One tick of `loom.live.cache`: `hit`, `miss`, `shared`, `left` or `stored`. Never
+    raises."""
+    if _live_cache is None:
+        return
+    try:
+        _live_cache.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_live_verify(*, kind: str, outcome: str) -> None:
+    """One tick of `loom.live.verifies`: `kind` is a registered reader's source kind, or
+    `other` for a kind with none, `outcome` an item state or a `FreshUnavailableReason`.
+    Never raises."""
+    if _live_verifies is None:
+        return
+    try:
+        _live_verifies.add(1, attributes={"kind": kind, "outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_memory_drop(*, stage: str, reason: str, n: int = 1) -> None:
     """Count `n` dropped items at `stage` for `reason` (both bounded enums)."""
     if _memory_drops is None:
@@ -1482,18 +1952,56 @@ def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
 
 
 @public_only
-def record_governance_removals(*, kind: str, cause: str, removed: int, deferred: int) -> None:
+def record_governance_removals(
+    *, kind: str, cause: str, removed: int, deferred: int, reason: str = ""
+) -> None:
     """Add one privacy_remove answer of source governance, or its chat threads rewritten
     without their messages past retention. `kind`: the source kind (recording, gdrive,
-    notion, linear, slack); `cause`: retention, rule, store_deleted, or
-    retention_shortened for the rewrites. No org, namespace, source name or address.
-    Never raises."""
+    notion, linear, slack); `cause`: retention, rule, store_deleted, source_removed, or
+    retention_shortened for the rewrites; `reason`: why a person asked the removal, a
+    `document` rule's or a source's removal for good (privacy, legal, quality or other),
+    '' otherwise. No org, namespace, source name or address. Never raises."""
     try:
-        attributes = {"kind": kind, "cause": cause}
+        attributes = {"kind": kind, "cause": cause, "reason": reason}
         if _governance_removed is not None and removed > 0:
             _governance_removed.add(removed, attributes=attributes)
         if _governance_deferred is not None and deferred > 0:
             _governance_deferred.add(deferred, attributes=attributes)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_catalog_lint(rule: str, action: str) -> None:
+    """Add one finding of the source card lint on a card write. `rule`: the lint rule;
+    `action`: refuse or advise. No org, source or text. Never raises."""
+    try:
+        if _catalog_lint_findings is not None:
+            _catalog_lint_findings.add(1, attributes={"rule": rule, "action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_catalog_request(result: str) -> None:
+    """Add one `knowledge.catalog` read. `result`: ok or failed. No org or source. Never
+    raises."""
+    try:
+        if _catalog_requests is not None:
+            _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_clock_lag(clock: str, seconds: float) -> None:
+    """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content
+    or deletion, the clocks with a time outside a private scope. No org or source; a
+    mirrored source's clocks, refreshed in its private scope, are not recorded. Never
+    raises."""
+    try:
+        if _source_clock_lag is not None:
+            _source_clock_lag.record(max(0.0, seconds), attributes={"clock": clock})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1506,6 +2014,21 @@ def record_store_check(*, mode: str, verdict: str) -> None:
     try:
         if _store_check_checked is not None:
             _store_check_checked.add(1, attributes={"mode": mode, "verdict": verdict})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_revalidation(kind: str, outcomes: Mapping[str, int]) -> None:
+    """Add one revalidation pass's counts by outcome: copies checked, changed, gone,
+    moved and skipped, and a pass that ended partial or with an error. `kind`: the
+    source kind, cut at 32 characters. No org, source or address. Never raises."""
+    try:
+        if _revalidation is None:
+            return
+        for outcome, n in outcomes.items():
+            if n > 0:
+                _revalidation.add(n, attributes={"kind": kind[:32], "outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1862,6 +2385,47 @@ def _init_org_usage_instruments(meter: Any) -> None:
     )
 
 
+_read_batch_dropped: Any = None
+# The tables the read batch registered, so the counter starts each one's series at zero
+# when it is created after them.
+_read_batch_tables: set[str] = set()
+
+
+def _init_read_batch_instruments(meter: Any) -> None:
+    """The rows a read leaves after its answer (read receipts, exposures) that the
+    process's batch lost, by table. A table name is one of the few the batch registers;
+    its queue levels are gauges (`metrics_gauges`)."""
+    global _read_batch_dropped
+    _read_batch_dropped = meter.create_counter(
+        name="loom.read_batch.dropped_rows",
+        description="Rows the read batch lost, by table: dropped past its queue bound, or "
+        "in an insert that failed",
+        unit="1",
+    )
+    # A zero per table, so the first loss after a start moves increase().
+    for table in sorted(_read_batch_tables):
+        _read_batch_dropped.add(0, attributes={"table": table})
+
+
+def start_read_batch_series(table: str) -> None:
+    """Start `table`'s series of the counter at zero, now or when the counter is created,
+    so the first loss after a start moves increase()."""
+    _read_batch_tables.add(table)
+    record_read_batch_drop(table, 0)
+
+
+# Not `public_only`: a count of rows lost by table says nothing of what was read, and the
+# loss of a private read's receipts is the audit gap the alert exists for.
+def record_read_batch_drop(table: str, rows: int) -> None:
+    """Count `rows` the read batch lost for `table`. Never raises."""
+    if _read_batch_dropped is None:
+        return
+    try:
+        _read_batch_dropped.add(rows, attributes={"table": table})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 _task_late_commits: Any = None
 
 
@@ -1961,6 +2525,42 @@ def record_embed_input_cut(path: str) -> None:
         return
     try:
         _embed_inputs_cut.add(1, attributes={"path": path})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_knowledge_windows(content_class: str, n: int) -> None:
+    """`n` document windows of one stored document version, by the content class they were
+    sized by (one of `content_class.CONTENT_CLASSES`); nothing for a version that planned
+    none (no class, or no window)."""
+    if _knowledge_windows is None or not (content_class and n):
+        return
+    try:
+        _knowledge_windows.add(n, attributes={"content_class": content_class})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_embed_reuse(
+    *, path: str, model: str, hits: int, misses: int, lookup_failed: bool
+) -> None:
+    """One knowledge write's embedding inputs checked against stored vectors: `hits` kept
+    a stored vector, and the `misses` go to the embedder, counted as `lookup_failed` when
+    a lookup could not answer. A write with no miss saved a provider call. Bounded labels:
+    `path` is one of `vector_reuse.ReusePath`'s names, the model goes through
+    `model_label`."""
+    if _embed_reuse is None or _embed_calls_saved is None:
+        return
+    try:
+        labels = {"path": path, "model": model_label(model)}
+        miss = "lookup_failed" if lookup_failed else "miss"
+        for outcome, n in (("hit", hits), (miss, misses)):
+            if n:
+                _embed_reuse.add(n, attributes={**labels, "outcome": outcome})
+        if hits and not misses:
+            _embed_calls_saved.add(1, attributes=labels)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -67,6 +67,16 @@ def parse_iso_dt(raw: object) -> datetime | None:
     return None
 
 
+def parse_iso_aware(stored: object) -> datetime | None:
+    """A stored ISO time with its offset, in UTC; None for anything else, a time with no
+    offset included."""
+    try:
+        at = datetime.fromisoformat(str(stored or ""))
+    except ValueError:
+        return None
+    return at.astimezone(UTC) if at.tzinfo is not None else None
+
+
 def ago(seconds: int) -> str:
     """How long ago, for a line a reader skims: "just now", "12 min ago", "3 h ago",
     "5 d ago"."""

@@ -11,6 +11,7 @@ import { listTimeTitle } from "../lib/format";
 import {
   copyCountsLine,
   NO_CONTROLS_REASON,
+  REMOVAL_WORDS,
   silentLine,
   type KnowledgeSource,
   type KnowledgeSourceList,
@@ -2377,6 +2378,66 @@ describe("SourcesList", () => {
     ).toEqual(["Check", "Sync now", "Privacy and retention…", "Retire"]);
   });
 
+  // Fails when the declared rate of a connected source, which paces its owner's account
+  // connection in every namespace, is offered to an admin who does not own it.
+  it("offers Rate… on a connected source only to its owner", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [connectedSource("own-files", "alice"), connectedSource("another-owner", "bob")],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable connectedManageable />);
+    const labels = async (name: string) => {
+      await userEvent.click(await screen.findByRole("button", { name: `Actions for ${name}` }));
+      const menu = await screen.findByRole("menu", { name: `Actions for ${name}` });
+      const found = within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+      await userEvent.keyboard("{Escape}");
+      return found;
+    };
+    expect(await labels("own-files")).toContain("Rate…");
+    expect(await labels("another-owner")).not.toContain("Rate…");
+  });
+
+  // Fails when a reader who administers nothing sees a Rate column, or when an admin's
+  // paused row names another instant than the one the server sent.
+  it("shows an admin the Rate column, a pause's end at the instant the server named", async () => {
+    // An hour ahead, to the second, as the server writes it: a pause whose end has passed
+    // is not shown.
+    const until = new Date(Date.now() + 3_600_000).toISOString().replace(/\.\d+Z$/, "+00:00");
+    const rate = {
+      state: "paused",
+      declared_rps: 2,
+      learned_rps: null,
+      rate_rps: 2,
+      paused_until: until,
+      rate_limited_24h: 1,
+    };
+    const paused = {
+      ...LISTED.sources[0]!,
+      rate,
+      sync: { ...LISTED.sources[0]!.sync, status: "rate_limited", paused_until: until },
+    };
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [paused] });
+    const { unmount } = render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const label = await screen.findByText("Rate", { selector: "dt" });
+    const value = must(label.nextElementSibling as HTMLElement | null, "the Rate value");
+    expect(value).toHaveTextContent(`Paused until`);
+    expect(value).toHaveTextContent(listTimeTitle(until));
+    expect(must(value.querySelector("time"), "the pause's time")).toHaveAttribute(
+      "datetime",
+      new Date(until).toISOString(),
+    );
+    expect(screen.getByText(new RegExp(`continues at ${listTimeTitle(until)}`))).toBeInTheDocument();
+    unmount();
+    writer();
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+    expect(await screen.findByRole("button", { name: "design-docs" })).toBeInTheDocument();
+    expect(screen.queryByText("Rate", { selector: "dt" })).toBeNull();
+  });
+
   it("gives a writer no mutation controls for another owner's connection or an admin's shared source", async () => {
     writer();
     sources.listKnowledgeSources.mockResolvedValue({
@@ -2452,7 +2513,8 @@ describe("SourcesList", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Actions for own-pages" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Retire" }));
     expect(await screen.findByText(/Mirrored copies are always queued for retirement/)).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    // Retired restorably unless they are removed for good.
+    expect(screen.getByRole("checkbox", { name: REMOVAL_WORDS.forGood })).not.toBeChecked();
   });
 
   it("preserves an admin's shared-source credential rotation without offering another person's account", async () => {
@@ -2998,9 +3060,12 @@ describe("a source's excluded documents", () => {
     sources.excludeFromSource.mockResolvedValueOnce({ name: "design-docs", excluded: 1, retired: ["drive/a.md"] });
     await exclude("Runbook");
     await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
-    expect(sources.excludeFromSource).toHaveBeenLastCalledWith({ org: "acme", namespace: "docs" }, "design-docs", {
-      add: ["drive/a.md"],
-    });
+    expect(sources.excludeFromSource).toHaveBeenLastCalledWith(
+      { org: "acme", namespace: "docs" },
+      "design-docs",
+      { add: ["drive/a.md"] },
+      null,
+    );
     expect(onExclusionsChanged).toHaveBeenCalledTimes(1);
     // The details stay open on the list they hold.
     expect(screen.getByRole("dialog", { name: "design-docs" })).toBeInTheDocument();
@@ -3039,6 +3104,36 @@ describe("a slack source's row", () => {
     expect(li.textContent).not.toMatch(/became private|Slack limited|Behind:/);
   });
 
+  // Fails when channels waiting for their notice go unsaid on the row, or a source with
+  // none waiting shows the note.
+  it("notes how many followed channels wait for their notice", async () => {
+    const following: KnowledgeSource = {
+      ...SLACK,
+      items: [...(SLACK.items ?? []), { type: "follow", include: ["eng-*"], exclude: [] }],
+      follow: {
+        include: ["eng-*"],
+        exclude: [],
+        resolved_at: "2026-12-01T09:00:00+00:00",
+        read: "ok",
+        pending: 3,
+        oldest_pending_since: "2026-12-01T09:00:00+00:00",
+        skipped_count: 0,
+        skipped: [],
+        overlap: [],
+      },
+    };
+    sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [following] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).getByText("3 waiting")).toBeInTheDocument();
+    cleanup();
+    sources.listKnowledgeSources.mockResolvedValue({
+      enabled: true,
+      sources: [{ ...following, follow: { ...following.follow!, pending: 0, oldest_pending_since: "" } }],
+    });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    expect(within(await row()).queryByText(/waiting$/)).toBeNull();
+  });
+
   it("names the first stopped channel, and no raw not_in_channel error beside it", async () => {
     const stopped: KnowledgeSource = {
       ...SLACK,
@@ -3068,7 +3163,7 @@ describe("a slack source's row", () => {
         ...SLACK.sync,
         status: "rate_limited",
         error: "rate_limited",
-        next_due_at: due,
+        paused_until: due,
         slack_changes_reflected_at: behind,
         slack_reply_edits_reflected_at: new Date().toISOString(),
       },
@@ -3076,9 +3171,7 @@ describe("a slack source's row", () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [limited] });
     render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
     const li = await row();
-    expect(
-      within(li).getByText(new RegExp(`^Slack limited the requests; continues at ${listTimeTitle(due)}`)),
-    ).toBeInTheDocument();
+    expect(within(li).getByText(new RegExp(`^Rate limited; continues at ${listTimeTitle(due)}`))).toBeInTheDocument();
     expect(
       within(li).getByText(
         `Behind: messages deleted or edited in Slack since ${listTimeTitle(behind)} may still show in Loom.`,
@@ -3207,6 +3300,11 @@ describe("a source's retention", () => {
       [
         "suppression_unreadable",
         "Sync stopped: Loom couldn't read the words kept out after erasures, so it writes nothing that could bring them back.",
+        "Check again",
+      ],
+      [
+        "optout_unreadable",
+        "Sync stopped: Loom couldn't read the namespace's attribution opt-out list, so it writes no meeting that could name someone on it.",
         "Check again",
       ],
       [

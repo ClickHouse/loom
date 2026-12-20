@@ -21,6 +21,7 @@ from server.knowledge.domain import marks
 _STEP: contextvars.ContextVar[str] = contextvars.ContextVar("step", default="")
 _ALTER = re.compile(r"ALTER TABLE\s+(\S+)\s+(UPDATE|DELETE|DROP PARTITION)\b")
 _LIGHT = re.compile(r"DELETE FROM\s+(\S+)")
+_UPDATED = re.compile(r"WHERE \((.*)\)\s+AND \(\{erasure_mutation_tag", re.S)
 
 
 class _AnyRow(dict[str, Any]):
@@ -69,6 +70,8 @@ class _TraceCH:
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
             return {"engine": "KeeperMap"}
+        if "groupArray((token, started_at, finished))" in sql:  # no graph projection in flight
+            return {"now": datetime(2026, 12, 1), "keys": []}
         if " AS keys" in sql:
             return {"keys": ["k"]}
         if "location != ''" in sql:  # originals in an object store: none here
@@ -106,6 +109,10 @@ class _TraceCH:
                     "version": 1,
                 }
             ]
+        # The namespaces' attribution opt-out lists: none here, as an entry is a whole
+        # list; the step's own tests (test_erasure_optout_adder) blank its adder.
+        if "attribution_opt_out" in sql:
+            return []
         if sql.startswith("SELECT group_id FROM loom.principal_groups"):
             return [{"group_id": "g"}]
         # A lineage scrub's round: one key until its stamp is written.
@@ -136,6 +143,10 @@ class _TraceCH:
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         if m := _ALTER.search(sql):
             entry = (m.group(2), m.group(1))
+            # An update in place (`run_mutation`'s form) is done at the first poll: the rows
+            # its WHERE reads stop matching a later count of the step.
+            if m.group(2) == "UPDATE" and (where := _UPDATED.search(sql)):
+                self.rewritten.add((_STEP.get(), m.group(1), where.group(1)))
         elif m := _LIGHT.search(sql):
             entry = ("LIGHTWEIGHT", m.group(1))
         else:

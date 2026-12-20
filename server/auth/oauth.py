@@ -233,20 +233,51 @@ _PAGE_HEADERS = {
 }
 
 
+# The dashboard's dark theme (Click UI's tokens) and its mark, inline: the pages' CSP admits
+# inline styles and markup, and no stylesheet, script or image.
+_PAGE_STYLE = """:root{color-scheme:dark}
+body{margin:0;background:#151515;color:#fff;font:14px/1.5 Inter,"SF Pro Display",-apple-system,
+BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:26rem;margin:4rem auto;padding:1.5rem;background:#1f1f1c;border:1px solid #323232;
+border-radius:.25rem}
+header{display:flex;align-items:center;gap:.6rem;margin-bottom:1.25rem;font-size:1.25rem;
+font-weight:600}
+h1,h2{font-size:1.125rem;font-weight:600;margin:0 0 .75rem}
+a{color:#faff69}
+input,select{display:block;width:100%;padding:.5rem .75rem;margin:.4rem 0;box-sizing:border-box;
+background:#2d2d2d;color:#e6e7e9;border:1px solid #3c3c3c;border-radius:.25rem;font:inherit}
+input::placeholder{color:#808080}
+button{width:100%;padding:.5rem 1rem;margin:.3rem 0;background:#faff69;color:#1f1f1c;
+border:1px solid #faff69;border-radius:.25rem;font:inherit;font-weight:600;cursor:pointer}
+button.secondary{background:#1f1f1c;color:#fff;border-color:#414141}
+:focus-visible{outline:1px solid #faff69;outline-offset:1px}
+code{font-family:Inconsolata,Consolas,"SF Mono",ui-monospace,monospace;font-size:1.4rem;
+letter-spacing:.15rem}
+.error{color:#ffbaba}"""
+# frontend/public/favicon.svg: the ClickHouse bars the dashboard's rail draws.
+_MARK = (
+    '<svg aria-hidden="true" width="28" height="28" viewBox="0 0 64 64">'
+    '<rect width="64" height="64" rx="14" fill="#1d1d1d"/>'
+    '<g transform="translate(12 12) scale(0.625)" fill="#fff">'
+    '<rect x="5" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="17" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="29" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="41" y="5" width="6" height="54" rx="1.46"/>'
+    '<rect x="53" y="26" width="6" height="12" rx="1.46"/></g></svg>'
+)
+
+
 def html_page(
     title: str, body: str, status_code: int = 200, headers: dict[str, str] | None = None
 ) -> HTMLResponse:
     """One of the server-rendered sign-in pages. `body` is trusted HTML: every
     value in it must already be escaped."""
     return HTMLResponse(
-        f"""<!doctype html><html><head><meta charset="utf-8"><title>{html.escape(title)}</title>
+        f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>{html.escape(title)}</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<style>body{{font-family:system-ui;max-width:26rem;margin:4rem auto;padding:0 1rem}}
-input{{display:block;width:100%;padding:.6rem;margin:.4rem 0;box-sizing:border-box}}
-button{{padding:.6rem 1rem;width:100%;margin:.3rem 0;background:#111;color:#fff;border:0;
-border-radius:6px}} button.secondary{{background:#eee;color:#111}}
-code{{font-size:1.4rem;letter-spacing:.15rem}} .error{{color:#b00020}}
-</style></head><body>{body}</body></html>""",
+<style>{_PAGE_STYLE}</style></head>
+<body><main><header>{_MARK}Loom</header>{body}</main></body></html>""",
         status_code=status_code,
         headers={**_PAGE_HEADERS, **(headers or {})},
     )
@@ -1652,7 +1683,7 @@ async def _dashboard_signed_in(
     from_connection = bool(org_connections.Via.from_pending(pending).connection_id)
     roles, issued_at = await roles_at_issue(subject, org, roles, from_connection=from_connection)
     try:
-        revoked = await subjects_revoked([subject], issued_at=issued_at)
+        revoked = await subjects_revoked([subject], issued_at=issued_at, org=org)
     except Exception as e:  # noqa: BLE001 — unchecked, nobody is signed in: the user retries
         log.warning("dashboard sign-in: revocations not read: %s", e)
         return sign_in_unavailable(restart_url(pending))
@@ -1754,7 +1785,7 @@ async def issue_tokens(
         read_must_answer=True,
         from_connection=from_connection,
     )
-    if await subjects_revoked([grant["subject"]], issued_at=since):
+    if await subjects_revoked([grant["subject"]], issued_at=since, org=grant["org"]):
         raise _invalid_grant("this account's tokens are revoked")
     access = mint_token(
         subject=grant["subject"],
@@ -1911,14 +1942,17 @@ async def _write_session_revocation(
 async def _revoke_current_upstream(end: FamilyEnd | None) -> None:
     """Revoke the IdP token of the refresh token the key named when this call
     ended it. Without the deployment's IdP, only a session of an org connection holds
-    one, and only where connections serve."""
+    one, and only where the connection of the grant's org serves."""
     if end is None or end.current_token_id is None:
         return
-    if settings.oauth_login_provider != "oidc" and org_connections.serve_refusal():
+    own_idp = settings.oauth_login_provider == "oidc"
+    if not own_idp and org_connections.deployment_refusal():
         return
     try:
         current = await store.refresh_grant(end.current_token_id)
-        if current is not None:
+        if current is not None and (
+            own_idp or not await org_connections.serve_refusal(current["org"])
+        ):
             await _revoke_upstream(current)
     except Exception:  # the session has ended either way
         log.exception("oauth: could not revoke the identity provider token of an ended session")
@@ -2489,7 +2523,8 @@ async def _machine_tokens(
 
     trust = machines.subject(m["name"])
     subject = agents.subject(m["name"], agent) if agent else trust
-    if await subjects_revoked([trust, subject], issued_at=since):
+    # A bot is no person an org's own SCIM token provisions.
+    if await subjects_revoked([trust, subject], issued_at=since, org=""):
         raise OAuthError("invalid_client", 401, description="this bot is revoked")
     admin = bool(m.get("platform_admin", False)) and not agent  # never an agent's
     if admin:

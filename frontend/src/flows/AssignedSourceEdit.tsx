@@ -2,11 +2,14 @@
  * A source assigned to a worker subject, edited and created. The edit dialog opens from
  * the source's row in the Sources list, for the subject that assigned it: it reads the
  * assignment as the server answers that subject and sends all of it back, changing only
- * the items and the limit. The create form is Add a source's worker-subject choice: it
- * reads nothing, takes every field of an assignment as typed, and creates a source,
- * never changing one that exists. In both, nothing is saved without a review of exactly
- * that request: the review asks the server who will read the copies, and a save sends the
- * reviewed request again. Loaded on first use, behind `lazy()`.
+ * the items and the limit. A namespace admin also sets its declared upstream rate there,
+ * in a call of its own after the assignment's, sent only when the rate changed. The
+ * create form is Add a source's worker-subject choice: it reads nothing, takes every
+ * field of an assignment as typed, and creates a source, never changing one that exists.
+ * In both, no assignment is saved without a review of exactly that request: the review
+ * asks the server who will read the copies, and a save sends the reviewed request again.
+ * A changed declared rate alone saves with no review, since it changes no reader of the
+ * copies. Loaded on first use, behind `lazy()`.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -19,6 +22,7 @@ import {
   assignSource,
   inspectKnowledgeSource,
   previewAssignment,
+  updateKnowledgeSource,
   type AssignmentPreview,
   type SourceAssignment,
 } from "../api/knowledgeSources";
@@ -33,11 +37,17 @@ import {
   accessRuleWords,
   actorScope,
   ASSIGN_WORDS,
+  burstMax,
   normalisedName,
   NOTHING_SAVED,
+  RATE_WORDS,
+  rateLowForBurst,
+  readerOptionLines,
+  rpsOf,
   sourceNameProblem,
   type AssignmentDraft,
   type KnowledgeSourceDetail,
+  type KnowledgeSourceRateBudget,
   type PlaceNoun,
 } from "../lib/knowledgeSources";
 import { isOpAbsentNotMissing } from "../lib/opAbsent";
@@ -58,6 +68,7 @@ const UNCHANGED = "Nothing changed.";
 const IDS_NOTE = "1 to 1,000 ids, one a line. Every reader of the namespace sees them.";
 const LIMIT_NOTE = "The most documents this source keeps.";
 const LIMIT_WRONG = "The document limit is a whole number from 1.";
+const RATE_NOT_SAVED = "The items were saved; the declared rate was not:";
 const DIGEST_RE = /^[0-9a-f]{64}$/;
 
 interface Props {
@@ -75,9 +86,10 @@ interface Props {
   onUnserved: () => void;
 }
 
+// `rate`: the stored declared rate, answered to a namespace admin alone; null hides the field.
 type Read =
   | { kind: "loading" }
-  | { kind: "ready"; held: SourceAssignment }
+  | { kind: "ready"; held: SourceAssignment; options: string[]; rate: KnowledgeSourceRateBudget | null }
   | { kind: "uneditable" }
   | { kind: "failed"; error: string };
 
@@ -157,6 +169,13 @@ function limitOf(text: string): number | null {
   return Number.isSafeInteger(value) && value >= 1 ? value : null;
 }
 
+/** What is wrong with the declared rate a field holds; "" when nothing is. The rate's call
+ *  keeps the stored burst `kept`, which a lower rate may no longer take. */
+function rateProblem(declared: number | null, kept: number | null): string {
+  if (Number.isNaN(declared)) return RATE_WORDS.wrong;
+  return declared !== null && kept !== null && kept > burstMax([declared]) ? rateLowForBurst(kept) : "";
+}
+
 /** How many items the review names, and for a list of documents how the list on the screen
  *  differs from the stored one. */
 function countWords(held: SourceAssignment, body: SourceAssignment, count: number): string {
@@ -209,6 +228,8 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const idsError = useId();
   const limitNote = useId();
   const limitError = useId();
+  const rateNote = useId();
+  const rateError = useId();
   // An ended session keeps the dialog and what was typed; a review or a save waits for sign-in.
   const expired = useStore((s) => s.sessionExpired);
   const [nonce, setNonce] = useState(0);
@@ -219,6 +240,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   const [shown, setShown] = useState<Shown | null>(null);
   const [error, setError] = useState("");
   const [unserved, setUnserved] = useState(false);
+  const [rate, setRate] = useState("");
   // The review in flight, for a dialog closed under it.
   const review = useRef<AbortController | null>(null);
   useEffect(() => () => review.current?.abort(), []);
@@ -229,11 +251,17 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
         const detail = await inspectKnowledgeSource({ org, namespace }, name, { signal });
         if (!live()) return;
         const held = heldOf(detail);
+        const stored = detail.rate_budget ?? null;
         if (held) {
           setText(held.items.map((item) => item.id).join("\n"));
           setLimit(String(held.max_documents));
+          setRate(stored?.declared_rps == null ? "" : String(stored.declared_rps));
         }
-        setRead(held ? { kind: "ready", held } : { kind: "uneditable" });
+        setRead(
+          held
+            ? { kind: "ready", held, options: readerOptionLines(detail.reader_options), rate: stored }
+            : { kind: "uneditable" },
+        );
       } catch (e) {
         if (live()) setRead({ kind: "failed", error: humanizeError(e, { read: true }) });
       }
@@ -242,6 +270,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   );
 
   const held = read.kind === "ready" ? read.held : null;
+  const options = read.kind === "ready" ? read.options : [];
   const listed = held?.selection === "listed";
   const ids = idsOf(text, listed);
   const idsWrong = held ? idsProblem(ids, listed) : "";
@@ -251,6 +280,13 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     !!held &&
     (max !== held.max_documents || ids.length !== held.items.length || ids.some((id, n) => id !== held.items[n]?.id));
   const reviewable = !!held && phase === "idle" && !unserved && !idsWrong && !limitWrong && differs;
+  const storedRate = read.kind === "ready" ? read.rate : null;
+  const declared = rpsOf(rate);
+  const kept = storedRate?.burst ?? null;
+  const rateWrong = storedRate ? rateProblem(declared, kept) : "";
+  const rateChanged = !!storedRate && !rateWrong && declared !== storedRate.declared_rps;
+  // A changed assignment saves once reviewed; a changed rate alone needs no review.
+  const savable = phase === "idle" && !rateWrong && (differs ? !!shown?.savable : rateChanged);
 
   // The review was of another request than the one the fields now hold.
   const edited = () => {
@@ -283,14 +319,44 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     }
   };
 
+  /** The declared rate's own call, with the stored burst kept; {} clears it. Whether it
+   *  saved, its error shown after `lead` when it did not. */
+  const saveRate = async (lead: string): Promise<boolean> => {
+    if (!rateChanged) return true;
+    try {
+      await updateKnowledgeSource({ org, namespace }, name, {
+        rate_budget: declared === null ? {} : { declared_rps: declared, ...(kept === null ? {} : { burst: kept }) },
+      });
+      return true;
+    } catch (e) {
+      if (mounted.current) setError([lead, humanizeError(e)].filter(Boolean).join(" "));
+      return false;
+    }
+  };
+
   const save = async () => {
-    if (!shown?.savable || phase !== "idle" || expired) return;
+    if (!savable || expired) return;
     setPhase("saving");
     setError("");
     try {
+      if (!differs || !shown) {
+        if (!(await saveRate(""))) return;
+        toast(`Saved the declared rate of ${name}`, "ok");
+        onSaved();
+        onOpenChange(false);
+        return;
+      }
       const out = await assignSource({ org, namespace }, shown.body);
       if (!mounted.current) return;
       const saved = out.name || name;
+      if (!(await saveRate(RATE_NOT_SAVED))) {
+        // The form stays open on the assignment as now stored: Save sends the rate alone,
+        // and a further change to the items is reviewed against what was saved.
+        setRead((r) => (r.kind === "ready" ? { ...r, held: shown.body } : r));
+        setShown(null);
+        onSaved();
+        return;
+      }
       // The assignment makes a source that is not there, and takes no condition that it
       // is: one removed between the review and the save is assigned again, under a new
       // id, and the answer says so.
@@ -349,7 +415,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
                 type="primary"
                 htmlType="button"
                 loading={phase === "saving"}
-                disabled={!shown?.savable || phase !== "idle"}
+                disabled={!savable}
                 onClick={() => void save()}
               >
                 Save
@@ -375,6 +441,11 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
             <p className="m-0">
               Synced by {held.worker_subject} with the reader {held.reader}.
             </p>
+            {options.map((line) => (
+              <p key={line} className="m-0">
+                {line}
+              </p>
+            ))}
             <p className="m-0">
               {listed ? "Selection: one container, listed on every pass." : "Selection: documents named one by one."}
             </p>
@@ -429,6 +500,25 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
               {LIMIT_NOTE}
             </p>
           </div>
+          {/* A namespace admin's; a server that answers no declared rate shows no field. */}
+          {storedRate && (
+            <div>
+              <NumberField
+                label={RATE_WORDS.label}
+                value={rate}
+                onChange={(value: string) => {
+                  setRate(value);
+                  setError("");
+                }}
+                disabled={phase !== "idle"}
+                {...fieldError(rateError, rateWrong)}
+                aria-describedby={rateWrong ? `${rateError} ${rateNote}` : rateNote}
+              />
+              <p id={rateNote} className="mt-1 text-xs text-text-muted">
+                {RATE_WORDS.assignedHint}
+              </p>
+            </div>
+          )}
           {/* Mounted before it has text, so the review is announced when it arrives. */}
           <div role="status" className="space-y-1 text-sm">
             {shown?.lines.map((line) => (

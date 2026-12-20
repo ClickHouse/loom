@@ -24,6 +24,7 @@ const NS = { org: "acme", namespace: "docs" };
 const INSPECT = "/v1/knowledge.source.inspect";
 const PREVIEW = "/v1/knowledge.source.worker_assign_preview";
 const ASSIGN = "/v1/knowledge.source.worker_assign";
+const UPDATE = "/v1/knowledge.source.update";
 
 const DIGEST = "ab".repeat(32);
 const UNEDITABLE = "This source cannot be edited here. Change it with `loom knowledge source assign`.";
@@ -97,12 +98,13 @@ const previewed = (over: Record<string, unknown> = {}) => ({
 
 type Handler = (body: Record<string, unknown>, signal?: AbortSignal) => unknown;
 
-/** Answer each of the dialog's three calls; a call with no handler fails the test. */
-function serve(handlers: { inspect?: Handler; preview?: Handler; assign?: Handler }) {
+/** Answer each of the dialog's calls; a call with no handler fails the test. */
+function serve(handlers: { inspect?: Handler; preview?: Handler; assign?: Handler; update?: Handler }) {
   const byPath: Record<string, Handler | undefined> = {
     [INSPECT]: handlers.inspect ?? (() => DETAIL),
     [PREVIEW]: handlers.preview,
     [ASSIGN]: handlers.assign,
+    [UPDATE]: handlers.update,
   };
   vi.mocked(post).mockImplementation(async (path, body, signal) => {
     const handler = byPath[path];
@@ -167,6 +169,75 @@ describe("AssignedSourceEditDialog", () => {
     useStore.setState({ whoami: null, sessionExpired: false });
   });
 
+  // Fails when the options a sitemap worker reported are not shown read-only under the
+  // reader, each as its sentence, when an option without a sentence, another reader's
+  // included, is not listed as reported, or when a report that names an option reads
+  // as one that names none, or as one that was never made.
+  it("shows the reader options the worker reported", async () => {
+    const options = {
+      sitemap_path: "/sitemap.xml",
+      max_pages: 1000,
+      delay_ms: 200,
+      path_tag_segments: 0,
+      follow_redirects: "same_origin",
+      markdown_alternate: { mode: "suffix", suffix: ".md", root_document: "index.md" },
+      drop_leading_blockquote_prefix: true,
+    };
+    serve({ inspect: () => ({ ...DETAIL, reader: "sitemap", reader_options: options }) });
+    open();
+    await documents();
+    for (const line of [
+      "Markdown sources: by suffix (.md).",
+      "Redirects: one hop on the same site.",
+      "Leading note removed.",
+      "Other options: sitemap_path: /sitemap.xml, max_pages: 1000, delay_ms: 200, path_tag_segments: 0.",
+    ])
+      expect(screen.getByText(line)).toBeInTheDocument();
+    expect(screen.queryByText(/^Reader options: shown after the first sync/)).toBeNull();
+    // Read-only: the dialog sends back the assignment, and no option is a field.
+    expect(screen.queryByRole("textbox", { name: /markdown|redirect/i })).toBeNull();
+    cleanup();
+
+    const index = { mode: "llms_txt", suffix: ".md", root_document: "index.md", index_path: "/llms.txt" };
+    serve({
+      inspect: () => ({
+        ...DETAIL,
+        reader_options: { ...options, markdown_alternate: index, follow_redirects: "never" },
+      }),
+    });
+    open();
+    await documents();
+    expect(screen.getByText("Markdown sources: by suffix (.md), with the index /llms.txt read.")).toBeInTheDocument();
+    expect(screen.queryByText("Redirects: one hop on the same site.")).toBeNull();
+    cleanup();
+
+    const unset = {
+      ...options,
+      markdown_alternate: null,
+      follow_redirects: "never",
+      drop_leading_blockquote_prefix: false,
+    };
+    serve({ inspect: () => ({ ...DETAIL, reader_options: unset }) });
+    open();
+    await documents();
+    expect(screen.getByText(/^Other options: sitemap_path: \/sitemap.xml,/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Markdown sources|^Redirects|^Leading note/)).toBeNull();
+    expect(screen.queryByText("Reader options: none set.")).toBeNull();
+    cleanup();
+
+    const another = { depth: 2, scope: { kind: "space", key: "ENG" }, archived: false };
+    serve({ inspect: () => ({ ...DETAIL, reader_options: another }) });
+    open();
+    await documents();
+    expect(screen.getByText("Other options: depth: 2, scope: space (ENG).")).toBeInTheDocument();
+    cleanup();
+
+    serve({ inspect: () => ({ ...DETAIL, reader_options: {} }) });
+    open();
+    await documents();
+    expect(screen.getByText("Reader options: none set.")).toBeInTheDocument();
+  });
+
   // Fails when Save can be used before a review, or when the panel lacks the policy
   // sentence, the copy sentence, the later-matches sentence or the count.
   it("review shows the rule before save", async () => {
@@ -185,6 +256,10 @@ describe("AssignedSourceEditDialog", () => {
     expect(sent(INSPECT)).toEqual([{ ...NS, name: "notes" }]);
     expect(screen.getByText("Synced by sa:fleet:scout with the reader wiki_pages.")).toBeInTheDocument();
     expect(screen.getByText("Selection: documents named one by one.")).toBeInTheDocument();
+    // No sync has reported the reader's options, and this reader may never report them.
+    expect(
+      screen.getByText("Reader options: shown after the first sync, for a reader that reports them."),
+    ).toBeInTheDocument();
     // Nothing differs from what was read: there is nothing to review.
     expect(button("Review")).toBeDisabled();
     expect(button("Save")).toBeDisabled();
@@ -544,5 +619,112 @@ describe("AssignedSourceEditDialog", () => {
     await review();
     expect(screen.getByRole("status")).toHaveTextContent("Loom stores a copy of each document.");
     expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  describe("the declared rate", () => {
+    /** As inspect answers a namespace admin: a declared rate with a burst. */
+    const RATED: KnowledgeSourceDetail = { ...DETAIL, rate_budget: { declared_rps: 1, burst: 3, classes: {} } };
+    const rate = () => screen.getByRole<HTMLInputElement>("spinbutton", { name: "Declared rate (requests a second)" });
+    const assigned = () => ({ name: "notes", source_id: "s", created: false, changed: true });
+
+    // Fails when a rate-only change waits for a review, sends the assignment, or drops the
+    // stored burst.
+    it("a rate-only change sends the update alone, with the burst kept", async () => {
+      serve({ inspect: () => RATED, update: () => ({ name: "notes" }) });
+      const { onOpenChange, onSaved } = open();
+      await documents();
+      expect(rate().value).toBe("1");
+      // The worker sends its own requests: the field says the rate paces none of them.
+      expect(rate()).toHaveAccessibleDescription(/which this rate does not pace/);
+      fireEvent.change(rate(), { target: { value: "0.5" } });
+      expect(button("Save")).not.toBeDisabled();
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(UPDATE)).toEqual([{ ...NS, name: "notes", rate_budget: { declared_rps: 0.5, burst: 3 } }]);
+      expect(sent(PREVIEW)).toEqual([]);
+      expect(sent(ASSIGN)).toEqual([]);
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(toast).toHaveBeenCalledWith("Saved the declared rate of notes", "ok");
+    });
+
+    it("an items-only change sends no update, and no field shows to a reader inspect sends none", async () => {
+      serve({ inspect: () => RATED, preview: () => previewed(), assign: assigned });
+      const { onOpenChange } = open();
+      await review();
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toHaveLength(1);
+      expect(sent(UPDATE)).toEqual([]);
+      cleanup();
+      serve({ inspect: () => DETAIL });
+      open();
+      await documents();
+      expect(screen.queryByRole("spinbutton", { name: "Declared rate (requests a second)" })).toBeNull();
+    });
+
+    // Fails when a rate refused after the assignment saved closes the form, loses the
+    // rate typed, sends the assignment again on the next Save, or leaves a later change to
+    // the items unreviewable.
+    it("a failed rate after a saved assignment keeps the form open with its line", async () => {
+      let refuse = true;
+      serve({
+        inspect: () => RATED,
+        preview: () => previewed(),
+        assign: assigned,
+        update: () => {
+          if (refuse) throw new ApiError({ status: 503, code: "BACKEND_UNAVAILABLE", message: "try again" });
+          return { name: "notes" };
+        },
+      });
+      const { onOpenChange, onSaved } = open();
+      await review();
+      fireEvent.change(rate(), { target: { value: "2" } });
+      fireEvent.click(button("Review"));
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+      fireEvent.click(button("Save"));
+      expect(await screen.findByText(/^The items were saved; the declared rate was not:/)).toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalledWith(false);
+      expect(onSaved).toHaveBeenCalledTimes(1);
+      expect(rate().value).toBe("2");
+      // The saved items are what a further change is reviewed against.
+      expect(button("Review")).toBeDisabled();
+      await type("page-2\npage-3\npage-4");
+      expect(button("Review")).not.toBeDisabled();
+      await type("page-2\npage-3");
+      expect(button("Review")).toBeDisabled();
+      refuse = false;
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+      fireEvent.click(button("Save"));
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toHaveLength(1);
+      expect(sent(UPDATE)).toHaveLength(2);
+    });
+
+    // Fails when a rate the stored burst no longer fits, which the server refuses, can be
+    // saved.
+    it("refuses a rate too low for the stored burst it keeps", async () => {
+      serve({ inspect: () => RATED });
+      open();
+      await documents();
+      fireEvent.change(rate(), { target: { value: "0.02" } });
+      expect(
+        await screen.findByText(
+          "At least 0.03 with the stored burst of 3, so a later change of the rate waits 100 seconds at most.",
+        ),
+      ).toBeInTheDocument();
+      expect(button("Save")).toBeDisabled();
+      fireEvent.change(rate(), { target: { value: "0.03" } });
+      await waitFor(() => expect(button("Save")).not.toBeDisabled());
+    });
+
+    it("refuses a rate the server does not take", async () => {
+      serve({ inspect: () => RATED });
+      open();
+      await documents();
+      fireEvent.change(rate(), { target: { value: "0" } });
+      expect(await screen.findByText("A rate of at least 0.01 and at most 10,000.")).toBeInTheDocument();
+      expect(button("Save")).toBeDisabled();
+      expect(await axeViolations(document.body)).toEqual([]);
+    });
   });
 });

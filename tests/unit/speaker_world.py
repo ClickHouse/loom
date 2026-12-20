@@ -1,8 +1,8 @@
 """A speaker erasure's world in memory, for the unit tests of its saga and its release
 runner: live and deleted discussion documents, legal holds, the decisions that quote the
-person, the write-ahead items, and every write a step makes. `World.install` puts it in
-place of the stores `speaker_saga` reads and writes; a rewrite stores the renderer's
-output as the next head, so a later read sees what the saga left.
+person, the write-ahead items and preview records, and every write a step makes.
+`World.install` puts it in place of the stores `speaker_saga` reads and writes; a rewrite
+stores the renderer's output as the next head, so a later read sees what the saga left.
 """
 
 from __future__ import annotations
@@ -11,16 +11,18 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 
-from server.erasure.app import hold_waits, speaker_entries, speaker_saga
+from server.auth import aliases
+from server.core.datetimes import naive_utc_now
+from server.erasure.app import hold_waits, saga_steps, speaker_entries, speaker_saga
 from server.erasure.domain import scopes
 from server.erasure.domain import speaker_match as sm
-from server.erasure.store import speaker_suppressions
-from server.erasure.store.speaker_items import SpeakerItems
+from server.erasure.store import speaker_items, speaker_suppressions, steps_ledgers, steps_memory
+from server.erasure.store.speaker_items import After, Item
 from server.knowledge.app import document_removals, legal_holds, source_rules, speaker_documents
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.speaker_documents import LoadedDoc, Rewritten
@@ -36,6 +38,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT, MemoryKey
 ORG = "o"
 NS = "eng"
 ERASURE_ID = "3f1c2b7e-0d4e-4c55-9a7b-2f1e8c0d9a11"
+PREVIEW_ID = "0b6f5a4e-2d1c-4f7a-9e3b-5c8d7a6f1e20"
 EMAIL = "ana@acme.com"
 WHEN = datetime(2026, 10, 2, 15, 0)
 ANA = Participant("Ana Ruiz", EMAIL, "")
@@ -121,16 +124,24 @@ def request(
     *,
     emails: Sequence[str] = (EMAIL,),
     names: Sequence[str] = (),
+    slack_ids: Sequence[str] = (),
     namespaces: Sequence[str] = (NS,),
     selection: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     titles: Mapping[str, Mapping[str, str]] | None = None,
     retitle_later: bool = False,
     include_naming: bool = False,
+    preview_id: str = "",
 ) -> dict[str, Any]:
-    """A speaker scope's request form."""
+    """A speaker scope's request form; with no `preview_id`, an earlier release's, whose
+    selection names every document the erasure changes."""
     return {
+        **({"preview_id": preview_id} if preview_id else {}),
         "namespaces": list(namespaces),
-        "identifiers": {"emails": list(emails), "speaker_names": list(names)},
+        "identifiers": {
+            "emails": list(emails),
+            "speaker_names": list(names),
+            **({"slack_user_ids": list(slack_ids)} if slack_ids else {}),
+        },
         "selection": {
             ns: {u: list(v) for u, v in d.items()} for ns, d in (selection or {}).items()
         },
@@ -147,12 +158,15 @@ def stored(
     reach: scopes.DecisionReach = "scope",
     org: str = ORG,
 ) -> str:
-    """The stored form of a request, as `prepare` writes it."""
+    """The stored form of a request, as `prepare` writes it; `narrowed` names labels."""
     return scopes.hash_speaker_scope(
         org,
         scopes.parse_speaker_scope(json.dumps(req)),
         preview_sha256="",
-        narrowed=narrowed or {},
+        narrowed={
+            ns: {u: [sm.label_hash(org, x) for x in labels] for u, labels in docs.items()}
+            for ns, docs in (narrowed or {}).items()
+        },
         decisions_reach=reach,
     )
 
@@ -160,7 +174,6 @@ def stored(
 def run_of(
     scope_value: str,
     *,
-    items: SpeakerItems | None = None,
     detail: dict[str, Any] | None = None,
     replay: bool = False,
 ) -> speaker_saga.SpeakerRun:
@@ -171,7 +184,6 @@ def run_of(
         scope=scope,
         person=sm.HashedPerson.of_scope(ORG, scope),
         detail=detail if detail is not None else speaker_saga._fresh_detail(),
-        items=items or SpeakerItems(),
         requested_at=WHEN,
         actor="human:ada",
         reference="T-1",
@@ -238,7 +250,11 @@ class World:
     active_counts: dict[str, int] = field(default_factory=dict)
     below: dict[tuple[str, str], int] = field(default_factory=dict)  # rows under each head
     privacy: set[tuple[str, str]] = field(default_factory=set)  # removal records written
-    items: list[tuple[str, str, str, str]] = field(default_factory=list)
+    items: list[tuple[str, str, str, str]] = field(default_factory=list)  # each insert's rows
+    # loom.speaker_erasure_items, both stores as one: (erasure or preview id, kind,
+    # namespace, key) -> value, a later write of an item replacing the earlier
+    item_store: dict[tuple[str, str, str, str], str] = field(default_factory=dict)
+    item_reads: list[tuple[str, str | None, int]] = field(default_factory=list)
     waits: list[dict[str, Any]] = field(default_factory=list)
     # address -> its wait row, as the release leg reads it and `note_decision_keys` writes it
     wait_rows: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -246,6 +262,13 @@ class World:
     purged_keys: list[list[MemoryKey]] = field(default_factory=list)
     rewritten: list[str] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
+    # The receipts and ledger rows: the values they name people by, each namespace's
+    # mirrors, the addresses of Loom principals, and the rows naming the person per table.
+    receipt_values: list[str] = field(default_factory=list)
+    mirrors: dict[str, str] = field(default_factory=dict)
+    principals: set[str] = field(default_factory=set)
+    receipt_rows: dict[str, int] = field(default_factory=dict)
+    receipt_scopes: list[tuple[list[str], list[str]]] = field(default_factory=list)
 
     def add(self, *docs: LoadedDoc, deleted: bool = False) -> None:
         for d in docs:
@@ -253,6 +276,49 @@ class World:
 
     def head(self, uri: str, ns: str = NS) -> LoadedDoc:
         return self.live[(ns, uri)]
+
+    def recorded(self, kind: str, ns: str | None = None) -> dict[str, dict[str, Any]]:
+        """key -> value of the items of `kind` the saga recorded (in `ns`)."""
+        return {
+            k: json.loads(v or "{}")
+            for (e, kd, n, k), v in sorted(self.item_store.items())
+            if e == ERASURE_ID and kd == kind and (ns is None or n == ns)
+        }
+
+    def decisions(self) -> set[MemoryKey]:
+        """The decision keys the saga recorded."""
+        return {speaker_items.key_of(k) for k in self.recorded("decision")}
+
+    def preview(
+        self,
+        *docs: LoadedDoc,
+        ns: str = NS,
+        names: Sequence[str] = (),
+        selected: Mapping[str, Sequence[str]] | None = None,
+        age: timedelta = timedelta(),
+    ) -> None:
+        """The record a preview of `ns` by EMAIL and `names` wrote under PREVIEW_ID `age`
+        ago: each of `docs` with every name matched selected, or the labels `selected`
+        names for it (a preview again with the admin's choices)."""
+        marker = speaker_items.dumps({"at": (naive_utc_now() - age).isoformat()})
+        rows: list[Item] = [(speaker_items.PREVIEW_NAMESPACE, ns, "", marker)]
+        person = sm.ClearPerson.of([EMAIL], [], names)
+        for d in docs:
+            m_all = sm.match_turn_map(person, d.turn_map, d.text, selected=None)
+            m = m_all
+            if selected is not None and d.source_uri in selected:
+                keys = frozenset(person.selection_key(x) for x in selected[d.source_uri])
+                m = sm.match_turn_map(person, d.turn_map, d.text, selected=keys)
+            value = {
+                "rev": d.row.revision,
+                "deleted": False,
+                "held": False,
+                "matched": sorted(sm.label_hash(ORG, x) for x in m_all.labels),
+                "turns": [{"hash": h} for h in m.turn_hashes],
+            }
+            rows.append((speaker_items.PREVIEW_DOC, ns, d.source_uri, speaker_items.dumps(value)))
+        for kind, n, key, value in rows:
+            self.item_store[(PREVIEW_ID, kind, n, key)] = value
 
     def rows(self, uris: Sequence[str], entry_id: str) -> list[dict[str, Any]]:
         """The waiting rows of `uris` the release leg hands the runner: the same row each
@@ -274,9 +340,57 @@ class World:
     def install(self, monkeypatch: pytest.MonkeyPatch) -> World:
         w = self
 
-        async def insert_items(org: str, erasure_id: str, at: Any, rows: Any) -> None:
+        async def insert_items(org: str, erasure_id: str, at: Any, rows: Any, **kw: Any) -> None:
             w.calls.append("record")
             w.items.extend(rows)
+            for kind, ns, key, value in rows:
+                w.item_store[(erasure_id, kind, ns, key)] = value
+
+        def stored_page(
+            the_id: str, kind: str, namespace: str | None, after: After, limit: int
+        ) -> list[Item]:
+            w.item_reads.append((kind, namespace, limit))
+            found = sorted(
+                (n, k, v)
+                for (e, kd, n, k), v in w.item_store.items()
+                if e == the_id
+                and kd == kind
+                and (namespace is None or n == namespace)
+                and (after is None or (n, k) > after)
+            )
+            return [(kind, n, k, v) for n, k, v in found[:limit]]
+
+        async def page(
+            org: str,
+            erasure_id: str,
+            kind: str,
+            namespace: str | None,
+            after: After,
+            limit: int,
+            **kw: Any,
+        ) -> list[Item]:
+            return stored_page(erasure_id, kind, namespace, after, limit)
+
+        async def values(
+            org: str, erasure_id: str, kind: str, namespace: str, keys: Sequence[str], **kw: Any
+        ) -> dict[str, str]:
+            return {
+                k: w.item_store[(erasure_id, kind, namespace, k)]
+                for k in keys
+                if (erasure_id, kind, namespace, k) in w.item_store
+            }
+
+        async def preview_page(
+            org: str,
+            preview_id: str,
+            kind: str,
+            namespace: str,
+            after: str | None,
+            limit: int,
+            **kw: Any,
+        ) -> list[Item]:
+            at = None if after is None else (namespace, after)
+            return stored_page(preview_id, kind, namespace, at, limit)
 
         async def entry(org: str, ns: str, entry_id: str) -> Any:
             return w.entries.get((ns, entry_id))
@@ -303,11 +417,18 @@ class World:
             }
 
         async def matching_by_hash(
-            org: str, ns: str, person: Any, *, name_only: bool, deleted: bool = False, limit: int
+            org: str,
+            ns: str,
+            person: Any,
+            *,
+            name_only: bool,
+            deleted: bool = False,
+            limit: int,
+            after: str = "",
         ) -> list[str]:
             wanted = ("name_only",) if name_only else ("email", "slack_id")
             found = matched(ns, person, deleted)
-            return sorted(u for u, basis in found.items() if basis in wanted)[:limit]
+            return sorted(u for u, basis in found.items() if basis in wanted and u > after)[:limit]
 
         async def no_list(*a: Any, **kw: Any) -> list[Any]:
             return []
@@ -470,7 +591,46 @@ class World:
         async def save() -> None:
             return None
 
-        monkeypatch.setattr(speaker_saga, "insert_items", insert_items)
+        async def mirrors_of(org: str, namespace: Any, **kw: Any) -> dict[str, str]:
+            w.calls.append(f"mirrors:{','.join(namespace)}:{kw.get('live_only', False)}")
+            return dict(w.mirrors)
+
+        async def speaker_values(org: str, namespaces: Sequence[str], **kw: Any) -> list[str]:
+            return list(w.receipt_values)
+
+        async def held_by_loom_principal(org: str, email: str, **kw: Any) -> bool:
+            w.calls.append(f"held:{email}")
+            return email in w.principals
+
+        async def delete_speaker_receipts(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> int:
+            w.calls.append("receipts")
+            w.receipt_scopes.append((list(namespaces), list(spellings)))
+            return sum(w.receipt_rows.pop(t, 0) for t in steps_ledgers.RECEIPT_TABLES)
+
+        async def scrub_speaker_events(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> int:
+            w.calls.append("events")
+            tables = (*steps_memory.EVENT_TABLES, "loom.agent_spend_hourly")
+            return sum(w.receipt_rows.pop(t, 0) for t in tables)
+
+        async def count_speaker_rows(
+            org: str, namespaces: Sequence[str], spellings: Sequence[str], **kw: Any
+        ) -> dict[str, int]:
+            return {t: n for t, n in w.receipt_rows.items() if n and spellings}
+
+        monkeypatch.setattr(saga_steps, "mirrors_of", mirrors_of)
+        monkeypatch.setattr(steps_ledgers, "speaker_values", speaker_values)
+        monkeypatch.setattr(steps_ledgers, "delete_speaker_receipts", delete_speaker_receipts)
+        monkeypatch.setattr(steps_ledgers, "count_speaker_rows", count_speaker_rows)
+        monkeypatch.setattr(steps_memory, "scrub_speaker_events", scrub_speaker_events)
+        monkeypatch.setattr(aliases, "held_by_loom_principal", held_by_loom_principal)
+        monkeypatch.setattr(speaker_items, "insert_items", insert_items)
+        monkeypatch.setattr(speaker_items, "page", page)
+        monkeypatch.setattr(speaker_items, "values", values)
+        monkeypatch.setattr(speaker_items, "preview_page", preview_page)
         monkeypatch.setattr(speaker_saga.pg, "enabled", lambda: False)
         monkeypatch.setattr(speaker_suppressions, "entry", entry)
         monkeypatch.setattr(speaker_suppressions, "active_count", active_count)

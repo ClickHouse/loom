@@ -1,0 +1,109 @@
+"""Repository for loom.namespace_ontology: a namespace's entity types, relation verbs and
+memory-key attributes, one row per version of an entry, the newest `updated_at` current
+(`version` is MATERIALIZED from it, at second resolution).
+
+Every statement filters on `(org, namespace)`, a prefix of the table's key, from the
+caller's checked input.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Final
+
+from server.core.repo_base import _CHClient, _default_client
+
+TABLE: Final = "loom.namespace_ontology"
+# Every column a registration writes.
+ROW_COLUMNS: Final = (
+    "org",
+    "namespace",
+    "kind",
+    "name",
+    "status",
+    "description",
+    "cardinality",
+    "created_by",
+    "created_at",
+    "updated_at",
+    "inverse",
+    "direction",
+    "authority_class",
+    "from_types",
+    "to_types",
+    "attributes",
+    "aliases",
+)
+_RELATION = "inverse, direction, authority_class, from_types, to_types, attributes, aliases"
+_ENTRY = (
+    "kind, name, status, description, cardinality, created_by, created_at, updated_at, " + _RELATION
+)
+
+
+async def read_entry(
+    org: str, namespace: str, kind: str, name: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """The stored entry of the name, any status; None when it was never registered."""
+    ch = ch or _default_client()
+    row: dict[str, Any] | None = await ch.query_one(
+        f"SELECT {_ENTRY} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND kind = {kind:String} AND name = {name:String} LIMIT 1",
+        params={"org": org, "ns": namespace, "kind": kind, "name": name},
+    )
+    return row
+
+
+async def read_entries(
+    org: str,
+    namespace: str,
+    *,
+    kind: str | None,
+    status: str | None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's entries, by kind and then name. `kind` filters when set, and
+    `status` filters every kind but relation verbs, which are read at every status: a
+    namespace's pending or retired relation hides the seed relation of its name."""
+    ch = ch or _default_client()
+    where = "org = {org:String} AND namespace = {ns:String}"
+    params: dict[str, Any] = {"org": org, "ns": namespace}
+    if kind is not None:
+        where += " AND kind = {kind:String}"
+        params["kind"] = kind
+    if status is not None:
+        where += " AND (status = {status:String} OR kind = 'relation_verb')"
+        params["status"] = status
+    rows: list[dict[str, Any]] = await ch.query_all(
+        f"SELECT {_ENTRY} FROM {TABLE} FINAL WHERE {where} ORDER BY kind, name",
+        params=params,
+    )
+    return rows
+
+
+async def read_snapshot(
+    org: str, namespace: str, *, chars: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """What the ontology cache holds: the accepted entries of every kind, an entity
+    type's description cut to `chars` (the extraction prompt shows that much), and every
+    relation verb whatever its status, so a retired relation still renders stored
+    links."""
+    ch = ch or _default_client()
+    rows: list[dict[str, Any]] = await ch.query_all(
+        "SELECT kind, name, status, cardinality, "
+        "if(kind = 'entity_type', leftUTF8(description, {chars:UInt32}), '') AS description, "
+        f"{_RELATION} FROM {TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND (status = 'accepted' OR kind = 'relation_verb') "
+        "ORDER BY kind, name",
+        params={"org": org, "ns": namespace, "chars": chars},
+    )
+    return rows
+
+
+async def insert_entry(row: Mapping[str, Any], *, ch: _CHClient | None = None) -> None:
+    """Write one version of an entry; `row` holds exactly `ROW_COLUMNS`."""
+    if set(row) != set(ROW_COLUMNS):
+        raise ValueError(f"an ontology row holds {sorted(set(row) ^ set(ROW_COLUMNS))} wrongly")
+    ch = ch or _default_client()
+    await ch.insert(TABLE, [dict(row)])

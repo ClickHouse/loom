@@ -25,7 +25,7 @@ import pytest
 from server.core.errors import LegalHoldError, OverloadedError
 from server.knowledge.app import document_removals, hold_release, legal_holds, slack_release
 from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, held_params
-from server.knowledge.domain.removals import TRANSITIONS, Removal
+from server.knowledge.domain.removals import TRANSITIONS, Decided, Removal, listing_digest
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.workers import source_governance
 from server.workers import pass_context
@@ -342,6 +342,26 @@ def test_the_sync_workers_unchanged_write_is_retired(leg: Leg) -> None:
     assert row["actor"] == SYNC_WORKER_ACTOR and row["subject"]["documents"] == 1
     assert row["subject"]["reason"] == "legal_hold_released"
     assert row["subject"]["address_sha256s"] == [_hash("u1")]
+    # The record named no mechanism: the row names its cause's, as its rewrite does.
+    assert row["subject"]["mechanism"] == "lookup"
+
+
+def test_the_release_names_how_each_retirement_it_carries_out_was_decided(leg: Leg) -> None:
+    """Fails when the release's `knowledge.delete` row drops how its records say the
+    retirement was decided, or one row covers retirements decided apart."""
+    listing = Decided("listing", 3, listing_digest(["f1", "f2", "f3"]), "ab" * 32)
+    leg.add(
+        replace(record("u1"), **listing.columns()),
+        replace(record("u2"), **listing.columns()),
+        replace(record("u3"), **Decided("feed").columns()),
+    )
+    for u in ("u1", "u2", "u3"):
+        leg.head(u)
+    run_ns(leg)
+    subjects = {row["subject"]["mechanism"]: row["subject"] for row in leg.audits}
+    assert {m: s["documents"] for m, s in subjects.items()} == {"listing": 2, "feed": 1}
+    assert {k: subjects["listing"][k] for k in listing.subject()} == listing.subject()
+    assert "listing_digest" not in subjects["feed"]
 
 
 @pytest.mark.parametrize(
@@ -490,6 +510,8 @@ def test_a_privacy_removal_with_a_live_head_goes_through_privacy_remove(
     ]
     assert all(c["held"] is leg.holds[(ORG, NS)] for c in leg.privacy)
     assert all("removal_id" not in c for c in leg.privacy) and result.released == 3
+    # Records that named no mechanism are removed as their cause decides.
+    assert {c["decided"] for c in leg.privacy} == {Decided("opt_out")}
 
 
 def test_a_privacy_removal_of_a_deleted_head_is_written_removed(
@@ -1071,14 +1093,40 @@ def _record(_worker: str) -> Iterator[SimpleNamespace]:
 
 
 def _sources_leg(
-    monkeypatch: pytest.MonkeyPatch, tally: Any, seen: list[float] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    tally: Any,
+    seen: list[float] | None = None,
+    catalog: Any = None,
+    shared: list[Any] | None = None,
+    optout: Any = None,
 ) -> None:
-    async def run_once(*, stop_at: float) -> Any:
+    """The sources leg answers `tally`, the catalogue leg `catalog` and the opt-out leg
+    `optout` (empty tallies by default); each records its stop time in `seen`, and the
+    first two their pass reads in `shared`."""
+
+    def leg(answer: Any) -> Any:
+        async def run_once(*, stop_at: float, reads: Any, **refresh: float) -> Any:
+            if seen is not None:
+                seen.extend([*refresh.values(), stop_at])
+            if shared is not None:
+                shared.append(reads)
+            return answer
+
+        return run_once
+
+    monkeypatch.setattr(source_governance.source_governance, "run_once", leg(tally))
+    catalog = catalog if catalog is not None else source_governance.catalog_leg.Tally()
+    monkeypatch.setattr(source_governance.catalog_leg, "run_once", leg(catalog))
+    answer = optout if optout is not None else source_governance.attribution_optout.LegTally()
+
+    async def optout_leg(*, stop_at: float) -> Any:
         if seen is not None:
             seen.append(stop_at)
-        return tally
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
-    monkeypatch.setattr(source_governance.source_governance, "run_once", run_once)
+    monkeypatch.setattr(source_governance.attribution_optout, "optout_leg", optout_leg)
 
 
 def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1088,7 +1136,10 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         seen.append(stop_at)
         return hold_release.LegResult(released=1000, behind=True)
 
-    _sources_leg(monkeypatch, source_governance.source_governance.Tally(removed=3), seen)
+    catalog = source_governance.catalog_leg.Tally(rewritten=7, pending=2)
+    sources = source_governance.source_governance.Tally(removed=3)
+    reads: list[Any] = []
+    _sources_leg(monkeypatch, sources, seen, catalog, reads)
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
     monkeypatch.setattr(source_governance, "record_pass", _record)
     monkeypatch.setattr(source_governance.time, "monotonic", lambda: 100.0)
@@ -1097,8 +1148,21 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         counts = asyncio.run(source_governance.run_pass())
     finally:
         pass_context.clear()
-    assert seen == [100.0 + 600.0 * 0.5, 100.0 + 600.0 * 0.8]  # the sources leg first
+    # The sources leg first, then the catalogue leg over the same pass's reads, its
+    # refresh phase stopping at its own share before its retags'; the opt-out leg last,
+    # to the pass's deadline.
+    assert seen == [
+        100.0 + 600.0 * 0.5,
+        100.0 + 600.0 * 0.8,
+        100.0 + 600.0 * 0.85,
+        100.0 + 600.0 * 0.95,
+        100.0 + 600.0,
+    ]
+    sources_reads, catalog_reads = reads
+    assert isinstance(sources_reads, source_governance.source_governance.PassReads)
+    assert catalog_reads is sources_reads
     assert counts["released"] == 1000 and counts["removed"] == 3
+    assert counts["tags_rewritten"] == 7
     assert ctx.behind and ctx.behind_despite_failures and not ctx.idle
     assert ctx.public_counts == {
         "removed": 3,
@@ -1111,6 +1175,12 @@ def test_the_worker_marks_a_behind_pass_despite_failures(monkeypatch: pytest.Mon
         "cancelled": 0,
         "held_unreadable": 0,
         "erasures_finished": 0,
+        "tags_rewritten": 7,
+        "tags_pending": 2,
+        "cards_refreshed": 0,
+        "cards_probed": 0,
+        "optout_namespaces": 0,
+        "optout_rewritten": 0,
     }
     spec = worker_spec(source_governance.WORKER)
     assert next_interval_seconds(spec, ctx, partial=True) == 30
@@ -1131,15 +1201,56 @@ def test_the_sources_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPat
     assert ctx.behind and not ctx.idle
 
 
+@pytest.mark.parametrize("behind", [True, False])
+def test_the_opt_out_leg_counts_its_rewrites_and_alone_marks_a_pass_behind(
+    monkeypatch: pytest.MonkeyPatch, behind: bool
+) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    optout = source_governance.attribution_optout.LegTally(1, 4, behind=behind)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), optout=optout)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert (counts["optout_namespaces"], counts["optout_rewritten"]) == (1, 4)
+    assert ctx.public_counts["optout_rewritten"] == 4
+    assert (ctx.behind, ctx.idle) == (behind, False)
+
+
+def test_a_failed_opt_out_leg_is_noted_and_the_other_legs_counts_stand(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    failed = OverloadedError("the listed namespaces read failed")
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), optout=failed)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["optout_rewritten"] == 0
+    assert ctx.failures[0][:2] == ("attribution opt-out", "OverloadedError")
+
+
 def test_a_failed_sources_leg_is_noted_and_the_release_leg_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def run_once(*, stop_at: float) -> Any:
+    async def run_once(*, stop_at: float, reads: Any) -> Any:
         raise OverloadedError("the active sources read failed")
 
     async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
         return hold_release.LegResult(released=2)
 
+    _sources_leg(monkeypatch, None)
     monkeypatch.setattr(source_governance.source_governance, "run_once", run_once)
     monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
     monkeypatch.setattr(source_governance, "record_pass", _record)
@@ -1150,6 +1261,47 @@ def test_a_failed_sources_leg_is_noted_and_the_release_leg_runs(
         pass_context.clear()
     assert counts["released"] == 2 and counts["removed"] == 0
     assert ctx.count == 1 and ctx.failures[0][:2] == ("source governance", "OverloadedError")
+
+
+def test_a_failed_catalogue_leg_is_noted_and_the_other_legs_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed deployment-wide read of the catalogue leg fails the pass or
+    takes the other legs' counts with it."""
+
+    async def catalog_once(*, refresh_stop_at: float, stop_at: float, reads: Any) -> Any:
+        raise OverloadedError("the active sources read failed")
+
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult(released=2)
+
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(removed=1))
+    monkeypatch.setattr(source_governance.catalog_leg, "run_once", catalog_once)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        counts = asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert counts["released"] == 2 and counts["removed"] == 1 and counts["tags_pending"] == 0
+    assert ctx.count == 1 and ctx.failures[0][:2] == ("catalog retag", "OverloadedError")
+
+
+def test_the_catalogue_leg_alone_marks_a_pass_behind(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def leg_pass(*, stop_at: float) -> hold_release.LegResult:
+        return hold_release.LegResult()
+
+    catalog = source_governance.catalog_leg.Tally(behind=True)
+    _sources_leg(monkeypatch, source_governance.source_governance.Tally(), catalog=catalog)
+    monkeypatch.setattr(source_governance.hold_release, "run_pass", leg_pass)
+    monkeypatch.setattr(source_governance, "record_pass", _record)
+    ctx = pass_context.begin(source_governance.WORKER)
+    try:
+        asyncio.run(source_governance.run_pass())
+    finally:
+        pass_context.clear()
+    assert ctx.behind and not ctx.idle
 
 
 def test_a_pass_that_did_nothing_is_idle(monkeypatch: pytest.MonkeyPatch) -> None:

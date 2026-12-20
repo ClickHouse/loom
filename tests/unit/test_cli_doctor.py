@@ -242,11 +242,13 @@ def test_doctor_exit_code_1_when_any_fail(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Any check fails → exit code 1, with a 'N check(s) failed' summary."""
+    from server.cli import doctor
     from server.settings import settings
 
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "jwt_secret", "test-secret")
     monkeypatch.setattr("httpx.Client", _failing_httpx_client)
+    monkeypatch.setattr(doctor, "_doctor_egress", lambda: ((), False))
 
     from server.cli.doctor import _cmd_doctor
 

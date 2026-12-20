@@ -268,6 +268,16 @@ def get_llm_client_without_fallback(model: str, *, reasoning_effort: str = "") -
     stage whose thresholds were measured on this model, where another model's answer
     would be acted on as if it were this one's. `reasoning_effort` asks an OpenAI
     model for that effort (at least); other providers have no such field."""
+    from server.settings import settings
+
+    if not model.strip():
+        model = settings.llm_model
+
+    if not model.strip():
+        from server.llm.fake import FakeLLMClient
+
+        return FakeLLMClient(model="fake-echo-1")
+
     client = _override_client(model)
     if reasoning_effort and client.provider == "openai":
         from server.llm.openai import OpenAILLMClient

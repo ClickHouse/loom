@@ -30,8 +30,8 @@ import pytest
 from server.core import mode_steps, pg
 from server.core.ch import get_client
 from server.core.datetimes import as_aware_utc
+from server.core.vectors.index import budget, pg_state
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import steps_memory
@@ -538,11 +538,16 @@ async def test_the_reads_answer_as_clickhouses_statements_on_the_same_rows(
     for a, b in zip(waits, pg_waits, strict=True):
         assert abs(a - b) <= slack_s
 
-    # The graph bytes of the ready hnsw indexes: "a" and "f"; "g" has no method row.
-    scoped = index_state.sql(DOCUMENT_INDEX).graph_bytes + " AND org = {org:String}"
-    assert int((await ch.query_one(scoped, {"org": org}))["bytes"]) == 1012
-    assert await pg_state.graph_bytes_held() == 1012
-    assert await pg_state.graph_bytes_held(leave_out=(org, "a")) == 12
+    # The loaded bytes of the ready hnsw indexes: "a" and "f"; "g" has no method row.
+    graphs = budget.ready_graphs(DOCUMENT_INDEX, [s for s in pg_all if s.org == org])
+    assert graphs == budget.ready_graphs(DOCUMENT_INDEX, ch_all)
+    assert sorted(ns for _, _, ns in graphs) == ["a", "f"] and sum(graphs.values()) == 1012
+    # The same graphs as the budget's refusal sums them, of the org and of "f".
+    with _clickhouse_authority():
+        ch_held = await index_state.graph_bytes_held(DOCUMENT_INDEX, org, "f")
+    pg_held = await pg_state.graph_bytes_held(org, "f")
+    assert (pg_held.org, pg_held.namespace) == (ch_held.org, ch_held.namespace) == (1012, 12)
+    assert min(pg_held.deployment, ch_held.deployment) >= 1012
 
     started = time.monotonic()
     model = "m"
@@ -618,13 +623,11 @@ async def test_the_build_slot_reads_walk_no_postings_row(dsn: str) -> None:
     await pg.execute("ANALYZE loom.chunk_vector_state")
     assert [s.namespace for s in await pg_state.build_states()] == ["a"]
     assert [s.namespace for s in await pg_state.org_build_states(org)] == ["a"]
-    assert await pg_state.graph_bytes_held() == 9
     for statement, args in (
         (pg_state.BUILD_STATES, ()),
         (pg_state.ORG_BUILD_STATES, (org,)),
         (pg_state.BUILD_STATE, (org, "a")),
         (pg_state.PENDING_DROPS, (org,)),
-        (pg_state.GRAPH_BYTES, ()),
     ):
         plan = "\n".join(r[0] for r in await pg.fetch(f"EXPLAIN {statement}", *args))
         assert "chunk_vector_state_build" in plan, plan

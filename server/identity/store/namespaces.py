@@ -5,18 +5,19 @@ must carry every column forward, so the rewrite paths read the whole row here fi
 
 Under the Postgres authority each read here that names the registry alone reads its
 Postgres head (`server.core.pg_registry`), which answers for every write committed;
-`login_emails` reads the mirror beside `loom.sso_links` until that table moves.
+`login_emails` reads it beside the links' head (`loom.sso_links`).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_registry
 from server.core.ch import own_write_reads
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
-from server.core.pg_registry import folded
+from server.core.pg_registry import equals, equals_any, exactly, folded
 from server.core.repo_base import _CHClient, _default_client
 
 # The namespace switches a capture reads: nullable Bool columns, NULL when never set.
@@ -48,7 +49,9 @@ async def holds_account(org: str, subject: str, *, ch: _CHClient | None = None) 
     """Whether `subject` owns an active namespace of `org`: an account a sign-in signs in
     as (`login._identity_from_rows`)."""
     if pg.enabled():
-        return await pg_registry.matches("org = $1 AND owner_email = $2 AND active", org, subject)
+        return await pg_registry.matches(
+            f"org = $1 AND {exactly('owner_email', '$2')} AND active", org, subject
+        )
     ch = ch or _default_client()
     row = await ch.query_one(
         """
@@ -83,6 +86,57 @@ async def classifications(
         params={"org": org, "ns": list(namespaces), "n": len(namespaces)},
     )
     return {str(r["namespace"]): str(r["classification"]) for r in rows}
+
+
+LIFECYCLE_COLUMNS = (
+    "namespace",
+    "archived_on",
+    "preferred_namespaces",
+    "archived_down_rank_factor",
+)
+
+
+async def lifecycle_rows(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """{namespace: its archive date, replacements and down-rank factor} of each of
+    `namespaces` that has a directory row."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    if pg.enabled():
+        rows = await pg_registry.select(
+            LIFECYCLE_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {', '.join(LIFECYCLE_COLUMNS)} FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
+            params={"org": org, "ns": names, "n": len(names)},
+        )
+    return {str(r["namespace"]): dict(r) for r in rows}
+
+
+async def opt_out_lists(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, str]:
+    """{namespace: its stored attribution opt-out list} of each of `namespaces` that has a
+    directory row."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    columns = ("namespace", "attribution_opt_out")
+    if pg.enabled():
+        rows = await pg_registry.select(
+            columns, "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {', '.join(columns)} FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
+            params={"org": org, "ns": names, "n": len(names)},
+        )
+    return {str(r["namespace"]): str(r["attribution_opt_out"] or "") for r in rows}
 
 
 async def unclaimed_rows(
@@ -158,7 +212,7 @@ async def account_handle(org: str, subject: str, *, ch: _CHClient | None = None)
     if pg.enabled():
         rows = await pg_registry.select(
             ("owner_email",),
-            f"org = $1 AND active AND {folded('owner_email')} = {folded('$2::text')}",
+            f"org = $1 AND active AND {equals(folded('owner_email'), folded('$2::text'))}",
             org,
             subject,
             order=("owner_email",),
@@ -184,7 +238,7 @@ async def holds_login_email(org: str, email: str, *, ch: _CHClient | None = None
     if pg.enabled():
         return await pg_registry.matches(
             "org = $1 AND active AND password_hash <> '' "
-            f"AND {folded('contact_email')} = {folded('$2::text')}",
+            f"AND {equals(folded('contact_email'), folded('$2::text'))}",
             org,
             email,
         )
@@ -208,19 +262,33 @@ async def login_emails(org: str, subjects: list[str], *, ch: _CHClient | None = 
     (`self_signup.provision_account`), so an agent is left out; and an unverified email
     names nobody, so a sign-up that typed another person's address gets none of their mail.
     One email per address, in address order."""
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
-        rows = await (ch or _default_client()).query_all(
-            """
-            SELECT any(contact_email) AS email FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND active AND contact_email != ''
-              AND (lower(owner_email) IN {subs:Array(String)}
-                   OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
-            GROUP BY lower(contact_email)
-            ORDER BY lower(contact_email)
-            """.replace("{verified}", VERIFIED_EMAIL_SQL),
-            params={"org": org, "subs": [s.lower() for s in subjects]},
-        )
+    subs = [s.lower() for s in subjects]
+    if pg.enabled():
+        rows = await pg.fetch_rows(_PG_LOGIN_EMAILS, org, pg.storable(subs))
+        return [str(r["email"]) for r in rows]
+    rows = await (ch or _default_client()).query_all(
+        """
+        SELECT any(contact_email) AS email FROM loom.namespaces FINAL
+        WHERE org = {org:String} AND active AND contact_email != ''
+          AND (lower(owner_email) IN {subs:Array(String)}
+               OR (lower(contact_email) IN {subs:Array(String)} AND {verified}))
+        GROUP BY lower(contact_email)
+        ORDER BY lower(contact_email)
+        """.replace("{verified}", VERIFIED_EMAIL_SQL),
+        params={"org": org, "subs": subs},
+    )
     return [str(r["email"]) for r in rows]
+
+
+# `login_emails` on the registry's and the links' heads.
+_PG_LOGIN_EMAILS = f"""
+SELECT min(n.contact_email) AS email FROM loom.namespaces AS n
+WHERE n.org = $1 AND n.active AND n.contact_email <> ''
+  AND ({equals_any(folded("n.owner_email"), "$2::text[]")}
+       OR ({equals_any(folded("n.contact_email"), "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}))
+GROUP BY {folded("n.contact_email")}
+ORDER BY {folded("n.contact_email")}
+"""
 
 
 async def labels(

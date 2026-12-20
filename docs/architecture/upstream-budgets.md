@@ -44,7 +44,7 @@ The budget's rate is the lowest limit it knows:
 | `acquire`    | a `Grant` of `n` calls (at most 100), to send before its `lease_until`, or a `Deny` with the wait and its reason: `rate_limited`, `paused` or `contended` |
 | `reserve`    | a `Reservation`: a share of the rate a remote holder paces its own calls at, until its `until`; a renewal by the same holder replaces it                  |
 | `release`    | nothing: drops a holder's reservation, one attempt, never raised                                                                                          |
-| `report`     | what an upstream answer taught the budget: a throttle, a pause or a limit in its headers                                                                  |
+| `report`     | what an upstream answer taught the budget (a throttle, a pause or a limit in its headers), answering the budget's pause after it, on the store's clock    |
 | `states_for` | an org's named budgets, each a point read of its (credential, upstream, method class): rate, declared and learned rate, pause, throttles of 24 hours      |
 
 ## Where a budget lives
@@ -168,6 +168,196 @@ hashing it. Every write of the key drops a principal idle for two leases, and a 
 writes again keeps its principals until the org's deletion. A removed source's budgets
 stay until the org is deleted; a credential used again reads them as its state.
 
+## Callers
+
+Every request of a knowledge-source client draws one call from its budget before it is
+sent and reports its answer after (`server/clients/upstream_draw.py`): `draw`, the send,
+`observed`, then the client's own reading of the answer. The entry point opens the scope
+the draws name (`server/knowledge/app/source_draw.py`): the org, the source's credential
+(its account connection's id, else the source's own id), the source's kind as the
+upstream, the principal and a deadline. Sources that hold one connection share its
+budgets; two sources that each hold a copy of one credential, such as two chat sources on
+one token, have a budget each.
+
+| Entry point                                                         | Scope                                                                                                                                                        |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a sync turn, every kind's, a transcript backfill and a store check  | `sync`, principal `sync` (`backfill`, `store_check`), until the pass's end (a store check: its slice's)                                                      |
+| `knowledge.source.add`, `update`, `check`, `rotate` and `set_rules` | `live`, the caller, within each probe's bound; `add` draws on the id it gives the source, a dry run on the name it checks                                    |
+| a live leg and the revalidation of its hits                         | `live`, the caller's principal set, a leg until its own deadline and the revalidation until the search's (the [live broker](live-broker.md#upstream-budget)) |
+| `knowledge.source.push.configure` / a drive channel's renewal       | `live`, the caller / `sync`, principal `push`, within `LOOM_KNOWLEDGE_SOURCE_PUSH_PROVIDER_TIMEOUT_S`, a cleanup within its own                              |
+| `erasure.speaker_preview`'s chat lookups                            | `live`, the caller, on the source with the lowest id holding the token                                                                                       |
+
+A draw outside a scope raises `RuntimeError`: an upstream call nobody accounts for fails
+closed. A refusal is waited out while its wait fits the scope's deadline and is at most
+10 seconds for a sync turn, 5 for a live call; the bound is per refusal, so only a
+deadline bounds a draw's total wait. A longer refusal raises `BudgetDenied`, which each
+client raises as its own rate-limit error, so a turn ends `rate_limited` and records as
+`paused_until` when the budget lets its next request out: the stored pause, else the end
+of the refusal's wait. A rate-limit answer records the pause `report` answers, on the
+store's clock, and the process's own clock only when the store did not take the answer,
+so the turn's `paused_until` and the source's `rate.paused_until` name one instant. A
+refusal the turn waited out records nothing. An op's probe holds
+its draws to its own time bound (`LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S`), and a chat
+probe's channel checks go out together as one batch (`upstream_draw.step`): a class drawn
+one at a time takes them at once, and its later draws wait until the rate has paid them
+back. `add` draws before the source exists, on the budget of the id it gives the source,
+so what its probes spend holds back the source's first turns; an add refused after its
+probes leaves the budget of an id no source holds, until the org's deletion. A dry run,
+which stores nothing, draws on the budget of the namespace and name it checks, so every
+check before an add of one name shares one budget. A store that does not answer raises
+`Unavailable`, and every later draw of the scope raises it too with no store call, so a
+flapping store lets nothing through unmetered; a turn that met it ends
+`upstream_budget_unavailable`, charges no file a pass for it, and is not listed by the
+failing sources read. An unchanged header limit is reported at most once a minute per
+process. `tests/integration/test_upstream_draw_fleet.py` runs processes that take this
+path on each store: together they draw the declared rate and never pass it, a
+`Retry-After` answered to one of them stops them all until it ends, and a store that is
+down lets no call out.
+
+A client passes its upstream's published rate as `documented`, used for a method class
+the source declares nothing for: the chat client draws each method as its own class, at
+50 a minute (`conversations.*`, `users.conversations`, `users.lookupByEmail`) or 100 a
+minute (`users.info`), one at a time, and `auth.test` at the unknown-limit rate; the page
+store draws at one request every 0.35 seconds. A chat answer that says `ratelimited` in a
+200 body, and a refusal that names a rate limit, report as a 429; a chat rate limit that
+names no wait reports the minute the chat upstream advises. The tracker and drive clients
+keep the sleeps between one walk's pages and draw at the unknown-limit rate on top of
+them. Not drawn: an identity provider's token endpoint, and the operator's tracker feed,
+which holds no source credential and paces its own pages (`linear.graphql_undrawn`).
+
+## Remote holders
+
+A source assigned to a worker subject is read by its worker, outside every Loom process,
+so its calls cannot draw one at a time: each turn holds a reservation and the worker
+paces its own calls to it (`server/knowledge/app/source_worker_budget.py`, and the
+worker package's `loom_source_worker/budget.py`). The budget is the worker connection's.
+Its credential id is `connection:<digest>/<connection id>`, the digest being `share_key`
+of the worker subject and the connection id the one the subject named its connection by
+(the assignment's `ref`), so every turn on one worker connection shares one budget, two
+subjects never share one by naming the same id, and no subject is stored in clear. Its
+upstream is the source's kind, and a turn draws the one method class `default`.
+
+- **Claim.** A claim that asks for a share (`budget_want_rps`) reserves it under the turn
+  lease, for the principal `sync` and the turn lease's holder. A reservation that fails
+  gives the lease back. A claim that asks for none, from a worker that does not pace,
+  holds no share. Every claim answer lists `budget_reservations` in `server_features`, so
+  a worker sends the fields below only to a server that reads them.
+- **Renewal.** `knowledge.source.worker.stored`, `put` and `commit` renew the share when
+  they carry `budget_want_rps`, and `knowledge.source.worker.renew` renews it between
+  them: it proves the turn, takes no sources lease and writes no turn state. The turn's
+  last commit releases the share, and one not released ends a lease after its last
+  renewal.
+- **Rate-limit answers.** `put`, `commit` and `renew` may carry `rate_limit_answers`: at
+  most 16 upstream answers the turn met since its last exchange, each a status and its
+  rate-limit headers alone, of 11 names (`Retry-After`, `Date`, `RateLimit*` and
+  `X-RateLimit-*`) with values of printable ASCII up to 64 characters. Once the
+  exchange's own work is done, and before the share is renewed or released, each counts
+  in the throttle and unreadable-header metrics as an answer to a replica's own draw
+  does, and the budget learns all of them in one write: throttled when any was, the
+  longest wait any asked for and the lowest limit any stated. The share answered then
+  already waits as the upstream asked, and every process drawing on the budget waits with
+  it. `stored` takes none: the field's name holds `limit`, a field `stored` already has,
+  which a server without the field reads as a misspelling and refuses. The worker package
+  reports a rate limit that ended its turn on the turn's last commit, and never sends the
+  field on `put`.
+- **The answer.** `budget` holds `rps`, `ends_in_s` and `paused_for_s`, times relative to
+  the answer since the worker's clock is not the store's, and `declared`, whether the
+  rate is one a namespace admin declared for the source. A store that does not answer
+  grants `rps` 0 for one second, so the worker waits and asks again. An exchange that
+  sends no budget field reads nothing of the budget, but for the turn's last commit,
+  which releases the turn's share with one read of the budget whether or not the worker
+  paces: the claim may hold a share no later exchange renewed. A resend of `stored` or
+  `commit` under the same idempotency key is answered the first call's answer, share
+  included, when the budget may no longer hold that share: a worker takes no share from a
+  resend's answer.
+
+The worker spaces its reader's upstream calls `1/rps` apart, never calls past the share's
+end without a renewal, renews at a random 60 to 80% of the share so turns that started
+together do not renew together, and asks for 1.2 times its send rate of the last minute,
+at least one call a second. A share of 0, or one whose next call would fall past its end,
+as at a rate below one call per share, waits for its renewal point rather than renew at
+once. A rate-limit answer pauses its calls for the answer's `Retry-After`, else until the
+next renewal. A reader whose upstream answers no rate limit, the table reader, paces only
+to a declared rate: at the unknown-limit rate a database read would take hours with
+nothing to learn from. The readers keep their own delays, so the slower of the two paces
+a turn.
+
+**Bucket arithmetic.** `renew` is in the `source.worker.poll` rate class, as `claim` and
+`stored` are, so renewals never spend the `source.worker.write` bucket a turn's puts and
+commits need. A turn renews at most once every 0.6 × the lease, 3 seconds at the default
+5-second lease, so 0.33 a second at most, and only while no other exchange renewed it. A
+namespace's `source.worker.poll` bucket (2 a second, a burst of 20) holds four turns of
+one namespace (1.33 a second) with room for their claims and `stored` pages, and the
+org's (40 a second, a burst of 200) about 120 renewing turns. Past that a renewal is
+answered 429: the worker calls nothing until the wait has passed and renews again, so
+the turns slow down together and none calls without a share. An operator who runs more
+turns of one namespace raises its `source.worker.poll` limit
+(`POST /v1/admin/ratelimit.set`). `tests/unit/test_source_worker_renew_buckets.py` runs
+four and eight turns of one namespace, each paced by the worker package's own pacer,
+against the default limits, at the unknown-limit rate and at a declared rate below one
+call per share.
+
+## Declared rates
+
+A namespace admin may declare a source's rate (`rate_budget` on `knowledge.source.add`
+and `update`): `declared_rps` for every method class of the kind's client, an optional
+`burst`, and `classes`, a rate per method class the client sends. A declared rate replaces
+the client's `documented` one for its class (`source_draw.declared_of`), and the budget
+keeps the last declared rate a draw carried as its `declared_rps`, so every scope on the
+source's budget carries it: a sync turn's, an op's, a live leg's and the renewal of its
+hits, and an add's probes, at the rate the add stores. A `burst` with neither
+`declared_rps` nor `classes` would shape no rate and is refused. A granted request moves
+the budget's virtual time 1/rate seconds ahead, and a raised or cleared rate admits nothing
+until the time the lowered one set has passed, up to burst/rate seconds. Both are bounded
+by `rate_budget.HOLD_MAX_S`, 100 seconds: a declared rate is at least 0.01 requests a
+second (`RPS_MIN`), and a burst at most 100 times the lowest rate it shapes
+(`burst_max`), so a burst of 10,000 at 0.01 a second, which would hold a raised rate back
+for days, is refused. The decision does not pull that time back under a faster limit, since a
+connection's sources may declare different rates and the faster scope would let the
+slower source's requests past its own rate. A source Loom reads with its own client keeps
+it in its row. A source assigned to a worker keeps it in its sync detail, outside the
+worker-format registration, written under the sources lease, and inspect shows it; each
+turn's reservation carries it, so the worker paces its own requests to it
+([remote holders](#remote-holders)). A crawl source takes none. A stored value that does
+not read back is none: no draw runs at a rate nobody declared.
+
+## Surfaces
+
+`server/knowledge/app/sync_health.py` reads the budgets of a page of sources with one
+`states_for` call per `MAX_BUDGETS` budgets, every method class of each source's kind,
+and takes them together per source: the lowest declared, learned and current rate, the
+latest pause and the throttles of 24 hours summed. Each surface shows it to a namespace
+admin alone, as `rate`, formatting the pause to the second (`paused_text`, as a sync
+turn's `paused_until`), so the same instant reads the same everywhere; a caller who is
+not an admin causes no read. A connected source's budget is its account connection's,
+drawn by every source on that connection in any namespace and by its owner's live
+searches, so it shows only to an admin who owns the source, on the list and inspect, and
+on no card. That owner alone sets its `rate_budget`: an admin who does not own it is
+refused `CONNECTION_UNAVAILABLE`, as for the source's other owner-only changes, and is
+shown neither the budget nor the declared rate, as of the source's other details:
+
+| Surface                                            | Field                                                            |
+| -------------------------------------------------- | ---------------------------------------------------------------- |
+| `knowledge.source.list`, the Library's Rate column | each entry's `rate`                                              |
+| `knowledge.source.inspect`                         | `rate`, and the stored `rate_budget`                             |
+| `knowledge.catalog`                                | each card's `rate`, read unless `fields` is given without `rate` |
+
+`rate.state` is `paused` while the pause runs, `throttled` after a rate-limit answer in
+the last 24 hours, `ok` otherwise, and `unknown` before any draw. A store that does not
+answer leaves `rate` out of a list entry and of inspect, and null on a card, notes
+`rate_unread` on the operation's degraded notes, and fails nothing.
+
+A source's health takes the pause too where its caller read the budget: `health_rows`
+judges a page of sources from the sync states and pauses the caller holds, with no read
+of its own, and a source whose pause runs reads `paused` with `paused_until`;
+`health_of` reads both, then calls it, and reads a budget store that does not answer as
+no pause. A read's coverage and the card's `state` pass no pause: a search never reads
+the budget store, and the card shows the pause in `rate`, which only admins read. The
+draws, throttles, unreadable headers and store events are metrics
+([telemetry](../features/observability/telemetry.md#upstream-budgets)), and
+[`LoomUpstreamThrottled`](../operations/alerts.md#loomupstreamthrottled) fires on an
+upstream whose budget keeps stopping callers.
+
 ## Settings
 
 | Setting                              | Default | What                                                                |
@@ -185,6 +375,15 @@ Each is live: a draw reads it, so a change applies at the next draw
 - `server/core/gcra.py`: `decide`, `reserve`, `release`, `observe`, `parse_headers`.
 - `server/core/upstream_budget.py`: `acquire`, `reserve`, `release`, `report`,
   `states_for`, `_PgBudgets`, `_KeeperBudgets`.
+- `server/clients/upstream_draw.py`: `scope`, `step`, `draw`, `observed`, `credential_ref`,
+  `denial`.
+- `server/knowledge/app/source_draw.py`: `key_parts`, `sync_scope`, `live_scope`,
+  `adding_scope`, `declared_of`, `check_rate_budget`.
+- `server/knowledge/app/source_worker_budget.py`: `TurnBudget`, `WORKER_FEATURES`; the
+  worker package's `loom_source_worker/budget.py`: `Pacer`, `observation`.
+- `server/knowledge/app/sync_health.py`: `rate_states`, `rate_view`, `rate_views`,
+  `paused_text`, `health_rows`, `health_of`.
+- `server/live/app/broker.py`: `budget_prefix`, `budget_scope`.
 - `schemas/pg_migrations/106_upstream_budgets.sql`,
   `schemas/migrations/269_upstream_budgets_km.sql`.
 
@@ -194,3 +393,4 @@ Each is live: a draw reads it, so a change applies at the next draw
   changes the state write durably.
 - A decision uses the store's clock from its read.
 - A store that cannot answer refuses the draw.
+- No knowledge-source request is sent before its draw, and none outside a scope.

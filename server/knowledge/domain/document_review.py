@@ -132,10 +132,11 @@ ROUTES: tuple[Route, ...] = (
             "internal:retention",
             "internal:privacy-removal",
             "internal:namespace-delete",
+            "internal:attribution-opt-out",
         ),
         "the text's owner (a source, the repository mirror, an operator command, erasure, "
-        "retention, a privacy removal, namespace deletion) or a rewrite of the stored "
-        "revision's own text: never refused",
+        "retention, a privacy removal, namespace deletion, an attribution opt-out) or a "
+        "rewrite of the stored revision's own text: never refused",
     ),
 )
 
@@ -194,6 +195,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_unlink",
             "knowledge.source.worker_disconnect",
             "knowledge.source.worker_register",
+            "knowledge.source.import_archive",
             "knowledge.vector_search_set",
             "knowledge.ingest_cancel",
         ),
@@ -229,6 +231,10 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         _HOLDS,
     ),
     "knowledge.source.set_retention": _RETENTION,
+    "knowledge.source.worker.renew": (
+        "renews a worker turn's share of its source's upstream budget; the turn's put, "
+        "exempt from review, writes its documents"
+    ),
 }
 
 # writers whose act is never refused: they own the text they write

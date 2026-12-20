@@ -516,6 +516,7 @@ async def test_jit_in_clickhouse_only_mode_reads_the_census_and_no_postgres(monk
         *,
         ch: Any = None,
         pg_answered: frozenset[str] = frozenset(),
+        skip_state: frozenset[str] = frozenset(),
     ) -> bool:
         assert pg_answered == frozenset()  # ClickHouse-only reads every mirror's leg
         census.append((org, namespace))
@@ -574,7 +575,7 @@ async def test_jit_refuses_a_person_whose_account_was_revoked(monkeypatch) -> No
             {"namespace": "bob", "owner": "bob", "active": False, "sso": True},
         ]
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         asked.append(sorted(set(subjects)))
         return "bob" in subjects
 
@@ -594,7 +595,7 @@ async def test_a_revoked_password_account_naming_the_email_blocks_jit(monkeypatc
     async def accounts(org: str, ident: str) -> list[dict[str, Any]]:
         return [{"namespace": "eve", "owner": "eve", "active": False, "sso": False}]
 
-    async def revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return "eve" in subjects
 
     monkeypatch.setattr(jit, "accounts_naming", accounts)
@@ -611,7 +612,7 @@ async def test_an_active_password_account_naming_the_email_blocks_jit(monkeypatc
     async def accounts(org: str, ident: str) -> list[dict[str, Any]]:
         return [{"namespace": "mallory", "owner": "mallory", "active": True, "sso": False}]
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return False
 
     monkeypatch.setattr(jit, "accounts_naming", accounts)
@@ -629,7 +630,7 @@ async def test_a_deleted_account_alone_is_no_offboarding(monkeypatch) -> None:
             {"namespace": "u-bob-1234abcd", "owner": "u-bob-1234abcd", "active": False, "sso": True}
         ]
 
-    async def not_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def not_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return False
 
     async def registry_row(org: str, namespace: str) -> dict[str, Any] | None:

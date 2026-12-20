@@ -32,9 +32,10 @@ from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
     LEDGER_ONLY,
-    LEDGER_UNREADABLE,
+    LEDGER_UNNAMED,
     NOT_DURABLE,
     LedgerMark,
+    LedgerUnread,
     ledger_scope,
 )
 from server.cli._ingest_sessions import (
@@ -1072,7 +1073,8 @@ def test_ledger_unreadable_skips_plugin_sessions(
     write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     srv.run_list_refused = {"n"}
-    _assert_skipped_whole(srv, capsys, LEDGER_UNREADABLE)
+    unread = "the run ledger of namespace 'n' could not be read to check for off-the-record marks"
+    _assert_skipped_whole(srv, capsys, unread)
 
 
 def test_ledger_waits_out_a_429(
@@ -1115,6 +1117,8 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
     monkeypatch: pytest.MonkeyPatch,
     cause: str,
 ) -> None:
+    """Fails when a session whose plugin ledger cannot be read is imported, or its skip
+    does not name the namespace it could not read, or why no namespace was read."""
     src = write_claude_session(home, "s1", FOUR)
     _with_gemini(home)
     if cause == "refused":
@@ -1127,7 +1131,12 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         )
     assert _run("--discover", *APPLY) == 0
     out = capsys.readouterr().out
-    assert f"claude-code s1: skipped: {LEDGER_UNREADABLE}" in out
+    why = {
+        "refused": "the run ledger of namespace 'coding' could not be read to check for "
+        "off-the-record marks",
+        "project_scope_unknown": LEDGER_UNNAMED,
+    }[cause]
+    assert f"claude-code s1: skipped: {why}" in out
     assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"g1"}
 
 
@@ -1145,6 +1154,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         ({}, {}, {"namespaces": ["*", "c"]}, "", ("t", "c")),
         ({}, {}, {}, "", ("t", "coding")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/app/sub", ("t", "sub")),
+        ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "/work/My_Sub", ("t", "my-sub", "My_Sub")),
         ({"LOOM_PROJECT_SCOPE": "namespace"}, {}, {}, "", None),
         ({"LOOM_NAMESPACE": "t"}, {}, {}, "", ("t",)),
     ],
@@ -1154,6 +1164,7 @@ def test_plugin_namespace_unreadable_skips_plugin_sessions(
         "claim",
         "coding",
         "project_scope",
+        "project_scope_slug",
         "project_scope_unknown",
         "same_as_target",
     ],
@@ -1175,6 +1186,38 @@ def test_ledger_namespaces_follow_the_plugin_resolution(
     if env.get("LOOM_PROJECT_SCOPE"):
         scope = ledger_scope("t", home=home, env=named, claims=claims)
         assert scope.namespaces(project) == ("t", "named")
+        # The plugin writes to a name it is given as given.
+        spaced = {**env, "LOOM_PROJECT_NAME": "My App"}
+        scope = ledger_scope("t", home=home, env=spaced, claims=claims)
+        assert scope.namespaces(project) == ("t", "My App")
+
+
+@pytest.mark.parametrize(
+    ("folder", "want"),
+    [("My_App", "my-app"), ("app", "app"), ("日本", "p-cf2abf0c5b"), ("--", "p-d8156bae0c")]
+    # The cut comes after the trim, so it may end on a hyphen, as the plugin's does.
+    + [("a" * 127 + "_x", "a" * 127 + "-")],
+)
+def test_a_project_folder_names_a_namespace_of_the_rule(folder: str, want: str) -> None:
+    """The plugin's `projectNamespace` gives the same: a folder name with no ASCII letter or
+    digit takes a hash of itself, so two of them do not share one namespace."""
+    from server.cli._ingest_off_record import project_namespace
+
+    assert project_namespace(folder) == want
+
+
+def test_a_session_recorded_under_the_folders_own_name_is_still_checked(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session the plugin recorded under the folder's name as given, before it slugged
+    the name, is still checked against that ledger."""
+    monkeypatch.setenv("LOOM_PROJECT_SCOPE", "namespace")
+    write_claude_session(home, "s1", FOUR, cwd="/work/My_App")
+    srv.runs = {"My_App": {"s1": [{"metadata": {"off_record": True, "off_record_spans": 1}}]}}
+    assert _run("--discover", "--namespace", "history", "--token", TOKEN, "--apply") == 0
+    assert f"[1/1] claude-code s1: skipped: {LEDGER_ONLY}" in _out(capsys)
+    assert srv.posted("conversation.import") == []
+    assert [b["namespace"] for b in srv.posted("run.list")] == ["history", "my-app", "My_App"]
 
 
 def test_ledger_scope_is_resolved_once_and_named_as_checked(
@@ -1228,7 +1271,16 @@ def test_ledger_with_no_runs_is_not_off(srv: Server) -> None:
     read = ledger_reader("http://x", "o", ("n", "m"), {})
     srv.runs["m"] = {"s1": [{"metadata": {"off_record_spans": 5}}]}
     assert read("s1") == LedgerMark(off=True, spans=5)
-    assert ledger_reader("http://x", "o", None, {})("s1") is None
+    assert ledger_reader("http://x", "o", None, {})("s1") == LedgerUnread("")
+
+
+def test_the_ledger_reader_names_the_namespace_it_could_not_read(srv: Server) -> None:
+    """Fails when an unread ledger reads as a mark, or names another namespace than the
+    first one that could not be read."""
+    srv.runs = {"n": {"s1": [{"metadata": {"off_record_spans": 1}}]}}
+    srv.run_list_refused = {"My App", "m"}
+    read = ledger_reader("http://x", "o", ("n", "My App", "m"), {})
+    assert read("s1") == LedgerUnread("My App")
 
 
 def test_ledger_full_page_bad_value_or_wildcard_session_is_unreadable(srv: Server) -> None:
@@ -1430,7 +1482,7 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     it the facts are tied to no repository, and the kept turns carry no
     `metadata.repo` for session search to keep to). A folder that is gone gets
     neither."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     checkout, local, plain = tmp_path / "app", tmp_path / "local", tmp_path / "notes"
     (checkout / "src").mkdir(parents=True)
@@ -1448,11 +1500,29 @@ def test_a_window_carries_the_plugins_project_and_repo_tags(
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
     assert tags == {
-        "s1": ["source:claude-code", "project:app", repo_tag(remote), f"import-batch:{batch}"],
+        "s1": ["source:claude-code", "project:app", reference_tag(remote), f"import-batch:{batch}"],
         "s2": ["source:claude-code", "project:local", f"import-batch:{batch}"],
         "s3": ["source:claude-code", "project:notes", f"import-batch:{batch}"],
         "x1": ["source:codex", f"import-batch:{batch}"],
     }
+
+
+def test_a_window_from_a_checkout_whose_remote_names_no_repository_carries_its_project_tag_alone(
+    home: Path, srv: Server, tmp_path: Path
+) -> None:
+    """Fails when an imported window carries a `repo:<id>` for a checkout whose remote
+    reduces with an `@` in a part: such a remote names no host/owner/name, so the window
+    is tagged as one from a checkout with no remote."""
+    checkout = tmp_path / "api"
+    checkout.mkdir()
+    remote = "ci:made/up/more@git.example/acme/api"
+    for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout))
+    assert _run("--discover", *EXTRACT) == 0
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
+    assert tags == {"s1": ["source:claude-code", "project:api", f"import-batch:{batch}"]}
 
 
 def test_the_import_reads_a_checkouts_remote_without_the_user_info_of_its_url(
@@ -1488,7 +1558,7 @@ def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repos
     with its user info: for a user name that holds `@` that is another id than the one
     the plugins stamp on a capture from the same checkout
     (integrations/claude-code-plugin/tests/repo-identity.test.mjs holds the same id)."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     checkout = tmp_path / "api"
     checkout.mkdir()
@@ -1498,7 +1568,7 @@ def test_a_window_from_a_checkout_whose_remote_holds_user_info_carries_the_repos
     write_claude_session(home, "s1", _said(4), cwd=str(checkout))
     assert _run("--discover", *EXTRACT) == 0
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
-    assert repo_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
+    assert reference_tag("https://git.example/acme/api.git") == "repo:f838eeb29e"
     assert tags == {"s1": ["project:api", "repo:f838eeb29e"]}
 
 
@@ -1509,7 +1579,7 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     checkout it is in (direnv), tags the windows of every project a `--discover` run
     takes, or of a repository nested inside that checkout: their memories would be tied
     to that one project and repository. A subfolder of the checkout takes them."""
-    from server.code.domain.index.remote import repo_tag
+    from server.code.domain.index.remote import reference_tag
 
     remotes = {
         "here": "git@github.com:acme/here.git",
@@ -1530,10 +1600,10 @@ def test_the_shells_project_name_and_repo_remote_name_the_checkout_the_run_start
     assert _run("--discover", *EXTRACT) == 0
     tags = {b["session_id"]: b["extra_tags"][1:3] for b in _queued(srv)}
     assert tags == {
-        "here": ["project:renamed", repo_tag(override)],
-        "src": ["project:renamed", repo_tag(override)],
-        "there": ["project:there", repo_tag(remotes["there"])],
-        "lib": ["project:lib", repo_tag(remotes["here/vendor/lib"])],
+        "here": ["project:renamed", reference_tag(override)],
+        "src": ["project:renamed", reference_tag(override)],
+        "there": ["project:there", reference_tag(remotes["there"])],
+        "lib": ["project:lib", reference_tag(remotes["here/vendor/lib"])],
     }
 
 

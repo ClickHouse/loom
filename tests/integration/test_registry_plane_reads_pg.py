@@ -2,11 +2,13 @@
 namespace registry under the Postgres authority, on a database of the test's own
 (LOOM_PG_DSN) and no ClickHouse: each answers from the registry's Postgres head as its
 ClickHouse statement answers from the mirror. What they read from ClickHouse beside the head
-(the cost caps' spend, the org's default retention days) is a stub."""
+(the cost caps' spend) is a stub; the org's default retention days are read in the head's
+statement."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -15,7 +17,7 @@ import pytest
 from server.code.app import repos
 from server.code.app.index import ingest_pass
 from server.code.domain.index import repos as configured
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_mirrors, pg_org_retention, pg_registry
 from server.identity.app import namespace, password_link
 from server.knowledge.store import conversations, legal_holds, sources
 from server.knowledge.store.sources import DirectoryRow
@@ -166,18 +168,22 @@ async def test_the_sso_accounts_are_the_passwordless_active_ones(dsn: str) -> No
     assert await accounts("nobody@example.com") == []
 
 
-class _OrgDays:
-    """ClickHouse's read of the org's default retention days."""
-
-    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
-        assert "FROM loom.org_retention FINAL" in sql and params == {"org": ORG}
-        return {"days": 90}
-
-
-async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(
-    dsn: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    rows = await conversations.session_reach_rows(ORG, ["home", "retired", "nobody"], ch=_OrgDays())
+async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(dsn: str) -> None:
+    rows = await conversations.session_reach_rows(ORG, ["home", "retired", "nobody"])
+    assert [r["org_retention_days"] for r in rows] == [0, 0]  # no default set
+    at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+    await pg_org_retention.write(
+        {
+            "org": ORG,
+            "retention_days": 90,
+            "retention_changed_at": at,
+            "retention_lowered_at": at,
+            "retention_lengthened_at": at,
+            "updated_by": "admin",
+            "updated_at": at,
+        }
+    )
+    rows = await conversations.session_reach_rows(ORG, ["home", "retired", "nobody"])
     assert sorted(rows, key=lambda r: r["namespace"]) == [
         {
             "namespace": "home",
@@ -195,7 +201,6 @@ async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(
         },
     ]
 
-    monkeypatch.setattr(namespace, "get_client", _OrgDays)
     row = await namespace._registry_row(ORG, "home")
     assert row is not None
     assert sorted(row) == sorted([*namespace._GET_COLUMNS, "org_retention_days"])
@@ -208,6 +213,9 @@ async def test_the_reads_beside_org_retention_take_the_rows_from_the_head(
     assert (row["retention_days"], row["org_retention_days"], row["kind"]) == (30, 90, "tracker")
     assert row["created_at"].tzinfo is None
     assert await namespace._registry_row(ORG, "nobody") is None
+    # Another org's default is not this org's.
+    other = await namespace._registry_row(OTHER, "sso")
+    assert other is not None and other["org_retention_days"] == 0
 
 
 class _Spend:

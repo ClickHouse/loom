@@ -43,7 +43,7 @@ from server.core.cell import ORG_FREE
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
 from server.core.principals import USER, principal_id
 from server.core.ttl_cache import TtlCache
 
@@ -288,7 +288,7 @@ def may_act_in_org(auth: AuthorizationClaims, org: str) -> bool:
 def another_org_refusal(auth: AuthorizationClaims, org: str) -> str:
     """Why `may_act_in_org` refuses `auth` in `org`, naming the org the caller may act in:
     the token's, or on an org host the host's. Never `org`, which a plane may have filled
-    in (a code or tracker org the caller never sent), and the sentence is the same whether
+    in (a code org the caller never sent), and the sentence is the same whether
     `org` exists."""
     host = org_host.current()
     if host and org != host:
@@ -315,6 +315,10 @@ async def _check_provisioning(auth: AuthorizationClaims | None, org: str | None)
     if auth is None:
         return
     scope_org = auth.org if org is None else org
+    # Before the first read keyed by the org: an org name past the bound a call may send
+    # is refused as the claims check refuses it.
+    if reason := sent_name_refusal("org", scope_org):
+        raise PermissionError(reason)
     # Every gate runs this before a grant read: grants are keyed on (org, namespace,
     # subject) and a subject name is not unique across orgs (an org's admin mints any
     # subject), so one held in another org by the same name admits no other token.
@@ -355,10 +359,10 @@ async def check_acted_for(auth: AuthorizationClaims | None, org: str | None) -> 
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
     if bot:
         spellings.add(machines.subject(bot))  # a revoked bot refuses its agents, as their mint does
-    if any(revocation.revoked_outright_any_case(s) for s in spellings):
+    if any(revocation.revoked_outright_any_case(s, acting_org) for s in spellings):
         raise ActedForRefused(_ACTED_FOR_REVOKED)
     for email in {s.lower() for s in spellings if "@" in s}:
-        if await _scim_deactivated(email):
+        if await _scim_deactivated(email, acting_org):
             raise ActedForRefused(_ACTED_FOR_REVOKED)
     if bot and await _remembered(("bot", bot), _bot_ended):
         raise ActedForRefused(_ACTED_FOR_NO_BOT)
@@ -386,27 +390,34 @@ def _person_decision(key: tuple[Hashable, ...]) -> bool:
 
 
 def _forgets_of(key: tuple[Hashable, ...]) -> int:
-    """The forgets that reach `key`: a person decision's org (key[3]) has its own."""
+    """The forgets that reach `key`: a person decision has its org's (key[3]) and, where
+    the token's org is another (key[4], else ''), that org's too."""
     if _person_decision(key):
-        return _epoch + _forgets.get(str(key[3]), 0)
+        orgs = {str(key[3]), str(key[4]) or str(key[3])}
+        return _epoch + sum(_forgets.get(org, 0) for org in orgs)
     return _epoch
 
 
 def forget_ended(kind: str, key: str) -> None:
-    """Drop the memo of a SCIM user ("scim", email) or bot ("bot", name) this process
-    just wrote, so its own write takes effect here at once. Every org's person decisions
-    go too: a deactivated email or a disabled bot can refuse a person in any org."""
+    """Drop the memo of a SCIM user ("scim", org, email), in every org, or bot ("bot", name)
+    this process just wrote, so its own write takes effect here at once. Every org's person
+    decisions go too: a deactivated email or a disabled bot can refuse a person in any
+    org."""
     global _epoch
-    _ENDED.pop((kind, key.lower()))
+    folded = key.lower()
+    _ENDED.pop_where(lambda k, _: k[0] == kind and k[-1] == folded)
     _ENDED.pop_where(lambda k, _: _person_decision(k))
     _epoch += 1
 
 
 def _forget_orgs(orgs: tuple[str, ...]) -> None:
+    """Drop the person decisions asked of one of `orgs` or for a token of one of them."""
     if not orgs:
         forget_ended("identity", "")
         return
-    _ENDED.pop_where(lambda k, _: _person_decision(k) and k[3] in orgs)
+    _ENDED.pop_where(
+        lambda k, _: _person_decision(k) and (k[3] in orgs or str(k[4] or k[3]) in orgs)
+    )
     for org in orgs:
         _forgets[org] = _forgets.get(org, 0) + 1
 
@@ -446,14 +457,14 @@ async def _read_and_keep(
     return ended
 
 
-async def _scim_deactivated(email: str) -> bool:
-    """Whether SCIM deactivated `email`, kept under the memo key and read that
+async def _scim_deactivated(email: str, org: str) -> bool:
+    """Whether SCIM deactivated `email` for `org`, kept under the memo key and read that
     `refuses_subject` uses, so the two join one read."""
     from server.auth import login, scim
     from server.core.errors import BackendUnavailableError, LoomServerError
 
     try:
-        return await _remembered(("scim", email), scim.deactivated)
+        return await scim.remembered_deactivated(email, org)
     except login.SignInUnavailable as e:
         if isinstance(e.__cause__, LoomServerError):
             raise e.__cause__ from None  # its own code and Retry-After, as _bot_ended does
@@ -542,7 +553,7 @@ async def _check_authorized_claims(
     """Raise PermissionError if `auth` lacks `required_role` or access to `(org,
     namespace)`. Consults `loom.namespace_grants` as a fallback when the JWT role alone
     is insufficient. With `auth is None` (LOOM_AUTH_REQUIRED=false) it refuses only a
-    mirror's or a code store's name.
+    mirror's or a code store's name and a name past the bound a call may send.
     `deployment_scoped`: the op reads the deployment's own facts and no namespace, so a
     scoped token is gated on its best per-namespace role instead of being refused as
     IDENTITY_INCOMPLETE. `row_scoped`: the op is addressed by an id and its handler
@@ -557,6 +568,13 @@ async def _check_authorized_claims(
     # workers reach one.
     if namespace is not None and is_reserved_name(namespace):
         raise PermissionError(RESERVED_REFUSED)
+    # Nor does a name past its bound (`sent_name_refusal`), for any caller: this is the one
+    # check a route outside the op registry and a handler that authorizes a namespace
+    # itself both reach, before tenancy, a grant or the restricted set is read by the name.
+    if org is not None and (reason := sent_name_refusal("org", org)):
+        raise PermissionError(reason)
+    if namespace is not None and (reason := sent_name_refusal("namespace", namespace)):
+        raise PermissionError(reason)
     if auth is None:
         return
 
@@ -1604,9 +1622,20 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
     (`grant_cache`). Pending grants are excluded: an unapproved writer-request must not
     elevate."""
     from server.auth.aliases import lowered
+    from server.core import pg, pg_grants
     from server.core.ch import get_client
 
     subjects = lowered(spellings)
+    if pg.enabled():
+        found = await pg.fetch_rows(
+            "SELECT role FROM loom.namespace_grants WHERE org = $1 AND namespace = $2"
+            f" AND lower(subject) = ANY($3::text[]) AND {LIVE_GRANT}"
+            f" ORDER BY {pg_grants.RANK} DESC LIMIT 1",
+            org,
+            namespace,
+            subjects,
+        )
+        return grant_role(found[0]["role"]) if found else None
     row = await get_client().query_one(
         """
         SELECT role FROM loom.namespace_grants FINAL
@@ -1860,9 +1889,9 @@ async def row_in_scope(
     """Second gate for ops addressed by an org-wide id (memory_id, …), asked
     once the handler has the row. True when the current principal may act on
     (org, namespace) at `required_role`, or with no auth context (but never on
-    a mirror); False on any refusal, so the caller hides the row
-    (`found=False`): a 403 would confirm the id exists. A refusal that could
-    not be verified marks the request the server's (`fail_closed`);
+    a mirror, nor under a name past its bound); False on any refusal, so the
+    caller hides the row (`found=False`): a 403 would confirm the id exists. A
+    refusal that could not be verified marks the request the server's (`fail_closed`);
     `hides_answer=False` when this refusal does not decide what the caller
     asked for. `files_row`: this check decides the namespace of the row the call
     acts on, and a true verdict files the call's ledger row there

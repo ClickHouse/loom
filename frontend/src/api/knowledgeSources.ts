@@ -12,10 +12,14 @@ import type {
   KnowledgeSourceCheckResult,
   KnowledgeSourceDetail,
   KnowledgeSourceExcludeResult,
+  KnowledgeSourceKindOptions,
   KnowledgeSourceList,
   KnowledgeSourcePauseResult,
   KnowledgeSourceProbe,
+  KnowledgeSourceRateBudget,
   KnowledgeSourceRemoveResult,
+  RemovalAsk,
+  RemovalReason,
   KnowledgeSourceRotateResult,
   KnowledgeSourceSyncNowResult,
   PendingChange,
@@ -26,6 +30,7 @@ import type {
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
+import type { SourceLifecycle } from "../lib/sourceArchive";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -47,12 +52,22 @@ export interface KnowledgeSourceUpdateChanges {
   include?: string[];
   /** A shared source only: turn decision mining on or off. */
   mine_decisions?: boolean;
-  /** A slack source adding channels: the person posted the notice in each. Without it the
-   *  server checks the channels and answers the notice, writing nothing. */
+  /** A slack source adding channels or widening its backfill window: the person posted the
+   *  notice in each channel. Without it the server checks the change and answers the notice
+   *  and the channels to post it in, writing nothing. */
   members_notified?: boolean;
   /** A slack source: channels to read again from now, once public again or with the app
    *  back in them; needs `members_notified` as an added channel does. */
   read_again?: string[];
+  /** A slack source: a new backfill window in days; a wider one needs `members_notified`,
+   *  as its notice changes. */
+  backfill_days?: number;
+  /** A slack source: the followed channels whose notice the person posted, at most
+   *  MAX_CONFIRM_CHANNELS, with `members_notified` and nothing else. */
+  confirm_channels?: string[];
+  /** With `confirm_channels`: the SHA-256 of the notice the person posted; a notice that
+   *  changed since is refused `notice_changed`, with the new one. */
+  expected_notice_sha256?: string;
   /** A recording source: whether citations carry the Zoom share link. Turning them on
    *  needs `confirm`; without it the server answers CONFIRM_REQUIRED with the transcripts
    *  that would carry one. */
@@ -63,6 +78,15 @@ export interface KnowledgeSourceUpdateChanges {
   optout_reaction?: string;
   /** The source's name, confirming a change that exposes or removes content. */
   confirm?: string;
+  /** A shared source of a native kind: the options to set; one not sent stays as stored. */
+  kind_options?: KnowledgeSourceKindOptions;
+  /** The card's archive date, YYYY-MM-DD; "" clears it. Sent apart from any other change. */
+  archived_on?: string;
+  /** The sources that replace it: a name in this place, or namespace/name; [] clears them. */
+  preferred_sources?: string[];
+  /** A namespace admin's declared upstream rate, sent with no other change (beside
+   *  `paused` for a source assigned to a worker); {} clears it. */
+  rate_budget?: Partial<KnowledgeSourceRateBudget>;
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -73,11 +97,21 @@ export interface KnowledgeSourceUpdateResult {
   added: Record<string, unknown>[];
   removed: Record<string, unknown>[];
   probe: KnowledgeSourceProbe;
-  /** A slack source: its channels and the notice to post. */
+  /** A slack source: its channels, its backfill window, its read floor and the notice to
+   *  post. */
   channels?: KnowledgeSourceChannel[];
+  backfill_days?: number | null;
+  read_floor_days?: number | null;
   notice?: string;
   /** A recording source: its recording links as now in force. */
   recording_links?: boolean;
+  /** A shared source of a native kind: its options and author-tagged types as stored. */
+  kind_options?: KnowledgeSourceKindOptions | null;
+  author_tag_types?: string[] | null;
+  /** A confirmation: the channels whose reading it started. */
+  confirmed?: string[];
+  /** A card change: the card as stored, here only its archive. */
+  card?: { lifecycle?: SourceLifecycle | null } | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }
@@ -149,18 +183,20 @@ export async function rotateKnowledgeSource(
   });
 }
 
+/** Retires a source. `forGood`: its documents are removed for good too, which cannot be
+ *  undone, recorded with why and who asked (an empty requester records the caller). */
 export async function removeKnowledgeSource(
   id: Ns,
   name: string,
   confirm: string,
-  deleteDocuments: boolean,
+  forGood: RemovalAsk | null = null,
 ): Promise<KnowledgeSourceRemoveResult> {
   return post<KnowledgeSourceRemoveResult>("/v1/knowledge.source.remove", {
     org: id.org,
     namespace: id.namespace,
     name,
     confirm,
-    delete_documents: deleteDocuments,
+    ...(forGood ? { delete_documents: true, ...askedBody(forGood) } : {}),
   });
 }
 
@@ -262,10 +298,13 @@ export function setSourceRules(id: Ns, name: string, body: SetRulesBody): Promis
 /** Changes a source's exclusion list: `add` excludes the documents at these addresses,
  *  retiring their copies, and `remove` lets excluded documents back in. Each address is a
  *  document's `source_uri`. Not idempotent: a failed call may have written the list. */
+/** `asked`: why the documents are excluded and who asked, recorded in the audit log; an
+ *  older server names them in `ignored_args`. */
 export function excludeFromSource(
   id: Ns,
   name: string,
   change: { add?: string[]; remove?: string[] },
+  asked: RemovalAsk | null = null,
 ): Promise<KnowledgeSourceExcludeResult> {
   return post<KnowledgeSourceExcludeResult>("/v1/knowledge.source.exclude", {
     org: id.org,
@@ -273,6 +312,7 @@ export function excludeFromSource(
     name,
     add: change.add ?? [],
     remove: change.remove ?? [],
+    ...(asked ? askedBody(asked) : {}),
   });
 }
 
@@ -549,4 +589,10 @@ export function listWorkerResources(
     },
     opts.signal,
   );
+}
+
+/** A removal's reason, and its requester only when one was typed. */
+function askedBody(asked: RemovalAsk): { reason: RemovalReason; requester?: string } {
+  const requester = asked.requester.trim();
+  return requester ? { reason: asked.reason, requester } : { reason: asked.reason };
 }

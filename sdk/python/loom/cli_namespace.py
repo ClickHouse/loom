@@ -1,5 +1,5 @@
 """`loom namespace`: the namespaces you reach, a namespace's settings, its tune drafts,
-taking a namespace up and joining one.
+taking a namespace up, joining one, and the join requests that wait for you.
 
   loom namespace list
   loom namespace show support
@@ -8,6 +8,9 @@ taking a namespace up and joining one.
   loom namespace tune support --from drafts.json --only 1 --apply
   loom namespace take-up support
   loom namespace join support --role writer
+  loom namespace requests
+  loom namespace approve support bob@example.com
+  loom namespace deny support bob@example.com
 
 `list` prints one line for each namespace you reach: your role on it, its kind and
 whether it is in your sessions. A join request that waits for an admin is printed as
@@ -36,17 +39,20 @@ in your sessions.
 `join` gives you a role on a namespace, viewer unless `--role` names another, or asks its
 admins for it.
 
+`requests` lists the join requests of the org that you may decide, and `approve` and
+`deny` decide one, named by its namespace and the subject who asked.
+
 Every action takes `--json`, which prints what the server answered, or for a dry run of
 `set` and of `tune --from` the body `--apply` would send, and `--org`, `--server` and
 `--profile`; `loom namespace <action> --help` describes each action.
 
 Exit codes: 0 when the row, a dry run, a listing or the drafts were printed, a change
 was applied or had nothing to change, every chosen draft is `applied` or `noop`, the
-visit was recorded, or a join was answered, a request that waits included; 1 when the
-namespace has no row, the server refused the call or did not apply a changed field, the
-person at the terminal said no, or a chosen draft is `refused`, `not_proposed`,
-`not_applicable` or `failed`; 2 for a usage error, before any request, or a person's
-change with no terminal.
+visit was recorded, a join was answered, a request that waits included, or a request was
+decided; 1 when the namespace has no row, the server refused the call or did not apply a
+changed field, the person at the terminal said no, a chosen draft is `refused`,
+`not_proposed`, `not_applicable` or `failed`, or no request of the subject waits; 2 for a
+usage error, before any request, or a person's change with no terminal.
 """
 
 from __future__ import annotations
@@ -70,6 +76,7 @@ from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_fields import forms
 from loom.cli_memory import _write_owner_only
 from loom.cli_output import notes
+from loom.cli_proposals import _age
 from loom.cli_skill import _shown
 from loom.cli_suites import _ask
 from loom.token import TokenClaims, role_on, role_satisfies
@@ -85,6 +92,12 @@ TUNE_OP = "namespace.tune"
 TUNE_APPLY_OP = "namespace.tune_apply"
 MARK_SEEN_OP = "namespace.mark_seen"
 JOIN_OP = "namespace.join"
+# The join requests the caller may decide, org-wide, and the op that decides one.
+PENDING_OP = "grants.pending_for_me"
+DECIDE_OP = "grants.approve"
+# The requests one `grants.pending_for_me` call asks for, its default: a full page is
+# printed as "at least" that many.
+REQUESTS_PAGE = 500
 # The settings `show` prints first, in this order.
 POLICY_FIELDS = (
     "owner_email",
@@ -102,6 +115,23 @@ POLICY_FIELDS = (
 # The fields of `namespace.register` that `set` takes no token for: the org is `--org`,
 # the namespace is the first argument, and the op merges `tag_registry` entry by entry.
 NOT_SET = ("org", "namespace", "tag_registry")
+# The fields whose change `namespace.register` previews: a run without --apply sends their
+# dry run alone, and --apply sends them with the preview_sha256 that dry run printed.
+PREVIEWED_FIELDS = ("attribution_opt_out_add", "attribution_opt_out_remove")
+# The tokens that confirm a previewed change: sent as given, never compared with the row.
+CONFIRM_FIELDS = ("preview_sha256", "dry_run")
+_NEEDS_PREVIEW = (
+    "an attribution_opt_out_add or attribution_opt_out_remove change needs the "
+    "preview_sha256 its dry run prints: run the command without --apply first"
+)
+_CONFIRMS_NOTHING = (
+    "preview_sha256 and dry_run confirm an attribution_opt_out_add or "
+    "attribution_opt_out_remove change; give one, or leave them out"
+)
+_NO_PREVIEW = (
+    "the server answered no attribution_preview: a server that runs an older build "
+    "ignores the attribution opt-out fields; the attribution opt-out list was not changed"
+)
 # The settings `namespace.register` stores a null for, which returns them to the
 # inherited value. It reads a null for any other setting as "keep the stored value".
 NULL_INHERITS = ("capture_generation_io", "coverage_sweep", "conflict_threshold")
@@ -111,6 +141,9 @@ APPLIED_TARGETS = ("namespace.guide", "namespace.category")
 MAX_APPLIED = 20
 _HEADER = ("NAMESPACE", "ROLE", "KIND", "IN YOUR SESSIONS")
 _ALL_HEADER = ("NAMESPACE", "KIND", "VISIBILITY", "OWNER")
+_REQUESTS_HEADER = ("NAMESPACE", "SUBJECT", "ASKS FOR", "HOLDS", "WAITING")
+# The wire's decision for each deciding action.
+_DECISIONS = {"approve": "approve", "deny": "reject"}
 # On standard error after the list of a token that names `*`, whose claim reaches more
 # than the rows: `{listing}` for a token `namespace.list` admits, else `{show}` and `{org}`.
 _STAR_HEAD = "Your token names `*`, so it reaches namespaces this list leaves out"
@@ -265,8 +298,24 @@ replaces an entry and removes none, so it goes through `loom call namespace.regi
 before it sends one, and without a terminal sends nothing and exits 2.
 The namespace is the first argument and the org is `--org`: neither is a token.
 
-`--json` prints the row a dry run would send, and with `--apply` the operation's answer.
-The caller is an admin of the namespace; a refusal is printed as the server gave it.
+The attribution opt-out list is changed in two steps:
+
+  loom namespace set support attribution_opt_out_add:='["Ana Ruiz <ana@example.com>"]'
+
+`attribution_opt_out_add` names people as an email or `Name <email>`, and
+`attribution_opt_out_remove` takes emails off the list. Without `--apply`, a run that
+gives either sends `namespace.register` with `dry_run: true`, the stored owner and tags
+and only those two fields; the server writes nothing and answers how many stored meeting
+maps the change rewrites to read the people as `Participant`. The command prints those
+counts and the line that applies the change: the same command with
+`preview_sha256=<hash>` and `--apply`. `--apply` without `preview_sha256` sends nothing
+and exits 2; a namespace that changed since the dry run is refused, and its dry run is
+run again.
+
+`--json` prints the row a dry run would send, the server's answer to an attribution
+opt-out dry run (the apply line goes to standard error), and with `--apply` the
+operation's answer. The caller is an admin of the namespace; a refusal is printed as the
+server gave it.
 
 Exit codes: 0 when the dry run was printed, the change was applied or nothing differed;
 1 when the namespace has no row, the server refused the call or did not apply a changed
@@ -349,6 +398,55 @@ Exit codes: 0 when the join was answered, a request that waits included, 1 when 
 server refused the call, 2 for a usage error.
 """
 
+_REQUESTS_DOC = """The join requests that wait for you to decide them, across the org.
+
+  loom namespace requests
+  loom namespace requests --org acme --json
+
+The command posts `grants.pending_for_me` and prints one line for each request, newest
+first: the namespace, the subject who asked, the role asked for, the role the subject
+holds there now (`none` for a first join) and how long the request has waited. It lists
+the requests in the namespaces you administer and, for an org admin, those on a
+namespace with no admin, which a line under the table names: their requests wait on the
+org's admins. Then come the commands that approve and deny the first request.
+
+`--json` prints the operation's answer.
+
+Exit codes: 0 when the requests were printed, none included, 1 when the server refused
+the call, 2 for a usage error.
+"""
+
+_APPROVE_DOC = """Approve a join request: give the subject the role it asked for.
+
+  loom namespace approve support bob@example.com
+  loom namespace approve support sa:coder --role viewer
+
+The command posts `grants.approve` for the request of SUBJECT on NS, as `loom namespace
+requests` prints them. `--role` gives another role than the one asked for, never one
+below the role the subject already holds. The caller is an admin of the namespace, or
+an org admin where the namespace has no admin.
+
+`--json` prints the operation's answer.
+
+Exit codes: 0 when the request was approved, 1 when no request of the subject waits on
+the namespace or the server refused the call, 2 for a usage error.
+"""
+
+_DENY_DOC = """Deny a join request.
+
+  loom namespace deny support bob@example.com
+
+The command posts `grants.approve` with `decision=reject` for the request of SUBJECT on
+NS, as `loom namespace requests` prints them. A subject that held a role there before
+keeps it; one with no access is left with none. The caller is an admin of the
+namespace, or an org admin where the namespace has no admin.
+
+`--json` prints the operation's answer.
+
+Exit codes: 0 when the request was denied, 1 when no request of the subject waits on the
+namespace or the server refused the call, 2 for a usage error.
+"""
+
 
 class _Usage(Exception):
     """A mistake in the command line that an action finds before any request; exit 2."""
@@ -373,8 +471,20 @@ def _common(p: argparse.ArgumentParser, json_help: str = "print the operation's 
 
 def _set_parser(actions: Any) -> None:
     p = _action(actions, "set", "change settings of a registered namespace", _SET_DOC)
-    add_apply_flags(p, sends=f"send the changed settings with {REGISTER_OP}")
-    _common(p, "print the row a dry run would send, or the operation's answer")
+    add_apply_flags(
+        p,
+        sends=f"send the changed settings with {REGISTER_OP}",
+        dry_run=(
+            "print what --apply would send, send nothing; with attribution_opt_out_add or "
+            "attribution_opt_out_remove, send their dry run (dry_run: true), which writes "
+            "nothing"
+        ),
+    )
+    _common(
+        p,
+        "print the row a dry run would send, the answer to an attribution_opt_out_add or "
+        "attribution_opt_out_remove dry run, or the operation's answer",
+    )
     p.set_defaults(tokens_op=REGISTER_OP)
 
 
@@ -409,12 +519,29 @@ def _tune_parser(actions: Any) -> None:
     p.set_defaults(tokens_op=TUNE_OP)
 
 
+def _decide_parser(actions: Any, name: str, help: str, description: str) -> None:
+    p = _action(actions, name, help, description)
+    p.add_argument(
+        "subject",
+        metavar="SUBJECT",
+        help="who asked: an email or a service account's subject, as `requests` prints it",
+    )
+    if name == "approve":
+        p.add_argument(
+            "--role",
+            choices=("viewer", "writer", "admin"),
+            help="give this role instead of the one asked for",
+        )
+    _common(p)
+
+
 def add_parser(sub: Any) -> None:
     p = sub.add_parser(
         "namespace",
         help=(
             "list the namespaces you reach, show and set a namespace's settings, list and "
-            "apply its tune drafts, take a namespace up and join one"
+            "apply its tune drafts, take a namespace up, join one, and list and decide "
+            "the join requests that wait for you"
         ),
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -447,6 +574,16 @@ def add_parser(sub: Any) -> None:
         help="the role to take or ask for (default: viewer)",
     )
     _common(join)
+    _common(
+        actions.add_parser(
+            "requests",
+            help="the join requests of the org that wait for you to decide them",
+            description=_REQUESTS_DOC,
+            formatter_class=argparse.RawDescriptionHelpFormatter,
+        )
+    )
+    _decide_parser(actions, "approve", "approve a join request", _APPROVE_DOC)
+    _decide_parser(actions, "deny", "deny a join request", _DENY_DOC)
 
 
 async def stored_row(agent: Any, namespace: str) -> dict[str, Any]:
@@ -801,6 +938,10 @@ def _set_lines(
 def _set(args: argparse.Namespace, base_url: str | None) -> int:
     given: dict[str, Any] = args.token_fields
     _refused_setting(args, given)
+    if any(name in given for name in PREVIEWED_FIELDS):
+        return _set_previewed(args, base_url, given)
+    if any(name in given for name in CONFIRM_FIELDS):
+        raise _Usage(_CONFIRMS_NOTHING)
 
     async def go() -> tuple[dict[str, Any], dict[str, tuple[str, Any]], list[str], Any]:
         async with _session(args, base_url) as agent:
@@ -834,6 +975,92 @@ def _set(args: argparse.Namespace, base_url: str | None) -> int:
     ignored = answer.get("ignored_args") if answer is not None else None
     # A changed field the answer names as ignored was not applied by the server.
     return 1 if isinstance(ignored, list) and any(name in changed for name in ignored) else 0
+
+
+def _token(name: str, value: Any) -> str:
+    """The token that gives `value` to `name`: `name=text` for a text, else `name:=json`."""
+    if isinstance(value, str):
+        return f"{name}={value}"
+    return f"{name}:={json.dumps(value, ensure_ascii=False)}"
+
+
+def _apply_line(args: argparse.Namespace, given: Mapping[str, Any], sha: str) -> str:
+    """The command that applies a previewed change: the tokens given, with the dry run's
+    `preview_sha256`, and `--apply`."""
+    tokens = [_token(n, v) for n, v in given.items() if n not in CONFIRM_FIELDS]
+    return cli_output.printed_command(
+        ["loom", "namespace", "set", args.namespace],
+        cli_output.session_words(args),
+        [*tokens, f"preview_sha256={sha}", "--apply"],
+    )
+
+
+def _preview_lines(preview: Mapping[str, Any]) -> list[str]:
+    """The counts of an attribution opt-out dry run."""
+    maps, held = int(preview.get("meeting_maps") or 0), int(preview.get("held") or 0)
+    names = "names" if maps == 1 else "name"
+    lines = [f"{_plural(maps, 'stored meeting map')} {names} these people; nothing was written."]
+    if held:
+        verb = "is" if held == 1 else "are"
+        lines.append(f"{held} held by a legal hold {verb} rewritten when it is released.")
+    if preview.get("mirrored"):
+        lines.append("Maps in mirrored copies are rewritten too, not counted.")
+    return lines
+
+
+def _set_previewed(args: argparse.Namespace, base_url: str | None, given: dict[str, Any]) -> int:
+    """`set` with an attribution opt-out change: without --apply its dry run, which sends
+    the previewed fields alone; with --apply the change confirmed by `preview_sha256`,
+    with the other settings given."""
+    previewed = {n: v for n, v in given.items() if n in PREVIEWED_FIELDS}
+    others = {n: v for n, v in given.items() if n not in PREVIEWED_FIELDS + CONFIRM_FIELDS}
+    sha = given.get("preview_sha256")
+    if not args.dry_run and not sha:
+        raise _Usage(_NEEDS_PREVIEW)
+
+    async def go() -> tuple[dict[str, tuple[str, Any]], list[str], dict[str, Any]]:
+        async with _session(args, base_url) as agent:
+            stored = await stored_row(agent, args.namespace)
+            org = str(agent.org)
+            if args.dry_run:
+                body = register_row(org, args.namespace, stored, {**previewed, "dry_run": True})
+                return {}, [], await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
+            changed, held = _changes(stored, others)
+            after = {name: value for name, (_, value) in changed.items()}
+            confirm = {**previewed, "preview_sha256": sha, "dry_run": False}
+            body = register_row(org, args.namespace, stored, {**after, **confirm})
+            if reason := person_only_reason(REGISTER_OP, body):
+                tokenless = agent.transport.token_claims() is None
+                require_terminal("loom namespace set", reason, tokenless=tokenless)
+            answer = await agent.call(REGISTER_OP, body, retry={"max_attempts": 1})
+            return changed, held, answer
+
+    changed, held, answer = asyncio.run(go())
+    preview = answer.get("attribution_preview")
+    if not isinstance(preview, Mapping):
+        if args.json:
+            print(_json(answer))
+        print(f"loom namespace set: {_NO_PREVIEW}", file=sys.stderr)
+        return 1
+    if args.dry_run:
+        apply = _apply_line(args, given, str(preview.get("preview_sha256") or ""))
+        if args.json:
+            print(_json(answer))
+            print(f"apply: {apply}", file=sys.stderr)
+            return 0
+        head = f"dry run of {REGISTER_OP} for {_line(args.namespace)}:"
+        _say("\n".join([head, *_preview_lines(preview), f"apply: {apply}"]), answer)
+        return 0
+    if args.json:
+        print(_json(answer))
+    else:
+        shown = {**changed, **{n: ("(previewed)", v) for n, v in previewed.items()}}
+        maps = int(preview.get("meeting_maps") or 0)
+        rewrite = f"{_plural(maps, 'stored meeting map')} {'is' if maps == 1 else 'are'} rewritten."
+        _say("\n".join([*_set_lines(args.namespace, shown, held, answer), rewrite]), answer)
+    ignored = answer.get("ignored_args")
+    sent = {*changed, *previewed}
+    return 1 if isinstance(ignored, list) and any(name in sent for name in ignored) else 0
 
 
 def _how(draft: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -1159,6 +1386,100 @@ def _join(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+async def pending_requests(agent: Any) -> dict[str, Any]:
+    """The `grants.pending_for_me` answer: the join requests of the agent's org that the
+    caller may decide, newest first, at most `REQUESTS_PAGE` of them."""
+    answer: dict[str, Any] = await agent.call(PENDING_OP, {"limit": REQUESTS_PAGE})
+    return answer
+
+
+def request_rows(answer: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [r for r in _served_rows(answer) if isinstance(r, Mapping)]
+
+
+def _holds(row: Mapping[str, Any]) -> str:
+    """The role a requester holds now. A first join's row carries the role asked for as
+    its current role (the grant row's, as `render_join` reads a join's answer): none."""
+    current = row.get("current_role")
+    return "none" if not current or current == row.get("requested_role") else _line(current)
+
+
+def render_requests(org: str, rows: Sequence[Mapping[str, Any]], session: Sequence[str]) -> str:
+    """The table of requests, the namespaces among them with no admin, then the commands
+    that approve and deny the first one. `session` is the `--org`, `--server` and
+    `--profile` this command was given."""
+    if not rows:
+        return f"No join request waits for you in {_line(org)}."
+    lines = _table(
+        _REQUESTS_HEADER,
+        [
+            (
+                _line(r.get("namespace")),
+                _line(r.get("subject")),
+                _line(r.get("requested_role") or "-"),
+                _holds(r),
+                _age(r.get("pending_since")),
+            )
+            for r in rows
+        ],
+    )
+    if len(rows) >= REQUESTS_PAGE:
+        lines.append(f"The newest {REQUESTS_PAGE} are listed: decide them to list the rest.")
+    for ns in dict.fromkeys(_line(r.get("namespace")) for r in rows if r.get("has_admin") is False):
+        lines.append(f"{ns} has no admin: its requests wait on the org's admins.")
+    first = [str(rows[0].get("namespace")), str(rows[0].get("subject"))]
+    for verb in _DECISIONS:
+        command = cli_output.printed_command(["loom", "namespace", verb, *first], session)
+        lines.append(f"{verb.capitalize()} one: {command}")
+    return "\n".join(lines)
+
+
+def _requests(args: argparse.Namespace, base_url: str | None) -> int:
+    async def go() -> tuple[str, dict[str, Any]]:
+        # The op names no namespace: the org is `--org`, else the token's (`take_identity`).
+        bare = argparse.Namespace(**{**vars(args), "namespace": ""})
+        async with _session(bare, base_url) as agent:
+            return agent.org, await pending_requests(agent)
+
+    org, answer = asyncio.run(go())
+    if args.json:
+        print(_json(answer))
+    else:
+        _say(render_requests(org, request_rows(answer), cli_output.session_words(args)), answer)
+    return 0
+
+
+def render_decided(answer: Mapping[str, Any], action: str, namespace: str) -> str:
+    """What a `grants.approve` answer that decided a request says."""
+    who, ns, role = (_line(v) for v in (answer.get("subject"), namespace, answer.get("role")))
+    if action == "approve":
+        return f"Approved: {who} holds {role} on {ns}."
+    return f"Denied {who}'s request for {role} on {ns}."
+
+
+def _decide(args: argparse.Namespace, base_url: str | None) -> int:
+    body: dict[str, Any] = {"subject": args.subject, "decision": _DECISIONS[args.action]}
+    if getattr(args, "role", None):
+        body["role"] = args.role
+    answer = _ask(args, base_url, DECIDE_OP, body)
+    # A request is decided when the answer names its role; with none, no request waited.
+    decided = bool(answer.get("role"))
+    if args.json:
+        print(_json(answer))
+    elif decided:
+        _say(render_decided(answer, args.action, args.namespace), answer)
+    else:
+        listing = cli_output.printed_command(
+            ["loom", "namespace", "requests"], cli_output.session_words(args)
+        )
+        print(
+            f"loom namespace {args.action}: no request of {_line(args.subject)} waits on "
+            f"{_line(args.namespace)}; nothing changed (`{listing}` lists the requests)",
+            file=sys.stderr,
+        )
+    return 0 if decided else 1
+
+
 _RUNNERS: dict[str, Callable[[argparse.Namespace, str | None], int]] = {
     "list": _list,
     "show": _show,
@@ -1166,6 +1487,9 @@ _RUNNERS: dict[str, Callable[[argparse.Namespace, str | None], int]] = {
     "tune": _tune,
     "take-up": _take_up,
     "join": _join,
+    "requests": _requests,
+    "approve": _decide,
+    "deny": _decide,
 }
 
 

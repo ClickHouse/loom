@@ -1,12 +1,13 @@
 """`fit_text`: the one explicit cut of a text to an embedder's limit. It keeps a text that
 fits, else returns the longest head that holds the truncation mark within the limit by
-the embedder's own count, in a bounded number of counts."""
+the embedder's own count, in a bounded number of counts. `longest_fit` is the search it
+and the window plan share."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from server.core.token_counter import _PROBES, TRUNCATION_MARK, fit_text
+from server.core.token_counter import _PROBES, TRUNCATION_MARK, fit_text, longest_fit
 from tests.unit.embedder_tokens import TokenEmbedder
 
 
@@ -103,3 +104,33 @@ def test_a_cut_counts_at_most_the_probe_bound() -> None:
 def test_a_limit_below_the_mark_returns_an_empty_text() -> None:
     e = TokenEmbedder(limit=3)
     assert fit_text(_words(10), e, 3) == ("", True)
+
+
+def test_the_search_answers_the_largest_proven_fit_and_spends_no_more_probes() -> None:
+    asked: list[int] = []
+
+    def fits(k: int) -> bool:
+        asked.append(k)
+        return k <= 700
+
+    assert longest_fit(fits, 0, 10_000, 50) == 700
+    asked.clear()
+    assert longest_fit(fits, 0, 10_000, 9_000, probes=5) <= 700 and len(asked) == 5
+    # Nothing between the bounds proven: the known fit stands.
+    assert longest_fit(lambda k: False, 3, 10, 6) == 3
+    assert longest_fit(fits, 3, 4, 100) == 3
+
+
+def test_the_search_takes_only_an_end_a_count_proved() -> None:
+    """Counts that are not monotone: a longer end can fit where a shorter one does not;
+    the answer is always one `fits` said yes to."""
+    proven: set[int] = set()
+
+    def fits(k: int) -> bool:
+        ok = k <= 300 or k % 97 == 0
+        if ok:
+            proven.add(k)
+        return ok
+
+    got = longest_fit(fits, 0, 2_000, 1_000)
+    assert got in proven

@@ -12,6 +12,7 @@ import {
   NO_DOCUMENT_LIMIT,
   optoutLine,
   participantsUnavailableLine,
+  rateLimitLine,
   RECORDING_LINKS_LABEL,
   RETIREMENT_HELD,
   SHOW_ITS_DOCUMENTS,
@@ -22,6 +23,7 @@ import {
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
+import { ARCHIVED_ON_LABEL, archivedText } from "../../lib/sourceArchive";
 import { NameBadge } from "../../components/AgentBadge";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
@@ -29,21 +31,33 @@ import { UNVERIFIED, type DetailView } from "./view";
 
 const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
 
+/** A slack source's retention when it is shorter than the backfill window: the window's
+ *  reading stops at its cut-off. "" otherwise and from an older server. */
+function retentionShortens(detail: KnowledgeSourceDetail): string {
+  const floor = detail.read_floor_days;
+  return floor != null && floor < (detail.backfill_days ?? 0)
+    ? `; retention keeps ${fmtInt(floor)} ${floor === 1 ? "day" : "days"}`
+    : "";
+}
+
 /**
  * What a source is, for every reader of its place: its kind and what it reads, who
- * connected or added it, its last sync, how to leave one's messages out of a Slack source,
- * and the documents it wrote. Where the place's administrator excludes a listed document,
- * `excludeButton` draws its control on the row.
+ * connected or added it, its last sync, its archive, how to leave one's messages out of a
+ * Slack source, and the documents it wrote. Where the place's administrator excludes a
+ * listed document, `excludeButton` draws its control on the row; `archive` is the
+ * administrator's Archive section.
  */
 export function Overview({
   detail,
   view,
   excludeButton,
+  archive,
   onShowDocuments,
 }: {
   detail: KnowledgeSourceDetail;
   view: DetailView;
   excludeButton?: (uri: string, title: string) => ReactNode;
+  archive?: ReactNode;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
@@ -60,8 +74,10 @@ export function Overview({
   const okTurn = detail.sync.status === "ok";
   // An assigned source's copies are withheld: its badge says so, as its list row does.
   const withheld = assigned ? copiesWithheld(detail.sync, detail.created_at) : "";
+  const limit = hidden ? "" : rateLimitLine(detail.sync);
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
+  const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
   return (
     <div className="space-y-4">
       {detail.kind === "recording" && detail.participants === "unavailable" && (
@@ -69,6 +85,11 @@ export function Overview({
       )}
       <MetaList>
         <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
+        {archived && (
+          <MetaRow label={ARCHIVED_ON_LABEL} tone="warn">
+            {archivedText(archived)}
+          </MetaRow>
+        )}
         {detail.kind === "recording" && detail.recording_links !== undefined && (
           <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
         )}
@@ -134,7 +155,7 @@ export function Overview({
           // Its channels are in Coverage; the row says what each reads.
           <MetaRow label="Earlier threads">
             {detail.backfill_days
-              ? `Threads started up to ${detail.backfill_days} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added`
+              ? `Threads started up to ${fmtInt(detail.backfill_days)} ${detail.backfill_days === 1 ? "day" : "days"} before each channel was added${retentionShortens(detail)}`
               : "None: only messages posted after each channel was added"}
           </MetaRow>
         ) : detail.items?.length ? (
@@ -168,6 +189,7 @@ export function Overview({
             </>
           )}
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
+          {limit && <div>{limit}</div>}
         </MetaRow>
         {/* An assigned source's sync block is answered to every reader of the namespace,
             so the row does not follow `hidden`. */}
@@ -189,6 +211,12 @@ export function Overview({
         )}
       </MetaList>
       {optout && <p className="text-sm">{optoutLine(optout)}</p>}
+      {archive && (
+        <section>
+          <SectionHeading label="Archive" level={4} />
+          {archive}
+        </section>
+      )}
       <section>
         <SectionHeading label="Documents" level={4} count={hidden || assigned ? undefined : detail.documents.length} />
         {assigned && onShowDocuments ? (

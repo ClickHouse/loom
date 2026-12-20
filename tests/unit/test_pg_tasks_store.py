@@ -330,7 +330,7 @@ def test_a_row_maps_to_taskrow_as_clickhouse_only_reads_it() -> None:
     record = _record(
         lease_until=datetime(2030, 1, 2, 4, 0, 0, tzinfo=UTC),
         parent_task_id=parent,
-        deadline=datetime(2031, 1, 1),
+        deadline=datetime(2031, 1, 1, tzinfo=UTC),
     )
     row = pg_tasks._task(record)
     assert set(row) == set(TASK_FIELDS)

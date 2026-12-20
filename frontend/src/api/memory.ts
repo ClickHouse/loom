@@ -183,6 +183,8 @@ export async function getMemory(
     include_recall_breakdown?: boolean;
     /** A decision's review records, oldest first, in `reviews`. */
     include_reviews?: boolean;
+    /** Whether the namespace shares the key, in `shared`. */
+    include_shared?: boolean;
     known_as_of?: string;
     as_of?: string;
     version?: string;
@@ -191,6 +193,7 @@ export async function getMemory(
   const body: Record<string, unknown> = { ...id, memory_key: key };
   if (opts.include_recall_breakdown) body["include_recall_breakdown"] = true;
   if (opts.include_reviews) body["include_reviews"] = true;
+  if (opts.include_shared) body["include_shared"] = true;
   // A read at another time: the answer carries `verdict` and `coverage`, and is today's
   // row from a server that does not read the fields, which answers without `coverage`.
   if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;

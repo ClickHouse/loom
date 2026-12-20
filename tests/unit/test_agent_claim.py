@@ -157,7 +157,7 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
         revocation._apply_locally(subject, cutoffs[subject])
         return {}
 
-    async def subjects_revoked(subjects: list[str], *, issued_at: int) -> bool:
+    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
         return any(issued_at < cutoffs.get(s, 0) for s in subjects)
 
     waited: list[Any] = []
@@ -173,7 +173,7 @@ def world(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any, tmp_path: Path) -
     monkeypatch.setattr(revocation, "cut_off", cut_off)
     monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
 
-    async def stored_cutoffs(subjects: list[str], *, permanent: bool = False) -> Any:
+    async def stored_cutoffs(subjects: list[str], *, permanent: bool = False, org: str = "") -> Any:
         return {s: cutoffs[s] for s in subjects if s in cutoffs}
 
     monkeypatch.setattr(revocation, "cutoffs", stored_cutoffs)

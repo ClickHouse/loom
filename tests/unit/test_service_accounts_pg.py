@@ -15,6 +15,7 @@ import argparse
 import ast
 import contextlib
 import inspect
+import re
 import time
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -37,7 +38,8 @@ from server.auth import (
 )
 from server.auth.delegation import Delegated
 from server.cli import bots, cell_scim, dispatch
-from server.core import grant_cache, mode_steps, pg, pg_mirrors, pg_registry
+from server.core import grant_cache, mode_steps, pg, pg_grants, pg_mirrors, pg_registry
+from server.erasure.store import writes_left
 from server.identity.app import me_callers, me_service_accounts, token_grants
 from server.observability import otel_probes
 from server.settings import settings
@@ -177,10 +179,17 @@ async def test_the_copy_pages_by_key_and_skips_a_row_postgres_cannot_store() -> 
 
     conn = _Conn()
     inserted = await pg_service_accounts.copy_rows(
-        conn, [_account(), _account(name="bad\x00name"), _account(name="ok", lineage=["\ud800"])]
+        conn,
+        [
+            _account(created_by="JOSÉ@x.io"),
+            _account(name="bad\x00name"),
+            _account(name="ok", lineage=["\ud800"]),
+        ],
     )
     assert inserted == 1
     assert [r["name"] for r in conn.rows] == ["ci"]
+    # The creator as lowerUTF8 lowers it, whatever the database's locale.
+    assert conn.rows[0]["created_by_folded"] == "josé@x.io"
     assert conn.rows[0]["created_at"] == "2026-01-01T00:00:00+00:00"
     conn = _Conn()
     inserted = await pg_machines.copy_rows(
@@ -318,7 +327,6 @@ class _Accounts:
             "made_below",
             "made_below_row",
             "name_holder",
-            "made_by_person",
             "unrevoked_of",
         ):
             monkeypatch.setattr(pg_service_accounts, name, getattr(self, name))
@@ -390,12 +398,6 @@ class _Accounts:
     async def name_holder(self, org: str, name: str) -> str | None:
         r = self.rows.get((org, name))
         return r["created_by"] if r and r["revoked_at"] is None and self._live(r) else None
-
-    async def made_by_person(self, org: str, person: str) -> bool:
-        return any(
-            r["org"] == org and r["created_by"].lower() == person and r["revoked_at"] is None
-            for r in self.rows.values()
-        )
 
     async def unrevoked_of(self, org: str, subjects: list[str]) -> list[str]:
         return [
@@ -502,7 +504,7 @@ async def test_a_token_is_minted_and_revoked_by_its_own_routes_in_postgres(
     assert postgres.statements == []
 
 
-async def _no_task_posted(org: str, name: str) -> bool:
+async def _no_head_held(sql: str, *args: Any) -> bool:
     return False
 
 
@@ -525,9 +527,16 @@ async def test_the_agent_sign_up_writes_its_token_row_in_postgres(
         asked.append((org, namespace))
         return False
 
+    granted: list[dict[str, Any]] = []
+
+    async def write(grants: list[dict[str, Any]]) -> None:
+        granted.extend(grants)
+
     monkeypatch.setattr(pg_registry, "exists", free)
     monkeypatch.setattr(self_signup, "get_client", lambda: postgres)
-    monkeypatch.setattr(self_signup, "_pg_task_posted", _no_task_posted)
+    monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
+    monkeypatch.setattr(pg, "fetchval", _no_head_held)
+    monkeypatch.setattr(pg_grants, "write", write)
     monkeypatch.setattr(self_signup, "provision_account", nothing)
     monkeypatch.setattr(self_signup, "mint_token", lambda **_: "token")
     monkeypatch.setattr(self_signup, "hash_claim_code_off_loop", hashed)
@@ -556,10 +565,13 @@ async def test_the_agent_sign_up_writes_its_token_row_in_postgres(
             "ns_roles": '{"scout": "writer"}',
         }
     ]
-    # The name is checked on the registry head; ClickHouse is sent the namespace's grant,
-    # and nothing on the moved tables.
+    # The name is checked on the registry head and the namespace's grant goes to its head;
+    # ClickHouse is sent nothing on the moved tables.
     assert asked == [("acme", "scout")]
-    assert "INSERT INTO loom.namespace_grants" in postgres.statements
+    assert [(g["namespace"], g["subject"], g["role"]) for g in granted] == [
+        ("scout", answer.subject, "writer")
+    ]
+    assert "INSERT INTO loom.namespace_grants" not in postgres.statements
 
 
 async def test_an_agent_name_holding_a_nul_is_refused_before_any_write(
@@ -587,10 +599,24 @@ async def test_an_agent_name_holding_a_nul_is_refused_before_any_write(
 async def test_the_name_in_use_read_asks_the_token_leg_in_postgres(
     accounts: _Accounts, postgres: _Recorder, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(self_signup, "_pg_task_posted", _no_task_posted)
+    heads: list[str] = []
+
+    async def fetchval(sql: str, org: str, name: str) -> bool:
+        heads.append(sql)
+        return any(
+            r["org"] == org and r["created_by"].lower() == name and r["revoked_at"] is None
+            for r in accounts.rows.values()
+        )
+
+    monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
+    monkeypatch.setattr(pg, "fetchval", fetchval)
     await self_signup.refuse_empowered(postgres, "acme", "carol@x.io")
+    # One Postgres statement reads the grant, registry, token and task legs; ClickHouse
+    # reads the task plane's.
+    assert heads == [self_signup._HEADS_HELD]
+    assert "FROM loom.service_accounts WHERE org = $1" in self_signup._HEADS_HELD
     assert [q for q in postgres.statements if "AS held" in q] == [
-        self_signup._HELD_ACCOUNTS + self_signup._HELD_TASKS + self_signup._CH_TASK_EVENT_POSTED
+        self_signup._HELD_TASKS + self_signup._CH_TASK_EVENT_POSTED
     ]
     await accounts.upsert(_account(name="c", created_by="Carol@x.io"))
     with pytest.raises(Exception, match="carol@x.io"):
@@ -602,22 +628,127 @@ async def test_the_token_list_reads_its_accounts_from_postgres_and_the_rest_from
 ) -> None:
     seen: list[Any] = []
 
-    async def listed_for(
-        org: str, subs: list[str], admin: list[str], limit: int
-    ) -> list[dict[str, Any]]:
-        seen.append((org, subs, admin, limit))
+    async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
+        seen.append((org, subs, limit))
         return [_account()]
 
     monkeypatch.setattr(pg_service_accounts, "listed_for", listed_for)
     postgres.answers = {
-        "FROM loom.namespace_grants FINAL": [{"namespace": "docs"}],
         "FROM loom.subject_last_seen": [{"subject": "sa:ci-1", "last_used": datetime(2026, 2, 1)}],
     }
     rows = await me_service_accounts._listed_postgres("acme", ["alice@x.io"])
-    assert seen == [("acme", ["alice@x.io"], ["docs"], me_service_accounts.LIST_MAX)]
+    assert seen == [("acme", ["alice@x.io"], me_service_accounts.LIST_MAX)]
     assert rows[0]["last_used_at"] == datetime(2026, 2, 1)
     last_used = next(q for q in postgres.statements if "subject_last_seen" in q)
     assert "subject IN {subjects:Array(String)}" in last_used
+    assert not any("namespace_grants" in q for q in postgres.statements)
+
+
+async def test_the_token_list_reads_the_admin_namespaces_in_its_one_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return []
+
+    monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
+    monkeypatch.setattr(pg, "fetch", fetch)
+    assert await pg_service_accounts.listed_for("acme", ["alice@x.io", "a\x00"], 200) == []
+    ((sql, args),) = sent
+    assert args == ("acme", ["alice@x.io"], 200)  # no row holds a NUL
+    assert "namespaces && ARRAY(SELECT namespace FROM loom.namespace_grants WHERE org = $1" in sql
+    assert "lower(subject) = ANY($2::text[]) AND role = 'admin' AND revoked_at IS NULL" in sql
+
+
+# The modules that send Postgres statements on `loom.service_accounts`.
+_TOKEN_READERS = (pg_service_accounts, tasks_accounts, self_signup, writes_left)
+
+
+def _pg_statements(module: ModuleType) -> list[str]:
+    """The Postgres statements in `module`'s text: each string holding a `$n` argument, an
+    f-string's interpolations kept as their source."""
+    tree = ast.parse(inspect.getsource(module))
+    parts = {id(v) for n in ast.walk(tree) if isinstance(n, ast.JoinedStr) for v in n.values}
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            text = "".join(
+                v.value if isinstance(v, ast.Constant) else ast.unparse(v) for v in node.values
+            )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) in parts:
+                continue
+            text = node.value
+        else:
+            continue
+        if re.search(r"\$\d", text):
+            found.append(text)
+    return found
+
+
+def _bare_folds(sql: str) -> list[str]:
+    """The arguments of the lower() calls of `sql` on a token's creator or on an element of
+    its lineage that do not fold under "C", where the fold follows the database's locale."""
+    names = {"created_by", "lineage", *re.findall(r"unnest\((?:\w+\.)?lineage\) AS (\w+)", sql)}
+    bare = []
+    for call in re.finditer(r"\blower\(", sql, re.IGNORECASE):
+        depth, end = 1, call.end()
+        while depth and end < len(sql):
+            depth += {"(": 1, ")": -1}.get(sql[end], 0)
+            end += 1
+        arg = sql[call.end() : end - 1]
+        if names & set(re.findall(r"\w+", arg)) and 'COLLATE "C"' not in arg:
+            bare.append(arg)
+    return bare
+
+
+def _on_a_creator(sql: str) -> bool:
+    """Whether `sql` names a token's creator or its lineage."""
+    return "created_by" in sql or "lineage" in sql
+
+
+def test_no_postgres_read_folds_a_creator_by_the_database_locale() -> None:
+    """A bare lower() on `created_by` or a lineage element folds as the database's locale
+    says; each statement folds under "C" (`pg_registry.folded`, `folded_or_wide`) or reads
+    `created_by_folded`, which the server lowers. The integration test checks that each
+    read answers as its ClickHouse-only statement does."""
+    lineage_fold = "EXISTS (SELECT 1 FROM unnest(lineage) AS s WHERE lower(s) = $2)"
+    assert _bare_folds("WHERE org = $1 AND lower(created_by) = lower($2)") == ["created_by"]
+    assert _on_a_creator(lineage_fold) and _bare_folds(lineage_fold) == ["s"]
+    assert _bare_folds(f"WHERE {pg_registry.folded('created_by')} = $2") == []
+    for module in _TOKEN_READERS:
+        statements = [s for s in _pg_statements(module) if _on_a_creator(s)]
+        assert statements, module.__name__
+        assert [(s, _bare_folds(s)) for s in statements if _bare_folds(s)] == []
+
+
+async def test_a_write_stores_the_creator_lowered_and_a_persons_tokens_are_read_on_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The creator is stored lowered as lowerUTF8 lowers it, and a person's inheriting
+    tokens are read on it in any case, with the limit in the statement."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 1"
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return [{"sa_subject": "sa:ci-1"}]
+
+    monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await pg_service_accounts.upsert(_account(created_by="JOSÉ@x.io"))
+    assert await pg_service_accounts.inheriting_tokens("acme", "José@X.io", 5) == ["sa:ci-1"]
+    (insert, written), (read, args) = sent
+    assert "created_by_folded = EXCLUDED.created_by_folded" in insert
+    assert written[-1] == "josé@x.io"
+    assert "created_by_folded = $2" in read and read.endswith("LIMIT $3")
+    assert args == ("acme", "josé@x.io", 5)
 
 
 async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(
@@ -923,6 +1054,9 @@ async def test_what_the_commands_read_and_write_refuses_until_the_step_passed(
             await anext(rows)
     with pytest.raises(mode_steps.StepOpen):
         await machines.listed()
+    # The sign-up's name check, whose one Postgres statement reads the tokens.
+    with pytest.raises(mode_steps.StepOpen):
+        await self_signup.refuse_empowered(ch, "acme", "carol@x.io")
     assert set(pending) == {pg_service_accounts.STEP, pg_machines.STEP}
     assert ch.statements == []
 

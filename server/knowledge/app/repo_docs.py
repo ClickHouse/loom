@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, TypedDict
 from server.code.domain.index.repo_documents import KIND_TAG
 from server.core.background import gather_or_cancel
 from server.core.diagnostics import private_work
+from server.core.read_envelope import CoverageNotes
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_knowledge import (
     KnowledgeListInput,
@@ -28,7 +29,7 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeSearchOutput,
     _SearchHit,
 )
-from server.knowledge.app import source_publication
+from server.knowledge.app import lexical_leg, source_publication
 from server.observability import degradations
 from server.settings import settings
 
@@ -191,10 +192,20 @@ class RepoSearch:
             ]
         )
         output = _merge_output(self.base.output, extra, int(self.request.base.input.top_k))
-        sampled = self.extra.output.coverage if self.extra is not None else None
-        if output.coverage is None and sampled is not None:
-            # The repository's ranking read a sample: the merged answer is not complete.
-            output = output.model_copy(update={"coverage": sampled})
+        if self.extra is not None:
+            # A new slot: this property is read again, and the base output's slot must not grow.
+            output = output.model_copy()
+            output._coverage_notes = CoverageNotes.joined(
+                self.base.output._coverage_notes, self.extra.output._coverage_notes
+            )
+            # A repository ranking that read a sample leaves the merged answer incomplete.
+            output._lexical = lexical_leg.first_path([output._lexical, self.extra.output._lexical])
+            # The archived hits the repository leg's `lifecycle` left out count as the
+            # base's do, and each option it served otherwise is named once.
+            output._archived_trimmed += self.extra.output._archived_trimmed
+            output.applied = output.applied + [
+                a for a in self.extra.output.applied if a not in output.applied
+            ]
         selected = {id(hit) for hit in output.results}
         self._base_used = self.base.metadata_uses_mirrors or any(
             id(hit) in selected for hit in self.base.output.results
@@ -222,8 +233,15 @@ async def resolve_repo_search(
                         query=input.query,
                         top_k=max(1, min(int(input.top_k), 20)),
                         namespace_scope="this",
+                        # The repository's documents join a search whatever tags it asks
+                        # for, but never one carrying a tag the caller left out, nor one
+                        # dated outside its window.
+                        exclude_tags=list(input.exclude_tags),
+                        since=input.since,
+                        until=input.until,
                         # A model reranker would outlast this additive leg's deadline.
                         rerank="none",
+                        lifecycle=input.lifecycle,
                     )
                 )
         except Exception:  # noqa: BLE001 — an additive scope failure leaves the base search intact

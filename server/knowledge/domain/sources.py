@@ -11,7 +11,9 @@ A `gdrive`, `notion` or `linear` source reads a list of items (`parse_items`);
 items (`items_from_config`) and written alongside them while every item fits in
 it (`config_from_items`). A `recording` source keeps its config and has no items. A
 `slack` source reads channel items, each stamped with the time reading started
-(`read_from`), and keeps `backfill_days` and the workspace's `team_id` in its config.
+(`read_from`), and at most one follow item, whose patterns name the joined channels it
+reads once each one's notice is confirmed; it keeps `backfill_days` and the workspace's
+`team_id` in its config.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from server.core.errors import BadConfigError
+from server.settings import settings
 from server.tracker.domain.sources import SOURCE_NAME_RE
 
 # The kinds a source may be. Each has a config parser here and a probe in
@@ -32,18 +35,31 @@ KINDS = ("gdrive", "linear", "notion", "recording", "slack")
 
 # The shared-folder store's type of a folder: a folder, never a file the sync reads.
 _FOLDER_MIME = "application/vnd.google-apps.folder"
-# A shared-folder store's file kinds, by the name a config's `include` uses.
+# A shared-folder store's file kinds, by the name a config's `include` uses, in the
+# order a stored `include` keeps them (`parse_include`): a kind is only ever appended.
 GDRIVE_MIME_TYPES = {
     "docs": "application/vnd.google-apps.document",
     "slides": "application/vnd.google-apps.presentation",
     "pdf": "application/pdf",
     "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "sheets": "application/vnd.google-apps.spreadsheet",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    # An upload the store types otherwise (`text/x-markdown`, a generic binary) is not
+    # listed as Markdown.
+    "md": "text/markdown",
+    "txt": "text/plain",
+    "csv": "text/csv",
+    "html": "text/html",
 }
 # The kinds a config without `include` takes. `docx` is read when a config names it and
 # is left out of the default, so a build that does not know it still syncs every source
 # a default config made (docs/architecture/rolling-upgrades.md).
 GDRIVE_DEFAULT_INCLUDE = ("docs", "slides", "pdf", "pptx")
+# The file kinds GDRIVE_FORMATS_MIGRATION teaches: an older build's listing fails on a
+# kind it does not know, so a source names one in `include` or in a filter's `kinds`
+# only once every live process reads it.
+GDRIVE_FORMATS = frozenset({"sheets", "xlsx", "md", "txt", "csv", "html"})
 # A folder id goes into the store's query string, so only its own alphabet passes.
 _FOLDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{10,128}")
 MAX_FOLDERS = 20  # not a setting: the add op's wire contract (1 to 20 folders)
@@ -69,11 +85,45 @@ LISTING_TITLE_RE = re.compile(
 SLACK_CHANNEL_ID_RE = re.compile(r"C[A-Z0-9]{6,20}")
 MAX_SLACK_CHANNELS = 50  # not a setting: the add and update ops' wire contract
 DEFAULT_BACKFILL_DAYS = 30  # not a setting: the wire default of backfill_days
-MAX_BACKFILL_DAYS = 365  # not a setting: the wire bound of backfill_days
+MAX_BACKFILL_DAYS = 3_650  # not a setting: the wire bound of backfill_days
+# not a setting: the highest window a build without SLACK_BACKFILL_MIGRATION reads
+BACKFILL_GATED_ABOVE = 365
 # The migration whose build first knows the `slack` kind: a `slack` source is added or
 # changed only once every live process runs it, since an older build's sync would run
 # its folder turn on the row.
 SLACK_SOURCE_MIGRATION = 237
+# The migration whose build first reads a document bound above DOCUMENTS_BEFORE_GATE, in
+# `knowledge_source_max_documents` or in an assignment. Until every live process runs
+# it, `settings.set` refuses such a bound (`server.insights.app.setting_gates`), and a
+# repository's documents read it as the older build does
+# (`server.code.app.index.repo_documents`).
+MAX_DOCUMENTS_MIGRATION = 281  # not a setting: the number of the gate migration
+# The largest document bound a build before MAX_DOCUMENTS_MIGRATION reads, in its setting
+# and in an assignment it decodes.
+DOCUMENTS_BEFORE_GATE = 200_000  # not a setting: the bound of the previous release
+# The migration whose build first knows the removal cause `credential_revoked`: a Slack
+# source whose token stays revoked has its copies removed with it only once every live
+# process runs it, since an older build's `knowledge.restore` cannot answer the cause.
+REVOKED_PURGE_MIGRATION = 282
+# The migration whose build first keeps `kind_options` in a source's options: they are
+# stored only once every live process runs it, since an older build rewrites the options
+# from the fields it knows and would drop them.
+KIND_OPTIONS_MIGRATION = 287
+# The migration whose build first reads the file kinds of GDRIVE_FORMATS and a Drive
+# source's `include_comments`: a source names either only once every live process runs
+# it, since an older build's listing fails on the kinds and its writes leave the
+# comments out.
+GDRIVE_FORMATS_MIGRATION = 291
+# The migration whose build first reads a Slack `backfill_days` above BACKFILL_GATED_ABOVE.
+SLACK_BACKFILL_MIGRATION = 294
+# The migration whose build first reads a Slack source's `follow` item and its
+# `confirm_channels`: an older build's sync reads every item as a channel.
+SLACK_FOLLOW_MIGRATION = 299
+# A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
+MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
+MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
+MAX_CONFIRM_CHANNELS = 100  # not a setting: the update op's wire contract
+_GLOB_RE = re.compile(rf"[a-z0-9_*?-]{{1,{MAX_GLOB_CHARS}}}")
 
 # A source's items, at most.
 MAX_ITEMS = 300  # not a setting: the add and update ops' wire contract
@@ -96,7 +146,10 @@ ITEM_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "notion": {"page": frozenset({"id"}), "database": frozenset({"id"})},
     "linear": {"project": frozenset({"id", "slug_id"})},
     # `read_from` is accepted as list answers it and dropped: the server stamps it.
-    "slack": {"channel": frozenset({"id", "read_from"})},
+    "slack": {
+        "channel": frozenset({"id", "read_from"}),
+        "follow": frozenset({"include", "exclude"}),
+    },
 }
 # A filter's fields go into a store query (escaped by the client), so each has a
 # narrow pattern: a name fragment of printable characters and an ISO date.
@@ -212,6 +265,14 @@ class KnowledgeSource:
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
+    # The options of its native kind (`server.knowledge.domain.kinds`), each as given; an
+    # absent key takes the kind's default. A key this build does not know (a later
+    # build's) is kept as stored. Stored only when set.
+    kind_options: dict[str, Any] = field(default_factory=dict)
+    # A namespace administrator's declared upstream rate (`rate_budget.stored`), {} for
+    # none; stored only when set. A source assigned to a worker keeps its own in its sync
+    # detail instead.
+    rate_budget: dict[str, Any] = field(default_factory=dict)
     created_by: str = ""
     active: bool = True
     # On an inactive row: an admin asked for the source's documents to be retired.
@@ -269,16 +330,21 @@ def turn_lease_name(org: str, namespace: str, name: str) -> str:
 TURN_LEASE_TTL_S = 120.0  # not a setting: the erasure's wait for sync turns is derived from it
 
 
+# The prefixes of `source_tag` and `source_id_tag`, which a reader of a tag strips.
+SOURCE_TAG_PREFIX = "source:"
+SOURCE_ID_TAG_PREFIX = "source-id:"
+
+
 def source_tag(name: str) -> str:
     """The tag every document a source wrote carries."""
-    return f"source:{name}"
+    return SOURCE_TAG_PREFIX + name
 
 
 def source_id_tag(source_id: str) -> str:
     """The tag that makes a mirrored document its source's: in a mirror, ownership goes
     by the source's id, so a later source of the same name owns none of an earlier
     one's documents."""
-    return f"source-id:{source_id}"
+    return SOURCE_ID_TAG_PREFIX + source_id
 
 
 def mirror_uri(address: str, source_id: str) -> str:
@@ -290,6 +356,17 @@ def mirror_uri(address: str, source_id: str) -> str:
 def mirror_uri_suffix(source_id: str) -> str:
     """The end of every `source_uri` a mirrored source writes."""
     return f"#{source_id}"
+
+
+def same_address_copies(source_uris: Iterable[str], registrations: Iterable[str]) -> list[str]:
+    """The copies (`mirror_uri`) the sources `registrations` keep of the items stored at
+    `source_uris`, each a mirrored copy's `source_uri`, other than `source_uris`
+    themselves: sorted, without repeats. The item address is the text before the last
+    `#`, so an address that holds a `#` keeps it; a URI without one adds none."""
+    own = set(source_uris)
+    ids = set(registrations)
+    addresses = {address for uri in own if (address := uri.rpartition("#")[0])}
+    return sorted({mirror_uri(address, sid) for address in addresses for sid in ids} - own)
 
 
 def home(src: KnowledgeSource) -> tuple[str, str]:
@@ -304,6 +381,21 @@ def home(src: KnowledgeSource) -> tuple[str, str]:
     if not src.mirror:
         raise ValueError("a mirrored source's mirror is not known")
     return src.mirror, source_id_tag(src.source_id)
+
+
+def has_home(src: KnowledgeSource) -> bool:
+    """Whether `home(src)` answers: a namespace source's always, a mirrored source's once it
+    names its namespace's mirror (`mirrors.homed`). A mirrored source in a namespace with no
+    mirror holds no copy."""
+    return src.access == NAMESPACE_ACCESS or (src.access == MIRRORED_ACCESS and bool(src.mirror))
+
+
+def stored_uri(src: KnowledgeSource, address: str) -> str:
+    """`address` as a copy of `src` is stored: a mirrored source's with its suffix
+    (`mirror_uri`), whether or not the address was given with it; any other unchanged."""
+    if src.access != MIRRORED_ACCESS:
+        return address
+    return mirror_uri(address.removesuffix(mirror_uri_suffix(src.source_id)), src.source_id)
 
 
 BACKFILL_KEY_PREFIX = "discussion_turn_backfill:"
@@ -321,7 +413,7 @@ def backfill_state_at(src: KnowledgeSource) -> tuple[str, str]:
 
 def source_tags(tags: list[str]) -> set[str]:
     """The `source:*` tags among `tags`."""
-    return {t for t in tags if t.startswith("source:")}
+    return {t for t in tags if t.startswith(SOURCE_TAG_PREFIX)}
 
 
 def source_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -471,8 +563,11 @@ def parse_items(kind: str, items: list[Any], where: str = "items") -> list[dict[
     """The stored form of `items` for `kind`, duplicates dropped (a later item of the
     same type and id replaces the earlier one); BadConfigError when unusable, naming
     the field the caller sent them in (`where`). It does not count them: the op does, once
-    short ids are resolved."""
-    return unique_items([_item(kind, raw, f"{where}[{n}]") for n, raw in enumerate(items)])
+    short ids are resolved. A Slack source takes one follow item at most."""
+    parsed = unique_items([_item(kind, raw, f"{where}[{n}]") for n, raw in enumerate(items)])
+    if sum(i["type"] == "follow" for i in parsed) > 1:
+        raise BadConfigError(f"{where}: one follow item per source")
+    return parsed
 
 
 def unique_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -528,6 +623,8 @@ def _item(kind: str, raw: Any, where: str) -> dict[str, Any]:
         return _project_item(raw, where)
     if item_type == "channel":
         return _channel_item(raw, where)
+    if item_type == "follow":
+        return _follow_item(raw, where)
     item_id = raw.get("id")
     if item_type in ("page", "database"):
         normal = _page_store_id(item_id) if isinstance(item_id, str) else ""
@@ -579,6 +676,36 @@ def _channel_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
             "and digits)"
         )
     return {"type": "channel", "id": value}
+
+
+def _follow_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
+    """A Slack follow item: the joined channels whose names an `include` pattern matches
+    (every one without it) and no `exclude` pattern does, each list lower-cased, each
+    pattern once, in the order given."""
+    item: dict[str, Any] = {"type": "follow"}
+    for key in ("include", "exclude"):
+        globs = raw.get(key, [])
+        if (
+            not isinstance(globs, list)
+            or len(globs) > MAX_FOLLOW_GLOBS
+            or not all(isinstance(g, str) and _GLOB_RE.fullmatch(g.strip().lower()) for g in globs)
+        ):
+            raise BadConfigError(
+                f"{where}.{key}: at most {MAX_FOLLOW_GLOBS} patterns of 1 to {MAX_GLOB_CHARS} "
+                "characters: a-z, 0-9, -, _, * and ?"
+            )
+        item[key] = list(dict.fromkeys(g.strip().lower() for g in globs))
+    return item
+
+
+def channel_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """A Slack source's channel items, in order: every item but its follow item."""
+    return [dict(i) for i in items if i.get("type") == "channel"]
+
+
+def follow_item(items: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """A Slack source's follow item, None when it holds none."""
+    return next((dict(i) for i in items if i.get("type") == "follow"), None)
 
 
 def _filter_item(raw: dict[str, Any], where: str) -> dict[str, Any]:
@@ -759,6 +886,13 @@ def served(src: KnowledgeSource) -> bool:
     )
 
 
+def governed(src: KnowledgeSource) -> bool:
+    """Whether a source takes exclusions and document rules: one this build serves, or a
+    mirrored source the sync worker writes into its namespace's mirror (`mirror_synced`).
+    Its copies live at `home(src)`."""
+    return served(src) or mirror_synced(src)
+
+
 def mines(src: KnowledgeSource) -> bool:
     """Whether the sync worker mines `src`'s documents for decisions: a source this
     build serves, with `mine_decisions` on. A mirrored document is shown only to the
@@ -927,7 +1061,19 @@ CUT_RATE_LIMITED = "rate_limited"  # the source limited the requests
 # The source's own reader stopped before the end of its listing: a listing the store
 # could not search whole, an item that listed nothing, a result the store cut.
 CUT_READER_BOUND = "reader_bound"
-CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND)
+# An assigned source's worker ran out of time while it checked which copies a full
+# listing that completed no longer names.
+CUT_ABSENCE_CHECK = "absence_check"
+CUT_REASONS = (CUT_DOCUMENTS, CUT_TIME, CUT_RATE_LIMITED, CUT_READER_BOUND, CUT_ABSENCE_CHECK)
+
+# A turn's status when the upstream budget store did not answer: nothing more was sent,
+# no item is charged a pass for it, and the next pass tries again.
+BUDGET_UNAVAILABLE = "upstream_budget_unavailable"
+# The statuses of a last turn that did not fail, in both modes: `provider_removed` ends
+# only a meet recording source's turn, which the sync does not count as failed, and
+# `upstream_budget_unavailable` a turn that sent nothing while the budget store did not
+# answer, which the next pass tries again.
+PASSED_STATUSES = ("", "ok", "provider_removed", BUDGET_UNAVAILABLE)
 
 # The files of one source whose write a required regression suite holds are recorded
 # in its sync state up to this many; past it a held file is counted and not recorded.
@@ -938,8 +1084,9 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # The parts of a stored sync state a reader sees, with their types. The rest
 # (`full`, `full_listed_at`, `file_waits`, `waits_reset_for`, `retry_granted_for`,
 # `request_idle_at`, `push_delivered_at`, `cut_at`, and a page store's `child_pages`) is
-# the worker's own bookkeeping. `checks_held` and `checks_held_total` are derived from
-# the stored record of held files (`sync_of`).
+# the worker's own bookkeeping, and an assigned source's `rate_budget` its admin's
+# declared rate, which inspect answers to an admin. `checks_held` and
+# `checks_held_total` are derived from the stored record of held files (`sync_of`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -960,12 +1107,19 @@ SYNC_FIELDS: dict[str, type] = {
     "extract_error": str,
     "checks_held": list,
     "checks_held_total": int,
-    # A Slack source's: when its next request may go out after Slack limited it, and
-    # up to when its follow-the-store legs reflect Slack's changes.
-    "next_due_at": str,
+    # A rate-limited turn's: when the source's upstream budget lets the next request out.
+    "paused_until": str,
+    # A Slack source's: up to when its follow-the-store legs reflect Slack's changes.
     "slack_changes_reflected_at": str,
     "slack_reply_edits_reflected_at": str,
     "slack_old_reply_edits_reflected_at": str,
+    # A Slack source's: since when every turn found its token revoked; '' while it is not.
+    "revoked_since": str,
+    # The files given up for their size, until each changes; and a Drive source's files
+    # the last turn wrote with their comments cut at the bound, or without them unread.
+    "too_large": int,
+    "comments_cut": int,
+    "comments_unread": int,
 }
 
 
@@ -988,7 +1142,11 @@ def sync_of(detail: str) -> dict[str, Any]:
     regression suite holds are listed by address, at most `CHECKS_HELD_SHOWN`, each
     with the hash results are recorded under; `checks_held_total` counts every one, the
     ones past the record's bound included."""
-    state = json_object(detail)
+    return sync_of_state(json_object(detail))
+
+
+def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
+    """`sync_of` of a stored sync state already decoded."""
     shown = {k: v for k, t in SYNC_FIELDS.items() if isinstance(v := state.get(k), t)}
     cut_at = state.get("cut_at")
     of_last_turn = isinstance(cut_at, str) and cut_at == state.get("last_synced_at")
@@ -1038,6 +1196,7 @@ def _held_entry(record: dict[str, Any]) -> dict[str, Any]:
         "passed": int(record.get("passed") or 0),
         "failed": int(record.get("failed") or 0),
         "unavailable": int(record.get("unavailable") or 0),
+        "drifted": int(record.get("drifted") or 0),
         "content_sha256": str(record.get("content_sha256") or ""),
     }
 
@@ -1075,11 +1234,36 @@ _MIRRORED_SYNC_SHOWN = frozenset({"requested_at", "last_synced_at", "status"})
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
+def revoked_purge_at(since: Any, days: int) -> datetime | None:
+    """When the copies of a source whose token stays revoked are deleted for good: `days`
+    after `since`, the first refusal of the run (`revoked_since`); None without one."""
+    at = _aware(since)
+    return at + timedelta(days=days) if at is not None else None
+
+
+# The sync-state keys of one run of a source's revoked-token refusals: when it began and
+# when its purge's receipt was written, cleared together.
+REVOKED_CLOCK_KEYS = ("revoked_since", "revoked_purged_at")
+
+
+def revoked_clock_cleared(detail: Mapping[str, Any]) -> dict[str, str]:
+    """The keys that stop the revoked-token clock in the sync state `detail`, {} when no
+    key of it is set."""
+    if any(detail.get(k) for k in REVOKED_CLOCK_KEYS):
+        return dict.fromkeys(REVOKED_CLOCK_KEYS, "")
+    return {}
+
+
 def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
-    """The sync state the namespace's readers are shown for `src` (`sync_of`)."""
+    """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
+    revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
+    setting as it is now and never stored."""
     shown = sync_of(detail)
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
+    days = settings.knowledge_source_revoked_purge_days
+    if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
+        shown["revoked_purge_at"] = due.isoformat()
     if not src.mine_decisions:
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
@@ -1087,25 +1271,33 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
 
 __all__ = [
     "ASSIGNED_SOURCE_MIGRATION",
+    "BACKFILL_GATED_ABOVE",
     "BACKFILL_KEY_PREFIX",
+    "BUDGET_UNAVAILABLE",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
+    "CUT_ABSENCE_CHECK",
     "CUT_DOCUMENTS",
     "CUT_RATE_LIMITED",
     "CUT_READER_BOUND",
     "CUT_REASONS",
     "CUT_TIME",
     "DEFAULT_BACKFILL_DAYS",
+    "DOCUMENTS_BEFORE_GATE",
     "DOCUMENT_MAPS",
     "GDRIVE_DEFAULT_INCLUDE",
+    "GDRIVE_FORMATS",
+    "GDRIVE_FORMATS_MIGRATION",
     "GDRIVE_MIME_TYPES",
     "ITEM_FIELDS",
     "KINDS",
+    "KIND_OPTIONS_MIGRATION",
     "LISTING_TITLE_RE",
     "LIMIT_GROUPS_NOT_EXPANDED",
     "LIMIT_LINK_SHARES_NOT_READ",
     "LIMIT_SELECTED_GROUPS_ONLY",
     "MAX_DEPTH",
+    "MAX_DOCUMENTS_MIGRATION",
     "MAX_FOLDERS",
     "MAX_BACKFILL_DAYS",
     "MAX_ITEMS",
@@ -1116,6 +1308,7 @@ __all__ = [
     "MAX_WALK_FOLDERS",
     "MIRRORED_ACCESS",
     "NAMESPACE_ACCESS",
+    "PASSED_STATUSES",
     "POLICY_COLLECTION_WIDE",
     "POLICY_CURRENT_TEAM_ACCESS",
     "POLICY_NOT_STATED",
@@ -1127,7 +1320,10 @@ __all__ = [
     "REASON_WORKER_COPIES_OFF",
     "REASON_WORKER_PAUSED",
     "RECORDING_ID_RE",
+    "REVOKED_CLOCK_KEYS",
+    "REVOKED_PURGE_MIGRATION",
     "SAMPLE_ITEMS",
+    "SLACK_BACKFILL_MIGRATION",
     "SLACK_CHANNEL_ID_RE",
     "SLACK_SOURCE_MIGRATION",
     "STATE_KEY_PREFIX",
@@ -1144,6 +1340,8 @@ __all__ = [
     "check_filters",
     "config_from_items",
     "fits_id_list",
+    "governed",
+    "has_home",
     "home",
     "id_list_config",
     "include_in",
@@ -1167,6 +1365,9 @@ __all__ = [
     "parse_include",
     "parse_items",
     "prompt_not_before",
+    "revoked_clock_cleared",
+    "revoked_purge_at",
+    "same_address_copies",
     "served",
     "shown",
     "source_id_tag",
@@ -1175,7 +1376,9 @@ __all__ = [
     "source_tags",
     "state_key",
     "stored_config",
+    "stored_uri",
     "sync_of",
+    "sync_of_state",
     "sync_shown",
     "takes_later_matches",
     "turn_mapped",

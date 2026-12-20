@@ -9,12 +9,14 @@ copy's refuses until the step that copies the table has passed (`mode_steps.read
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
 from server.core import mode_steps, pg
 from server.core.errors import ValidationError
+from server.core.grant_sql import LIVE_GRANT
+from server.core.pg_registry import folded
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +41,9 @@ COLUMNS = (
     "lineage",
     "saves_to",
 )
+# The columns a write sets: ClickHouse's, and the creator the server lowers, as
+# ClickHouse-only's lowerUTF8 lowers it, since Postgres's lower() follows the locale.
+_WRITTEN = (*COLUMNS, "created_by_folded")
 _TIMES = ("created_at", "expires_at", "revoked_at")
 _UNEXPIRED = "(expires_at IS NULL OR expires_at > clock_timestamp())"
 _SELECT = f"SELECT {', '.join(COLUMNS)} FROM loom.service_accounts"
@@ -66,11 +71,8 @@ async def get(org: str, name: str) -> dict[str, Any] | None:
     return None if row is None else _naive(row)
 
 
-async def upsert(row: dict[str, Any]) -> None:
-    """Write `row` under its (org, name), every column, in place of the row the name held.
-    Called under the name's claim."""
-    await mode_steps.ready(STEP)
-    values = [
+def _values(row: Mapping[str, Any]) -> list[Any]:
+    return [
         row["org"],
         row["name"],
         row["sa_subject"],
@@ -88,13 +90,29 @@ async def upsert(row: dict[str, Any]) -> None:
         row.get("ns_roles") or "{}",
         list(row.get("lineage") or []),
         row.get("saves_to") or "",
+        row["created_by"].lower(),
     ]
+
+
+def refuse(row: Mapping[str, Any]) -> list[Any]:
+    """The row's values as `upsert` writes them, or ValidationError (422) for text Postgres
+    cannot store. `upsert` runs it, and a governed write's caller runs it before
+    `governed_write`."""
+    values = _values(row)
     if pg.unstorable(values):
         raise ValidationError("the token holds a NUL character or a lone surrogate")
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[2:])
+    return values
+
+
+async def upsert(row: dict[str, Any]) -> None:
+    """Write `row` under its (org, name), every column, in place of the row the name held.
+    Called under the name's claim."""
+    await mode_steps.ready(STEP)
+    values = refuse(row)
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in _WRITTEN[2:])
     await pg.execute(
-        f"INSERT INTO loom.service_accounts ({', '.join(COLUMNS)}) "
-        f"VALUES ({', '.join(f'${i}' for i in range(1, len(COLUMNS) + 1))}) "
+        f"INSERT INTO loom.service_accounts ({', '.join(_WRITTEN)}) "
+        f"VALUES ({', '.join(f'${i}' for i in range(1, len(_WRITTEN) + 1))}) "
         f"ON CONFLICT (org, name) DO UPDATE SET {updates}",
         *values,
     )
@@ -150,19 +168,25 @@ async def creator_row(
     return None if row is None else _naive(row)
 
 
+# The unrevoked tokens of org `$1` that `$2`, a lower-cased creator, made and that read
+# through its grants, on the creator the server lowered.
+_INHERITING = (
+    "org = $1 AND created_by_folded = $2 AND inherit_creator_grants AND revoked_at IS NULL"
+)
+
+
 async def inheriting_tokens(org: str, person: str, limit: int) -> list[str]:
     """The subjects of the unrevoked tokens `person` made in `org`, in any case, that read
-    through the person's grants, newest first."""
+    through the person's grants, newest first. The creator is matched as ClickHouse-only's
+    lowerUTF8 lowers it."""
     await mode_steps.ready(STEP)
     if pg.unstorable([org, person]):
         return []
     rows = await pg.fetch(
-        "SELECT sa_subject FROM loom.service_accounts "
-        "WHERE org = $1 AND lower(created_by) = lower($2) "
-        "AND inherit_creator_grants AND revoked_at IS NULL "
+        f"SELECT sa_subject FROM loom.service_accounts WHERE {_INHERITING} "
         "ORDER BY created_at DESC LIMIT $3",
         org,
-        person,
+        person.lower(),
         limit,
     )
     return [str(r["sa_subject"]) for r in rows]
@@ -262,21 +286,6 @@ async def name_holder(org: str, name: str) -> str | None:
     return None if holder is None else str(holder)
 
 
-async def made_by_person(org: str, person: str) -> bool:
-    """Whether `person` (lower-cased) made an unrevoked token in `org`."""
-    await mode_steps.ready(STEP)
-    if pg.unstorable([org, person]):
-        return False
-    return bool(
-        await pg.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.service_accounts WHERE org = $1 "
-            "AND lower(created_by) = $2 AND revoked_at IS NULL)",
-            org,
-            person,
-        )
-    )
-
-
 async def unrevoked_of(org: str, subjects: list[str]) -> list[str]:
     """The subjects of the unrevoked tokens of `org` that any of `subjects` (lower-cased)
     made."""
@@ -286,18 +295,17 @@ async def unrevoked_of(org: str, subjects: list[str]) -> list[str]:
         return []
     rows = await pg.fetch(
         "SELECT DISTINCT sa_subject FROM loom.service_accounts WHERE org = $1 "
-        "AND lower(created_by) = ANY($2::text[]) AND revoked_at IS NULL",
+        f"AND {folded('created_by')} = ANY($2::text[]) AND revoked_at IS NULL",
         org,
         held,
     )
     return [str(r["sa_subject"]) for r in rows]
 
 
-async def listed_for(
-    org: str, subs: list[str], admin: list[str], limit: int
-) -> list[dict[str, Any]]:
+async def listed_for(org: str, subs: list[str], limit: int) -> list[dict[str, Any]]:
     """The newest `limit` tokens of `org` made by any of `subs` (lower-cased) or naming a
-    namespace of `admin`."""
+    namespace where one of them holds a live admin grant, in one statement over both
+    heads."""
     await mode_steps.ready(STEP)
     if pg.unstorable(org):
         return []
@@ -305,11 +313,12 @@ async def listed_for(
         "SELECT name, sa_subject, namespaces, roles, ttl_days, created_by, created_at, "
         "expires_at, revoked_at, revoked_by, kind, client, ns_roles, saves_to "
         "FROM loom.service_accounts WHERE org = $1 "
-        "AND (lower(created_by) = ANY($2::text[]) OR namespaces && $3::text[]) "
-        "ORDER BY created_at DESC LIMIT $4",
+        f"AND ({folded('created_by')} = ANY($2::text[]) OR namespaces && ARRAY("
+        "SELECT namespace FROM loom.namespace_grants WHERE org = $1 "
+        f"AND lower(subject) = ANY($2::text[]) AND role = 'admin' AND {LIVE_GRANT})) "
+        "ORDER BY created_at DESC LIMIT $3",
         org,
         pg.storable(subs),
-        pg.storable(admin),
         limit,
     )
     return [_naive(r) for r in rows]
@@ -360,12 +369,13 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
                 r["org"],
             )
             continue
-        kept.append({**row, **{t: mode_steps.json_time(row[t]) for t in _TIMES}})
+        times = {t: mode_steps.json_time(row[t]) for t in _TIMES}
+        kept.append({**row, **times, "created_by_folded": row["created_by"].lower()})
     if not kept:
         return 0
     status = await conn.execute(
-        f"INSERT INTO loom.service_accounts ({', '.join(COLUMNS)}) "
-        f"SELECT {', '.join(COLUMNS)} FROM jsonb_populate_recordset("
+        f"INSERT INTO loom.service_accounts ({', '.join(_WRITTEN)}) "
+        f"SELECT {', '.join(_WRITTEN)} FROM jsonb_populate_recordset("
         "NULL::loom.service_accounts, $1::jsonb) ON CONFLICT DO NOTHING",
         kept,
     )

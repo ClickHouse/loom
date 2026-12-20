@@ -19,7 +19,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID, uuid4
 
-from server.core import election_fence, org_registry, pg, pg_lease
+from server.core import election_fence, governance_journal, org_registry, pg, pg_lease
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.hashing import as_valid_unicode
@@ -374,6 +374,10 @@ _COMPLETE = (
     "finished_at = clock_timestamp(), updated_at = clock_timestamp() "
     f"WHERE {_HELD} RETURNING 1"
 )
+# A held job its writer ended, deleted: no run but the writer's ever held it (one attempt,
+# its token unmoved), so once the writer's committed inserts returned nothing of it can
+# still land, and no fence need wait it out, as a done row would have it do.
+_FINISH_HELD = f"DELETE FROM loom.jobs j WHERE {_HELD} AND j.attempts = 1 RETURNING 1"
 # A retry: the run's failed send started before now, so an erasure waits out the insert
 # bound from now (`fenced_until`); `lease_until` becomes the job's next due time.
 _RETRY = (
@@ -635,6 +639,30 @@ WITH named AS (
             FROM jsonb_each(j.payload->'memories') ns
         ))
     FROM locked WHERE j.org = locked.org AND j.id = locked.id
+)
+SELECT left_s FROM locked
+"""
+# The open jobs of kind $2 carrying memory $4 of namespace $3 (`job_memories`), locked in
+# id order, its entry in each payload merged with $5 after the keys $6 are dropped, and
+# their tokens raised, so a run in flight sends the new entry again; with the lease each
+# run may still send the old one under, read before the rewrite.
+_REWRITE_MEMORY = f"""
+WITH named AS (
+    SELECT m.job_id, m.user_id FROM loom.job_memories m
+    WHERE m.org = $1 AND m.namespace = $3 AND m.memory_id = $4::uuid
+), locked AS (
+    SELECT j.org, j.id, n.user_id, {_LEFT_S} AS left_s FROM loom.jobs j
+    JOIN named n ON n.job_id = j.id
+    WHERE j.org = $1 AND j.kind = $2 AND {_OPEN}
+    ORDER BY j.id FOR UPDATE OF j
+), rewritten AS (
+    UPDATE loom.jobs j SET token = j.token + 1, updated_at = clock_timestamp(),
+        payload = jsonb_set(j.payload, ARRAY['memories', $3, locked.user_id, $4::text],
+            ((j.payload #> ARRAY['memories', $3, locked.user_id, $4::text]) - $6::text[])
+            || $5::jsonb)
+    FROM locked
+    WHERE j.org = locked.org AND j.id = locked.id
+      AND j.payload #> ARRAY['memories', $3, locked.user_id, $4::text] IS NOT NULL
 )
 SELECT left_s FROM locked
 """
@@ -1264,7 +1292,8 @@ async def withdraw(org: str, kind: str, ids: Sequence[UUID]) -> int:
     quiet. A finished one is left as it is. Returns how many it deleted or cancelled."""
     async with pg.transaction() as conn:
         await conn.execute(_LOCK_WITHDRAWN, org, kind, list(ids))
-        deleted = await conn.fetchval(_WITHDRAW_UNSTARTED, org, kind, list(ids))
+        with governance_journal.not_journalled("store.settled"):
+            deleted = await conn.fetchval(_WITHDRAW_UNSTARTED, org, kind, list(ids))
         cancelled = await conn.fetchval(_WITHDRAW_STARTED, org, kind, list(ids))
     return int(deleted) + int(cancelled)
 
@@ -1425,6 +1454,14 @@ async def complete(job: Job, *, summary: Mapping[str, Any] | None = None, conn: 
     await _fenced(_COMPLETE, (job.org, job.id, job.token, _summary(summary)), conn)
 
 
+async def finish_held(job: Job) -> None:
+    """The end of a job its writer enqueued held (`enqueue_held`) and sent itself: deleted,
+    as a delivery its first holder ends is. JobLost when another run took it or a fence
+    moved its token: it then ends as any run's job does."""
+    with governance_journal.not_journalled("store.settled"):
+        await _fenced(_FINISH_HELD, (job.org, job.id, job.token), None)
+
+
 async def fail(
     job: Job,
     error: str,
@@ -1497,7 +1534,8 @@ async def sweep(
     more than `keep_s` ago, oldest first from `after` (a retention sweep's cursor), except
     one a run may still send under; returns how many, and the latest finish deleted."""
     args = (*_finished_due_args(kind, keep_s, states, after), int(limit))
-    row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        row = await pg.fetchrow(_SWEEP_FINISHED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 
@@ -1532,7 +1570,8 @@ async def sweep_enqueued(
     time after its enqueue; returns how many, and the latest enqueue deleted. A job a run
     may still send under is left to a later pass."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit), after)
-    row = await pg.fetchrow(_SWEEP_ENQUEUED, *args, *election_fence.fence_args())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        row = await pg.fetchrow(_SWEEP_ENQUEUED, *args, *election_fence.fence_args())
     return int(row[0]), row[1]
 
 
@@ -1573,7 +1612,8 @@ async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> l
     if not keys:
         return []
     args = (kind, pg.insert_bound_s(), float(keep_s), [k.org for k in keys], [k.id for k in keys])
-    rows = await pg.fetch(_DELETE_QUIET, *args, *election_fence.fence_args())
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        rows = await pg.fetch(_DELETE_QUIET, *args, *election_fence.fence_args())
     return [
         Swept(r["org"], r["id"], r["created_at"], int(r["received"]), dict(r["payload"]))
         for r in rows
@@ -1591,7 +1631,8 @@ async def sweep_expired(kind: str, keep_s: float, *, limit: int) -> int:
     `keep_s` ago, whatever their state, oldest first, except one a run may still send
     under; returns how many."""
     args = (kind, pg.insert_bound_s(), float(keep_s), int(limit))
-    return int(await pg.fetchval(_SWEEP_EXPIRED, *args, *election_fence.fence_args()) or 0)
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        return int(await pg.fetchval(_SWEEP_EXPIRED, *args, *election_fence.fence_args()) or 0)
 
 
 async def erase_finished(
@@ -1686,6 +1727,26 @@ async def scrub_memories(conn: Any, org: str, pairs: Sequence[tuple[str, UUID]])
         return []
     rows = await conn.fetch(
         _SCRUB_MEMORIES, org, [ns for ns, _ in pairs], [mid for _, mid in pairs]
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
+
+
+async def rewrite_memory(
+    conn: Any,
+    org: str,
+    kind: str,
+    namespace: str,
+    memory_id: UUID,
+    entry: Mapping[str, Any],
+    *,
+    drop: Sequence[str] = (),
+) -> list[float]:
+    """In `conn`'s transaction, the entry of `memory_id` in every open job of `kind` that
+    carries it, its keys `drop` removed and `entry`'s keys set, each job's token raised so a
+    run in flight sends it again. Returns the leases under which those runs may still send
+    the entry as it was."""
+    rows = await conn.fetch(
+        _REWRITE_MEMORY, org, kind, namespace, memory_id, dict(entry), list(drop)
     )
     return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
 

@@ -248,6 +248,8 @@ PIPELINE_ACTORS: Final = frozenset(
     {
         "process:memory_refusal",
         "process:session_contrast",
+        # The rewrite of the stored meeting maps a namespace's attribution opt-out names.
+        "process:attribution-opt-out",
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",
@@ -263,6 +265,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-vector-index",
         "process:knowledge-write",
         LINK_SUGGESTIONS_ACTOR,
+        # The live_registration_check worker's notice of a refused live source.
+        "process:live_check",
         "process:loom",
         # The decision_cascade worker's review leg (`decision_review.RECONCILE_ACTOR`).
         "process:loom-review-reconcile",

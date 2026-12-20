@@ -193,6 +193,8 @@ class _CH:
                 for r in rows
                 if t == "loom.namespaces" and r["classification"] == "restricted"
             ]
+        if "count() AS n" in sql:  # each org's active repositories
+            return [{"org": org, "n": self.count} for org in (params or {})["orgs"]]
         return [
             {"active": True, **r, "classification": "standard"}
             for _t, rows in self.inserted

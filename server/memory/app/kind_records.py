@@ -25,7 +25,8 @@ supports or refutes nothing.
 row at a key that the caller may change (`may_write`): a team row or one of the caller's
 own user. The row stays served with its status; only the set-aside family of its tags
 changes. Setting a row aside settles its upstream notes, which the answer lists, unless it
-is already set aside or a refuted hypothesis (refuted wins); a restore brings them back.
+is already set aside or a refuted hypothesis (refuted wins); a restore brings them back and
+ends the `reinstated` notes of a row set aside for its premise, which its answer lists.
 
 An accepted kind suggestion retypes its row in one write for every row (`adopt_kinds`):
 the kind, and an experiment's status tag. It writes no record and states no status, so a
@@ -41,12 +42,13 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple
 
 from fastapi import HTTPException
 
+from server.core import pg
 from server.core.ch import get_client, own_write_reads, sequential_reads
 from server.core.datetimes import utc_now
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
@@ -94,6 +96,7 @@ from server.memory.domain.record_kinds import (
     OUTCOME_RELATIONS,
     PLANNED_HAS_OUTCOME,
     SCHEMA_FIELDS,
+    SET_ASIDE,
     STATED_FIELDS,
     STATUS,
     STATUS_BY,
@@ -392,15 +395,21 @@ async def record_kind(
                     # An unstated status names no stated field, which keeps the writer's.
                     if name in record_fields or name not in STATED_FIELDS
                 },
+            ),
+            # Under Postgres a failed send is the publish loop's: the edges and status still
+            # follow, and the kind's reads serve the head.
+            retire_unless_live=True,
+            raise_pending=False,
+        )
+    # Retire the record if the writer's row was deleted before the record landed; under
+    # Postgres the record write did (`retire_unless_live`).
+    if not pg.enabled():
+        try:
+            await tombstone_kind_records(
+                org, namespace, [key], schema=spec.schema, version=next_version()
             )
-        )
-    # Retire the record if the writer's row was deleted before the record landed.
-    try:
-        await tombstone_kind_records(
-            org, namespace, [key], schema=spec.schema, version=next_version()
-        )
-    except Exception as e:  # noqa: BLE001 — the row and record are written
-        log.warning("%s: closing record check failed for %s: %s", op, key, e)
+        except Exception as e:  # noqa: BLE001 — the row and record are written
+            log.warning("%s: closing record check failed for %s: %s", op, key, e)
     failed: dict[str, dict[str, BaseException]] = {}
     for rel, keys in by_relation.items():
         if missed := await link_structural(
@@ -556,7 +565,8 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     blacklisted or reads as high sensitivity; a key with no row the caller can read
     answers as missing, one with no kind row `not_a_kind`, and one whose kind rows are all
     another person's `not_permitted`. The answer lists the upstream notes it settled: those
-    on the rows it set aside that were neither set aside nor refuted before."""
+    on the rows it set aside that were neither set aside nor refuted before, or with
+    `restore` the `reinstated` ones on the rows it restored."""
     await require_kinds_open()
     org, namespace, key = input.org, input.namespace, input.memory_key
     reason, note = await _set_aside_reason(input)
@@ -580,19 +590,28 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         raise AuthInsufficientError(
             f"{key} belongs to another person; ask them to set it aside", reason="not_permitted"
         )
-    # Read before the write, which settles them: a row's new state run starts after each. A
-    # restore starts none, nor does a row already set aside or refuted (refuted wins).
+    # Read before the write, which settles them: a row's new state run starts after each,
+    # unless it is already set aside or refuted (refuted wins). A restore ends only the
+    # `reinstated` notes, which only a row set aside for its premise hears.
+    reads = (
+        any(
+            state_value(h.memory_type, h.tags) == "set_aside"
+            and tag_value(h.tags, SET_ASIDE) == "premise"
+            for h in permitted
+        )
+        if input.restore
+        else not all(state_value(h.memory_type, h.tags) for h in permitted)
+    )
     notes = (
-        {}
-        if input.restore or all(state_value(h.memory_type, h.tags) for h in permitted)
-        else await key_notes(org, namespace, key, scope=scope, op="memory.set_aside")
+        await key_notes(org, namespace, key, scope=scope, op="memory.set_aside") if reads else {}
     )
     actor, today = writer_actor(), utc_now().date()
     # Each row the write re-read, by memory id: its type and the tags asked of it.
     asked: dict[str, tuple[str, list[str]]] = {}
     written: set[str] = set()
-    # The rows whose write starts a state run (set aside, and neither so nor refuted before).
-    started: set[str] = set()
+    # The rows whose write starts a state run (set aside, and neither so nor refuted before),
+    # or with `restore` ends one (set aside before, and not refuted).
+    moved: set[str] = set()
 
     def skip(row: MemoryRow) -> bool:
         if row.memory_type not in KIND_TYPES:  # retyped since the read
@@ -604,9 +623,8 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         )
         mid = str(row.memory_id)
         asked[mid] = (row.memory_type, tags)
-        state = state_value(row.memory_type, tags)
-        if state and state != state_value(row.memory_type, row.tags):
-            started.add(mid)
+        if state_value(row.memory_type, tags) != state_value(row.memory_type, row.tags):
+            moved.add(mid)
         return set(tags) == set(row.tags)
 
     def update(row: MemoryRow) -> dict[str, Any]:
@@ -621,7 +639,7 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
     for tried in range(1, CONTENDED_TRIES + 1):
         asked.clear()
         written.clear()
-        started.clear()
+        moved.clear()
         try:
             await write_versions_by_ids(
                 org,
@@ -662,10 +680,14 @@ async def handle_memory_set_aside(input: MemorySetAsideInput) -> MemorySetAsideO
         ],
         kind_state=KindState.of(state),
         notes_settled=upstream_settle.settled_notes(
-            n
+            # A restore settles only the reinstated notes, which end with the set-aside; the
+            # notes the set-aside settled show again.
+            replace(n, changes=tuple(c for c in n.changes if c.kind == "reinstated"))
+            if input.restore
+            else n
             for row_notes in notes.values()
             for n in row_notes.notes
-            if n.dependent.memory_id in started & written
+            if n.dependent.memory_id in moved & written
         ),
     )
 

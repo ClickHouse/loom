@@ -1,5 +1,6 @@
 """The dashboard is served at the server root without taking any API answer:
-only its views' paths are pages, and any other path keeps the router's 404."""
+only its views' paths are pages, a browser's page load of another path outside the API is
+the page with a 404, and any other request keeps the router's JSON 404."""
 
 from __future__ import annotations
 
@@ -108,6 +109,53 @@ def test_api_answers_are_unchanged(client, path: str, status: int, body) -> None
     assert _PAGE_MARK not in r.text
     if body is not None:
         assert r.json() == body
+
+
+_PAGE_LOAD = {"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"}
+
+
+@pytest.mark.parametrize("path", ["/sharing", "/memoriesx", "/me/tokens", "/robots.txt/x"])
+def test_a_page_load_of_an_unknown_path_is_the_dashboard_with_a_404(
+    client, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A browser that opens an address no route serves gets the dashboard, whose router says
+    no page is there, with status 404, also where page loads go to an aggregator. Fails when
+    it is the raw JSON 404 again, a redirect, or a 200 a crawler or a probe would take for a
+    page."""
+    from server.settings import settings
+
+    for redirect in ("", "https://aggregator.example/"):
+        monkeypatch.setattr(settings, "dashboard_redirect_url", redirect)
+        r = client.get(path, headers=_PAGE_LOAD, follow_redirects=False)
+        assert r.status_code == 404, redirect
+        assert _PAGE_MARK in r.text and "window.__LOOM_AUTH_DISABLED" in r.text
+        assert r.headers["cache-control"] == "no-store"
+        assert "nonce-" in r.headers["content-security-policy"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "headers", "status"),
+    [
+        # The API and its discovery keep the JSON 404 for a browser too.
+        ("GET", "/v1/x", _PAGE_LOAD, 404),
+        ("GET", "/v1/me/x", _PAGE_LOAD, 404),
+        ("GET", "/.well-known/oauth-protected-resource/mcp", _PAGE_LOAD, 404),
+        ("GET", "/mcp/x", _PAGE_LOAD, 404),
+        # No page load: a client that does not accept HTML, or a write.
+        ("GET", "/sharing", {"Accept": "application/json"}, 404),
+        ("GET", "/sharing", {"Accept": "*/*"}, 404),
+        ("POST", "/sharing", _PAGE_LOAD, 404),
+        # A missing asset is no page, whatever the browser accepts.
+        ("GET", "/assets/x.js", _PAGE_LOAD, 404),
+    ],
+)
+def test_other_unknown_paths_keep_the_json_404(
+    client, method: str, path: str, headers: dict[str, str], status: int
+) -> None:
+    r = client.request(method, path, headers=headers, follow_redirects=False)
+    assert r.status_code == status, r.text
+    assert _PAGE_MARK not in r.text
+    assert r.headers["content-type"].startswith("application/json")
 
 
 @pytest.mark.parametrize(
@@ -285,6 +333,9 @@ def test_a_missing_build_answers_503_on_pages(client, tmp_path, monkeypatch) -> 
     monkeypatch.setattr(_assets_mount(app).app, "all_directories", [tmp_path / "absent/assets"])
     assert client.get("/memories").status_code == 503
     assert client.get("/assets/index-deadbeef.js").status_code == 404
+    # With no page to serve, a browser's load of an unknown address keeps the JSON 404.
+    miss = client.get("/sharing", headers=_PAGE_LOAD)
+    assert miss.status_code == 404 and miss.headers["content-type"].startswith("application/json")
 
 
 @pytest.mark.parametrize("path", ["/v1/whoami", "/", "/assets/index-deadbeef.js"])

@@ -19,6 +19,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 
 from server.auth import authz
 from server.auth.authz import unwielded_note
+from server.clients._http import new_client
 from server.core import pg
 from server.core.ch import set_query_tag
 from server.core.error_summary import error_summary
@@ -27,10 +28,11 @@ from server.core.errors import (
     BackendUnavailableError,
     LoomServerError,
     NamespaceNotFoundError,
+    ValidationError,
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
-from server.core.naming import RESERVED_REFUSED, is_reserved_name
+from server.core.naming import RESERVED_REFUSED, is_reserved_name, sent_name_refusal
 from server.core.paths import MIGRATIONS_DIR
 from server.erasure.app.backends import ErasureBackendError, LangfuseBackend
 from server.insights.app.admin_models import (
@@ -67,8 +69,12 @@ from server.insights.app.admin_models import (
     SettingWarning,
     TenantInflightSetInput,
     TenantInflightSetOutput,
+    TenantQuotaListInput,
+    TenantQuotaListOrg,
+    TenantQuotaListOutput,
     TenantQuotaSetInput,
     TenantQuotaSetOutput,
+    TenantQuotaStanding,
     TokenMintInput,
     TokenMintOutput,
     WorkersStatusOutput,
@@ -342,11 +348,21 @@ async def admin_workers_status(
 # ============================================================
 
 
-def _refuse_reserved(namespace: str | None) -> None:
+def refuse_unsendable_namespace(namespace: str | None) -> None:
+    """A namespace name past the bound a call may send (`naming.sent_name_refusal`) is a
+    422 that names the field and two sizes, for every caller of an admin route that takes
+    one, before a statement, a stored override or a limiter map holds the name."""
+    if namespace and (reason := sent_name_refusal("namespace", namespace)):
+        raise ValidationError(f"`namespace`: {reason}", field="namespace")
+
+
+def _refuse_unserved(namespace: str | None) -> None:
     """These reads run outside the gate (with auth off, for anyone), so they refuse a
-    mirror's or a code store's name themselves; their statements leave both out besides."""
+    mirror's or a code store's name themselves, whose rows their statements leave out
+    besides, and a name past the bound a call may send (422), before a statement holds it."""
     if namespace and is_reserved_name(namespace):
         raise AuthInsufficientError(RESERVED_REFUSED)
+    refuse_unsendable_namespace(namespace)
 
 
 @admin_router.post("/v1/admin/audit.summary")
@@ -361,7 +377,7 @@ async def admin_audit_summary(
     of an org's rows of it where it is restricted and the caller may not read it, as for
     a namespace with no audit rows, and answers 503 when the restricted set of an org it
     counts cannot be read."""
-    _refuse_reserved(input.namespace)
+    _refuse_unserved(input.namespace)
     if input.org:
         await admit_org(auth, input.org, "read the audit of")
     rows = await admin_repo.audit_summary(
@@ -418,7 +434,7 @@ async def admin_events_tail(
     The rows of a restricted namespace the caller may not read are left out before
     `limit` is applied, so a call that names one answers as for a namespace with no
     events. A restricted set that cannot be read in an org the call reads answers 503."""
-    _refuse_reserved(input.namespace)
+    _refuse_unserved(input.namespace)
     orgs = await _orgs_to_read(
         auth, input.org, "read the events of", lambda: admin_repo.event_orgs(input.since_seconds)
     )
@@ -663,14 +679,18 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
     installs for that consumer only; {consumer, op, clear: true} removes it.
     """
     from server.core import runtime_overrides as ro
+    from server.core.governance_fields import UNREAD
     from server.core.numbers import parse_budget_value
-    from server.observability.budgets import get_overrides, stored_ms
+    from server.observability.budgets import fallback_ms, get_overrides, stored_ms
 
     set_query_tag("admin.budget_set")
     overrides = get_overrides()
+    # The budget in force with no such override, which a governance record compares with.
+    fallback = fallback_ms(input.op, consumer=input.consumer or "")
+    default = UNREAD if fallback is None else fallback
     if input.consumer:
         if input.clear:
-            await ro.clear(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"))
+            await ro.clear(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"), default=default)
             overrides.clear_for_consumer(input.consumer, input.op)
             return BudgetSetOutput(ok=True, cleared=True, op=input.op, consumer=input.consumer)
         value: int | str | None = input.budget if input.budget is not None else input.budget_ms
@@ -691,7 +711,7 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
                 },
             )
         # Stored first: a failed write changes no process.
-        await ro.put(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"), value)
+        await ro.put(ro.BUDGET_CONSUMER, (input.consumer, input.op or "*"), value, default=default)
         overrides.set_for_consumer(input.consumer, input.op, value)
         return BudgetSetOutput(
             ok=True,
@@ -701,7 +721,7 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
             budget_ms=value if isinstance(value, int) else None,
         )
     if input.clear:
-        await ro.clear(ro.BUDGET_OP, (input.op,))
+        await ro.clear(ro.BUDGET_OP, (input.op,), default=default)
         overrides.clear(input.op)
         return BudgetSetOutput.model_validate({"ok": True, "cleared": True, "op": input.op})
     if input.budget_ms is None:
@@ -718,7 +738,7 @@ async def admin_budget_set(input: BudgetSetInput) -> BudgetSetOutput:
         raise HTTPException(
             status_code=422, detail={"code": "VALIDATION_FAILED", "message": str(e)}
         ) from e
-    await ro.put(ro.BUDGET_OP, (input.op,), input.budget_ms)
+    await ro.put(ro.BUDGET_OP, (input.op,), input.budget_ms, default=default)
     overrides.set(input.op, input.budget_ms)
     return BudgetSetOutput.model_validate(
         {"ok": True, "op": input.op, "budget_ms": input.budget_ms}
@@ -744,7 +764,7 @@ async def admin_ratelimit_set(
     that cannot be read answer 503. An org override is decided in the org its body names.
     """
     from server.core import runtime_overrides as ro
-    from server.core.ratelimit import Limit, get_limiter
+    from server.core.ratelimit import DEFAULT_LIMITS, DEFAULT_ORG_LIMITS, Limit, get_limiter
 
     set_query_tag("admin.ratelimit_set")
     ns = input.namespace or ""
@@ -767,9 +787,13 @@ async def admin_ratelimit_set(
             "refuses the subject this token acts for: set the limit of an org instead"
         )
     limiter = get_limiter()
+    # The op class's limit with no override, which a governance record compares with.
+    defaults = DEFAULT_LIMITS if ns else DEFAULT_ORG_LIMITS
+    fallback = defaults.get(input.op_class, defaults["default"])
+    default = {"capacity": fallback.capacity, "rate": fallback.rate}
     if input.clear:
         if ns:
-            await ro.clear(ro.RATELIMIT_NAMESPACE, (ns, input.op_class))
+            await ro.clear(ro.RATELIMIT_NAMESPACE, (ns, input.op_class), default=default)
             limiter.clear_namespace_limit(ns, input.op_class)
             return RatelimitSetOutput.model_validate(
                 {
@@ -780,7 +804,7 @@ async def admin_ratelimit_set(
                     "op_class": input.op_class,
                 }
             )
-        await ro.clear(ro.RATELIMIT_ORG, (org, input.op_class))
+        await ro.clear(ro.RATELIMIT_ORG, (org, input.op_class), default=default)
         limiter.clear_org_limit(org, input.op_class)
         return RatelimitSetOutput.model_validate(
             {
@@ -791,6 +815,11 @@ async def admin_ratelimit_set(
                 "op_class": input.op_class,
             }
         )
+    # An install refuses a namespace name past the bound a call may send. The clear above
+    # asks no bound, so an override stored under a longer name can be removed. With a
+    # governance journal store a clear that lowers the limit is recorded first, under its
+    # whole key: a record past `governance_journal.BODY_MAX_BYTES` raises, the override stays.
+    refuse_unsendable_namespace(ns)
     if input.capacity is None or input.rate is None:
         raise HTTPException(
             status_code=422,
@@ -801,7 +830,7 @@ async def admin_ratelimit_set(
         )
     value = {"capacity": input.capacity, "rate": input.rate}
     if ns:
-        await ro.put(ro.RATELIMIT_NAMESPACE, (ns, input.op_class), value)
+        await ro.put(ro.RATELIMIT_NAMESPACE, (ns, input.op_class), value, default=default)
         limiter.set_namespace_limit(
             ns,
             input.op_class,
@@ -817,7 +846,7 @@ async def admin_ratelimit_set(
                 "rate": input.rate,
             }
         )
-    await ro.put(ro.RATELIMIT_ORG, (org, input.op_class), value)
+    await ro.put(ro.RATELIMIT_ORG, (org, input.op_class), value, default=default)
     limiter.set_org_limit(
         org,
         input.op_class,
@@ -865,15 +894,73 @@ async def admin_tenant_quota_set(
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_QUOTA, {}).get(key)
     previous = stored.get("limit") if isinstance(stored, dict) else None
+    default = {"limit": org_quota.default_limit(input.unit)}
     if input.limit is None:  # clear: true
-        await ro.clear(ro.TENANT_QUOTA, key)
+        await ro.clear(ro.TENANT_QUOTA, key, default=default)
         org_quota.clear_limit(*key)
     else:
-        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit})
+        await ro.put(ro.TENANT_QUOTA, key, {"limit": input.limit}, default=default)
         org_quota.set_limit(*key, input.limit)
     return TenantQuotaSetOutput(
         ok=True, org=input.org, unit=input.unit, limit=input.limit, previous=previous
     )
+
+
+@admin_router.post("/v1/admin/tenant_quota.list")
+async def admin_tenant_quota_list(
+    input: TenantQuotaListInput, info: Annotated[Any, Depends(require_admin)] = None
+) -> TenantQuotaListOutput:
+    """Each named org's limits beside what it holds, of the orgs the caller may read
+    (docs/architecture/org-quotas.md).
+
+    An org that refuses the caller is left out, as if it were not named. The own limits are
+    read from the stored overrides, so a list that follows a set shows it whichever process
+    answers; when they cannot be read, this process's limits answer. A count that cannot be
+    read is answered as a null usage marked `usage_unread`: memories and documents when
+    Postgres does not answer, code_repos when the repository registry does not.
+    """
+    from server.code.app.index import repo_registry
+    from server.core import org_quota
+
+    set_query_tag("admin.tenant_quota_list")
+    readable = await admitted_orgs(info, input.orgs)
+    counted, registered, own = await asyncio.gather(
+        _unless_unread(org_quota.counted_usages(readable), "org usage counts"),
+        _unless_unread(repo_registry.active_counts(readable), "repository counts"),
+        _unless_unread(org_quota.stored_limits(), "stored org limits"),
+    )
+    unread = {
+        *(org_quota.COUNTED_UNITS if counted is None else ()),
+        *((org_quota.CODE_REPOS,) if registered is None else ()),
+    }
+    units: dict[str, list[TenantQuotaStanding]] = {org: [] for org in readable}
+    for s in org_quota.standings(readable, counted or {}, registered or {}, own):
+        units[s.org].append(
+            TenantQuotaStanding(
+                unit=s.unit,
+                own=s.own,
+                default=s.default,
+                limit=s.limit,
+                usage=s.usage,
+                usage_unread=s.unit in unread,
+                ratio=s.ratio,
+                enforced=s.enforced,
+            )
+        )
+    return TenantQuotaListOutput(
+        orgs=[TenantQuotaListOrg(org=org, units=u) for org, u in units.items()],
+        authority="postgres" if pg.enabled() else "clickhouse",
+        near_ratio=org_quota.NEAR_RATIO,
+    )
+
+
+async def _unless_unread[T](read: Awaitable[T], what: str) -> T | None:
+    """What `read` answers, or None when it fails."""
+    try:
+        return await read
+    except Exception as e:  # noqa: BLE001 — an unread count or stored limit must not fail the list
+        log.warning("admin: the %s were not read (%s)", what, type(e).__name__)
+        return None
 
 
 @admin_router.post("/v1/admin/tenant_inflight.set")
@@ -898,11 +985,17 @@ async def admin_tenant_inflight_set(
     # The stored row, not this process's view: another process may have changed it.
     stored = (await ro.load()).get(ro.TENANT_INFLIGHT, {}).get((input.org,))
     previous = stored.get("per_process") if isinstance(stored, dict) else None
+    default = {"per_process": tenant_slots.default_inflight_cap()}
     if input.per_process is None:  # clear: true
-        await ro.clear(ro.TENANT_INFLIGHT, (input.org,))
+        await ro.clear(ro.TENANT_INFLIGHT, (input.org,), default=default)
         tenant_slots.clear_inflight_cap(input.org)
     else:
-        await ro.put(ro.TENANT_INFLIGHT, (input.org,), {"per_process": input.per_process})
+        await ro.put(
+            ro.TENANT_INFLIGHT,
+            (input.org,),
+            {"per_process": input.per_process},
+            default=default,
+        )
         tenant_slots.set_inflight_cap(input.org, input.per_process)
     return TenantInflightSetOutput(
         ok=True,
@@ -1103,7 +1196,7 @@ async def admin_prompts_evaluate(input: PromptsEvaluateInput) -> PromptsEvaluate
     )
     tag = f"prompt:{name}:{version}"
     try:
-        async with httpx.AsyncClient(timeout=settings.langfuse_timeout_s) as c:
+        async with new_client(timeout=settings.langfuse_timeout_s) as c:
             trace_ids = await backend.find_trace_ids(c, tags=[tag], first=_EVAL_TRACES)
             scores = await _rubric_scores(c, backend, trace_ids, rubric)
     except (ErasureBackendError, httpx.HTTPError, ValueError) as e:
@@ -1343,10 +1436,13 @@ async def admit_org(info: AuthInfo | None, org: str, action: str) -> None:
     the token acts for is checked in that org first (`tenancy.acted_for_and_held`), so one
     the gate refuses there learns nothing of where the org is placed, nor records it. The
     403 names the org the body named. An org a route finds from a row instead, by a name
-    its body gave, is decided by `admits_found_row`."""
+    its body gave, is decided by `admits_found_row`. An org name past the bound a call
+    may send is a 422 for every caller, before any check reads the name."""
     from server.auth import tenancy
     from server.core.naming import named
 
+    if reason := sent_name_refusal("org", org):
+        raise ValidationError(f"`org`: {reason}", field="org")
     refuse_foreign_org(info, org, action)
     refused = await _refused_in(info, org)
     if refused is not None:
@@ -1459,26 +1555,27 @@ async def hidden_namespaces(
     restricted namespace, by its directory row or its repository configuration, that the
     restricted gate refuses `info` at viewer (`authz.restricted_verdict`), one whose grant
     could not be read included. A repository whose org the cell check refuses a platform
-    read in is hidden too. Empty with auth off and for no org. The orgs are asked
-    `_ORG_CHECKS_AT_ONCE` at a time; a restricted set that cannot be read raises a 503
-    and ends the others, so the read never answers for part of its orgs."""
+    read in is hidden too. Empty with auth off and for no org. The restricted rows of the
+    orgs are read together, before any check: a set that cannot be read raises a 503 with
+    no check started, so the read never answers for part of its orgs. The gate is then
+    asked of the names of `_ORG_CHECKS_AT_ONCE` orgs at a time."""
     from server.auth.directory import ClassificationUnavailable, directory
     from server.code.domain.index.repos import derived_once
 
     spanned = sorted(set(orgs or ()))
     if info is None or not spanned:
         return []
+    try:
+        restricted = await directory().restricted_sets(spanned)
+    except ClassificationUnavailable as e:
+        raise BackendUnavailableError(
+            "the restricted namespaces of an org cannot be read yet"
+        ) from e
     at_once = asyncio.Semaphore(_ORG_CHECKS_AT_ONCE)
 
     async def hidden_in(org: str) -> list[tuple[str, str]]:
         async with at_once:
-            try:
-                names = directory().restricted_code_namespaces(org)
-                names |= set(await directory().restricted_set(org))
-            except ClassificationUnavailable as e:
-                raise BackendUnavailableError(
-                    "the restricted namespaces of an org cannot be read yet"
-                ) from e
+            names = directory().restricted_code_namespaces(org) | restricted[org]
             hidden = []
             for name in sorted(names):
                 try:
@@ -1572,6 +1669,7 @@ async def admin_namespace_adopt(
     from server.auth.single_user import single_user_subject
 
     info = await require_org_admin(request)
+    refuse_unsendable_namespace(input.namespace)
     await admit_org(info, input.org, "adopt a namespace in")
     if info is not None and not authz.org_wide_admin(info, input.org):
         # Adoption makes a namespace's admin: an org admin's own token only, never a

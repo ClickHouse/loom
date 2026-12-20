@@ -10,7 +10,9 @@ parser refuses, when a row leaves out its reference, its steward, its verifier o
 runs, when a run number the server did not read is printed, when a note about a
 partial answer is lost or printed on standard output, when an upstream change is not
 printed under its upstream, and when a printed command does not send the row's link
-where the row is.
+where the row is. They fail too when the join requests that wait for the caller are not
+counted last with the command that lists them, are counted when none waits, or when a
+refusal of their read hides the worklist.
 """
 
 from __future__ import annotations
@@ -29,6 +31,11 @@ from loom import cli, cli_output, cli_proposals, cli_worklist
 from pydantic import ValidationError
 
 from server.cli.login import SDK_COMMANDS
+from server.identity.api.models_grants import (
+    GrantsPendingForMeInput,
+    GrantsPendingForMeOutput,
+    _PendingForMeEntry,
+)
 from server.identity.api.models_worklist import (
     NamespaceWorklistInput,
     NamespaceWorklistOutput,
@@ -45,6 +52,7 @@ from server.memory.api.models_upstream import (
 )
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.worklist import GRADED_COVERS, KINDS, SERVED_COVERS, Kind
+from tests.unit import cli_commands
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
@@ -78,6 +86,12 @@ READS = {
         " `memory.dedup_resolve` takes",
     ),
     "proposal": ("proposals show REF --namespace team", ""),
+    "link_suggestion": (
+        "call memory.suggestions limit:=100 --namespace team",
+        "it lists each suggestion by its id, a row's first cell listed with"
+        " `--kind link_suggestion`, with the content_sha256 `memory.suggestion_decide`"
+        " takes as approved_sha256 to accept it",
+    ),
     "learning": (
         "learnings show REF --source-kind SEEDER --namespace team",
         "; SEEDER: its producer, the cell after REF",
@@ -89,6 +103,20 @@ READS = {
     "skill_draft": ("skill show team/REF --revision N", "; N: its revision"),
     "suite_draft": ("suites show REF --namespace team", ""),
     "correction": ("corrections show REF --namespace team", ""),
+}
+# The kinds whose header names the server CLI's command that settles one row, in place of
+# `loom call` on the settling op: the command's words, and what the header adds about its
+# placeholders besides REF.
+SETTLES = {
+    "channel_pending_notice": (
+        "knowledge source update --namespace team --name SOURCE --confirm-channel REF",
+        "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
+        " channel and the command that confirms it. It is the server CLI's command (the"
+        " server package or image); without it, confirm in the dashboard: Document sources"
+        " → the source → Channels waiting for their notice. Not to be read? Remove the app"
+        " from the channel (it leaves this list after two syncs, nothing read), or add an"
+        " exclude pattern",
+    ),
 }
 # Two kinds `KINDS` lacks, as a later server could list them.
 LATER = Kind("later_kind", "Why a later kind waits.", "later.settle", "admin", row=False)
@@ -140,7 +168,9 @@ class _Server:
     operation's input model, and the answer is its output model's. A kind is listed only
     when the call names it. It reads the kinds it is given, then the kind of each entry
     as `KINDS` declares it. `extra` is merged into the answer and `dropped` names the
-    keys the answer and its rows omit."""
+    keys the answer and its rows omit. Its `grants.pending_for_me` answers `requests`,
+    or `requests_refusal`, and keeps its bodies in `request_calls`. `paused` is the
+    `link_suggestion` kind's `paused_reason`."""
 
     def __init__(
         self,
@@ -153,17 +183,25 @@ class _Server:
         kinds: tuple[Kind, ...] = ROW_KINDS,
         extra: dict[str, Any] | None = None,
         dropped: tuple[str, ...] = (),
+        requests: list[_PendingForMeEntry] | None = None,
+        requests_refusal: tuple[int, dict[str, Any]] | None = None,
+        paused: str | None = None,
         **answered: Any,
     ) -> None:
+        self.requests, self.requests_refusal = requests or [], requests_refusal
+        self.request_calls: list[dict[str, Any]] = []
         self.items, self.entries = items or [], entries or []
         self.not_listed = not_listed or []
         self.capped, self.served_recorded, self.refusal = capped, served_recorded, refusal
         self.kinds, self.extra, self.dropped = kinds, extra or {}, dropped
+        self.paused = paused
         # `runs_evidence`, `graded_covers`, `fallback_steward` and `fallback_problem`.
         self.answered = answered
         self.calls: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/grants.pending_for_me":
+            return self._requests(request)
         assert request.url.path == "/v1/namespace.worklist"
         body = json.loads(request.content)
         # The session's own identity rides every call; the rest is what the command sent.
@@ -201,6 +239,7 @@ class _Server:
                     if k.kind == "upstream_changed"
                     else None,
                     open_conflicts=CONFLICTS if k.kind == "conflict" else None,
+                    paused_reason=self.paused if k.kind == "link_suggestion" else None,
                 )
                 for k in kinds
             ],
@@ -218,6 +257,18 @@ class _Server:
                 row.pop(name, None)
         return httpx.Response(200, json=served)
 
+    def _requests(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        session = {name: body.pop(name) for name in SESSION}
+        assert session == SESSION, session
+        self.request_calls.append(body)
+        if self.requests_refusal:
+            status, detail = self.requests_refusal
+            return httpx.Response(status, json={"detail": detail})
+        listed = GrantsPendingForMeInput.model_validate(body)
+        answer = GrantsPendingForMeOutput(rows=self.requests[: listed.limit])
+        return httpx.Response(200, json=answer.model_dump(mode="json"))
+
 
 @pytest.fixture(autouse=True)
 def _clock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -234,6 +285,23 @@ def _run(capsys: pytest.CaptureFixture[str], *args: str, prog: str = "") -> tupl
 def _settle(op: str) -> str:
     """The header line of a kind no command reads: `loom call` on its settling op."""
     return f"  settle one with `python -m loom call {op} --namespace team --org acme` {SETTLE_HINT}"
+
+
+def _settled_by(words: str, kind: str, more: str) -> str:
+    """The header line of a kind the server CLI's own command settles."""
+    said = f"REF: a row's first cell, listed with `--kind {kind}`{more}"
+    return f"  settle one with `loom {words} --org acme` ({said})"
+
+
+def _server_parser() -> argparse.ArgumentParser:
+    """The server package's `loom`, which holds the SDK's commands and its own."""
+    from server.cli import app
+
+    parser = argparse.ArgumentParser(prog="loom")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    for add in app._SUBCOMMAND_BUILDERS:
+        add(sub)
+    return parser
 
 
 def _read(words: str, kind: str, more: str = "") -> str:
@@ -525,6 +593,63 @@ def test_json_prints_the_operations_answer(
     assert [k.kind for k in answer.kinds] == [k.kind for k in ROW_KINDS]
 
 
+def _request(namespace: str, subject: str) -> _PendingForMeEntry:
+    return _PendingForMeEntry(
+        namespace=namespace,
+        subject=subject,
+        current_role="viewer",
+        requested_role="writer",
+        pending_since=AT,
+    )
+
+
+def test_the_join_requests_that_wait_for_you_are_counted_last(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the requests the caller may decide are not counted on the last line with
+    the command that lists them, in this run's session, or are read for another org."""
+    requests = [_request("team", "bob@example.com"), _request("ops", "sa:coder")]
+    server = _wired(monkeypatch, tmp_path, _Server(requests=requests))
+    code, out, err = _run(capsys)
+    assert (code, err) == (0, "")
+    listing = "python -m loom namespace requests --org acme"
+    assert out.split("\n")[-2:] == [f"2 join requests wait for you: {listing}", ""]
+    listed = cli_commands.parsed(listing)
+    assert (listed.cmd, listed.action, listed.org) == ("namespace", "requests", "acme")
+    assert server.request_calls == [{"org": "acme", "namespace": "team", "limit": 500}]
+    server.requests = requests[:1]
+    _, out, _ = _run(capsys)
+    assert out.split("\n")[-2] == f"1 join request waits for you: {listing}"
+
+
+def test_no_line_counts_join_requests_when_none_waits_or_with_json(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server())
+    _, out, _ = _run(capsys)
+    assert "join request" not in out
+    server.requests = [_request("team", "bob@example.com")]
+    calls = len(server.request_calls)
+    code, out, err = _run(capsys, "--json")
+    assert (code, err) == (0, "") and "join request" not in out
+    assert len(server.request_calls) == calls
+
+
+def test_a_refused_read_of_the_join_requests_prints_the_worklist(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a refusal of the requests' read fails the command, hides the worklist or
+    is printed as no request waiting."""
+    refusal = (503, {"code": "BACKEND_UNAVAILABLE", "message": "grants could not be read"})
+    _wired(monkeypatch, tmp_path, _Server(requests_refusal=refusal))
+    code, out, err = _run(capsys)
+    assert code == 0 and out.startswith("conflict: 12 waiting") and "join request" not in out
+    assert err.splitlines()[-1] == (
+        "loom worklist: the join requests that wait for you could not be read "
+        "([BACKEND_UNAVAILABLE] grants could not be read)"
+    )
+
+
 def test_a_kind_the_server_does_not_know_exits_1(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -565,6 +690,9 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         if k.kind in READS:
             words, more = READS[k.kind]
             assert headers[k.kind][2:] == [_read(words, k.kind, more)]
+        elif k.kind in SETTLES:
+            words, more = SETTLES[k.kind]
+            assert headers[k.kind][2:] == [_settled_by(words, k.kind, more)]
         else:
             assert headers[k.kind][2:] == [_settle(k.settle_op)]
     assert headers["conflict"][2] == (
@@ -587,9 +715,18 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         "  read one with `python -m loom suites show REF --namespace team --org acme`"
         " (REF: a row's first cell, listed with `--kind suite_draft`)"
     )
-    # Eleven kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 11
+    # Twelve kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 12
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
+    # A settle command is the server CLI's, for a kind no command reads.
+    assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
+    # A read command still reads: not the server CLI's command, not an update, and no
+    # `loom call` of an op that settles a kind.
+    settle_ops = {k.settle_op for k in KINDS if k.settle_op}
+    for words, _ in cli_worklist.READ_COMMANDS.values():
+        first, *rest = words.split()
+        assert first != "knowledge" and "update" not in rest, words
+        assert first != "call" or rest[0] not in settle_ops, words
     # The drafts are read among the curator's, not among every producer's candidates.
     drafts = cli_worklist.READ_COMMANDS[CURATOR_DRAFT_KIND][0].split()
     assert drafts[drafts.index("--source-kind") + 1] == CURATOR_DRAFT_KIND
@@ -614,22 +751,82 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
     )
 
 
+def test_link_suggestion_names_the_read_with_its_hash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the suggestions' header names no read that holds the hash an accept
+    takes, or sends the reader to the settling op, whose accept no worklist row can fill."""
+    _wired(monkeypatch, tmp_path, _Server(kinds=KINDS))
+    code, out, err = _run(capsys, "-v")
+    assert (code, err) == (0, "")
+    (_, _, read) = _headers(out)["link_suggestion"]
+    assert read.startswith(
+        "  read one with `python -m loom call memory.suggestions limit:=100 --namespace team"
+        " --org acme` ("
+    )
+    assert "content_sha256" in read and "approved_sha256" in read
+    assert "settle one" not in read
+
+
+@pytest.mark.parametrize(
+    ("paused", "line"),
+    [
+        (
+            "cost_cap",
+            "  Suggestions are paused: this namespace's spend over the last 24 hours, by"
+            " suggestions or other work, has reached the limit for suggestions. They resume as"
+            " that spend ages out; a namespace admin can raise daily_cost_cap_usd.",
+        ),
+        ("off", "  Suggestions are off here, for this namespace or for this deployment."),
+        # A reason a later server answers.
+        ("later_reason", "  Suggestions are paused."),
+    ],
+)
+def test_paused_reason_prints_its_sentence(
+    paused: str,
+    line: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when a paused kind does not say why under its command, says it in other
+    words, or when another kind says it. A kind that is not paused says nothing more
+    (`test_link_suggestion_names_the_read_with_its_hash`)."""
+    _wired(monkeypatch, tmp_path, _Server(kinds=KINDS, paused=paused))
+    code, out, err = _run(capsys, "-v")
+    assert (code, err) == (0, "")
+    headers = _headers(out)
+    assert headers["link_suggestion"][3:] == [line]
+    assert [k for k, lines in headers.items() if line in lines] == ["link_suggestion"]
+
+
 def test_the_commands_it_prints_parse(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a header names a command, a subcommand or a flag the parser of this
-    build refuses."""
+    build refuses: the SDK's for a command it prints as it was run, the server CLI's for
+    a settle command of that CLI's own."""
     _wired(monkeypatch, tmp_path, _Server(kinds=KINDS))
     code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     parser = cli.build_parser("loom")
-    stand_ins = {"KIND": "memory", "N": "1"}
+    stand_ins = {"KIND": "memory", "N": "1", "SOURCE": "chat"}
     parsed = {}
     for kind, command in zip(_headers(out), _commands(out), strict=True):
         words = shlex.split(command)
+        given = [stand_ins.get(w, w.replace("REF", "x")) for w in words]
+        if kind in SETTLES:
+            assert words[0] == "loom"
+            args = _server_parser().parse_args(given[1:])
+            assert (args.org, args.namespace, args.name) == ("acme", "team", "chat")
+            # No attestation: the server CLI answers with the notice and the command that
+            # confirms it, pinned to that notice's SHA-256.
+            assert not args.members_notified and args.confirm_channel == ["x"]
+            parsed[kind] = (args.cmd, args.subcommand, args.source_command)
+            continue
         assert words[:3] == ["python", "-m", "loom"]
         # A refused command line raises SystemExit here.
-        args = parser.parse_args([stand_ins.get(w, w.replace("REF", "x")) for w in words[3:]])
+        args = parser.parse_args(given[3:])
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {
@@ -643,6 +840,7 @@ def test_the_commands_it_prints_parse(
         "skill_draft": ("skill", "show"),
         "suite_draft": ("suites", "show"),
         "correction": ("corrections", "show"),
+        "channel_pending_notice": ("knowledge", "source", "update"),
     }
     assert parsed == {k.kind: named.get(k.kind, ("call", None)) for k in KINDS}
 
@@ -1161,6 +1359,51 @@ def test_an_upstream_set_aside_prints_as_words_with_its_keep_call(
         f"      settle: {link} from_key=decisions/ledger to_key=hyp/ledger-latency"
         " relation=depends_on reaffirm:=true",
         "",
+    ]
+
+
+def test_a_reinstated_upstream_prints_a_restore_beside_its_settle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        _upstream_entry("decisions/ledger", "hyp/ledger-latency", "reinstated", flagged=2),
+        _upstream_entry(
+            "decisions/cache", "hyp/ledger-latency", "reinstated", flagged=2, user_id="ada"
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(
+        capsys, "--kind", "upstream_changed", "--server", "http://example.invalid"
+    )
+    assert (code, err) == (0, "")
+    session = "--org acme --server http://example.invalid"
+    link = f"python -m loom call memory.link --namespace team {session}"
+    aside = f"python -m loom call memory.set_aside --namespace team {session}"
+    keep = "to_key=hyp/ledger-latency relation=depends_on reaffirm:=true"
+    # The settle keeps each memory set aside; the restore brings it back.
+    assert out.split("\n")[-9:] == [
+        "upstream_changed: 1 of 1 changed upstream",
+        "  hyp/ledger-latency reinstated 2027-01-12 by human:ana: 2 memories rest on it",
+        "    decisions/ledger  depends_on  by sre-agent",
+        f"      settle: {link} from_key=decisions/ledger {keep}",
+        f"      restore: {aside} memory_key=decisions/ledger restore:=true",
+        "    decisions/cache  depends_on  by sre-agent, user ada",
+        f"      settle: {link} from_key=decisions/cache {keep}",
+        # A user's row is restored by a call that acts as that user.
+        f"      restore: {aside} memory_key=decisions/cache user_id=ada restore:=true",
+        "",
+    ]
+    parser = cli.build_parser("loom")
+    sent = []
+    for line in out.split("\n"):
+        if line.startswith("      restore: "):
+            args, extra = parser.parse_known_args(shlex.split(line.split(": ", 1)[1])[3:])
+            cli._take_tokens(parser, args, extra)
+            assert (args.target, args.namespace) == ("memory.set_aside", "team")
+            sent.append(args.body)
+    assert sent == [
+        {"memory_key": "decisions/ledger", "restore": True},
+        {"memory_key": "decisions/cache", "user_id": "ada", "restore": True},
     ]
 
 

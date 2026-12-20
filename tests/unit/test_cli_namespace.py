@@ -9,8 +9,11 @@ of a stored object, sends a null or a `tag_registry` the operation would not sto
 printed, sends a prefix change from a shell with no terminal, or exits 0 for a field the
 server did not apply; when `tune` sends a draft's text, a draft the operation does not
 apply or the drafts of another namespace; when `join` asks for another role than the one
-named, viewer by default, or prints a waiting request as a role held; and when `--json`
-prints anything but what the server answered.
+named, viewer by default, or prints a waiting request as a role held; when `requests`
+prints a first join as a role held, hides a namespace with no admin or names no command
+that decides a request; when `approve` or `deny` sends another decision, subject or role
+than the one named, or exits 0 when no request waited; and when `--json` prints anything
+but what the server answered.
 """
 
 from __future__ import annotations
@@ -18,17 +21,18 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 import shlex
 import stat
 import time
 from collections import Counter
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_namespace
+from loom import cli, cli_namespace, cli_proposals
 from loom.cli_apply import APPLY_HINT
 from pydantic import BaseModel, ValidationError
 
@@ -49,6 +53,14 @@ from server.identity.api.models import (
     _MineEntry,
     _NamespaceEntry,
 )
+from server.identity.api.models_collections import CollectionSettingsSetInput
+from server.identity.api.models_grants import (
+    GrantsApproveInput,
+    GrantsApproveOutput,
+    GrantsPendingForMeInput,
+    GrantsPendingForMeOutput,
+    _PendingForMeEntry,
+)
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneApplyInput,
     NamespaceTuneApplyOutput,
@@ -57,6 +69,7 @@ from server.identity.api.models_namespace_tune import (
     TuneProposal,
 )
 from tests.unit import cli_commands
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_cli_curator import _wired
 
 # The header over rows whose widest role and kind are `viewer` and `memory`.
@@ -72,6 +85,7 @@ GET, REGISTER = cli_namespace.GET_OP, cli_namespace.REGISTER_OP
 TUNE, TUNE_APPLY = cli_namespace.TUNE_OP, cli_namespace.TUNE_APPLY_OP
 MARK_SEEN, LIST = cli_namespace.MARK_SEEN_OP, cli_namespace.OP
 JOIN = cli_namespace.JOIN_OP
+PENDING, DECIDE = cli_namespace.PENDING_OP, cli_namespace.DECIDE_OP
 MANUAL = {"mode": "manual", "min_passes": 2, "max_fails": 0, "reject_after_fails": 0}
 # A registered namespace, as the fields of the `namespace.get` answer.
 STORED: dict[str, Any] = {
@@ -220,6 +234,9 @@ class _Server:
         self.results: list[dict[str, Any]] = []
         self.rows: list[dict[str, Any]] = []
         self.joined: dict[str, Any] = {"joined": True, "status": "active"}
+        self.pending: list[dict[str, Any]] = []
+        # The role a decided request has; None when no request of the subject waits.
+        self.decided: str | None = "writer"
         self.refusals: dict[str, tuple[int, dict[str, Any]]] = {}
         self.extra: dict[str, dict[str, Any]] = {}
         self.without: dict[str, tuple[str, ...]] = {}
@@ -256,6 +273,20 @@ class _Server:
             asked = NamespaceJoinInput.model_validate(body)
             fields = {"role": asked.role, **self.joined}
             return NamespaceJoinOutput(namespace=asked.namespace, joined_at=SEEN_AT, **fields)
+        if op == PENDING:
+            listed = GrantsPendingForMeInput.model_validate(body)
+            rows = [_PendingForMeEntry(**row) for row in self.pending[: listed.limit]]
+            return GrantsPendingForMeOutput(rows=rows)
+        if op == DECIDE:
+            decided = GrantsApproveInput.model_validate(body)
+            role = (decided.role or self.decided) if self.decided else None
+            return GrantsApproveOutput(
+                subject=decided.subject,
+                namespace=decided.namespace,
+                decision=decided.decision,
+                role=role,
+                decided_at=SEEN_AT,
+            )
         assert op == LIST, op
         NamespaceListMineInput.model_validate(body)
         return NamespaceListMineOutput(rows=self.rows)
@@ -329,12 +360,16 @@ def test_the_command_is_in_both_command_lists() -> None:
         "tune support",
         "take-up support",
         "join support",
+        "requests",
+        "approve support bob@example.com",
+        "deny support bob@example.com",
     ):
         parsed = parser.parse_args(["namespace", *action.split()])
         assert parsed.action == action.split()[0]
     said = SDK_COMMANDS["namespace"]
     assert len(said) <= 200
-    assert all(part in said for part in ("settings", "tune drafts", "take a namespace up"))
+    parts = ("settings", "tune drafts", "take a namespace up", "join requests")
+    assert all(part in said for part in parts)
 
 
 def test_list_prints_the_column_from_the_served_field(
@@ -1448,6 +1483,117 @@ def test_a_refused_join_exits_1(server: _Server, capsys: pytest.CaptureFixture[s
     assert err == "loom namespace: [AUTH_INSUFFICIENT] support takes no join\n"
 
 
+# Two requests as `grants.pending_for_me` serves them, newest first: a member's request
+# for more, and a first join on a namespace with no admin, whose row carries the role
+# asked for as its current role.
+WAITING_SINCE = "2027-01-15T10:00:00"
+REQUESTS = [
+    {
+        "namespace": "support",
+        "subject": "bob@example.com",
+        "current_role": "viewer",
+        "requested_role": "writer",
+        "pending_since": WAITING_SINCE,
+    },
+    {
+        "namespace": "agt-team2",
+        "subject": "sa:coder2",
+        "current_role": "viewer",
+        "requested_role": "viewer",
+        "pending_since": "2027-01-12T12:00:00",
+        "has_admin": False,
+    },
+]
+
+
+def test_requests_lists_what_waits_for_you_and_how_to_decide_one(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `requests` prints a first join as a role held, leaves out a namespace with
+    no admin, names no command that decides the first request, or prints with `--json`
+    anything but the answer."""
+    now = datetime(2027, 1, 15, 12, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(cli_proposals.time, "time", ManualClock(now).time)
+    server.pending = REQUESTS
+    code = cli.main(["namespace", "requests", "--org", "acme"])
+    printed = capsys.readouterr()
+    assert (code, printed.err) == (0, "")
+    assert printed.out.split("\n") == [
+        "NAMESPACE  SUBJECT          ASKS FOR  HOLDS   WAITING",
+        "support    bob@example.com  writer    viewer  2h",
+        "agt-team2  sa:coder2        viewer    none    3d",
+        "agt-team2 has no admin: its requests wait on the org's admins.",
+        "Approve one: loom namespace approve support bob@example.com --org acme",
+        "Deny one: loom namespace deny support bob@example.com --org acme",
+        "",
+    ]
+    assert server.calls == [(PENDING, {"org": "acme", "limit": 500})]
+    code = cli.main(["namespace", "requests", "--org", "acme", "--json"])
+    assert code == 0 and json.loads(capsys.readouterr().out) == server.answers[-1]
+    server.pending = []
+    code = cli.main(["namespace", "requests", "--org", "acme"])
+    assert (code, capsys.readouterr().out) == (0, "No join request waits for you in acme.\n")
+
+
+def test_the_commands_requests_prints_decide_the_first_request(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a printed command does not parse to the namespace and the subject of the
+    first request, in the run's org."""
+    server.pending = REQUESTS
+    cli.main(["namespace", "requests", "--org", "acme"])
+    lines = capsys.readouterr().out.split("\n")
+    for verb in ("approve", "deny"):
+        printed = next(line for line in lines if line.startswith(f"{verb.capitalize()} one: "))
+        parsed = cli_commands.parsed(printed.partition(": ")[2])
+        assert (parsed.action, parsed.namespace, parsed.subject) == (
+            verb,
+            "support",
+            "bob@example.com",
+        )
+        assert parsed.org == "acme"
+
+
+def test_approve_and_deny_send_the_decision_on_the_named_request(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `approve` or `deny` sends another decision, subject or role than the one
+    named, or says another outcome than the answer's."""
+    code, out, err = _run(capsys, "approve", "support", "bob@example.com")
+    assert (code, out, err) == (0, "Approved: bob@example.com holds writer on support.\n", "")
+    code, out, _ = _run(capsys, "approve", "support", "bob@example.com", "--role", "viewer")
+    assert (code, out) == (0, "Approved: bob@example.com holds viewer on support.\n")
+    code, out, _ = _run(capsys, "deny", "support", "bob@example.com")
+    assert (code, out) == (0, "Denied bob@example.com's request for writer on support.\n")
+    code, out, _ = _run(capsys, "deny", "support", "bob@example.com", "--json")
+    assert code == 0 and json.loads(out) == server.answers[-1]
+    asked = {**SUPPORT, "subject": "bob@example.com"}
+    assert server.calls == [
+        (DECIDE, {**asked, "decision": "approve"}),
+        (DECIDE, {**asked, "decision": "approve", "role": "viewer"}),
+        (DECIDE, {**asked, "decision": "reject"}),
+        (DECIDE, {**asked, "decision": "reject"}),
+    ]
+    with pytest.raises(SystemExit):
+        cli.build_parser("loom").parse_args(["namespace", "deny", "support", "bob", "--role", "x"])
+
+
+def test_a_decision_with_no_request_waiting_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a decision on a subject with no request waiting exits 0 or names no way to
+    list the requests that wait."""
+    server.decided = None
+    code, out, err = _run(capsys, "approve", "support", "bob@example.com")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom namespace approve: no request of bob@example.com waits on support; nothing "
+        "changed (`loom namespace requests --org acme` lists the requests)\n"
+    )
+    code, out, _ = _run(capsys, "deny", "support", "bob@example.com", "--json")
+    assert code == 1 and json.loads(out)["role"] is None
+
+
 def test_the_commands_the_output_prints_parse(
     server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1538,3 +1684,137 @@ def test_the_help_names_the_settings_and_the_two_forms_of_tune(
         assert name in helps["set"], name
     for said in ("--from", "--only", "--out", "namespace.tune_apply"):
         assert said in helps["tune"], said
+
+
+ANA = '["Ana Ruiz <ana@example.com>"]'
+PREVIEW_SHA = "a" * 64
+PREVIEW = {
+    "meeting_maps": 3,
+    "held": 1,
+    "mirrored": True,
+    "added": 1,
+    "removed": 0,
+    "preview_sha256": PREVIEW_SHA,
+}
+
+
+def _previewing(server: _Server) -> None:
+    server.registered = {"registered": False, "updated_at": READ_AT, "attribution_preview": PREVIEW}
+
+
+def test_an_opt_out_change_sends_its_dry_run_and_prints_the_line_that_applies_it(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without --apply the command sends the previewed field alone, as a dry run, prints
+    the counts, and a run of its apply line confirms the change with the other settings
+    given."""
+    _previewing(server)
+    code, out, err = _run(
+        capsys, "set", "support", f"attribution_opt_out_add:={ANA}", "retention_days=30"
+    )
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[:4] == [
+        "dry run of namespace.register for support:",
+        "3 stored meeting maps name these people; nothing was written.",
+        "1 held by a legal hold is rewritten when it is released.",
+        "Maps in mirrored copies are rewritten too, not counted.",
+    ]
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    added = {"attribution_opt_out_add": ["Ana Ruiz <ana@example.com>"]}
+    assert server.calls == [
+        (GET, SUPPORT),
+        (REGISTER, {**SUPPORT, **owner, **added, "dry_run": True}),
+    ]
+    apply = lines[4].removeprefix("apply: ")
+    assert lines[4].startswith("apply: loom namespace set support --org acme ") and lines[5:] == [
+        ""
+    ]
+    assert f"preview_sha256={PREVIEW_SHA}" in apply and apply.endswith(" --apply")
+
+    server.registered["attribution_preview"] = {**PREVIEW, "preview_sha256": ""}
+    assert cli.main(shlex.split(apply)[1:]) == 0
+    out = capsys.readouterr().out.split("\n")
+    assert out[0] == "sent namespace.register for support:"
+    assert out[-2] == "3 stored meeting maps are rewritten."
+    confirm = {"preview_sha256": PREVIEW_SHA, "dry_run": False}
+    sent = {**SUPPORT, **owner, "retention_days": 30, **added, **confirm}
+    assert server.calls[-1] == (REGISTER, sent)
+
+
+def test_an_opt_out_dry_run_with_json_prints_the_answer_and_the_apply_line_apart(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _previewing(server)
+    code, out, err = _run(
+        capsys, "set", "support", "attribution_opt_out_remove=ana@example.com", "--json"
+    )
+    assert code == 0 and json.loads(out) == server.answers[-1]
+    assert err.startswith("apply: loom namespace set support --org acme ") and err.endswith(
+        " --apply\n"
+    )
+
+
+def test_an_opt_out_change_is_not_sent_without_its_preview(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _refused(
+        capsys, "set", cli_namespace._NEEDS_PREVIEW, f"attribution_opt_out_add:={ANA}", "--apply"
+    )
+    _refused(capsys, "set", cli_namespace._CONFIRMS_NOTHING, f"preview_sha256={PREVIEW_SHA}")
+    assert server.calls == []
+
+
+def test_a_namespace_that_changed_since_the_dry_run_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said = "The namespace changed since the dry run; run it again and confirm the new counts."
+    server.refusals[REGISTER] = (
+        409,
+        {"code": "PRECONDITION_FAILED", "reason": "preview_changed", "message": said},
+    )
+    tokens = (f"attribution_opt_out_add:={ANA}", f"preview_sha256={PREVIEW_SHA}", "--apply")
+    code, out, err = _run(capsys, "set", "support", *tokens)
+    assert (code, out) == (1, "") and said in err
+
+
+def test_a_server_that_answers_no_preview_changed_nothing_and_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = _run(capsys, "set", "support", f"attribution_opt_out_add:={ANA}")
+    assert (code, out) == (1, "")
+    assert err == f"loom namespace set: {cli_namespace._NO_PREVIEW}\n"
+
+
+def test_the_commands_an_mcp_refusal_names_for_the_opt_out_parse() -> None:
+    """The commands the MCP refusal of an opt-out list names run as written: the CLI
+    reads their tokens as the op's fields."""
+    from server.transport import mcp_op
+
+    commands = re.findall(r"`(loom [^`]+)`", mcp_op._ATTRIBUTION_OPT_OUT)
+    filled = {"<ns>": "support", "<org>": "acme", "<collection>": "col-plans"}
+    for hole, value in filled.items():
+        commands = [command.replace(hole, value) for command in commands]
+    set_line, call_line = commands
+    named = cli_commands.parsed(set_line)
+    assert (named.action, named.namespace, named.org) == ("set", "support", "acme")
+    assert named.token_fields == {"attribution_opt_out_add": ["Name <email>"]}
+    called = cli_commands.parsed(call_line)
+    assert called.target == "collection.settings_set"
+    assert CollectionSettingsSetInput.model_validate(called.body).dry_run
+    assert called.body == {
+        "org": "acme",
+        "namespace": "col-plans",
+        "attribution_opt_out_add": ["Name <email>"],
+        "dry_run": True,
+    }
+
+
+def test_the_set_help_names_the_two_steps_of_an_opt_out_change(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["namespace", "set", "--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    for said in ("attribution_opt_out_add", "attribution_opt_out_remove", "preview_sha256"):
+        assert said in shown, said

@@ -388,14 +388,11 @@ What a client gets with and without a plugin is in
   it, and one whose `namespace` is optional runs org-wide in that org. A namespace refusal
   there names the grant to request, never omitting the namespace. A call with no token,
   on a single-user server, takes the install's namespace whatever org it names, as over
-  HTTP, except a `code.*` or `tracker.*` call, which takes neither the install's
-  namespace nor, where its `org` is optional, its org. `code.*` calls resolve to the
-  code plane instead. A `tracker.*` call whose `org` is optional and that names none
-  acts in the tracker org, as over HTTP: `LOOM_TRACKER_ORG`, else `LOOM_CODE_ORG`.
-  With neither setting, a token's call gets the caller's org, as other ops do. A
-  `tracker.*` op whose `org` is required (`tracker.source.*`, `tracker.contract`) gets
-  the caller's org (over HTTP the call must name it); with no token, the tracker org
-  where one is set, where its sources live. A tracker tool lists its `namespace` as
+  HTTP, except a `code.*` call, which takes neither the install's namespace nor,
+  where its `org` is optional, its org, and resolves to the code plane instead, and a
+  `tracker.*` call, which takes the install's org but never its namespace. A
+  `tracker.*` call that names no org acts in the caller's org, as other ops do, since a
+  tracker namespace belongs to one org. A tracker tool lists its `namespace` as
   required and takes no default one, as over HTTP: it names a tracker index. On
   the `assistant` toolset a read that names no `namespace` or no `agent`
   follows that toolset's rules (see [The assistant toolset](#the-assistant-toolset)). An `org`
@@ -458,6 +455,9 @@ What a client gets with and without a plugin is in
   refused on the name as given. Over HTTP a namespace is taken as given, but for a branch spelled
   `<repository or namespace>@<branch>`, which a code call resolves on both transports
   (`UNKNOWN_BRANCH` for a branch the caller cannot read, with the branches it can).
+  A repository or a `<repository>@<branch>` spelled in `namespace` is at most 128
+  characters, as every namespace a call names is; a call past that sends the namespace
+  or the repository's short name.
 - **Implicit run.** One run per (org, token subject, pinned end user, session), begun in the
   run ledger by the session's first run-scoped tool call and filed in the
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
@@ -547,12 +547,20 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
-`loom_search` passes a document search its query, `top_k`, `tags`, `namespace_scope`,
-`include_turns`, `since` and `until` ([a date window](../features/unified-search.md#a-date-window)).
-No listing names `namespace_scope` or `include_turns`, and a toolset with a `coding` part
-does not list `since` and `until`; a call that sends any of them is served. Passages
-filtered by a document's folder, format, block type or every one of several tags come
-from `knowledge.search`, called by name through `loom_op` on a curated listing.
+`loom_search` passes a document search its query, `top_k`, `tags`, `tags_every`,
+`exclude_tags`, `namespace_scope`, `include_turns`, `since` and `until`
+([a date window](../features/unified-search.md#a-date-window),
+[tag filters](../features/unified-search.md#tag-filters)). No listing names
+`namespace_scope` or `include_turns`, a toolset with a `coding` part does not list
+`since` and `until`, and one with a `coding` or `tasks` part does not list `tags_every`
+and `exclude_tags`; a call that sends any of them is served. Passages filtered by a
+document's folder, format or block type come from `knowledge.search`, called by name
+through `loom_op` on a curated listing; a listing without `tags_every` sends documents
+carrying every one of several tags there too.
+
+`live_deadline_ms` gives `live` its time
+([live connected sources](../features/unified-search.md#live-connected-sources)). A toolset
+with a `coding` or `tasks` part does not list it; a call that sends it is served.
 
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
@@ -750,7 +758,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   `namespace.worklist` runs with `limit: 5`, whatever the call sends, and lists one kind
   a call: its listing offers no `limit` and shows `kinds` as an array of at most one name.
   A call that names no kind answers every kind's `total` and no rows, a call that names
-  one kind adds five of its rows, and a call that names two is refused with
+  one kind adds up to five of its rows, as many as fit
+  `LOOM_ASSISTANT_MAX_TOOL_RESULT_CHARS` (rows dropped to fit mark the kind `truncated`),
+  and a call that names two is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
   `memory.search`, which the other listings leave to `loom_search`, and
   `knowledge.search`, which `all` and `readonly` list and the other listings call by
@@ -836,12 +846,17 @@ arguments."` followed by each field error, every unknown key with the field
   `NAMESPACE_NOT_ACCESSIBLE`. On a code or tracker namespace, or a shared
   collection (not someone else's personal one), the refusal says how to get access.
   A mirror's or code store's name (`acl-` or `crs-` and 24 hex digits) takes no grant,
-  so its refusal gives the reason HTTP gives and no way in. A `namespace` argument
-  too long to be listed (past the bound of a name under Transport errors) is refused
-  `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops the argument,
-  before any grant is read, as `namespace (name not shown) is not in your accessible list.`
-  with no `namespace` field and no `next` step: a namespace is named by its name, at most
-  128 characters.
+  so its refusal gives the reason HTTP gives and no way in. A
+  `namespace`, `from_namespace`, `to_namespace` or `target_namespace` argument longer than
+  128 characters, or an `org` or `from_org` longer than 2,048 UTF-8 bytes, is refused
+  `VALIDATION_FAILED` on every tool, `loom_search` and `loom_op` included, before the
+  routing and the screen: `field` names the argument and the message gives the size sent
+  and the bound, never the name. A `namespace` argument that is not a string and whose
+  text is too long to be listed (past the bound of a name under Transport errors) is
+  refused `NAMESPACE_NOT_ACCESSIBLE` on every tool but `loom_search`, which drops the
+  argument, before any grant is read, as
+  `namespace (name not shown) is not in your accessible list.` with no `namespace` field
+  and no `next` step: a namespace is named by its name, at most 128 characters.
 - **Transport errors** stay JSON-RPC errors: parse error `-32700`, invalid
   request `-32600` (an auth refusal carries its HTTP status; a malformed request or a
   batch outside 1 to 64 answers 200), method not found `-32601`, unsupported
@@ -907,14 +922,23 @@ cause and fix, is in the [errors reference](./errors.md).
   without the session the handshake would have opened. An `initialize` sent with no
   verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.
-- **Idempotency**: MCP has no idempotency header, so an idempotent op takes
-  `_idempotency_key` (or `idempotency_key`) in its arguments. It is removed
-  before validation and replays exactly as the HTTP `Idempotency-Key` does: only
-  after authorization, and only to the caller that stored it (its org, subject and
-  pinned end user). A stored answer is served once the caller holds each role the first
-  call's handler was admitted at on a namespace, and that of a call addressed by a row's
-  id once the caller also holds the op's role on the namespace that held the row;
-  otherwise the call runs and its result carries no `_meta.idempotentReplay`.
+- **Idempotency**: MCP has no idempotency header, so every op but one of kind `read`,
+  `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or
+  `idempotency_key`) in its arguments. It is removed before validation and replays
+  exactly as the HTTP `Idempotency-Key` does: only after authorization, and only to the
+  caller that stored it (its org, subject and pinned end user). A keyed call whose stored
+  answer cannot be read, or that has none and cannot take its in-progress claim, fails
+  closed (under the Postgres memory authority, so does one Postgres cannot answer): a
+  JSON-RPC error whose `data` holds `code: "BACKEND_UNAVAILABLE"`, `status: 503`,
+  `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
+  again with the same key. A stored answer needs no claim, so it is still served while
+  only the claim store is down, once the caller holds each role the first call's
+  handler was admitted at on a namespace, and that of a call addressed by a row's id
+  once the caller also holds the op's role on the namespace that held the row;
+  otherwise the call runs and its result carries no `_meta.idempotentReplay`. A
+  duplicate sent while the first call with the key still runs is a tool result with
+  `isError: true` whose `structuredContent` holds `code: "IDEMPOTENT_IN_PROGRESS"`,
+  `in_progress: true` and `retry_after_s: 1`.
 
 ## Exporting the action schema
 

@@ -432,7 +432,7 @@ async def test_a_parked_delivery_is_released_with_its_attempts_at_0(stores: None
 async def test_two_processes_share_the_lane_slots(
     stores: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def lane_pass(*, outage: bool = False) -> pg_delivery.LanePass:
+    async def lane_pass(*, outage: bool = False, lane: int = 0) -> pg_delivery.LanePass:
         return pg_delivery.LanePass()
 
     monkeypatch.setattr(pg_delivery, "lane_pass", lane_pass)

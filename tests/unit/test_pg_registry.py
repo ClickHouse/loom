@@ -59,6 +59,14 @@ def _postgres_columns() -> dict[str, str]:
             out[column] = m.group(2)
         elif line.startswith(" " * 8) and column:  # a column's CHECK on a line of its own
             out[column] += " " + line.strip().rstrip(",")
+    # Columns later files add, in file order, after the table's own.
+    for later in sorted(MIGRATION.parent.glob("*.sql")):
+        if later.name > MIGRATION.name:
+            for name, kind in re.findall(
+                r"ALTER TABLE loom\.namespaces ADD COLUMN IF NOT EXISTS (\w+) (.+?);",
+                later.read_text(),
+            ):
+                out[name] = kind
     return out
 
 
@@ -91,6 +99,17 @@ def test_the_head_is_keyed_and_indexed_as_its_readers_read_it() -> None:
     assert "namespaces_by_name ON loom.namespaces (namespace)" in sql
     assert "WHERE classification = 'restricted' OR join_policy = 'closed'" in sql
     assert "WHERE retention_days > 0 OR warm_days > 0" in sql
+
+
+def test_the_per_person_indexes_hold_what_the_reads_compare() -> None:
+    """An index on another expression than the reads' keys would never be used
+    (tests/integration/test_person_indexes_pg.py reads the plans)."""
+    sql = " ".join((MIGRATION.parent / "122_namespaces_person_indexes.sql").read_text().split())
+    for column in ("owner_email", "contact_email"):
+        assert f"ON loom.namespaces ({pg_registry.index_key(column)}) WHERE active;" in sql
+        key = pg_registry.index_key(pg_registry.folded(column))
+        assert f"ON loom.namespaces (org, {key});" in sql
+    assert f"USING gin ({pg_registry.index_keys('released_aliases')})" in sql
 
 
 def _row(**over: Any) -> dict[str, Any]:
@@ -379,12 +398,13 @@ async def test_an_account_write_waits_after_its_grant(
     # A slow sender never stops the owner's grant, nor a caller's later steps.
     from types import SimpleNamespace
 
-    from server.auth import self_signup
+    from server.auth import namespace_rows, self_signup
 
     async def grant(org: str, namespace: str, subject: str, **k: Any) -> None:
         owing.steps.append("grant")
 
     monkeypatch.setattr(self_signup, "pg", SimpleNamespace(enabled=lambda: True))
+    monkeypatch.setattr(namespace_rows, "pg", SimpleNamespace(enabled=lambda: True))
     monkeypatch.setattr(self_signup, "insert_owner_grant", grant)
     account = {"org": "acme", "subject": "alice", "contact_email": "", "ch": object()}
     await self_signup.provision_account(namespace="alice", index_role="", **account)
@@ -456,6 +476,30 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     assert versioned.rstrip().endswith(
         "WHERE n.updated_at < EXCLUDED.updated_at RETURNING namespace"
     )
+
+
+async def test_an_edit_serves_on_a_head_a_later_build_added_a_column_to(
+    owing: _Owing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an edit reads the head row whole: the column a later build's migration
+    added, which this build does not know, would be refused on the write back."""
+    stored = {**pg_registry.head_values(_row(title="old")), "later_column": "theirs"}
+    upserts: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        listed = sql.removeprefix("SELECT ").split(" FROM ", 1)[0]
+        names = [*pg_registry.NAMES, "later_column"] if listed == "*" else listed.split(", ")
+        return {c: stored.get(c) for c in names}  # a column never set reads NULL
+
+    async def execute(sql: str, *args: Any) -> None:
+        upserts.append(sql)
+
+    monkeypatch.setattr(owing, "fetchrow", fetchrow)
+    monkeypatch.setattr(owing, "execute", execute)
+    written = await pg_registry.change("acme", "ns", lambda held: held and {**held, "title": "new"})
+    assert written is not None and written["title"] == "new" and "later_column" not in written
+    # the upsert names only this build's columns, so the later one keeps its stored value
+    assert len(upserts) == 1 and "later_column" not in upserts[0]
 
 
 async def test_the_restore_rebuild_passes_the_mirror_guard(
@@ -715,3 +759,48 @@ async def test_a_failed_read_after_a_move_does_not_stand_in(head: dict[str, Any]
     grant_cache._marks[("acme", grant_cache.NAMESPACES)] = 7
     with pytest.raises(ClassificationUnavailable):
         await namespace_classification.is_restricted("acme", "secret")
+
+
+async def test_the_restricted_sets_of_several_orgs_are_the_head_of_each(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    restricted = {"acme": ["secret"], "globex": [], "initech": ["plans"]}
+
+    async def select(columns: Any, where: str, org: str, *names: Any) -> list[dict[str, Any]]:
+        if head["fail"]:
+            raise ConnectionError("postgres is down")
+        return [
+            {"namespace": ns, "classification": "restricted", "join_policy": "open"}
+            for ns in restricted[org]
+        ]
+
+    monkeypatch.setattr(namespace_classification.pg_registry, "select", select)
+    assert await namespace_classification.restricted_sets(["acme", "globex", "acme"]) == {
+        "acme": frozenset({"secret"}),
+        "globex": frozenset(),
+    }
+    # An org with no snapshot and an unreadable head refuses the read of them all.
+    head["fail"] = True
+    with pytest.raises(ClassificationUnavailable):
+        await namespace_classification.restricted_sets(["acme", "initech"])
+
+
+async def test_the_heads_of_several_orgs_are_read_a_bounded_number_at_once(
+    head: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each org's head is a statement on the Postgres pool: one read of the restricted
+    sets of several orgs reads `_HEADS_AT_ONCE` heads at a time, not all of them at once."""
+    running = peak = 0
+
+    async def select(columns: Any, where: str, org: str, *names: Any) -> list[dict[str, Any]]:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        return []
+
+    monkeypatch.setattr(namespace_classification.pg_registry, "select", select)
+    orgs = [f"org-{i:02}" for i in range(3 * namespace_classification._HEADS_AT_ONCE)]
+    assert await namespace_classification.restricted_sets(orgs) == dict.fromkeys(orgs, frozenset())
+    assert peak == namespace_classification._HEADS_AT_ONCE

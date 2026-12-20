@@ -97,7 +97,8 @@ FIELD_NAMES = {
 }
 
 # Enums a newer server adds values to that a client still reads: a value this build
-# does not know reads as `Unknown` instead of failing the whole response.
+# does not know reads as `Unknown`, the enum's own where it has one, instead of failing
+# the whole response.
 OPEN_ENUMS = frozenset(
     {
         "ChainNodeDirection",
@@ -108,6 +109,9 @@ OPEN_ENUMS = frozenset(
         "KindAssessmentOutcome",
         "KindAssessmentSource",
         "KindStateKind",
+        "KnowledgeSourceRateState",
+        "LiveSourceOutcomeStatus",
+        "OpsIncidentKind",
         "SessionBriefCloseOutputState",
         "SetAsideReason",
         "SettledNoteChange",
@@ -446,9 +450,13 @@ class Emitter:
                 for n, v in zip(names, values, strict=True)
             ]
             if hint in OPEN_ENUMS:
+                # serde takes `other` on the last variant alone: the wire's own `unknown`
+                # moves there, else a variant is added for it.
                 if "Unknown" in names:
-                    raise ValueError(f"{hint}: an open enum needs the Unknown variant free")
-                variants.append("#[serde(other)]\nUnknown,")
+                    variants.append(variants.pop(names.index("Unknown")))
+                    variants[-1] = "#[serde(other)]\n" + variants[-1]
+                else:
+                    variants.append("#[serde(other)]\nUnknown,")
             self.declarations[hint] = (
                 "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]\n"
                 f"#[non_exhaustive]\npub enum {hint} {{\n" + "\n".join(variants) + "\n}"
@@ -789,6 +797,13 @@ def operation_facts() -> str:
     return "\n".join(facts)
 
 
+def no_replay_ops() -> str:
+    from server.operations.registry import ALL_OPERATIONS
+
+    names = sorted(op.name for op in ALL_OPERATIONS if not op.replays)
+    return "\n".join(f"{rust_string(name)}," for name in names)
+
+
 def namespace_hint_exclusions() -> str:
     from server.operations.registry import ALL_OPERATIONS
 
@@ -899,6 +914,11 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "/// on its own refuses each of them once its session protection store reads protected.\n"
         "pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in session_content_ops())
+        + "\n];\n"
+        + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
+        "/// keyed call, so a resend under the same key runs the operation again.\n"
+        "pub(crate) const NO_REPLAY_OPS: &[&str] = &[\n"
+        + no_replay_ops()
         + "\n];\n"
         + "\npub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[\n"
         + namespace_hint_exclusions()

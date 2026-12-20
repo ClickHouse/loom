@@ -14,6 +14,11 @@ USER, GROUP, AGENT = "user:", "group:", "agent:"
 PRINCIPAL_PREFIXES = (USER, GROUP, AGENT)
 EVERYONE = "everyone"
 SERVICE_ACCOUNT = "sa:"
+# How a receipt or a ledger row names an upstream user a trusted caller reported as no Loom
+# user (`X-Loom-Unmapped-Person`): never a Loom user id, so no token subject spells it.
+UNMAPPED = "unmapped:"
+# What no Loom token's subject starts with (`is_reserved_subject`).
+RESERVED_PREFIXES = (*PRINCIPAL_PREFIXES, UNMAPPED)
 # Subjects with one spelling: service accounts and these principals.
 ONE_SPELLING = (SERVICE_ACCOUNT, *PRINCIPAL_PREFIXES)
 # The form of a principal id, for the readers that match it in a statement too.
@@ -36,8 +41,8 @@ def principal_id(value: str, prefix: str) -> str:
 
 # Why a Loom token refuses a subject `is_reserved_subject` holds.
 RESERVED_SUBJECT = (
-    "a token subject may not be a grant principal (user:, group:, agent:, everyone), "
-    "nor end in one after a '/'"
+    "a token subject may not be a grant principal (user:, group:, agent:, everyone) "
+    "or an unmapped person (unmapped:), nor end in one after a '/'"
 )
 # Why a Loom token refuses a subject that is empty or blank, or that starts or ends with
 # whitespace: the subject is who a row's `actor` and a subject revocation name, and a
@@ -58,12 +63,13 @@ def has_aliases(subject: str) -> bool:
 
 
 def is_reserved_subject(subject: str) -> bool:
-    """True for anything spelled like a grant principal, in any case, or ending
-    in one after a `/` (an end user's revocation key, `<org>/user:<id>`): only
-    an end-user issuer's token may produce one (not a Loom token, not a trusted
-    caller), and `everyone` none at all."""
+    """True for anything spelled like a grant principal or an unmapped person, in any
+    case, or ending in one after a `/` (an end user's revocation key, `<org>/user:<id>`):
+    only an end-user issuer's token may produce a grant principal's (not a Loom token, not
+    a trusted caller), and `everyone` and `unmapped:` none at all, so the erasure
+    statements read an `unmapped:` value as no Loom user id."""
     lowered = subject.lower().rpartition("/")[2]
-    return lowered.startswith(PRINCIPAL_PREFIXES) or lowered == EVERYONE
+    return lowered.startswith(RESERVED_PREFIXES) or lowered == EVERYONE
 
 
 def subject_refusal(subject: str) -> str | None:

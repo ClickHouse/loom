@@ -17,6 +17,7 @@ import type { View } from "../../lib/state";
 import { caseErrors, LIMITS, originIdError, sameCase, sameOrigin, type CaseErrors } from "../../lib/suiteChanges";
 import { KINDS } from "../../lib/suiteCaseWords";
 import { useSuitesScope } from "../../lib/suitesPlace";
+import { Evidence } from "./SuiteCaseDetail";
 import {
   ADD_ANOTHER,
   CAME_FROM,
@@ -403,6 +404,12 @@ export function SuiteCaseForm({
         }}
       >
         <CaseFields value={draft} onChange={setDraft} errors={checked ? errors : {}} idFixed={idFixed} />
+        {/* A published case keeps the pins it was served with; a draft and a new case have none. */}
+        {published && (
+          <div className="mt-4">
+            <Evidence pins={suiteCase?.pins} />
+          </div>
+        )}
         <ModalFooter>
           <Button type="secondary" htmlType="button" onClick={onClose}>
             Cancel

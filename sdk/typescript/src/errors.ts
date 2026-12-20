@@ -94,6 +94,7 @@ export const NEVER_RETRIED: ReadonlyMap<string, ErrorCategory> = new Map<string,
   ["ANALYSIS_UNAVAILABLE", "configuration"],
   ["ASSISTANT_UNAVAILABLE", "configuration"],
   ["CODED_WIDTH_MISMATCH", "configuration"],
+  ["EGRESS_REFUSED", "configuration"],
   ["GATEWAY_REQUIRED", "configuration"],
   ["MODEL_CALL_UNATTRIBUTED", "internal"],
   ["MODEL_ENDPOINT_INSECURE", "configuration"],
@@ -188,10 +189,10 @@ export class Locked extends LoomError {
 }
 /**
  * A request asked an op for another time (`known_as_of`, `as_of` or `version`) and the
- * answer carries no coverage block: the server that answered did not read the time
- * field, as an older build during a rolling upgrade does not, and served today's state.
- * The answer is not one for the time asked; send the request again. `fields` names the
- * time fields the request sent. Code `PAST_TIME_NOT_ANSWERED`.
+ * answer carries no coverage block for that time: the server that answered did not read
+ * the time field, as an older build during a rolling upgrade does not, and served today's
+ * state. The answer is not one for the time asked; send the request again. `fields` names
+ * the time fields the request sent. Code `PAST_TIME_NOT_ANSWERED`.
  */
 export class PastTimeNotAnswered extends LoomError {
   readonly fields: readonly string[];
@@ -291,7 +292,7 @@ export function errorFromResponse(
   if (status === 404) return new NotFound(message, opts);
   if (status === 409 && code === "IDEMPOTENT_CONFLICT") return new IdempotentConflict(message, opts);
   if (status === 409 && code === "WRONG_CELL") return new WrongCell(message, opts);
-  // ClickHouse refused to store an override: no precondition, and not retried.
+  // The store refused an override: no precondition, and not retried.
   if (status === 409 && code === "OVERRIDE_NOT_STORED") return new LoomError(message, opts);
   if (status === 409 || status === 412) return new PreconditionFailed(message, opts);
   if (status === 423) return new Locked(message, opts);

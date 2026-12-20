@@ -69,6 +69,7 @@ import pytest
 
 from bench.scale_load import WORDS
 from bench.write_parity import shape_counts, shape_lines
+from server.auth.jwt import mint_token
 from server.core.ch_statement_text import statement_shape
 from tests import mode_shapes
 from tests.integration._resources import unique_org
@@ -124,16 +125,25 @@ _WIRE_OP = {
     "memory.set.if_match": "memory.set",
     "memory.set.proposed": "memory.set",
     "erasure.request.user_id": "erasure.request",
+    "memory.get.authenticated": "memory.get",
 }
 READS = [
     "memory.get",
+    "memory.get.authenticated",
     "memory.list",
     "memory.search",
     "knowledge.get",
     "knowledge.search",
     "conversation.get",
     "memory_schema.list",
+    "memory.record.query",
 ]
+# The cases whose cache-filling and read sends carry a token naming the namespace and no
+# traffic class: such a get reads the namespace's class and the subject's grant map, which
+# an unauthenticated one never reads. The setup's sends carry none, so nothing reads them
+# before the get. The token is a service account's: a person's first request in an org also
+# auto-claims a personal namespace, which reads every namespace-scoped table.
+_AUTHENTICATED = {"memory.get.authenticated"}
 _NS = "shapes"
 _KEYS = ["first", "second"]
 _BULK_ITEMS = 20
@@ -580,6 +590,16 @@ async def _decision_record(call: Call, ident: dict[str, str]) -> list[dict[str, 
     ]
 
 
+async def _record_query(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A schema with no identity field and a record written with no key: under Postgres
+    the query reads it from ClickHouse by id, as no head holds it."""
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    fields = {"title": {"value": _text(0, 4)}, "state": {"value": "open"}}
+    await call("memory.record.write", {**ident, "schema_name": "shapes", "fields": fields})
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return [{**scope, "schema_name": "shapes"}] * 2
+
+
 # What each op needs stored, then its two request bodies: the one that fills the
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
@@ -616,6 +636,7 @@ _BODIES: dict[str, Bodies] = {
     "memory.record.write": _record_write,
     "decision.record": _decision_record,
     "memory.get": _same_read({"memory_key": _KEYS[0]}),
+    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0]}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,
@@ -624,6 +645,7 @@ _BODIES: dict[str, Bodies] = {
     "conversation.update": _conversation_update,
     "conversation.get": _conversation_get,
     "memory_schema.list": _schema_list,
+    "memory.record.query": _record_query,
 }
 
 # Registries a process reads again once its copy is older than a period: the read is
@@ -637,6 +659,15 @@ _REFRESH_READS = frozenset(
         "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
         " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
         " ORDER BY created_at ASC, pattern_id ASC",
+        # Under Postgres, the read of one org's patterns, or of an org's and the global
+        # ones, whose generation moved: it refreshes the same cache.
+        *(
+            "SELECT pattern_id, org, namespace, pattern, pattern_type, scope, reason"
+            " FROM loom.blacklist FINAL WHERE tombstoned_at IS NULL"
+            f" AND org IN _CAST({orgs}, 'Array(String)')"
+            " ORDER BY created_at ASC, pattern_id ASC"
+            for orgs in ("['*']", "['*', 'o']")
+        ),
         "SELECT org, namespace, webhook_id, url, secret_ref, events, created_at, is_deleted,"
         " version FROM loom.memory_webhooks FINAL WHERE is_deleted = 0"
         " LIMIT _CAST(100000, 'UInt32')",
@@ -645,9 +676,9 @@ _REFRESH_READS = frozenset(
 )
 # The blacklist's version watermark, read at most once a check interval
 # (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: a write there learns of a change from its policy
-# generations, and the test waits out the interval before the request it reads, so a
-# write that read the watermark again would send it.
+# Postgres authority, so it is flagged: a check there learns of a change from the blacklist
+# cache generations, and the test waits out the interval before the request it reads, so a
+# check that read the watermark would send it.
 _WATERMARK = statement_shape(
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
 )
@@ -810,16 +841,27 @@ async def _sent_once(
     the statements of each send before it with the op it is judged as."""
     ident = {"org": unique_org("shapes"), "namespace": _NS, "agent": "bot"}
     judged_as: dict[str, str] = {}
+    token: dict[str, str] = {}
+    if op in _AUTHENTICATED:
+        minted = mint_token(
+            subject="shapes-reader", org=ident["org"], namespaces=[_NS], roles=["viewer"]
+        )
+        token = {"Authorization": f"Bearer {minted}"}
 
-    async def post(name: str, body: dict[str, Any], request_id: str) -> httpx.Response:
-        r = await http.post(f"/v1/{name}", json=body, headers={"X-Request-Id": request_id})
+    async def post(
+        name: str, body: dict[str, Any], request_id: str, headers: dict[str, str] | None = None
+    ) -> httpx.Response:
+        sent = {"X-Request-Id": request_id, **(headers or {})}
+        r = await http.post(f"/v1/{name}", json=body, headers=sent)
         assert r.status_code == 200, f"{name}: {r.status_code} {r.text[:400]}"
         return r
 
-    async def call(name: str, body: dict[str, Any], case: str = "") -> dict[str, Any]:
+    async def call(
+        name: str, body: dict[str, Any], case: str = "", headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
         request_id = secrets.token_hex(8)
         judged_as[request_id] = case or name
-        return dict((await post(name, body, request_id)).json())
+        return dict((await post(name, body, request_id, headers)).json())
 
     fills_caches, read = await _BODIES[op](call, ident)
     if authority == "postgres" and op in READS:
@@ -827,12 +869,12 @@ async def _sent_once(
     if authority == "postgres" and op == "erasure.request.user_id":
         await _erased_rows_published(ch_client, ident["org"])
     wire_op = _WIRE_OP.get(op, op)
-    await call(wire_op, fills_caches, op)
+    await call(wire_op, fills_caches, op, token)
     if authority == "postgres":
         await asyncio.sleep(_WATERMARK_WAIT_S)
     request_id = secrets.token_hex(8)
     sent = time.time()
-    answer = await post(wire_op, read, request_id)
+    answer = await post(wire_op, read, request_id, token)
     answered = time.time()
     rows = await _logged(ch_client, f"{wire_op} {request_id}", sent, answered)
     counted = _COUNTED.search(answer.headers.get("Server-Timing", ""))

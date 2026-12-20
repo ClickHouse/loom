@@ -30,7 +30,7 @@ from server.auth.public_url import own_origin
 from server.auth.self_signup import AGENT_NAME_PREFIX
 from server.auth.service_accounts import hand_down_lineage, revoked_row
 from server.code.domain.index.repos import derived_once
-from server.core import pg
+from server.core import governance_journal, pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
@@ -261,15 +261,24 @@ async def save_token(
         "saves_to": delegated.saves_to,
     }
     if pg.enabled():
+        # Before governed_write records a narrowing that never commits.
+        pg_service_accounts.refuse(row)
+
+    async def write() -> None:
+        if pg.enabled():
+            with identity_write(delegated.org):
+                await pg_service_accounts.upsert(row)  # in place of the row the name held
+            return
+        ch = get_client()
+        # Past every row the name has held, whichever host's clock wrote it: a
+        # revoked row from a host running ahead would otherwise replace this one.
+        version = await next_version(
+            ch, "loom.service_accounts", {"org": delegated.org, "name": name}
+        )
         with identity_write(delegated.org):
-            await pg_service_accounts.upsert(row)  # in place of the row the name held
-        return
-    ch = get_client()
-    # Past every row the name has held, whichever host's clock wrote it: a
-    # revoked row from a host running ahead would otherwise replace this one.
-    version = await next_version(ch, "loom.service_accounts", {"org": delegated.org, "name": name})
-    with identity_write(delegated.org):
-        await ch.insert("loom.service_accounts", [{**row, "version": version}])
+            await ch.insert("loom.service_accounts", [{**row, "version": version}])
+
+    await governance_journal.governed_write("loom.service_accounts", [row], write)
 
 
 async def dev_bearer(request: Request) -> AuthInfo | None:
@@ -285,8 +294,10 @@ async def dev_caller(request: Request, params: Mapping[str, object]) -> tuple[st
     `self_signup_org`, who holds the default namespace's admin grant
     (`server.auth.default_namespace`). Every route that saves, lists or revokes
     a token reads it, so a token minted with auth off is in the list it is
-    revoked from."""
+    revoked from. It records the caller's read scope for the answer's `Server-Timing`
+    (`me_callers.remember_read_scope`) and no caller for the ledger row."""
     info = await dev_bearer(request)
+    me_callers.remember_read_scope(request, info)
     if info is not None:
         return info.subject, info.org
     subject = params.get("subject") or auth_off_subject()
@@ -346,10 +357,13 @@ async def me_personal_tokens_create(
 
 
 def _personal_session_required() -> HTTPException:
+    """`reason: sign_in_required`: the refusal is about how the caller signed in, not a
+    role it lacks, and a client words it so."""
     return HTTPException(
         status_code=403,
         detail={
             "code": "AUTH_INSUFFICIENT",
+            "reason": "sign_in_required",
             "message": (
                 "sign in with your password or SSO to connect your own agent; a token "
                 "opened in the dashboard cannot make one"
@@ -603,14 +617,6 @@ async def me_service_accounts_list(request: Request) -> dict[str, object]:
 
 # not a setting: the newest tokens the list shows, in either store
 LIST_MAX = 200
-_ADMIN_NAMESPACES = """
-SELECT namespace
-FROM loom.namespace_grants FINAL
-WHERE org = {org:String}
-  AND lower(subject) IN {subs:Array(String)}
-  AND role = 'admin'
-  AND {live}
-""".replace("{live}", LIVE_GRANT)
 _LAST_USED = (
     "SELECT subject, maxMerge(last_seen) AS last_used FROM loom.subject_last_seen "
     "WHERE org = {org:String} AND subject IN {subjects:Array(String)} GROUP BY subject"
@@ -618,14 +624,12 @@ _LAST_USED = (
 
 
 async def _listed_postgres(org: str, subs: list[str]) -> list[dict[str, Any]]:
-    """The tokens from Postgres, with the caller's admin namespaces and the tokens' last
-    use read from ClickHouse, where their tables live."""
+    """The tokens from Postgres, read beside the grants that make the caller an admin of a
+    namespace they name, with their last use read from ClickHouse, where its table lives."""
     from server.core.ch import get_client
 
     ch = get_client()
-    admin = await ch.query_all(_ADMIN_NAMESPACES, params={"org": org, "subs": subs})
-    namespaces = [str(r["namespace"]) for r in admin]
-    rows = await pg_service_accounts.listed_for(org, subs, namespaces, LIST_MAX)
+    rows = await pg_service_accounts.listed_for(org, subs, LIST_MAX)
     used = {}
     if rows:
         found = await ch.query_all(
@@ -761,20 +765,26 @@ async def me_service_accounts_revoke(
         # Revoked already (a retry, a second click): its revocation stands as it was.
         now = row["revoked_at"] or naive_utc_now_seconds()
         if not row["revoked_at"]:
-            with identity_write(org):
-                if pg.enabled():
-                    await pg_service_accounts.revoke(org, name, revoked_at=now, revoked_by=subject)
-                else:
+            held = {**row, "org": org, "name": name}
+
+            async def write() -> None:
+                with identity_write(org):
+                    if pg.enabled():
+                        await pg_service_accounts.revoke(
+                            org, name, revoked_at=now, revoked_by=subject
+                        )
+                        return
                     await ch.insert(
                         "loom.service_accounts",
-                        [
-                            revoked_row(
-                                {**row, "org": org, "name": name},
-                                revoked_at=now,
-                                revoked_by=subject,
-                            )
-                        ],
+                        [revoked_row(held, revoked_at=now, revoked_by=subject)],
                     )
+
+            await governance_journal.governed_write(
+                "loom.service_accounts",
+                [{**held, "revoked_at": now, "revoked_by": subject}],
+                write,
+                stored=[held],
+            )
 
     # The row keeps no jti, so revoke by `sub` (the sa_subject); its children
     # die with it through `parent_subjects`. Through `revoke`, so this replica

@@ -1602,17 +1602,15 @@ async def proof(
                 == [{"owner_email": "benchmark", "default_conflict_policy": "append_only"}],
                 "native registered namespace",
             )
+            # Under the Postgres authority the grants' head holds the registration grant.
+            granted = await conn.fetch(
+                "SELECT subject,role FROM loom.namespace_grants WHERE org=$1 AND namespace=$2 "
+                "AND subject='benchmark' AND revoked_at IS NULL",
+                org,
+                ns,
+            )
             need(
-                await rows(
-                    ch,
-                    (
-                        f"SELECT subject,role FROM `{db}`.namespace_grants FINAL "
-                        f"WHERE org={{org:String}} AND namespace={{ns:String}} AND "
-                        f"subject='benchmark' AND revoked_at IS NULL"
-                    ),
-                    params,
-                )
-                == [{"subject": "benchmark", "role": "admin"}],
+                [dict(r) for r in granted] == [{"subject": "benchmark", "role": "admin"}],
                 "native registration grant",
             )
             need(

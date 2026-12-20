@@ -28,7 +28,7 @@ from fastapi import HTTPException
 
 from server.auth import machines
 from server.code.domain.index.remote import stored_reference
-from server.core import leases
+from server.core import governance_journal, leases
 from server.core.ch import get_client
 from server.core.datetimes import ago, naive_utc_now, naive_utc_now_ms
 from server.core.errors import (
@@ -819,17 +819,28 @@ async def handle_session_brief_delete(inp: SessionBriefDeleteInput) -> SessionBr
     from server.memory.app.provenance import writer_actor
 
     stamp = naive_utc_now()
-    await repo.insert(
-        ch,
-        repo.build_brief_row(
-            row,
-            tombstoned_at=stamp,
-            updated_at=stamp,
-            actor=writer_actor(fallback="process:session_brief"),
-            # The row copies the head's columns: its repository is written as read.
-            repo=stored_reference(str(row.get("repo") or "")),
-        ),
-    )
+    actor = writer_actor(fallback="process:session_brief")
+    async with governance_journal.removal(
+        "session.brief_delete",
+        org=inp.org,
+        namespace=inp.namespace,
+        body={"brief_keys": [key]},
+        actor=actor,
+        agent=str(row.get("agent") or "-"),
+        user_id=str(row.get("user_id") or "-"),
+        session_id=str(row.get("session_id") or "-"),
+    ):
+        await repo.insert(
+            ch,
+            repo.build_brief_row(
+                row,
+                tombstoned_at=stamp,
+                updated_at=stamp,
+                actor=actor,
+                # The row copies the head's columns: its repository is written as read.
+                repo=stored_reference(str(row.get("repo") or "")),
+            ),
+        )
     return SessionBriefDeleteOutput(
         deleted=True, brief_key=inp.brief_key, revision=int(row.get("revision") or 0)
     )

@@ -480,6 +480,107 @@ metrics and no interval. Reports that differ in corpus, query set, chunk count o
 are refused. The committed reports and their comparison are in
 [results](./results.md#document-search-with-and-without-a-model-reranker).
 
+### Windows per content class
+
+`bench/window_classes.py` chooses the default of each `knowledge_window_tokens_<class>`
+setting ([chunking](../architecture/chunking.md#defaults)): per content class, the window
+size in the serving embedder's tokens that is not worse than the character windows it
+replaces, with the best nDCG@10 among those.
+
+It needs two servers that embed with the same model at the same width, and an admin token
+for each:
+
+- the candidate, a build that cuts token windows and serves nothing else, since the run sets
+  its window settings for the whole deployment (`--base-url`, its token in `LOOM_API_KEY`);
+- the baseline, the last release before token windows, which cuts a 1,500-character window
+  every 1,230 characters (`--baseline-url`, its token in `LOOM_BASELINE_API_KEY`).
+
+The run is refused when the two embed with different models or widths, when the candidate
+lacks a window setting, when the baseline has one, and when the baseline's
+`knowledge_chunk_size` and `knowledge_chunk_stride` are not 1,500 and 1,230.
+
+**Inputs.** BEIR directories (`corpus.jsonl`, `queries.jsonl`, `qrels/test.tsv`) that
+together hold at least 1,000 documents of each of the six classes:
+
+- `--corpus CLASS=DIR`, once per class (a class given twice is refused): a public corpus of
+  that class. A document is classed as a text write is, by its text, its address and its
+  discussion kind, so a code corpus's ids carry their file extension (`src/app.py`), and
+  each document of a `chat` or `transcript` corpus is written as a discussion of that kind.
+  A corpus is refused, with the share, when `content_class` puts fewer than 90% of its
+  documents in its class.
+- `--replay DIR`: the replay set, the documents a [parity recording](#parity-replay) ranks,
+  read from the deployment it was recorded against, and the recording's queries.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/window_classes.py export-replay \
+  --recording recording.jsonl --id-map idmap.csv --base-url "$LOOM_BASE_URL" \
+  --org acme --out /secure/replay
+```
+
+`export-replay` reads each mapped document the recording ranks through `knowledge.get`, in
+the id map's namespace or else in the namespaces of the queries that rank it. It writes the
+BEIR files and `replay.json` (counts, the inputs' hashes and where the judgements came from)
+under `--out`, which it refuses inside the repository: the set holds private text, and
+deleting it is the operator's job. The judgements are `--qrels` (BEIR qrels over the query
+and baseline ids) when given, else each query's recorded top 10 that still exist, at grade 1
+(`labels: baseline_top10` in the record).
+
+**The run.** It takes hours: each class's documents are embedded once per arm.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/window_classes.py run \
+  --base-url http://localhost:7790 --baseline-url http://localhost:7791 --org bench \
+  --replay /secure/replay --corpus prose=bench/datasets/beir/scifact \
+  --corpus code=... --corpus tables=... --corpus chat=... --corpus transcript=... \
+  --corpus cjk=... --out bench/out/window_classes.json
+PYTHONPATH=$PWD .venv/bin/python bench/window_classes.py report bench/out/window_classes.json
+```
+
+A replay document is in the class `content_class` gives it, and a replay query in the class
+of its highest-graded document, judged on that class's documents alone. Per class, the arms
+are `today` on the baseline, then one arm per `--sizes` value (256, 320, 400 and 512 tokens
+by default) on the candidate with the class's setting at that size. For code, tables, chat
+and transcript the cjk setting takes the same size: the server windows CJK text of those
+classes at the smaller of the two windows, the class's own on a tie. A setting is in force
+once the candidate reports it and one `runtime_overrides_refresh_seconds` more has passed,
+by when every process has re-read it. Each arm ingests the class's documents into a fresh
+namespace, searches each query with `knowledge.search` (hybrid, `rerank: "none"`), asks
+`loom_search` the same queries over MCP under a token whose home is the namespace, and
+erases the namespace. A `loom_search` call that fails transiently (a rate limit, an HTTP 429
+or 5xx, a dropped connection) is tried up to four times. A size the candidate refuses as
+past its embedder's limit less 10% is dropped, and the record names it. Each setting is put
+back as it was when its class ends, however the run ends; when that fails, the run prints
+the `loom settings` command that puts it back.
+
+| Rule              | Value                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| A size passes     | the paired bootstrap's lower bound against `today` is above -3 points on nDCG@10 and on recall@10     |
+| The default       | the passing size with the best nDCG@10, the smaller on a tie                                          |
+| No size passes    | the catalog's default stays; the verdict is `fail`, or `unresolved` when a gate straddles the margin  |
+| Under 300 queries | the verdict is `withheld`, no arm runs, and the catalog's default stays                               |
+| Replies           | characters per `loom_search` reply at the defaults, weighted by queries, at most 1.10 times `today`'s |
+
+The reply bound reads the whole text of each reply, its lines and envelope included, and
+the two arms run on different builds, so a change of the reply's format between them moves
+the ratio too. `hit_chars`, the characters of the windows each reply's structured result
+carries, and its ratio `hit_ratio` tell window growth apart.
+
+The record holds figures only, no document, query or address: per class and arm, nDCG@10,
+recall@10, characters per reply and of the windows it carries, the windows and the mean
+characters of those the searches returned, each size's two gates, then the class's default
+and verdict; and the reply ratios and each default's characters per window step (its mean
+characters per window times `knowledge_window_stride_share`). The run writes the record after
+each class, with `partial: true` until the last, so a run that stops keeps the classes it
+finished. `report` prints the record as a table, followed by the settings whose default
+moves. Exit codes: 0 done, 1 a run that failed after it started, 2 an input refused, 3 a
+window setting not in force within 30 s, 4 replies past the bound, with the record written
+first.
+
+A text write carries no turn map, so the run cuts chat and transcript windows at text
+boundaries, not at turns. To ship a run, set each moved default in
+`server/settings/catalog.py` with its `DefaultChange` row, and commit the record as
+`bench/results/window_classes.json`.
+
 ### Corrections and time
 
 `make bench-revision` runs four harnesses on one generated corpus: the episodes of
@@ -1318,6 +1419,64 @@ partway, is refused.
 deployment's own systems: keep them outside the repository, and commit only synthetic
 fixtures. A refusal names an input by its name, hash and count, never by its content.
 
+### Measured-goal report
+
+`bench/goal_report.py` writes the measured-goal report from stored records alone
+([method](./methodology.md#the-measured-goal-report)). It runs offline and spends
+nothing. A manifest names each record file by its path, relative to the manifest, and its
+sha256; `bench/fixtures/goal_report/manifest.json` is a synthetic one with every part but
+owner exceptions:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/goal_report.py \
+  --from bench/fixtures/goal_report/manifest.json --out /tmp/goal_report
+PYTHONPATH=$PWD .venv/bin/python bench/goal_report.py \
+  --from bench/fixtures/goal_report/manifest.json \
+  --out bench/fixtures/goal_report/expected --check
+```
+
+It writes `report.md` and `report.json` to `--out` (default: the manifest's folder) and
+prints only the lint findings. `--check` writes nothing: it regenerates the report,
+prints the difference from the stored files, and lints the stored `report.json`, so a
+hand edit fails under the rule it breaks. The exit code is 0 when the report is clean, 1
+on a lint error or a `--check` difference, and 2 when the manifest or a record is
+refused: a file the manifest names that is missing, or whose sha256 differs, is refused
+by name with both digests, and an entry of the wrong shape by its file and key.
+
+The manifest holds `step` (`name`, `kind` as `baseline`, `replay` or `after_cutover`,
+and `started_at`, the report's date), `components` and `run`: the run folder and the
+sha256 of each of its files the report reads, by the names `RUN_FILES` gives. A `replay`
+or `after_cutover` step needs the plan, the rows and the proofs. A `baseline` step may
+leave out `run`: it prints the decomposition and the lever caps, plus each cohort's A0
+figures when the run folder is there, and never a B column or a verdict. The optional
+parts:
+
+- `held_back`: per cohort, `{"cannot_split": "<reason>"}` or
+  `{"questions": {path, sha256}, "arms": {"a0": <cohort>, "b": <cohort>}}`. The questions
+  file is the `questions.jsonl` of a `bench/trace_decompose.py` run over the held-back
+  window whose cohort file gives each arm its own cohort and groups spans by conversation
+  or run, so each unit is one conversation or run.
+- `live_legs`: `window_start`, `window_end` and `legs`, the count of live-search legs
+  over the window by `"<state>:<reason>"` (for example `"skipped:identity"`), saved
+  from the deployment's metrics as the window's increase summed by state and reason.
+  Legs skipped for identity count `skipped:identity` and `skipped:owner` (another
+  person's source). Save the count over the decomposition's window: live legs per
+  question print only when both windows cover the same UTC days.
+- `stale_hits`: `window_start`, `window_end`, `sampled` and `stale`, from a sample of
+  cited hits read again with `fresh`.
+- `worker_cost`: Loom's background cost over a window, as `usd`, `questions`, the window
+  and its `basis`.
+- `cutovers` (`cohort`, `at`) and `exceptions` (`cohort`, `owner`, `reason`, `figures`).
+- `baseline_report` (a stored `report.json` of an earlier step), `replay_classes`
+  (`{"semantic" | "identifier": {n, delta_pp, lb_pp}}` of recall@10, each class with all
+  three) and `rollup` (a saved turn roll-up,
+  `{"rows": [{response_tokens, first_evidence_ms}]}`), each as `{path, sha256}`.
+
+**Private inputs.** Record folders hold a deployment's spans, answers and ledger rows:
+keep them out of the repository and commit only synthetic fixtures. The fixture's inputs
+are written by `tests/unit/_goal_report_world.py`, and its `expected/` files by the
+command itself; neither is edited by hand.
+
 ### Parity replay
 
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
@@ -1394,10 +1553,10 @@ of then, is not counted. Gaps change no measure and no gate.
 **What it never sends.** Every search sends `rerank: "none"`, whatever the deployment's
 default reranker, and none of `narrow_spans`, `glossary`, `live_sources` or a synthesis
 option; an answer that names a reranker stops the run. A recorded filter outside the
-replay's list (`tags`, `tags_every`, `since`, `until`, `uri_prefix`, `contains`,
-`contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one the server
-names in `ignored_args`, makes its query not comparable: the query is left out of the
-measures and counted.
+replay's list (`tags`, `tags_every`, `exclude_tags`, `since`, `until`, `uri_prefix`,
+`contains`, `contains_whole`, `match`, `source_classes`, `formats`, `block_types`), or one
+the server names in `ignored_args`, makes its query not comparable: the query is left out
+of the measures and counted.
 
 **Measures.** k is `--k` (default 10). E is the recording's first k documents, less those
 deleted upstream, unmapped, withheld by a map state or waived; L is Loom's first k
@@ -1441,6 +1600,33 @@ and answers give the same report bytes.
 
 **Private inputs.** A real recording and id map describe a deployment's own documents and
 queries: keep them, and the report of a `--show-queries` run, outside the repository.
+
+#### From an installed SDK
+
+`loom parity run` runs the same replay from the Python SDK, with no checkout, no bench
+extras and no model. It takes the harness's flags except `--token-env`, writes the same
+report byte for byte and sets the same exit code. Here `BOT_TOKEN` and `PERSON_TOKEN` hold
+the two principals' viewer tokens:
+
+```bash
+pip install clickhouse-loom
+python -m loom parity run --recording recording.jsonl --map idmap.csv \
+  --server https://loom.example.com \
+  --principal-token bot=env:BOT_TOKEN --principal-token person=env:PERSON_TOKEN \
+  --out ./parity
+```
+
+Where the server package is installed, `loom parity run` is the same command: its `loom`
+hands `loom parity` to the SDK. The command sends `GET /v1/whoami`, `knowledge.get` and
+`knowledge.search`, and nothing else. It goes only to the server that `--server` or
+`LOOM_BASE_URL` names, never to the one `loom login` signed in to. A query whose principal
+no `--principal-token` maps replays under the token `default=env:VAR` names, else the first
+of `LOOM_API_KEY`, the file `LOOM_API_KEY_FILE` names, `token` in `~/.loom/config.json`
+and, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. That is the order of every other
+`loom` command less a bot's `LOOM_CLIENT_ID` and a stored sign-in, which is never read: it
+is a person's session, not a viewer token.
+
+A missing server or default token is bad input: exit 2.
 
 ### The corrections study (Harbor)
 

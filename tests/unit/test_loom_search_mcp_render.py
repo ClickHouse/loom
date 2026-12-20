@@ -23,9 +23,12 @@ import pytest
 
 from server.auth.fanout import Fanout
 from server.auth.jwt import AuthInfo
+from server.core.read_envelope import Coverage, HeldBack, LegCoverage
+from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.domain import code_change
 from server.operations.base import Role
 from server.transport.mcp_runs import caller_session
+from tests.unit._search_plan import searched
 from tests.unit.test_mcp_lean_results import PAYLOAD as _SEARCH
 
 FIXTURE = Path(__file__).with_name("fixtures") / "loom_search_mcp_answers.json"
@@ -238,12 +241,16 @@ def _payload(kind: str) -> dict[str, Any]:
         base["knowledge"] = {"error": "knowledge leg timed out", "results": []}
         base["conversations"] = {"error": "boom", "results": []}
         return base
+    if kind == "memory_only":
+        from server.memory.app.loom_search.fanout import NOT_SELECTED
+
+        left_out = ("knowledge", "profile", "conversations")
+        return {"memory": base["memory"], **{name: dict(NOT_SELECTED) for name in left_out}}
+    if kind == "cut_knowledge":
+        base["knowledge"] = {"results": [], "cut_off": "deadline"}
+        return base
     if kind == "tracker":
-        return {
-            "tracker": copy.deepcopy(_TRACKER),
-            **base,
-            "withheld": {"memory": 2, "conversations": 1, "reason": "tracker_verdict_leads"},
-        }
+        return {"tracker": copy.deepcopy(_TRACKER), **base}
     if kind == "stale_code":
         from server.memory.app.ask.reader_render import render_reader_block
 
@@ -278,6 +285,73 @@ def _payload(kind: str) -> dict[str, Any]:
         base["memory"].pop("reader_instructions")
         return base
     return base
+
+
+# The hits the answer-first rules held back, per payload kind and section.
+_HELD_BACK: dict[str, dict[str, HeldBack]] = {
+    "tracker": {
+        "memory": HeldBack(count=2, reason="tracker_verdict_leads"),
+        "conversations": HeldBack(count=1, reason="tracker_verdict_leads"),
+    },
+}
+
+
+def _coverage(kind: str, payload: dict[str, Any]) -> Coverage:
+    """The legs of `payload` as `search_sections` reports them: each section the request
+    selected searched with the hits it serves, unavailable with its error or cut off at
+    the deadline, and the hits held back counted as trims."""
+    held = _HELD_BACK.get(kind, {})
+    cov = Coverage(
+        complete=True, summary="", trimmed={"answer_first": sum(h.count for h in held.values())}
+    )
+    for name in ("memory", "knowledge", "profile", "conversations", "tracker"):
+        section = payload.get(name)
+        if section is None or section.get("skipped") == "sections":
+            continue
+        state, reason = (
+            ("unavailable", "INTERNAL_ERROR")
+            if "error" in section
+            else ("cut_off", "deadline")
+            if "cut_off" in section
+            else ("searched", None)
+        )
+        cov.legs.append(
+            LegCoverage(
+                leg=name,
+                state=state,
+                reason=reason,
+                hits=len(section.get("results") or []),
+                held_back=held.get(name),
+            )
+        )
+    return cov
+
+
+def _asked(plan: SearchPlan) -> dict[str, Any]:
+    """What the sections are asked: the plan's question, scope and options."""
+    asked = plan.input
+    return {
+        "org": plan.org,
+        "namespace": plan.namespace,
+        "agent": plan.agent,
+        "query": plan.query,
+        "phrase": asked.phrase,
+        "top_k": plan.top_k,
+        "tags": [t for t in asked.tags if t],
+        "kinds_first": asked.kinds_first,
+        "namespace_scope": plan.namespace_scope,
+        "recipe": asked.recipe,
+        "bodies": asked.bodies,
+        "page": asked.page.strip(),
+        "explain": asked.explain,
+        "repo_namespace": plan.repo_namespace,
+        "reviewed_only": asked.reviewed_only,
+        "include_scoped": asked.include_scoped,
+        "include_turns": asked.include_turns,
+        "since": asked.since,
+        "until": asked.until,
+        "sections": sorted(plan.sections),
+    }
 
 
 # (name, [(session id, arguments, payload kind)])
@@ -323,6 +397,8 @@ SCENARIOS: list[tuple[str, list[tuple[str, dict[str, Any], str]]]] = [
         "summaries_served_short_without_a_block",
         [("s11", {"query": "q", "bodies": "full"}, "summaries_no_block")],
     ),
+    ("memory_section_alone", [("s12", {"query": "q", "sections": ["memory"]}, "memory_only")]),
+    ("knowledge_cut_at_the_deadline", [("s13", {"query": "q"}, "cut_knowledge")]),
 ]
 
 
@@ -347,9 +423,10 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     state: dict[str, Any] = {"payload": "full", "asked": [], "ledger_ids": []}
 
-    async def _sections(**kw: Any) -> dict[str, Any]:
-        state["asked"].append({k: v for k, v in kw.items() if k != "tracker_plan"})
-        return _payload(state["payload"])
+    async def _sections(plan: SearchPlan, deadline: Any) -> tuple[dict[str, Any], Coverage]:
+        state["asked"].append(_asked(plan))
+        payload = _payload(state["payload"])
+        return payload, _coverage(state["payload"], payload)
 
     async def _fanout(org: str, *_: object) -> Fanout:
         return Fanout(org=org, namespaces=("team", "alice"), cap=32)
@@ -378,7 +455,11 @@ def _make_harness(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     from unittest.mock import AsyncMock
 
-    monkeypatch.setattr(handler_mod, "prepare_tracker_search", AsyncMock(return_value=None))
+    # The stand-in sections read no tracker or knowledge scope.
+    for prepared in ("prepare_tracker_search", "_prepare_knowledge"):
+        monkeypatch.setattr(
+            f"server.memory.app.loom_search.plan.{prepared}", AsyncMock(return_value=None)
+        )
     for mod in (handler_mod, mcp_tools):
         monkeypatch.setattr(mod, "search_sections", _sections, raising=False)
     for mod in (mcp_call, mcp_tools):
@@ -654,7 +735,8 @@ def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_co
     """A shared hit's `agent` is `_shared`, which no row of loom.memory carries, and its copy
     is in loom.shared, which memory.get does not read. On the assistant toolset a read named
     by the hit's own fields misses under `_shared`, then reads the key's row under any agent
-    of the caller's user: another row of the key, or none."""
+    of the caller's user: another row of the key, or none. A miss that named no user then
+    reads which user holds the key in loom.memory (`_held_by_another_user`)."""
     import server.memory.store as memory_repo
     import server.transport.mcp_call as mcp_call
 
@@ -675,7 +757,7 @@ def test_an_assistant_read_named_by_a_shared_hit_s_own_fields_reads_no_shared_co
             toolset="assistant",
         )
     )
-    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7")]
+    assert read == [("alice", "_shared", "pr/7"), ("alice", "*", "pr/7"), ("alice", "*", "pr/7")]
 
 
 _DISPUTED_LEAD = (
@@ -853,9 +935,13 @@ def test_the_lean_mcp_result_keeps_the_dispute_object() -> None:
 _NOT_RUN = {"results": [], "skipped": "reviewed_only"}
 
 
-def _reviewed_payload(hits: int = 2) -> dict[str, Any]:
-    """A `reviewed_only` answer as the fan-out assembles it: memory hits, and the three
-    sections that did not run."""
+def _reviewed_payload(hits: int = 2, left_out: tuple[str, ...] = ()) -> dict[str, Any]:
+    """A `reviewed_only` answer as the fan-out assembles it: memory hits, the three
+    sections that did not run, and coverage listing them and the tracker as skipped by
+    the filter. A section in `left_out` the request did not select."""
+    from server.memory.app.loom_search.fanout import NOT_SELECTED
+
+    filtered = [n for n in (*_NOT_RUN_SECTIONS, "tracker") if n not in left_out]
     return {
         "memory": {
             "results": [
@@ -863,7 +949,17 @@ def _reviewed_payload(hits: int = 2) -> dict[str, Any]:
                 for i in range(hits)
             ]
         },
-        **{name: dict(_NOT_RUN) for name in ("knowledge", "profile", "conversations")},
+        **{
+            name: dict(NOT_SELECTED if name in left_out else _NOT_RUN) for name in _NOT_RUN_SECTIONS
+        },
+        "coverage": {
+            "complete": True,
+            "summary": "",
+            "legs": [
+                {"leg": "memory", "state": "searched", "hits": hits},
+                *({"leg": n, "state": "skipped", "reason": "filtered_out"} for n in filtered),
+            ],
+        },
     }
 
 
@@ -891,8 +987,9 @@ def test_the_text_names_the_sections_not_searched() -> None:
     section out of the line, or names the live sources for a call that did not ask."""
     from server.transport.mcp_tools import search_answer
 
-    def lines(payload: dict[str, Any], **arguments: Any) -> list[str]:
-        out = search_answer(payload, {"query": "freeze", **arguments}, "team", NO_SESSION)
+    def lines(payload: dict[str, Any], reviewed_only: bool = False, **arguments: Any) -> list[str]:
+        asked = {"query": "freeze", **arguments}
+        out = search_answer(payload, asked, "team", NO_SESSION, reviewed_only=reviewed_only)
         return str(out["content"][0]["text"]).splitlines()
 
     text = lines(_reviewed_payload(), reviewed_only=True)
@@ -908,15 +1005,56 @@ def test_the_text_names_the_sections_not_searched() -> None:
         "loom_search 'freeze': 0 memory hits verified by another person.",
         "Not searched (reviewed_only): knowledge, profile, conversations, tracker, live sources",
     ]
+    # Under `sections` the corpora left out are neither counted nor named as filtered.
+    alone = lines(_reviewed_payload(left_out=_NOT_RUN_SECTIONS), reviewed_only=True)
+    assert alone[:2] == [
+        "loom_search 'freeze': 2 memory hits verified by another person.",
+        "Not searched (reviewed_only): tracker",
+    ]
     # An answer whose sections ran keeps the four counts and has no such line.
-    plain = lines({**_reviewed_payload(), **{k: {"results": []} for k in _NOT_RUN_SECTIONS}})
+    plain = lines(
+        {
+            **_reviewed_payload(),
+            **{k: {"results": []} for k in _NOT_RUN_SECTIONS},
+            "coverage": searched("memory", *_NOT_RUN_SECTIONS).model_dump(),
+        }
+    )
     assert (
         plain[0] == "loom_search 'freeze': 2 memory, 0 profile, 0 knowledge, 0 conversation hits."
     )
     assert not any(line.startswith("Not searched") for line in plain)
+    # A block with no leg searched nothing, so it counts nothing.
+    assert not any(
+        line.startswith("loom_search")
+        for line in lines({**_reviewed_payload(), "coverage": searched().model_dump()})
+    )
+
+
+def test_the_text_of_a_reviewed_only_search_reads_the_validated_flag() -> None:
+    """Fails when the text reads `reviewed_only` from the raw arguments: a flag sent as a
+    string the input coerces runs the search reviewed-only, and its text must say so."""
+    text = str(_rendered(_reviewed_payload(), reviewed_only="true")["content"][0]["text"])
+    assert text.splitlines()[:2] == [
+        "loom_search 'q': 2 memory hits verified by another person.",
+        "Not searched (reviewed_only): knowledge, profile, conversations, tracker",
+    ]
 
 
 _NOT_RUN_SECTIONS = ("knowledge", "profile", "conversations")
+
+
+def test_an_answer_at_another_time_counts_its_memory_hits_alone() -> None:
+    """Fails when the text of a search at another time, which reads memory alone, prints
+    a zero count for a corpus it did not read."""
+    from server.transport.mcp_tools import search_answer
+
+    payload = {
+        **_reviewed_payload(1),
+        **{name: {"results": []} for name in _NOT_RUN_SECTIONS},
+        "coverage": {"complete": True, "summary": "", "clock": "record"},
+    }
+    out = search_answer(payload, {"query": "freeze"}, "team", NO_SESSION)
+    assert str(out["content"][0]["text"]).splitlines()[0] == "loom_search 'freeze': 1 memory hit."
 
 
 @pytest.mark.parametrize("explain", [False, True])
@@ -958,15 +1096,20 @@ def test_the_lean_pack_keeps_the_line() -> None:
 _NOTE = "rerank: input_order_kept (ReadTimeout)"
 
 
-def _rendered(payload: dict[str, Any], request_id: str = REQUEST_ID) -> dict[str, Any]:
+def _rendered(
+    payload: dict[str, Any], request_id: str = REQUEST_ID, **arguments: Any
+) -> dict[str, Any]:
     """The search tool's result for `payload`, as the transport renders it for a call
-    bound to `request_id`."""
+    bound to `request_id` that sent `arguments` (by default, the query alone)."""
+    from server.memory.api.models_loom_search import SearchInput
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
 
+    arguments = {"query": "q", **arguments}
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
-        arguments={"query": "q"},
+        input_obj=SearchInput(org="o", namespace="alice", **arguments),
+        arguments=arguments,
         rl_ns="alice",
         auth=None,
         mcp_session_id="",
@@ -1263,7 +1406,13 @@ def _identity_text(block: list[Any], hits: list[Any] | None = None) -> str:
     memory = MemorySearchOutput(
         results=hits or [], embedding_model="test", identity=block or None
     ).model_dump()
-    payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
+    payload = {
+        "memory": memory,
+        "knowledge": {},
+        "profile": {},
+        "conversations": {},
+        "coverage": searched("memory", "profile", "knowledge", "conversations").model_dump(),
+    }
     return search_answer(payload, {"query": "todo"}, "team", NO_SESSION)["content"][0]["text"]
 
 

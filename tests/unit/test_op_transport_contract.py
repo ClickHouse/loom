@@ -204,6 +204,8 @@ _BODIES: dict[str, dict[str, Any]] = {
     "knowledge.source.worker.put": {"text_sha256": "a" * 64, "mime_type": "text/plain"},
     # A document draft's id is a UUID.
     "knowledge.draft_decide": {"draft_id": "00000000-0000-4000-8000-000000000005"},
+    # A live source's spec is approved by its digest, 64 lower-case hex characters.
+    "live.source.approve": {"digest": "a" * 64},
 }
 
 
@@ -371,7 +373,6 @@ def _patched_app(
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "code_org", ORG)
     monkeypatch.setattr(settings, "code_namespace", NAMESPACE)
-    monkeypatch.setattr(settings, "tracker_org", ORG)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", ops)
     monkeypatch.setattr(bearer_mod, "authenticate_token", AsyncMock(side_effect=_verify))

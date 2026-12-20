@@ -457,8 +457,11 @@ recorded by then) from the version history, with what the answer covers
 
 ## Tags, entities and files
 
-- `tags` filter recall (OR semantics) and carry per-tag policy from the namespace's
-  `tag_registry`. `namespace.taxonomy` lists the namespace's top tags and entities.
+- `tags` filter recall: any one of them, or every one with `tags_every`; `exclude_tags`
+  leaves out rows carrying any of its tags
+  ([search filters](search-and-ask.md#filters-and-scope)). Tags also carry per-tag policy
+  from the namespace's `tag_registry`. `namespace.taxonomy` lists the namespace's top tags
+  and entities.
 - `entities` are stored lowercased, so `entity_filter`, the entity graph and
   `memory.timeline` find the row at once. Without them the `entity_extractor` worker
   fills them later. A `memory.set` that sends none and repeats the value the row holds

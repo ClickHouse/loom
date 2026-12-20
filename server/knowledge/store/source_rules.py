@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import ch_params
+from server.core import ch_params, governance_journal
 from server.core.datetimes import utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.versions import next_version
@@ -27,7 +27,7 @@ _READ = 10_000  # not a setting: MAX_RULES per source, so 100 sources a statemen
 _FLEET_READ = 100_000  # not a setting: one row per ruled source of the deployment
 _COLUMNS = (
     "source_name, rule_id, toString(source_id) AS source_id, kind, value, match_keys, note, "
-    "state, created_by, created_at, version"
+    "state, created_by, created_at, reason, requester, version"
 )
 # Profile rows share the table and never exclude an item: every exclusion reader skips
 # them here, so they neither use up a read limit nor move the rules version.
@@ -145,17 +145,10 @@ async def write_notes(
         return
     client = ch or _default_client()
     version = await next_version(client, TABLE, {"org": org, "namespace": namespace})
-    await client.insert(
-        TABLE,
-        [
-            {
-                **_stored(org, namespace, row),
-                "note": note,
-                "version": version,
-            }
-            for row, note in rows
-        ],
-    )
+    written = [
+        {**_stored(org, namespace, row), "note": note, "version": version} for row, note in rows
+    ]
+    await governance_journal.governed_write(TABLE, written, lambda: client.insert(TABLE, written))
 
 
 def _stored(org: str, namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
@@ -179,6 +172,8 @@ def _stored(org: str, namespace: str, row: Mapping[str, Any]) -> dict[str, Any]:
         "created_at": utc_instant(created) if isinstance(created, datetime) else utc_now(),
         "removed_by": "",
         "removed_at": None,
+        "reason": str(row.get("reason") or ""),
+        "requester": str(row.get("requester") or ""),
     }
 
 
@@ -216,6 +211,8 @@ def rule_row(src: KnowledgeSource, rule: Rule, *, actor: str, version: int) -> d
         "created_at": rule.created_at,
         "removed_by": "",
         "removed_at": None,
+        "reason": rule.reason,
+        "requester": rule.requester,
         "version": version,
     }
 
@@ -230,8 +227,8 @@ def removed_row(
     actor: str,
     version: int,
 ) -> dict[str, Any]:
-    """A removed rule's row: value, keys and note blanked, so no removed rule keeps a
-    participant's identifier or a title."""
+    """A removed rule's row: value, keys, note, reason and requester blanked, so no
+    removed rule keeps a participant's identifier, a title or who asked."""
     return {
         "org": src.org,
         "namespace": src.namespace,
@@ -250,6 +247,8 @@ def removed_row(
         "created_at": utc_instant(created_at),
         "removed_by": actor,
         "removed_at": utc_now(),
+        "reason": "",
+        "requester": "",
         "version": version,
     }
 
@@ -284,7 +283,10 @@ async def rules_next_version(
 async def insert(rows: Sequence[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
     """The caller holds the sources lease and gave each row its version."""
     if rows:
-        await (ch or _default_client()).insert(TABLE, list(rows))
+        client = ch or _default_client()
+        await governance_journal.governed_write(
+            TABLE, rows, lambda: client.insert(TABLE, list(rows))
+        )
 
 
 async def delete_namespaces(

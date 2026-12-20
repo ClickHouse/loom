@@ -221,7 +221,7 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     assert "updated_at = EXCLUDED.updated_at" not in sql
 
 
-async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restricted(
+async def test_a_restricted_add_owes_its_delivery_in_its_transaction_and_waits_for_none(
     head: dict[str, Any],
 ) -> None:
     await repo_registry.insert_entry(
@@ -244,7 +244,8 @@ async def test_an_add_owes_its_delivery_in_its_transaction_and_waits_when_restri
     assert columns[-2:] == ["version", "updated_at"]
     assert len(upsert_args) == len(columns) - 2
     assert "mirror_deliveries" in owe and owe_args == (ORG, pg_code_repos.TABLE, ["code-a"])
-    assert head["landed"] == [(ORG, [41])]
+    # The SQL surface views read the head, so nothing waits for the mirror.
+    assert head["landed"] == []
     # The token is sealed in the head; no read of the previous row.
     assert any(isinstance(a, str) and a.startswith("gAAAA") for a in upsert_args)
     assert head["reads"] == []
@@ -287,7 +288,7 @@ async def test_an_access_change_on_a_current_row_changes_its_access_fields_in_pl
     assert update.startswith("UPDATE loom.code_repos AS c SET classification = $3")
     assert "github_token_enc" not in update  # a token resealed since the read stays
     assert args == (ORG, "code-a", "restricted", "closed", "ann")
-    assert "mirror_deliveries" in owe and head["landed"] == [(ORG, [41])]
+    assert "mirror_deliveries" in owe and head["landed"] == []
 
 
 async def test_an_access_change_with_no_row_to_change_writes_the_configured_one(
@@ -324,8 +325,13 @@ async def test_the_store_reads_the_head_under_postgres(head: dict[str, Any]) -> 
     assert await repo.registry_rows() == []
     assert await repo.active_code_repo_count(ORG) == 0
     assert await repo.registered_repository_namespaces(ORG) == frozenset()
+    # Many orgs' counts in one grouped statement, 0 for an org with no row; none read for
+    # no org.
+    assert await repo.active_code_repo_counts([ORG, "other"]) == {ORG: 0, "other": 0}
+    assert await repo.active_code_repo_counts([]) == {}
     sql = [s for s, _ in head["reads"]]
     assert "WHERE (active OR row_kind = 'page') ORDER BY org, namespace" in sql[0]
+    assert sql[-1].endswith("GROUP BY org") and head["reads"][-1][1] == ([ORG, "other"],)
     assert all("FROM loom.code_repos" in s and "FINAL" not in s for s in sql)
 
 
@@ -344,7 +350,7 @@ async def test_clickhouse_only_never_reaches_the_head(monkeypatch: pytest.Monkey
     async def refuse(*a: Any, **k: Any) -> Any:
         raise AssertionError("no Postgres statement under ClickHouse-only")
 
-    for name in ("registry_rows", "active_count", "row", "is_registered", "put", "deactivate"):
+    for name in ("registry_rows", "active_counts", "row", "is_registered", "put", "deactivate"):
         monkeypatch.setattr(pg_code_repos, name, refuse)
     monkeypatch.setattr(pg, "enabled", lambda: False)
     sent: list[str] = []
@@ -365,9 +371,10 @@ async def test_clickhouse_only_never_reaches_the_head(monkeypatch: pytest.Monkey
     await repo.registry_rows()
     await repo.code_repo_row(ORG, "n")
     await repo.is_registered_repository(ORG, "n")
+    assert await repo.active_code_repo_count(ORG) == 0
     await repo.insert_code_repo_row({"org": ORG, "namespace": "n"})
     assert not await repo.deactivate_code_repo(ORG, "n")
-    assert sum("FROM loom.code_repos FINAL" in s for s in sent) == 4
+    assert sum("FROM loom.code_repos FINAL" in s for s in sent) == 5
     assert "loom.code_repos" in sent
 
 
@@ -384,7 +391,7 @@ async def test_every_statement_refuses_until_the_step_has_passed(
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
     calls = (
         pg_code_repos.registry_rows(),
-        pg_code_repos.active_count(ORG),
+        pg_code_repos.active_counts([ORG]),
         pg_code_repos.row(ORG, "n"),
         pg_code_repos.is_registered(ORG, "n"),
         steps_pg.pg_holds_namespace(ORG, "n"),
@@ -595,13 +602,12 @@ async def test_the_copy_leaves_out_an_org_whose_deletion_is_past_its_postgres_ba
 
 
 class _Recorder:
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(self) -> None:
         self.sent: list[str] = []
-        self.rows = rows or []
 
     async def query_all(self, sql: str, params: Any = None, **k: Any) -> list[dict[str, Any]]:
         self.sent.append(sql)
-        return self.rows
+        return []
 
 
 async def test_sql_access_takes_restricted_repositories_from_the_head(
@@ -611,16 +617,16 @@ async def test_sql_access_takes_restricted_repositories_from_the_head(
 
     async def fetch(sql: str, *args: Any) -> list[Any]:
         if "loom.code_repos" not in sql:
-            return []  # no org owes the namespace registry a delivery
+            return [{"org": ORG, "namespace": "hr"}]  # the namespace registry's head
         head["reads"].append((sql, args))
         return [{"org": ORG, "namespace": "code-owed"}]
 
     monkeypatch.setattr(pg, "fetch", fetch)
-    ch = _Recorder([{"org": ORG, "namespace": "hr"}])
+    ch = _Recorder()
     # A restriction committed and not yet delivered to the mirror counts.
     assert await sql_access.restricted(ORG, ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
     assert await sql_access.restricted("*", ch=ch) == {(ORG, "code-owed"), (ORG, "hr")}
-    assert all("code_repos" not in s for s in ch.sent)
+    assert ch.sent == []
     # One org's rows by the head's key; every org's with no filter on it.
     (one, one_args), (every, every_args) = head["reads"]
     assert "WHERE org = $1 AND" in one and one_args == (ORG,)
@@ -675,7 +681,7 @@ async def test_the_name_in_use_check_reads_live_entries_from_the_head(
     assert pg_answered == {pg_code_repos.TABLE, *steps_pg.PG_IN_USE_FROZEN}
     assert not await namespace_census.in_use(ORG, "code-a", [], ch=ch, pg_answered=pg_answered)
     (statement,) = ch.sent
-    assert "loom.code_repos" not in statement and "loom.namespace_grants" in statement
+    assert "loom.code_repos" not in statement and "loom.memory_webhooks" in statement
 
 
 async def test_the_name_in_use_check_under_clickhouse_only_reads_the_table(

@@ -13,15 +13,17 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 
+from server.core import governance_journal
 from server.core.error_summary import error_summary
 from server.knowledge.app import state_publish, thread_publish
-from server.memory.app import shared_publish
+from server.memory.app import record_publish, shared_publish
 from server.memory.store import pg_shared
 from server.settings import settings
 from server.workers import pass_context, pg_publish_jobs
 from server.workers.status import record_pass
 
 log = logging.getLogger(__name__)
+
 
 # The heads whose projection the publish loop fills, in the order each round takes them.
 PUBLISHERS = (
@@ -31,6 +33,8 @@ PUBLISHERS = (
     state_publish.PUBLISHER,
     # Shared copies: loom.shared and the scope='shared' vectors.
     pg_publish_jobs.Publisher(pg_shared.KIND, "loom.shared", send=shared_publish.send),
+    # Keyed records: memory_records, then their field rows, then their conflicts.
+    record_publish.PUBLISHER,
 )
 
 
@@ -49,7 +53,7 @@ async def run_pass() -> DeliveryResult:
 
     result = DeliveryResult()
     until = pg_publish_jobs.budget_end()
-    with record_pass("pg_delivery") as rec:
+    with record_pass("pg_delivery") as rec, governance_journal.not_journalled("pg.delivery"):
         await _read_backlog()
         result.published_audits = await publish_audit_outbox(settings.pg_delivery_batch_rows)
         run = await pg_publish_jobs.run(PUBLISHERS, until=until)

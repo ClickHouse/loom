@@ -146,6 +146,21 @@ async def test_text_postgres_cannot_store_is_refused(ch: Any) -> None:
     assert await sources.list_sources(org, "a\ud800", ch=ch) == []
 
 
+async def test_names_by_id_read_each_known_source_from_postgres(ch: Any) -> None:
+    """cost.summary's source names: each id the registry holds, active or not, with its
+    namespace and name; an id it does not hold, or one Postgres cannot store, has none."""
+    org = unique_org("sources-pg")
+    await sources.insert_source(_source(org), ch=ch)
+    await sources.insert_source(
+        _source(org, namespace="ops", name="runbooks", source_id=OTHER_ID, active=False), ch=ch
+    )
+    unknown = "00000000-0000-4000-8000-0000000000ff"
+    got = await sources.names_by_id(org, [SOURCE_ID, OTHER_ID, unknown, "a\x00b"], ch=ch)
+    assert sorted(got) == [(SOURCE_ID, NS, "docs"), (OTHER_ID, "ops", "runbooks")]
+    assert await sources.names_by_id(unique_org("sources-pg"), [SOURCE_ID], ch=ch) == []
+    assert await _ch_count(ch, "loom.knowledge_sources", org) == 0
+
+
 async def test_push_setup_and_mirrors_round_trip(ch: Any) -> None:
     org = unique_org("sources-pg")
     reg = PushRegistration(org, NS, "docs", SOURCE_ID, "gdrive", "g1", "fp", secret_enc="s")
@@ -465,6 +480,105 @@ async def test_the_failing_sources_leave_out_an_inactive_namespace(ch: Any) -> N
     )
     assert count == 3
     assert [r["namespace"] for r in found] == ["col-board", "unheaded", "team"]
+
+
+async def test_the_waiting_read_takes_each_served_source_s_oldest_wait_past_the_cutoff(
+    ch: Any,
+) -> None:
+    """A source counts when its oldest followed channel began to wait at the cutoff or
+    before, the longest waiting first, as the ClickHouse statement answers; a head whose
+    detail holds text jsonb refuses (a NUL escape) still reads, and a caller's collection
+    scope leaves out the collections it cannot read."""
+    org = unique_org("sources-pg")
+    waits = {
+        (NS, "past"): "2026-03-01T08:00:00+00:00",
+        (NS, "inside"): "2026-03-05T00:00:00+00:00",
+        (NS, "settled"): "",
+        (NS, "older"): "2026-02-27T00:00:00+00:00",
+        ("col-hidden", "minutes"): "2026-02-28T00:00:00+00:00",
+    }
+    follow = [{"type": "follow", "include": [], "exclude": []}]
+    for n, (namespace, name) in enumerate(waits, start=1):
+        src = _source(org, namespace=namespace, name=name, kind="slack", source_id=_id(n))
+        await sources.insert_source(dataclasses.replace(src, items=follow), ch=ch)
+    await _copied_sync_rows()
+    for n, ((namespace, name), since) in enumerate(waits.items(), start=1):
+        oldest = {"id": f"C0{n}", "name": f"eng-{name}", "since": since} if since else {}
+        detail = {"status": "ok", "error": "a\x00b", "follow_pending_oldest": oldest}
+        await sources.write_state(
+            org, namespace, name, source_id=_id(n), state_value="", detail=detail, ch=ch
+        )
+
+    def waiting(cutoff: str, **scope: Any) -> Any:
+        return sources.notice_waiting_sources(
+            org,
+            sample=5,
+            cutoff=cutoff,
+            scope=scope.get("scope", ""),
+            scope_params=scope.get("params", {}),
+            ch=ch,
+        )
+
+    count, found = await waiting("2026-03-02T00:00:00+00:00")
+    assert count == 3
+    assert found[0] == {
+        "namespace": NS,
+        "name": "older",
+        "channel_id": "C04",
+        "channel_name": "eng-older",
+        "waiting_since": "2026-02-27T00:00:00+00:00",
+    }
+    assert [r["name"] for r in found] == ["older", "minutes", "past"]
+    count, found = await waiting(
+        "2026-03-02T00:00:00+00:00", scope=SOURCES_SCOPE, params=SOURCES_SCOPE_PARAMS
+    )
+    assert (count, [r["name"] for r in found]) == (2, ["older", "past"])
+    assert await waiting("2026-02-26T00:00:00+00:00") == (0, [])
+
+
+async def test_the_slack_follow_read_takes_each_active_slack_source_s_own_head(
+    ch: Any,
+) -> None:
+    """A head counts when its source is active and a Slack source and its source id is the
+    registry row's: a removed source, another kind's source and a head written for an
+    earlier registration of the name are left out."""
+    org = unique_org("sources-pg")
+    registered = {
+        "live": ("slack", True),
+        "gone": ("slack", False),
+        "drive": ("gdrive", True),
+        "again": ("slack", True),
+    }
+    for n, (name, (kind, active)) in enumerate(registered.items(), start=1):
+        src = _source(org, name=name, kind=kind, source_id=_id(n))
+        await pg_sources.upsert(sources._row(src, sources._raw_columns(src)))
+        if not active:
+            await pg.execute(
+                "UPDATE loom.knowledge_sources SET active = false "
+                "WHERE org = $1 AND namespace = $2 AND name = $3",
+                org,
+                NS,
+                name,
+            )
+    await _copied_sync_rows()
+    for n, name in enumerate(registered, start=1):
+        await pg.execute(
+            "INSERT INTO loom.cursors (org, consumer, namespace, scope, source_id, detail) "
+            "VALUES ($1, $2, $3, $4, $5, $6)",
+            org,
+            SYNC_STATE_CONSUMER,
+            NS,
+            name,
+            _id(99) if name == "again" else _id(n),
+            json.dumps({"slack_changes_reflected_at": f"{org}/{name}"}),
+        )
+
+    found = [
+        json.loads(detail)["slack_changes_reflected_at"]
+        for detail in await pg_sources.slack_follow_details(SYNC_STATE_CONSUMER, limit=100_000)
+        if org in detail
+    ]
+    assert found == [f"{org}/live"]
 
 
 async def test_the_gap_sweep_counts_the_live_assignments_above_the_bound(ch: Any) -> None:

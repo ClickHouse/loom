@@ -153,6 +153,11 @@ class OpCapability(BaseModel):
     # Additive: `held_budget_ms` for each of `shape_budgets_p99_ms`.
     held_shape_budgets_ms: dict[str, int] = Field(default_factory=dict)
     idempotent: bool
+    # Additive: whether a resend of a call sent with an idempotency key is answered with the
+    # first call's answer. False for a read-only op, whose resend reads again, and for a
+    # write that keeps no answer, whose resend runs again. None (absent: an older build): a
+    # key is honoured on an `idempotent` op only.
+    replays: bool | None = None
     audit: bool
     request_fields: list[str] = Field(default_factory=list)
     response_fields: list[str] = Field(default_factory=list)
@@ -196,6 +201,10 @@ class OpsCapabilitiesOutput(BaseModel):
     # Additive: the checked formats whose extractor does not detect hidden text: their
     # documents are not checked, and text hidden in them reaches agents.
     hidden_text_unchecked: list[str] = Field(default_factory=list)
+    # Additive: whether outbound hosts are checked: `off`, `report` (a call to an unlisted
+    # host is logged and sent), `pending` (enforce is set but a live process runs a release
+    # without the check) or `enforced` (such a call is refused, EGRESS_REFUSED).
+    egress: Literal["off", "report", "pending", "enforced"] = "off"
 
 
 # ============================================================
@@ -206,12 +215,12 @@ class OpsCapabilitiesOutput(BaseModel):
 class OpsIncidentsInput(BaseModel):
     """Whether Loom is degraded now, from its checks, providers, workers and calls.
 
-    It lists failing readiness checks, providers and workers, and the share of the org's
-    calls that failed on the server; beside them, the org's document sources whose last
-    sync failed. Only a caller that reads the org whole (an org admin over `*`, a platform
-    admin) reads the calls and the sources, and for an org admin the sources leave out the
-    collections it holds no grant for; `requests` and `sources.read` say whether they were
-    read.
+    It lists failing readiness checks, providers and workers, the share of the org's
+    calls that failed on the server, and the org's limits it holds 80% or more of; beside
+    them, the org's document sources whose last sync failed. Only a caller that reads the
+    org whole (an org admin over `*`, a platform admin) reads the calls and the sources,
+    and for an org admin the sources leave out the collections it holds no grant for;
+    `requests` and `sources.read` say whether they were read.
     Identity is optional: the org is the token's (role check only; no namespace is
     addressed)."""
 
@@ -222,18 +231,26 @@ class OpsIncident(BaseModel):
     # `readiness` (a check this server must pass to take traffic, such as `clickhouse`,
     # also listed when this server's own `SELECT 1` fails),
     # `provider` (an embedder, model, reranker or other dependency whose last call this
-    # server made failed), `worker` (a background loop with failed passes in a row) or
-    # `requests` (the org's calls of one SLO class failing on the server's side).
-    kind: Literal["readiness", "provider", "worker", "requests"]
-    # Which one: the readiness check, the provider, the worker or the SLO class
-    # (`code`, `search`, `read`, `write`, `admin`).
+    # server made failed), `worker` (a background loop with failed passes in a row),
+    # `requests` (the org's calls of one SLO class failing on the server's side), `quota`
+    # (the org holds 80% or more of a limit that holds on this deployment) or
+    # `source_contract` (a document source that breaks its contract: `deletion_lag`, one
+    # shown to every reader of its namespace with no complete listing within twice its
+    # deletion bound, or `card_probe_failing`, one whose card's examples last found
+    # nothing or rely on a field its last complete listing lacked; listed to a caller that
+    # reads the org whole).
+    kind: Literal["readiness", "provider", "worker", "requests", "quota", "source_contract"]
+    # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
+    # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
+    # `code_repos`) or `<namespace>/<source>`.
     subject: str
-    # `error` when calls fail or answer without the part that failed; `warn` when
-    # answers are thinner or staler than normal.
+    # `error` when calls fail or answer without the part that failed, or the org is at its
+    # limit; `warn` when answers are thinner or staler than normal, or the org nears it.
     severity: Literal["warn", "error"]
     # What is failing, in one line: the readiness check's reason, the provider's error
-    # kind, the worker's streak and its last error's kind, or the class's failed and total
-    # calls; never a provider's or a worker's error text.
+    # kind, the worker's streak and its last error's kind, the class's failed and total
+    # calls, the share of the limit the org holds, or the source's reason and its bound;
+    # never a provider's or a worker's error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None
@@ -247,24 +264,48 @@ class OpsFailingSource(BaseModel):
     namespace: str
     # The source's name, as `knowledge.source.list` lists it.
     name: str
-    # How its last sync turn ended: `failed`, `rate_limited` or `credential_invalid`.
+    # How its last sync turn ended: `failed`, `rate_limited`, `credential_invalid` or
+    # `credential_revoked` (a Slack token refused as revoked for a day).
     status: str
 
 
-class OpsIncidentSources(BaseModel):
-    """The org's own document sources whose last sync turn failed.
+class OpsNoticeWaiting(BaseModel):
+    """A Slack source whose oldest followed channel waits past the bound for its notice."""
 
-    Those every reader of their namespace sees, never a mirrored one, in the namespaces
-    and the collections the caller reads. A source's failure is its own (its
-    `sync.status` in `knowledge.source.list`), so it never makes `status` `degraded` by
-    itself: a revoked credential is its org's to fix, not a Loom outage. The Knowledge
-    page, under "Source failures and the worker's health", says when the sync worker
-    itself is listed."""
+    # The namespace the source's documents live in.
+    namespace: str
+    # The Slack source's name, as `knowledge.source.list` lists it.
+    name: str
+    # Its followed channel that has waited longest for its notice: the id and name.
+    channel_id: str
+    channel_name: str
+    # Since when that channel waits, ISO UTC.
+    waiting_since: str
+    status: Literal["source_notice_waiting"] = "source_notice_waiting"
+
+
+class OpsIncidentSources(BaseModel):
+    """The org's own document sources that need its attention.
+
+    Those whose last sync turn failed, and its Slack sources with a followed channel that
+    waits too long for its notice. Those every reader of their namespace sees, never a
+    mirrored one, in the namespaces and the collections the caller reads. A source's
+    failure is its own (its `sync.status` in `knowledge.source.list`), so it never makes
+    `status` `degraded` by itself: a revoked credential is its org's to fix, not a Loom
+    outage. A channel waiting for its notice is its org's work too. The Knowledge page,
+    under "Source failures and the worker's health", says when the sync worker itself is
+    listed."""
 
     # Sources whose last turn failed; 0 unless `read` is `read`.
     failing: int = 0
     # At most 5 of them, the latest failure first.
     sample: list[OpsFailingSource] = Field(default_factory=list)
+    # Slack sources with a followed channel that has waited for its notice longer than
+    # knowledge_source_pending_notice_incident_days; 0 unless `read` is `read`. A namespace
+    # admin settles one in the namespace's work list (`channel_pending_notice`).
+    notice_waiting: int = 0
+    # At most 5 of them, the longest waiting first.
+    notice_waiting_sample: list[OpsNoticeWaiting] = Field(default_factory=list)
     # Whether they were read, as for `requests`: `read`; `not_permitted` when the call
     # names no single org or the caller does not read the org whole; `unread` when they,
     # the restricted set, a restricted namespace's grant, the repository registry or the
@@ -304,7 +345,8 @@ class OpsIncidentsOutput(BaseModel):
     client polls it, through `loom_op` over MCP, to tell a Loom outage from an empty
     answer. Nothing here names another org."""
 
-    # `degraded` when an incident is listed, else `ok`; failing `sources` are no incident.
+    # `degraded` when an incident is listed, else `ok`; `sources`, failing or waiting for a
+    # notice, are no incident.
     status: Literal["ok", "degraded"]
     # Errors first, at most 20.
     incidents: list[OpsIncident] = Field(default_factory=list)
@@ -317,8 +359,10 @@ class OpsIncidentsOutput(BaseModel):
     # restricted namespace's grant or the repository registry could not be read, or a
     # platform admin's tenancy check refused.
     requests: OrgRead
-    # The org's document sources whose last sync failed, for its admin to fix; by
-    # default none, unread (`{failing: 0, sample: [], read: "unread"}`).
+    # The org's document sources whose last sync failed and its Slack sources with a
+    # channel waiting too long for its notice, for its admins to settle; by default none,
+    # unread (`{failing: 0, sample: [], notice_waiting: 0, notice_waiting_sample: [],
+    # read: "unread"}`).
     sources: OpsIncidentSources = Field(default_factory=OpsIncidentSources)
     # The org's request objectives when `requests` is `read` on a ClickHouse-only
     # deployment: `server_faults` once the org has calls in the last 6 hours, then `latency`

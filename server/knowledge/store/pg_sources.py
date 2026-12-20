@@ -137,6 +137,50 @@ async def in_namespaces(
     return await rows(f"org = $1 AND namespace = ANY($2::text[]){live}", org, names, order=order)
 
 
+async def coverage_rows(org: str, namespaces: Sequence[str], *, limit: int) -> list[dict[str, Any]]:
+    """The active rows of `namespaces`, by namespace and name, `limit` at most, with the
+    columns `sources.coverage_sources_in` reads: an assigned row's config alone."""
+    names = _names(namespaces)
+    if not names or not _held(org):
+        return []
+    found = await pg.fetch(
+        "SELECT org, namespace, name, source_id::text AS source_id, kind, source_kind, access, "
+        "credential_mode, worker_subject, "
+        "CASE WHEN credential_mode = 'worker' THEN config_json ELSE '' END AS config_json "
+        f"FROM {TABLE} WHERE org = $1 AND namespace = ANY($2::text[]) AND active "
+        "ORDER BY namespace, name LIMIT $3",
+        org,
+        names,
+        limit,
+    )
+    return [dict(r) for r in found]
+
+
+async def configs(org: str, namespace: str) -> list[str]:
+    """The `config_json` of every row of the namespace, active or removed."""
+    if not _held(org, namespace):
+        return []
+    found = await pg.fetch(
+        f"SELECT config_json FROM {TABLE} WHERE org = $1 AND namespace = $2", org, namespace
+    )
+    return [str(r["config_json"]) for r in found]
+
+
+async def slack_follow_details(consumer: str, *, limit: int) -> list[str]:
+    """The sync state `detail` of every active Slack source, `limit` at most: each
+    source's head of `loom.cursors` by its name and source id, so a head written for an
+    earlier registration of the name is left out, as the sync worker leaves it."""
+    found = await pg.fetch(
+        f"SELECT c.detail FROM {TABLE} s JOIN loom.cursors c ON c.org = s.org"
+        " AND c.consumer = $1 AND c.namespace = s.namespace AND c.scope = s.name"
+        " AND c.source_id = s.source_id::text WHERE s.active AND s.source_kind = 'slack'"
+        " LIMIT $2",
+        consumer,
+        limit,
+    )
+    return [str(r["detail"]) for r in found]
+
+
 async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]:
     names = _names(namespaces)
     if not names or not _held(org):
@@ -148,6 +192,19 @@ async def names_in(org: str, namespaces: Sequence[str]) -> list[tuple[str, str]]
         names,
     )
     return [(str(r["namespace"]), str(r["name"])) for r in found]
+
+
+async def names_by_id(org: str, source_ids: Sequence[str]) -> list[tuple[str, str, str]]:
+    ids = _names(source_ids)
+    if not ids or not _held(org):
+        return []
+    found = await pg.fetch(
+        f"SELECT source_id::text AS source_id, namespace, name FROM {TABLE} "
+        "WHERE org = $1 AND source_id::text = ANY($2::text[])",
+        org,
+        ids,
+    )
+    return [(str(r["source_id"]), str(r["namespace"]), str(r["name"])) for r in found]
 
 
 async def reads_through(org: str, namespace: str, connection_ids: Sequence[str]) -> bool:
@@ -540,12 +597,11 @@ async def mirrored_registrations(
     return [dict(r) for r in found]
 
 
-def _failing(scope: str) -> str:
-    """The org's sources every reader of their namespace sees whose last turn failed, with
-    their heads (`sources._failing_sources_sql`): the registry's filters, `scope` and the
-    namespace heads among them, inside; the sync heads' status outside."""
+def _served(scope: str) -> str:
+    """The org's sources every reader of their namespace sees, each with its sync head
+    (`sources._SERVED_STATES`): the registry's filters, `scope` and the namespace
+    heads, inside."""
     return f"""
-SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing
 FROM (
     SELECT org, namespace, name, source_id::text AS source_id FROM {TABLE} k
     WHERE org = $1 AND active AND access = '{NAMESPACE_ACCESS}' AND credential_mode = 'shared'
@@ -556,11 +612,51 @@ FROM (
       ){scope}
 ) s
 JOIN loom.cursors c ON c.org = s.org AND c.consumer = $2 AND c.namespace = s.namespace
-    AND c.scope = s.name AND c.source_id = s.source_id
+    AND c.scope = s.name AND c.source_id = s.source_id"""
+
+
+def _failing(scope: str) -> str:
+    """The served sources whose last turn failed (`sources._failing_sources_sql`): the sync
+    heads' status outside `_served`."""
+    return f"""
+SELECT s.namespace, s.name, c.status, count(*) OVER () AS failing{_served(scope)}
 WHERE c.status <> ALL($3::text[])
 ORDER BY c.last_synced_at DESC NULLS LAST, s.namespace, s.name
 LIMIT $4
 """
+
+
+# The served sources whose oldest followed channel waits for its notice since $3 or earlier
+# (`sources._notice_waiting_sql`). `detail` is JSON text that jsonb may refuse whole (an
+# upstream string's NUL or lone surrogate escape), so only the small object
+# `follow_pending_oldest` ({id, name, since}, a time and a channel's id and name) is cast:
+# the writer's `json.dumps` spells the key once, as `"follow_pending_oldest": {`.
+def _notice_waiting(scope: str) -> str:
+    return f"""
+SELECT s.namespace, s.name,
+       coalesce(o.oldest ->> 'id', '') AS channel_id,
+       coalesce(o.oldest ->> 'name', '') AS channel_name,
+       o.oldest ->> 'since' AS waiting_since,
+       count(*) OVER () AS waiting{_served(scope)}
+CROSS JOIN LATERAL (
+    SELECT substring(c.detail FROM '"follow_pending_oldest": ([{{][^{{}}]*[}}])')::jsonb AS oldest
+) o
+WHERE o.oldest ->> 'since' <> '' AND (o.oldest ->> 'since') COLLATE "C" <= $3
+ORDER BY (o.oldest ->> 'since') COLLATE "C", s.namespace, s.name
+LIMIT $4
+"""
+
+
+def _readable(readable: Mapping[str, Any] | None) -> tuple[str, list[Any]]:
+    """The scope term on the registry and its two parameters, after the statement's four,
+    that leave out the collections the caller cannot read ({col_prefix, col_readable},
+    `collection_clause`); none for a caller that reads every one."""
+    if readable is None:
+        return "", []
+    return (
+        " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))",
+        [str(readable["col_prefix"]), _names(readable["col_readable"])],
+    )
 
 
 async def failing_sources(
@@ -576,14 +672,38 @@ async def failing_sources(
     `collection_clause`), None for a caller that reads every one."""
     if not _held(org):
         return 0, []
-    scope, extra = "", []
-    if readable is not None:
-        scope = " AND (NOT starts_with(namespace, $5) OR namespace = ANY($6::text[]))"
-        extra = [str(readable["col_prefix"]), _names(readable["col_readable"])]
+    scope, extra = _readable(readable)
     found = await pg.fetch(_failing(scope), org, consumer, list(passed), limit, *extra)
     failing = int(found[0]["failing"]) if found else 0
     return failing, [
         {"namespace": str(r["namespace"]), "name": str(r["name"]), "status": str(r["status"])}
+        for r in found
+    ]
+
+
+async def notice_waiting_sources(
+    org: str,
+    consumer: str,
+    *,
+    readable: Mapping[str, Any] | None,
+    cutoff: str,
+    limit: int,
+) -> tuple[int, list[dict[str, str]]]:
+    """One statement over the registry, the namespace heads and the sync heads, `readable`
+    as `failing_sources` takes it."""
+    if not _held(org):
+        return 0, []
+    scope, extra = _readable(readable)
+    found = await pg.fetch(_notice_waiting(scope), org, consumer, cutoff, limit, *extra)
+    waiting = int(found[0]["waiting"]) if found else 0
+    return waiting, [
+        {
+            "namespace": str(r["namespace"]),
+            "name": str(r["name"]),
+            "channel_id": str(r["channel_id"]),
+            "channel_name": str(r["channel_name"]),
+            "waiting_since": str(r["waiting_since"]),
+        }
         for r in found
     ]
 
@@ -660,7 +780,9 @@ def storable(row: Mapping[str, Any]) -> bool:
     return not any(pg.unstorable(row.get(col)) for col in _TEXT)
 
 
-def _refuse_unstorable(row: Mapping[str, Any]) -> None:
+def refuse(row: Mapping[str, Any]) -> None:
+    """ValidationError (422) for a row holding text Postgres cannot store. `upsert` runs it,
+    and a governed write's caller runs it before `governed_write`."""
     for col in _TEXT:
         if pg.unstorable(row.get(col)):
             raise ValidationError(
@@ -698,7 +820,7 @@ async def upsert(row: Mapping[str, Any], *, conn: Any = None) -> None:
     inside its transaction when given. It never replaces an active source with another (a
     new source id): that name is taken, and the write answers SOURCE_EXISTS, whatever the
     caller's checks read."""
-    _refuse_unstorable(row)
+    refuse(row)
     args = (*_values(row), org_cursor(str(row["org"])))
     written = await (pg.fetchval(_UPSERT, *args) if conn is None else conn.fetchval(_UPSERT, *args))
     if written is None:
@@ -726,4 +848,14 @@ async def copy(conn: Any, found: Sequence[Mapping[str, Any]]) -> int:
     return len(inserted)
 
 
-__all__ = ["ASSIGNED", "COLUMNS", "TABLE", "copy", "org_cursor", "rows", "storable", "upsert"]
+__all__ = [
+    "ASSIGNED",
+    "COLUMNS",
+    "TABLE",
+    "copy",
+    "org_cursor",
+    "refuse",
+    "rows",
+    "storable",
+    "upsert",
+]

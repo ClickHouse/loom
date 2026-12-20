@@ -17,6 +17,7 @@ LOOM_PG_DELIVERY_ENABLED says.
 
 from __future__ import annotations
 
+from server.core import governance_journal
 from server.workers import pg_publish_jobs, pg_sweep
 
 WORKER = "pg_retention_sweep"
@@ -81,4 +82,5 @@ def sweeps() -> list[pg_sweep.Sweep]:
 
 
 async def run_pass() -> pg_sweep.SweepRun:
-    return await pg_sweep.run_worker(WORKER, TABLES, sweeps(), database=True)
+    with governance_journal.not_journalled("pg.retention_sweep"):
+        return await pg_sweep.run_worker(WORKER, TABLES, sweeps(), database=True)

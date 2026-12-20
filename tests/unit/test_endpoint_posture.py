@@ -12,9 +12,9 @@ import pytest
 
 from server.auth import directory as directory_mod
 from server.auth.directory import ClassificationUnavailable
-from server.auth.public_url import is_loopback_host
 from server.core import ttl_cache
 from server.core.errors import ModelEndpointInsecure
+from server.core.hosts import is_loopback_host
 from server.llm import endpoint_posture as ep
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
@@ -78,14 +78,16 @@ def test_plain_http_is_named_before_a_missing_key(url: str, keyed: bool, want: s
     assert ep.posture(url, keyed=keyed) == want
 
 
-@pytest.mark.parametrize(
-    "host", ["localhost", "a.localhost", "127.0.0.2", "::1", "::ffff:127.0.0.1", "localhost."]
-)
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.2", "::1", "::ffff:127.0.0.1"])
 def test_loopback_hosts(host: str) -> None:
     assert is_loopback_host(host)
 
 
-@pytest.mark.parametrize("host", ["localhost.example", "127.example", "0.0.0.0", "10.0.0.1", ""])
+# A name under localhost is not loopback: a resolver may send it upstream.
+@pytest.mark.parametrize(
+    "host",
+    ["a.localhost", "localhost.", "localhost.example", "127.example", "0.0.0.0", "10.0.0.1", ""],
+)
 def test_hosts_that_only_look_local_are_not_loopback(host: str) -> None:
     assert not is_loopback_host(host)
 

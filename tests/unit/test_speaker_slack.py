@@ -4,7 +4,7 @@ a workspace cannot be asked."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -18,6 +18,15 @@ class _Source:
     namespace: str
     name: str
     token: str
+    org: str = "acme"
+    kind: str = "slack"
+    connection_id: str = ""
+    credential_mode: str = "shared"
+    rate_budget: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def source_id(self) -> str:
+        return f"{self.namespace}/{self.name}"
 
 
 def _srcs(*sources: _Source) -> docs.SpeakerSources:

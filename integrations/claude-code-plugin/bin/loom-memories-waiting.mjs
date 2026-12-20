@@ -254,6 +254,7 @@ function placeSuggestions(listed, rows) {
         held_ref: heldRef,
         needs: s.needs_kind || [],
         kind: s.suggested_kind || "",
+        relation: s.relation || "",
       });
       lines.push(dataLine(s, ref));
       return { ref, line: itemLine(s) };
@@ -290,13 +291,16 @@ function suggestionsHeader(total, shown, heldHeader) {
 }
 
 /** The line for the suggestions the list does not show: those naming a
- *  memory the caller cannot read (the server's `hidden`), and those on a held
- *  memory the list does not show, whose accept Loom refuses while it is held.
- *  "more" only after a listed suggestion; "" for none. */
-function unshownLine(unreadable, onHeld, more) {
+ *  memory the caller cannot read, or one that changed or was deleted since the
+ *  suggestion was made (the server's `hidden`), and those on a held memory the
+ *  list does not show, whose accept Loom refuses while it is held. "more" only
+ *  after a listed suggestion; "" for none. */
+function unshownLine(hidden, onHeld, more) {
   const n = (count) => `${count}${more ? " more" : ""} ${plural(count, "suggestion", "suggestions")}`;
   return [
-    unreadable ? `${n(unreadable)} ${plural(unreadable, "names a memory", "name memories")} you cannot read.` : "",
+    hidden
+      ? `${n(hidden)} ${plural(hidden, "names a memory", "name memories")} you cannot read or that changed since.`
+      : "",
     onHeld
       ? `${n(onHeld)} ${plural(onHeld, "is on a memory that waits", "are on memories that wait")} for review and ` +
         `${plural(onHeld, "is", "are")} not listed here; ${plural(onHeld, "it", "they")} can be decided once ` +
@@ -551,11 +555,17 @@ const CODE_WORDS = {
 };
 
 /** An item's words for the code Loom left it with: `not_permitted` refuses a
- *  kind on another person's row, and any link (an item with no kind) under a
+ *  kind on another person's row; any link (an item with no kind) under a
  *  token narrowed to one user or session, since an edge reaches every user's
- *  rows at its keys. */
-const codeWords = (code, item) =>
-  code === "not_permitted" && !item.kind ? "this token cannot add links here" : CODE_WORDS[code] || "run list again";
+ *  rows at its keys; and a decision replacing an older one the caller may not
+ *  retire (another person's or session's, pinned or locked), or not alone (at a
+ *  key that holds another live decision). */
+const codeWords = (code, item) => {
+  if (code !== "not_permitted" || item.kind) return CODE_WORDS[code] || "run list again";
+  return item.relation === "supersedes"
+    ? "this token cannot add links here, or you may not retire the older decision alone"
+    : "this token cannot add links here";
+};
 
 /** What a round did: rows kept, edited and dropped, the keeps whose revision
  *  of the row they replace landed (`revised`), the rows left waiting with

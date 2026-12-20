@@ -51,6 +51,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   inspectKnowledgeSource: vi.fn(),
   excludeFromSource: vi.fn(),
+  updateKnowledgeSource: vi.fn(),
 }));
 
 // The cases of a held file are read only when its administrator opens them.
@@ -151,6 +152,53 @@ describe("SourceDetailsDialog", () => {
     expect(screen.queryByText("Turn times")).not.toBeInTheDocument();
   });
 
+  // Fails when a reader is not told the archive, when a reader gets the admin's fields, or
+  // when a save leaves the details showing the archive as it was.
+  it("tells every reader the archive and lets an admin change it in its Archive section", async () => {
+    const lifecycle = { status: "archived" as const, archived_on: "2026-01-31", preferred: ["code-x/new-docs"] };
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({ ...DETAIL, card: { lifecycle } });
+    const { unmount } = render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={READER}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("2026-01-31. Use code-x/new-docs.")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Archive" })).not.toBeInTheDocument();
+    unmount();
+
+    const onChanged = vi.fn();
+    vi.mocked(api.updateKnowledgeSource).mockResolvedValue({ card: { lifecycle: null } } as never);
+    const user = userEvent.setup();
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="code-x"
+        name="design-docs"
+        noun="repository"
+        caller={ADMIN}
+        siblings={["design-docs", "new-docs"]}
+        onChanged={onChanged}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: "Archive" })).toBeInTheDocument();
+    await user.clear(screen.getByLabelText("Archived on"));
+    await user.clear(screen.getByLabelText("Preferred sources"));
+    await user.click(screen.getByRole("button", { name: "Save archive" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(vi.mocked(api.updateKnowledgeSource).mock.calls.at(-1)?.[2]).toEqual({
+      archived_on: "",
+      preferred_sources: [],
+    });
+    expect(screen.queryByText("2026-01-31. Use code-x/new-docs.")).not.toBeInTheDocument();
+  });
+
   it("links an admin to the holds that name the source and counts its preserved documents", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
@@ -220,6 +268,63 @@ describe("SourceDetailsDialog", () => {
       expect(screen.queryByText("Legal hold")).toBeNull();
     },
   );
+
+  it("shows an admin how the source's documents were retired, digests cut short", async () => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
+      ...DETAIL,
+      retirements: {
+        days: 30,
+        counts: [
+          { mechanism: "listing", cause: "store_retired", count: 3, last_at: "2026-12-01T09:30:00+00:00" },
+          { mechanism: "", cause: "retention", count: 1, last_at: "2026-12-01T09:30:00+00:00" },
+        ],
+        last_listing: {
+          at: "2026-12-01T09:30:00+00:00",
+          pass_id: "p_1",
+          listing_count: 40,
+          listing_digest: "cd".repeat(32),
+          profile_digest: "",
+          retired: 3,
+        },
+      },
+    });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    const heading = await screen.findByRole("heading", { name: "Retirements" });
+    const panel = within(heading.closest("section") as HTMLElement);
+    expect(panel.getByText("Last 30 days")).toBeInTheDocument();
+    expect(panel.getByText("Absent from a complete listing · gone from Google Drive")).toBeInTheDocument();
+    expect(panel.getByText("Not recorded · retention passed")).toBeInTheDocument();
+    expect(panel.getByText("cdcdcdcd")).toBeInTheDocument();
+    expect(panel.getByText("none")).toBeInTheDocument();
+    expect(panel.queryByText("cd".repeat(32))).toBeNull();
+  });
+
+  it.each([{}, { retirements: null }])("shows no retirements when none are answered (%j)", async (fields) => {
+    vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({ ...DETAIL, ...fields });
+    render(
+      <SourceDetailsDialog
+        org="acme"
+        namespace="legal"
+        name="design-docs"
+        noun="namespace"
+        caller={ADMIN}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByText("abc, def")).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Retirements" })).toBeNull();
+  });
 
   it("shows another person's connected source's hidden details as not available", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
@@ -1293,9 +1398,12 @@ describe("a source's exclusion list", () => {
     await press(user, "Exclude Runbook", excludeAsk("Runbook"));
     await waitFor(() => expect(within(excluded).getByRole("listitem")).toHaveTextContent("Runbook"));
     expect(api.excludeFromSource).toHaveBeenCalledTimes(1);
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      add: ["drive/a.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { add: ["drive/a.md"] },
+      null,
+    );
     expect(within(excluded).getByRole("listitem")).toHaveTextContent("id:drive/a.md");
     expect(within(documents).queryByText("Runbook")).toBeNull();
     expect(documents).toHaveTextContent("2 documents");
@@ -1325,9 +1433,12 @@ describe("a source's exclusion list", () => {
       answer: "Let back in",
     });
     await waitFor(() => expect(within(excluded).getAllByRole("listitem")).toHaveLength(1));
-    expect(api.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "docs" }, "decks", {
-      remove: ["drive/old-1.md"],
-    });
+    expect(api.excludeFromSource).toHaveBeenCalledWith(
+      { org: "acme", namespace: "docs" },
+      "decks",
+      { remove: ["drive/old-1.md"] },
+      null,
+    );
     expect(excluded).not.toHaveTextContent("Old 1");
     expect(excluded).toHaveTextContent("1 excluded");
     expect(await section("Documents")).toHaveTextContent("3 documents");

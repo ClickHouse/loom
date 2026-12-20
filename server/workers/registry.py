@@ -895,8 +895,8 @@ _WORKERS: tuple[_Worker, ...] = (
     # Applies due source changes and removes documents past their source's retention,
     # taking only the sources the deployment-wide reads give work, then runs what a
     # released legal hold let go: per namespace a page of the deferred deletions no hold
-    # covers any more. A pass that left work it could do at once is followed by the next
-    # one after the behind interval.
+    # covers any more, then gives each card owner's copies its card's tags. A pass that
+    # left work it could do at once is followed by the next one after the behind interval.
     _Worker(
         "knowledge_source_governance",
         "server.knowledge.workers.source_governance",
@@ -939,9 +939,8 @@ _WORKERS: tuple[_Worker, ...] = (
         # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
-    # Selects the namespaces whose memory vectors get an HNSW index, then builds,
-    # verifies and drops each one's index; one read of the state table when there is
-    # none and the index is turned off.
+    # Builds, verifies and drops the memory vector index of each namespace whose
+    # method is `hnsw`; one read of the state table when there is none.
     _Worker(
         "memory_vector_index",
         "server.memory.workers.vector_index",
@@ -1103,6 +1102,14 @@ _WORKERS: tuple[_Worker, ...] = (
         also_requires="code_intel_enabled",
         # 64 slices of a nightly run, two source statements each
         max_pass_setting="code_coverage_import_max_pass_seconds",
+    ),
+    _Worker(
+        "live_registration_check",
+        "server.live.workers.checks",
+        "live_registration_check_enabled",
+        # A fixed pass interval: due_for_check picks what live_registration_recheck_s makes
+        # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
+        60,
     ),
 )
 
@@ -1297,10 +1304,6 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "knowledge_document_purge": (
         "purges documents removed for privacy, at their owner's instruction"
     ),
-    "knowledge_source_governance": (
-        "removes documents by age at the source owner's instruction, and runs what a"
-        " released legal hold let go: deletions their writers asked for"
-    ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
@@ -1478,6 +1481,8 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "code_pr_history": _picks("server.code.workers.pr_history._run"),
     "code_pr_decisions": _picks("server.code.workers.pr_decisions._run"),
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
+    # Its other legs delete by age or at the writer's request; the catalogue leg writes.
+    "knowledge_source_governance": _picks("server.knowledge.app.catalog_leg.run_once"),
     "discussion_turn_backfill": _picks("server.knowledge.app.turn_backfill.run_backfill"),
     # spends an org's store quota: the pick read takes `refused`, each source's slice is
     # checked with org_registry.takes_work
@@ -1488,9 +1493,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
-    "memory_vector_index": _picks(
-        ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
-    ),
+    "memory_vector_index": _picks("server.core.vectors.index.build.run_once"),
     "knowledge_source_push": _picks("server.knowledge.workers.source_push.run_pass"),
     "code_embed_recovery": _picks(
         "server.code.workers.embed_recovery._run",
@@ -1531,6 +1534,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
         "server.code.app.watches.notify_once",
     ),
     "code_coverage_import": _picks("server.code.workers.coverage_import.run_pass"),
+    "live_registration_check": _picks("server.live.workers.checks.run_pass"),
 }
 
 # The publication lanes (server/memory/app/pg_lanes.py) follow the same rule: their claim
@@ -1602,8 +1606,10 @@ _ORG_DELETE = ("server.erasure.app.org_delete",)
 LEADER_WRITES: dict[str, tuple[str, ...]] = {
     "server.core.leases.sweep_dead_keys": ("server.workers.keeper_sweep",),
     "server.core.org_registry.sweep_readers": ("server.core.instances",),
-    # The cell heartbeat sweep, which the leader's beat (`tick`, its own module) runs.
+    # The instance and cell heartbeat sweeps, which the leader's beat (`tick`, its own
+    # module) runs.
     "server.core.instances._prune": (),
+    "server.core.pg_instances.prune": ("server.core.instances",),
     "server.erasure.store.pg_ledger.sweep": ("server.erasure.workers.recovery",),
     "server.erasure.store.pg_ledger.backfill": ("server.erasure.workers.recovery",),
     "server.memory.store.pg_memory.fold_usage": (
@@ -1665,6 +1671,15 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.auth.pg_claims.EXPIRE_SQL": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_oauth_store.expire_used_clients": (
+        "(b) each row's lock: an overlapping pass skips the rows this one deletes"
+    ),
+    "server.auth.pg_revocation.expire": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.code.store.pg_coverage_watches._EXPIRE_DELIVERED": (

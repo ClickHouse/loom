@@ -63,11 +63,14 @@ as the Python SDK does, and `login()` refuses that profile's placeholder `<name>
 `login()` answers what `whoami()` does, with the `profile` it signed in.
 `login()` takes the server's address alone, an `@` in its path written `%40`,
 and refuses any other before it sends a request: one that holds a
-`user:password@`, a query or a fragment. A session stored under an address that
-holds an `@` is sent nothing: reading its token, renewing it, `whoami()` and a
-client given its `profile` raise an `AuthError` that names the `loom login` to
-run, and `logout()` forgets it here, asks the server nothing and returns
-`false`. A
+`user:password@`, a query or a fragment, or one that holds `%40` and that
+`URL`, the parser a request is sent with, does not read as an http(s) address,
+as it reads none with `%40` in its host part, where it would read as an `@`.
+A session stored under an address that holds an `@`, or one that holds `%40`
+and that `URL` does not read, is sent nothing: reading its token, renewing it,
+`whoami()` and a client given its `profile` raise an `AuthError` that names
+the `loom login` to run, and `logout()` forgets it here, asks the server
+nothing and returns `false`. A
 refresh holds the lock directory `~/.loom/.credentials.lock.d`, which the
 Python SDK takes too. A process takes it by renaming a private directory that
 holds an owner file (its pid and host) onto that path, and touches it every
@@ -229,7 +232,7 @@ if (then.verdict === "value") console.log(then.value, then.since);
 if (!then.coverage?.complete) console.log(then.coverage?.summary);
 ```
 
-An answer to a request with a time field that carries no `coverage` throws
+An answer to a request with a time field whose `coverage` has no `clock` throws
 `PastTimeNotAnswered` (`fields` names the time fields sent, `code` is
 `PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
 served today's state, as an older build does during a rolling upgrade. The error is
@@ -625,8 +628,8 @@ HTTP date, honoured up to 60 s) for up to `ratelimitMaxWaitS` per call, and
 the `X-RateLimit-*` headers are read so a client at the floor waits for the
 refill instead of taking a 429. A per-call timeout is retried only for
 idempotent ops that are not read-only (`retryTimeouts: "idempotent"`), since
-the server may still be processing it and deduplicates only their
-`Idempotency-Key`. An op of kind `idempotent, no replay` in the
+the server may still be processing it and the SDK sends its own
+`Idempotency-Key` only with those. An op of kind `idempotent, no replay` in the
 [operations reference](./operations.md#reading-the-table) is resent by the same
 rules and runs again, since the server stores no answer of it.
 

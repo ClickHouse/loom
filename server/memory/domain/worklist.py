@@ -55,6 +55,12 @@ DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
 # answers, which are a kind of their own.
 LEARNING = "learning"
+# The kind of the pending link and kind suggestions the suggestion pass made
+# (`server.memory.app.link_suggestions`).
+LINK_SUGGESTION = "link_suggestion"
+# The kind of the Slack channels a follow item matched that wait for their notice, listed
+# by the knowledge plane: one entry a channel.
+CHANNEL_PENDING_NOTICE = "channel_pending_notice"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -122,8 +128,11 @@ KINDS: tuple[Kind, ...] = (
             "the memory (memory.update_by_id), verifying it (memory.verify) or, for a "
             "requirement, hypothesis, experiment or decision not already set aside or "
             "refuted, setting it aside (memory.set_aside) also settles its note and leaves "
-            "its edges where they are. The settle applies to the memory that rests on the "
-            "change, never to the upstream."
+            "its edges where they are. A memory set aside with reason premise and the "
+            "upstream's key as its note also waits when that upstream is no longer refuted or "
+            "set aside (reinstated): writing the edge again keeps the memory set aside, and "
+            "memory.set_aside with restore brings it back. The settle applies to the memory "
+            "that rests on the change, never to the upstream."
         ),
         settle_op="memory.link",
         settle_role="writer",
@@ -214,6 +223,18 @@ KINDS: tuple[Kind, ...] = (
         rule_version=2,
     ),
     Kind(
+        kind=LINK_SUGGESTION,
+        reason=(
+            "Loom suggested a kind or a link for a memory a coding session wrote. A writer "
+            "accepts it, which writes the edge or kind, or rejects it, which stops it coming "
+            "back."
+        ),
+        settle_op="memory.suggestion_decide",
+        settle_role="writer",
+        row=False,
+        listing_role="viewer",
+    ),
+    Kind(
         kind=DUPLICATE,
         reason=(
             "The row was stored as a duplicate of another live row of the namespace, the "
@@ -281,6 +302,20 @@ KINDS: tuple[Kind, ...] = (
             "a case under its id; an admin who dismisses it ends the wait too."
         ),
         settle_op="knowledge.suites.publish",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=CHANNEL_PENDING_NOTICE,
+        reason=(
+            "The source's app joined a channel its follow item matches, and nothing of the "
+            "channel is read until a namespace admin posts the source's notice in it and "
+            "confirms it with knowledge.source.update confirm_channels and members_notified. A "
+            "channel not to be read leaves the list, with nothing read, after two syncs once the "
+            "app is removed from it, or at once under an exclude pattern."
+        ),
+        settle_op="knowledge.source.update",
         settle_role="admin",
         row=False,
         listing_role="admin",
@@ -466,7 +501,7 @@ class Entry:
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction` or `task`.
+    # `correction`, `task` or `channel` (its key is the Slack source).
     target_kind: str
     target_key: str
     # '-' when the target has no agent.
