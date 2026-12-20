@@ -253,22 +253,28 @@ def holds_beyond_setup(state: RoleState) -> bool:
     return bool(state.member_of or state.attributes or outside or others)
 
 
-def setup_problem(state: RoleState, *, superuser: bool, createrole: bool) -> str:
-    """Why Loom's Postgres role may not set the role up as `loom migrate` does, or ''. A
-    superuser may. A role with CREATEROLE may create it, and alter it only with the ADMIN
-    option on it, which Postgres gives such a role on the roles it creates."""
+def setup_problem(
+    role: str, state: RoleState, *, loom: str, superuser: bool, createrole: bool
+) -> tuple[str, str]:
+    """Why Loom's Postgres role `loom` may not set the role up as `loom migrate` does, and
+    the grant an admin runs so that it may, or '' for each. A superuser may. A role with
+    CREATEROLE may create the role, and alter it only with the ADMIN option on it, which
+    Postgres gives such a role on the roles it creates."""
     if superuser:
-        return ""
+        return "", ""
     if not createrole:
-        return "Loom's Postgres role cannot create roles"
+        return "Loom's Postgres role cannot create roles", ""
     if state.exists and not state.admin_option:
-        return "Loom's Postgres role lacks the ADMIN option on the surface's role"
-    return ""
+        why = "Loom's Postgres role lacks the ADMIN option on the surface's role"
+        return why, admin_option_sql(role, loom)
+    return "", ""
 
 
 def admin_option_sql(role: str, member: str) -> str:
-    """What an admin runs so that `member`, holding CREATEROLE, may alter the role."""
-    return f"GRANT {role} TO {member} WITH ADMIN OPTION"
+    """The grant that lets `member`, holding CREATEROLE, alter the role: the ADMIN option
+    alone, as Postgres grants it to the role that creates one, so `member` neither inherits
+    the role's privileges nor may SET ROLE to it."""
+    return f"GRANT {role} TO {member} WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"
 
 
 @dataclass(frozen=True)

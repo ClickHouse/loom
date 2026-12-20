@@ -285,7 +285,9 @@ async def _setup_problem(
     """Why Loom's Postgres role may not set the role up, and what an admin runs, or two
     empty strings."""
     loom, superuser, createrole = await store.loom_role(conn)
-    why = surface_pg.setup_problem(state, superuser=superuser, createrole=createrole)
+    why, grant = surface_pg.setup_problem(
+        role, state, loom=loom, superuser=superuser, createrole=createrole
+    )
     if not why:
         return "", ""
     sql = "; ".join(surface_pg.admin_role_sql(role, limit, version, exists=state.exists))
@@ -293,9 +295,7 @@ async def _setup_problem(
         f"an admin runs {sql}; then set LOOM_SQL_SURFACE_PG_PASSWORD to that password and "
         "run `loom migrate`"
     )
-    if createrole:
-        # It lacks only the ADMIN option, and granting it keeps the role Loom's.
-        grant = surface_pg.admin_option_sql(role, loom)
+    if grant:
         steps = f"an admin runs {grant}, then run `loom migrate`; or {steps}"
     return why, steps
 

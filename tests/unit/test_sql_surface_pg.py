@@ -411,30 +411,34 @@ async def test_without_createrole_or_a_password_the_views_close_and_name_the_adm
     assert postgres["conn"].sent == [] and app.closed() == reason
 
 
+_CANNOT_CREATE = "Loom's Postgres role cannot create roles"
+_NO_ADMIN = "Loom's Postgres role lacks the ADMIN option on the surface's role"
+# The grant that lets Loom's role, holding CREATEROLE, alter the role, and the step that
+# leads the admin's steps when the ADMIN option is all it lacks.
+_GRANT = f"GRANT {ROLE} TO loom WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"
+_LEAD = f"an admin runs {_GRANT}, then run `loom migrate`; or "
+
+
 @pytest.mark.parametrize(
-    ("createrole", "admin_option", "why", "grant"),
+    ("createrole", "admin_option", "why", "lead"),
     [
-        (False, True, "Loom's Postgres role cannot create roles", ""),
+        (False, True, _CANNOT_CREATE, ""),
         # Postgres 16 and newer: CREATEROLE alters another role only with the ADMIN option,
         # which the admin may grant instead, so that the role stays Loom's.
-        (
-            True,
-            False,
-            "Loom's Postgres role lacks the ADMIN option on the surface's role",
-            f"GRANT {ROLE} TO loom WITH ADMIN OPTION, then run `loom migrate`; or an admin runs ",
-        ),
+        (True, False, _NO_ADMIN, _LEAD),
     ],
 )
-async def test_when_loom_may_not_alter_the_role_the_admin_gives_it_a_password(
-    postgres: dict[str, Any], createrole: bool, admin_option: bool, why: str, grant: str
+async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps(
+    postgres: dict[str, Any], createrole: bool, admin_option: bool, why: str, lead: str
 ) -> None:
-    """A role that exists is not made again: the admin's steps give it a password and set
-    it as `loom migrate` would."""
+    """A role that exists is not made again: the admin's steps give it a password and set it
+    as `loom migrate` would, led by the grant that keeps the role Loom's when the ADMIN
+    option is all Loom's role lacks."""
     role = {**GOOD_ROLE, "admin_option": admin_option}
     postgres["conn"] = _Conn(createrole=createrole, roles=[role])
     reason = (await app.point(_fresh(), rotate=True)).closed
     assert reason.startswith(
-        f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: an admin runs {grant}ALTER ROLE "
+        f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {lead}an admin runs ALTER ROLE "
     )
     admin = surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True)
     assert admin == [
@@ -863,29 +867,28 @@ def test_what_migrate_leaves_in_a_role_loom_owns(state: surface_pg.RoleState, le
     assert surface_pg.holds_beyond_setup(state) is left
 
 
-_CANNOT_CREATE = "Loom's Postgres role cannot create roles"
-_NO_ADMIN = "Loom's Postgres role lacks the ADMIN option on the surface's role"
-
-
 @pytest.mark.parametrize(
-    ("superuser", "createrole", "state", "problem"),
+    ("superuser", "createrole", "state", "why", "grant"),
     [
         # A superuser holds CREATEROLE's powers without the attribute.
-        (True, False, surface_pg.RoleState(False), ""),
-        (True, False, _state(), ""),
-        (False, True, surface_pg.RoleState(False), ""),
-        (False, True, _state(admin_option=True), ""),
-        # Postgres 16 and newer: CREATEROLE alters another role only with the ADMIN option.
-        (False, True, _state(), _NO_ADMIN),
-        (False, False, surface_pg.RoleState(False), _CANNOT_CREATE),
-        (False, False, _state(admin_option=True), _CANNOT_CREATE),
+        (True, False, surface_pg.RoleState(False), "", ""),
+        (True, False, _state(), "", ""),
+        (False, True, surface_pg.RoleState(False), "", ""),
+        (False, True, _state(admin_option=True), "", ""),
+        # Postgres 16 and newer: CREATEROLE alters another role only with the ADMIN option,
+        # which the grant gives.
+        (False, True, _state(), _NO_ADMIN, _GRANT),
+        (False, False, surface_pg.RoleState(False), _CANNOT_CREATE, ""),
+        (False, False, _state(admin_option=True), _CANNOT_CREATE, ""),
     ],
 )
 def test_loom_sets_the_role_up_as_postgres_lets_it(
-    superuser: bool, createrole: bool, state: surface_pg.RoleState, problem: str
+    superuser: bool, createrole: bool, state: surface_pg.RoleState, why: str, grant: str
 ) -> None:
-    found = surface_pg.setup_problem(state, superuser=superuser, createrole=createrole)
-    assert found == problem
+    found = surface_pg.setup_problem(
+        ROLE, state, loom="loom", superuser=superuser, createrole=createrole
+    )
+    assert found == (why, grant)
 
 
 @pytest.mark.parametrize(
@@ -1208,15 +1211,8 @@ async def test_the_doctor_sends_an_admin_to_what_migrate_leaves_in_a_role_loom_o
 
 
 @pytest.mark.parametrize(
-    ("createrole", "why", "grant"),
-    [
-        (False, _CANNOT_CREATE, ""),
-        (
-            True,
-            _NO_ADMIN,
-            f"GRANT {ROLE} TO loom WITH ADMIN OPTION, then run `loom migrate`; or an admin runs ",
-        ),
-    ],
+    ("createrole", "why", "lead"),
+    [(False, _CANNOT_CREATE, ""), (True, _NO_ADMIN, _LEAD)],
 )
 @pytest.mark.parametrize(
     ("change", "found"),
@@ -1238,7 +1234,7 @@ async def test_when_loom_may_not_set_the_role_up_the_doctor_names_the_admins_ste
     doctor: dict[str, Any],
     createrole: bool,
     why: str,
-    grant: str,
+    lead: str,
     change: dict[str, Any],
     found: str,
 ) -> None:
@@ -1253,7 +1249,7 @@ async def test_when_loom_may_not_set_the_role_up_the_doctor_names_the_admins_ste
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == (
         f"{found}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}, so the next `loom migrate` "
-        f"refuses and closes the surface: an admin runs {grant}{steps}; then set "
+        f"refuses and closes the surface: {lead}an admin runs {steps}; then set "
         "LOOM_SQL_SURFACE_PG_PASSWORD to that password and run `loom migrate`"
     )
     assert doctor["conn"].sent == []
