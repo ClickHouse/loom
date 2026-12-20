@@ -12,6 +12,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -681,6 +682,64 @@ async def test_a_go_batch_marks_the_files_of_a_workspace_that_uses_a_module_outs
     repo.workspaces = ["w/go.work"]
     assert not (await _run(monkeypatch, repo)).errors
     assert repo.writes == [("marks", {"scip_stale:go:w/a/x.go": C}), ("scip_commit_go", C)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prefixes", "marked"),
+    [(("",), set()), (("w/a/", "b/", "lib/"), {"w/a/x.go", "lib/l.go"})],
+    ids=["whole-tree", "scoped"],
+)
+async def test_a_go_batch_with_no_mirror_takes_a_scoped_entry_s_layout_as_unknown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prefixes: tuple[str, ...], marked: set[str]
+) -> None:
+    """`w/go.work` uses `./a` and `../b`, and the fast tier wrote `b/go.mod` again. No
+    mirror here holds the batch's commit, so the layout is the fast tier's live files:
+    where the entry indexes the whole tree, a `go.work` it holds no row of is none, and
+    `b`'s batch marks nothing past `b`; where its scope (`w/a/`, `b/`, `lib/`) leaves part
+    of the tree out, a `go.work` the read lacks can lie outside it, so the layout counts as
+    unknown, as a read past its cap does, and the batch marks every file it does not
+    list."""
+    from server.code.domain.index import repos
+    from tests.unit.code_fixtures import repo_config
+
+    no_mirror = str(tmp_path / "mirror.git")  # none here
+    cfg = repo_config(org="o", namespace="n", git_dir=no_mirror, path_prefixes=prefixes)
+    monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: cfg)
+    rows = {"w/a/x.go", "lib/l.go", "b/y.go"}
+    repo = _Uploads([_module_b()], rows=rows, written=[])
+    repo.manifests = ["b/go.mod"]
+    repo.modules = ["b/go.mod", "lib/go.mod", "w/a/go.mod"]
+    assert not (await _run(monkeypatch, repo)).errors
+    written = [("marks", {f"scip_stale:go:{p}": C for p in sorted(marked)})] if marked else []
+    assert repo.writes == [*written, ("scip_commit_go", C)]
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_whose_layout_read_fails_waits_for_one_that_works(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mirror here holds the batch's commit, but the read of the module layout from its
+    tree fails: the batch waits for a read that works (`OrderUnread`), its watermark
+    unmoved and nothing marked, where the fast tier's files, read in its place, could lack
+    a module or workspace its scope leaves out."""
+    from server.code.app.index import gitrepo
+
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        return "mirror.git"
+
+    async def fails(*args: object) -> list[str]:
+        raise gitrepo.GitError("git diff rc=128")
+
+    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(scip_delta, "_tree_named", fails)
+    repo = _Uploads([_module_b()], rows={"a/x.go", "b/y.go"}, written=[])
+    repo.manifests = ["a/go.mod"]
+    repo.modules = ["a/go.mod", "b/go.mod"]
+    await _run(monkeypatch, repo)
+    # the batch's own files, whose rows its apply may have written (`_keep_stale`)
+    assert repo.writes == [("marks", {"scip_stale:go:b/y.go": C})]
+    assert "b0 applied" not in repo.statuses
 
 
 @pytest.mark.asyncio

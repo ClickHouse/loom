@@ -4116,11 +4116,11 @@ async def test_a_go_batch_marks_the_workspace_files_a_checksum_file_change_reach
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changed: str
 ) -> None:
     """The native pass and the harness build every module below `w/go.work` whole for a
-    window that changes only `w/go.work.sum`, or a module's `go.sum` there, as they do
-    for a `go.work` or a `go.mod`; the fast tier keeps no row of either. With each module
-    applied at `c1`, `w/a`'s batch of `c2`, which changes only that file, marks `w/b/y.go`,
-    which it does not list, by the mirror's window, and leaves `lib/l.go`, below no
-    `go.work`."""
+    window that changes only `w/go.work.sum`, or `w/b/go.sum`, as they do for a `go.work`
+    or a `go.mod`; the fast tier keeps no row of either. With each module applied at `c1`,
+    `lib`'s batch of `c2`, which changes only that file, marks `w/a/x.go` and `w/b/y.go`,
+    which it does not list, by the mirror's window: `w/a/x.go` for `w/b/go.sum` through the
+    workspace alone."""
     root = tmp_path / "mirror"
     c = _commits(root, [("c1", _GO_SUMS), ("c2", {changed: "example.com/dep v1.0.0 h1:two=\n"})])
     org, ns = unique_org("scip-go-sums"), "code-go-sums"
@@ -4134,11 +4134,69 @@ async def test_a_go_batch_marks_the_workspace_files_a_checksum_file_change_reach
         seeded = ScipDelta(commit=c["c1"], files=[_symbol_file(path, path)])
         await _stage(repo, org, ns, seeded, producer="go")
         await _apply_uploads(org, monkeypatch, _ago(170 - i))
-    batch = ScipDelta(commit=c["c2"], base=c["c1"], files=[_symbol_file("w/a/x.go", "x.c2")])
+    batch = ScipDelta(commit=c["c2"], base=c["c1"], files=[_symbol_file(_GO_LIB, "l.c2")])
     await _stage(repo, org, ns, batch, producer="go")
     await _apply_uploads(org, monkeypatch, _ago(120))
     assert await repo.get_state(org, ns, "scip_commit_go") == c["c2"]
-    assert await repo.scip_stale_paths(org, ns, paths) == {"w/b/y.go"}
+    assert await repo.scip_stale_paths(org, ns, paths) == {"w/a/x.go", "w/b/y.go"}
+
+
+_GO_LINKED = {
+    "w/go.work": "go 1.22\n\nuse (\n\t./a\n\t./b\n)\n",
+    "w/a/module.txt": "module example.com/a\n\nreplace example.com/dep => ../v1\n",
+    "w/a/go.mod": _Link("module.txt"),
+    "w/a/x.go": "package a\n",
+    "w/b/go.mod": "module example.com/b\n",
+    "w/b/y.go": "package b\n",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order", ["unbuilt", "module-batches"])
+async def test_a_go_batch_marks_the_files_a_linked_go_mod_s_target_change_reaches(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, order: str
+) -> None:
+    """`w/a/go.mod` is a link to `w/a/module.txt`, and a commit edits only the `replace` in
+    `module.txt`, which git reports as a change of that file alone: the go command reads it
+    for `w/a` and, through `w/go.work`, for `w/b`. The tree's modes do not say what a link
+    leads to, so a window that changes any path counts such a link as changed: past a
+    window no build covered, `w/b`'s batch marks `w/a/x.go` with the window, and with each
+    module applied at `c1`, `w/b`'s batch of `c2` marks `w/a/x.go`, whose newest build the
+    link's own bytes cannot show read the new `replace`."""
+    edit = {"w/a/module.txt": "module example.com/a\n\nreplace example.com/dep => ../v2\n"}
+    if order == "unbuilt":
+        steps = [("base", _GO_LINKED), ("a", edit), ("b", {"w/b/y.go": "package b\n//\n"})]
+    else:
+        steps = [("c1", _GO_LINKED), ("c2", edit)]
+    root = tmp_path / "mirror"
+    c = _commits(root, steps)
+    org, ns = unique_org("scip-go-linked"), "code-go-linked"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    paths = ["w/a/x.go", "w/b/y.go"]
+    written = [*paths, "w/go.work", "w/b/go.mod"]
+    head = steps[-1][0]
+    blobs = {p: _git(root, "rev-parse", f"{c[head]}:{p}") for p in written}
+    _fast_tier_writes(ch_client, org, ns, written, _ago(180), c[head], blobs)
+
+    async def apply(delta: ScipDelta, ago: int) -> None:
+        await _stage(repo, org, ns, delta, producer="go")
+        await _apply_uploads(org, monkeypatch, _ago(ago))
+
+    if order == "unbuilt":
+        await apply(ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths]), 170)
+        b_batch = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file("w/b/y.go", "y.b")])
+        await apply(b_batch, 150)
+        assert await repo.get_state(org, ns, "scip_commit_go") == c["b"]
+        window = f"window:{c['base']}..{c['a']}"
+        assert await repo.scip_stale_marks(org, ns, "go", value=window) == {"w/a/x.go"}
+    else:
+        for i, path in enumerate(paths):
+            await apply(ScipDelta(commit=c["c1"], files=[_symbol_file(path, path)]), 170 - i)
+        b_batch = ScipDelta(commit=c["c2"], base=c["c1"], files=[_symbol_file("w/b/y.go", "y.c2")])
+        await apply(b_batch, 120)
+        assert await repo.get_state(org, ns, "scip_commit_go") == c["c2"]
+    assert await repo.scip_stale_paths(org, ns, paths) == {"w/a/x.go"}
 
 
 @pytest.mark.asyncio
@@ -4191,6 +4249,50 @@ async def test_a_go_batch_marks_a_workspace_s_files_for_a_module_it_uses_from_ou
         await apply(replaced, 120)
         assert await repo.get_state(org, ns, "scip_commit_go") == c["c2"]
         assert await repo.scip_stale_paths(org, ns, paths) == {_GO_X}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_past_a_window_that_retargets_a_link_marks_no_file_of_its_name(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`x` retargets the link `lib/view.ts` from `a.ts` to `b.ts` in a tree that holds no
+    `package.json`: the link's name stays, so the project's `include` keeps the same file
+    of that name and gives `lib/view.tsx` back to no project, as the harness's `same-name`
+    reads only added and deleted files. The batch of `y`, built from `x`, applies with the
+    watermark at `b` and leaves `lib/view.tsx` unmarked."""
+    view, tsx, other = "lib/view.ts", "lib/view.tsx", "app/z.ts"
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    "lib/a.ts": "export const a = 1\n",
+                    "lib/b.ts": "export const a = 2\n",
+                    view: _Link("a.ts"),
+                    tsx: "export const v = 1\n",
+                    other: "// base\n",
+                },
+            ),
+            ("b", {}),
+            ("x", {view: _Link("b.ts")}),
+            ("y", {other: "// y\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-relinked-name"), "code-ts-relinked-name"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['y']}:{p}") for p in (tsx, other)}
+    _fast_tier_writes(ch_client, org, ns, [tsx, other], _ago(180), c["y"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in (tsx, other)])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    moved = ScipDelta(commit=c["b"], base=c["base"])
+    await _stage_and_apply(repo, org, ns, monkeypatch, moved, 160)
+    past = ScipDelta(commit=c["y"], base=c["x"], files=[_symbol_file(other, "z.y")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, past, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["y"]
+    assert await repo.scip_stale_paths(org, ns, [tsx, other]) == set()
 
 
 @pytest.mark.asyncio

@@ -173,9 +173,9 @@ def test_the_listings_ask_for_verbatim_nul_records_and_end_options_before_revs(
 def test_diff_moved_lists_the_added_the_deleted_and_the_relinked_paths(tmp_path: Path) -> None:
     """A rename is a deletion and an addition, and a link retargeted in place, a file
     turned into a link and a link turned into a file are changes git lists as `M` or `T`,
-    each of which can move what a path through it resolves to: `diff_moved` lists them, a
-    name with a tab included, and leaves out an edit of a file that is a link at neither
-    end."""
+    each of which can move what a path through it resolves to: `diff_moved` lists the
+    first, a name with a tab included, apart from the second, and leaves out an edit of a
+    file that is a link at neither end."""
     wt = tmp_path / "m"
     wt.mkdir()
     _git(wt, "init", "-q", "-b", "main")
@@ -198,9 +198,10 @@ def test_diff_moved_lists_the_added_the_deleted_and_the_relinked_paths(tmp_path:
     _git(wt, "add", "-A")
     _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "head")
     head = _git(wt, "rev-parse", "HEAD")
-    moved = asyncio.run(gitrepo.diff_moved(str(wt / ".git"), base, head))
-    assert sorted(moved) == sorted(["f2l.ts", "gone.ts", "l2f", "lnk", "new\tx.ts", "old.ts"])
-    assert asyncio.run(gitrepo.diff_moved(str(wt / ".git"), head, head)) == []
+    moved, relinked = asyncio.run(gitrepo.diff_moved(str(wt / ".git"), base, head))
+    assert sorted(moved) == sorted(["gone.ts", "new\tx.ts", "old.ts"])
+    assert sorted(relinked) == ["f2l.ts", "l2f", "lnk"]
+    assert asyncio.run(gitrepo.diff_moved(str(wt / ".git"), head, head)) == ([], [])
 
 
 def test_blob_ids_of_reads_only_the_pairs_asked_and_in_parts(

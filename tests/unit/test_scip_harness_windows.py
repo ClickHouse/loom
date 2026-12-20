@@ -879,15 +879,25 @@ def test_a_go_window_that_changes_a_module_file_a_workspace_uses_from_outside_bu
     assert [f["path"] for f in delta["files"]] == ["w/a/x.go"], w.output
 
 
-@pytest.mark.parametrize("linked", ["a/go.mod", "go.work"])
-def test_a_go_window_builds_whole_a_module_that_reads_a_linked_module_file(
-    tmp_path: Path, linked: str
+@pytest.mark.parametrize(
+    ("linked", "change", "whole"),
+    [
+        ("a/go.mod", "target", True),
+        ("go.work", "target", True),
+        ("a/go.mod", "other", False),
+        ("a/go.mod", "outside", True),
+    ],
+    ids=["module-file", "workspace-file", "unread-change", "leads-outside"],
+)
+def test_a_go_window_reads_a_linked_module_file_through_what_it_leads_to(
+    tmp_path: Path, linked: str, change: str, whole: bool
 ) -> None:
-    """`a/go.mod` is a link to `a/module.txt`, or the root `go.work` one to `work.txt`, and
-    the window changes only the file it leads to: the `replace` the go command reads for
-    `a` moves, though no diff of the module's manifests shows a change. A module that reads
-    a module or workspace file the checkout tracks as a link builds whole, its delta
-    holding every document."""
+    """`a/go.mod` is a link to `a/module.txt`, or the root `go.work` one to `work.txt`: a
+    window that changes only the file it leads to moves the `replace` the go command reads
+    for `a`, though no diff of the module's own manifests shows a change, so `a` builds
+    whole, its delta holding every document (`link_reads`). A window that changes nothing
+    such a link reads, here a `README.md`, leaves `a` with nothing to build; a link that
+    leads out of the checkout, whose file no diff shows, builds `a` whole in any window."""
     w = _Window(tmp_path, "go")
     (w.repo / "a").mkdir()
     (w.repo / "a" / "x.go").write_text("package x\n")
@@ -896,10 +906,44 @@ def test_a_go_window_builds_whole_a_module_that_reads_a_linked_module_file(
     if linked == "go.work":
         (w.repo / "a" / "go.mod").write_text("module example.com/a\n")
     (w.repo / target).write_text(text)
-    (w.repo / linked).symlink_to(posixpath.basename(target))
+    if change == "outside":
+        (tmp_path / "outside.mod").write_text(text)
+        (w.repo / linked).symlink_to(tmp_path / "outside.mod")
+    else:
+        (w.repo / linked).symlink_to(posixpath.basename(target))
     w.base = _commit(w.repo, f"link {linked}")
-    (w.repo / target).write_text(text + "\nreplace example.com/dep => ../v2\n")
-    head = _commit(w.repo, f"change {target}")
+    if change == "target":
+        (w.repo / target).write_text(text + "\nreplace example.com/dep => ../v2\n")
+    else:
+        (w.repo / "README.md").write_text("a readme\n")
+    head = _commit(w.repo, f"change {change}")
+    w.env["MODULES"] = "a"
+    w.run(head, ["x.go"])
+    out = tmp_path / "out" / "a.json"
+    assert out.exists() == whole, w.output
+    if whole:
+        delta = json.loads(out.read_text())
+        assert [f["path"] for f in delta["files"]] == ["a/x.go"], w.output
+
+
+def test_a_go_window_reads_a_workspace_sibling_s_linked_go_mod_through_its_target(
+    tmp_path: Path,
+) -> None:
+    """Below the root `go.work`, which uses `./a` and `./b`, `b/go.mod` is a link to
+    `b/module.txt`: a window that changes only `module.txt` moves the requirements the
+    workspace's MVS reads for `a` too, so `a` builds whole, as for a change of any
+    `go.mod` below a `go.work`."""
+    w = _Window(tmp_path, "go")
+    for module in ("a", "b"):
+        (w.repo / module).mkdir()
+        (w.repo / module / "x.go").write_text("package x\n")
+    (w.repo / "a" / "go.mod").write_text("module example.com/a\n")
+    (w.repo / "b" / "module.txt").write_text("module example.com/b\n")
+    (w.repo / "b" / "go.mod").symlink_to("module.txt")
+    (w.repo / "go.work").write_text("go 1.22\n\nuse (\n\t./a\n\t./b\n)\n")
+    w.base = _commit(w.repo, "a workspace with a linked go.mod")
+    (w.repo / "b" / "module.txt").write_text("module example.com/b\n\nrequire dep v1.1.0\n")
+    head = _commit(w.repo, "bump b through its link")
     w.env["MODULES"] = "a"
     w.run(head, ["x.go"])
     delta = json.loads((tmp_path / "out" / "a.json").read_text())

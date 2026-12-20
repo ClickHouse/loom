@@ -2908,7 +2908,9 @@ before `api.ts` for `./dist/api.js`), through a link on the way to it, and a pat
 export to each entry of its source root, a file of any name or a directory, and the
 server reads no manifest to tell which paths an export can resolve through. An edit of a
 file that is a link at neither end does not. The Go layout these reach over is the tree at
-the window's head, read in the entry's mirror, whatever the fast tier's scope leaves out. After a late move back,
+the window's head, read in the entry's mirror, whatever the fast tier's scope leaves out,
+and a `go.mod`, `go.sum`, `go.work` or `go.work.sum` there that is a link counts as
+changed in a window that changes any path, as what it leads to can have changed. After a late move back,
 a file the late batch wrote at the watermark's commit counts every change since that
 commit, and any other file only a change since the kept commit; where the kept commit's
 build ran from the watermark's commit (`past_base`), the late batch's rows hold at both
@@ -3055,16 +3057,23 @@ bytes a manifest change leaves as they were (where the namespace holds more than
 the changed manifests are those whose row the fast tier wrote after the time the watermark
 holds to, and those the window from the watermark's commit to the batch's changes, read
 in the entry's mirror where it holds both commits, the checksum files included, of which
-the fast tier keeps no row. The layout of modules and workspaces is the tree of the
-batch's commit where the entry's mirror here holds it, so a `go.mod` or `go.work` the
-fast tier's scope (`path_prefixes`, the denylist) leaves out still counts; without such a
-mirror it is the fast tier's live files. A nested module whose own `go.mod`
+the fast tier keeps no row, and each such file of the batch's commit that is a link, which
+changes when what it leads to does with no change of its own path, wherever that window
+changes any path. The layout of modules and workspaces is the tree of the batch's commit
+where the entry's mirror here holds it, so a `go.mod` or `go.work` the fast tier's scope
+leaves out still counts, and the batch waits where that read fails; without such a mirror
+it is the fast tier's live files, but for an entry whose `path_prefixes` or `exclude`
+leave part of the tree out, where no layout is known and every file below the root counts
+as below a `go.work`. A nested module whose own `go.mod`
 stayed is not marked, and a `revision:` mark such a file holds gives way to the batch's
 mark. Nor is a file whose newest build read each changed manifest that reaches it as the
 batch's commit holds it: of the commits of the file's compiler rows, the one that
 contains the others holds the same bytes of each manifest as the batch's commit, by the
 entry's mirror, as when another module's batch of that commit applied the file, or an
-earlier commit's batch did and the fast tier wrote the `go.mod` again after it. A
+earlier commit's batch did and the fast tier wrote the `go.mod` again after it. The batch
+reads each such commit for the manifests of its own files alone, and stops past 100,000
+names: a file whose newest build it did not read is marked, and so is one a linked
+manifest reaches, whose own bytes do not show what the build read. A
 manifest row whose bytes the batch's commit lacks, as one a fast tier ahead of the batch
 wrote, read as the batch reads the rows of the files it lists, still marks the file, as
 does every manifest change where no mirror here holds the batch's commit or its read

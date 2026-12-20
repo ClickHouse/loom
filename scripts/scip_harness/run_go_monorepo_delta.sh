@@ -20,8 +20,9 @@
 #                  go.mod or go.sum it changed, or a go.work or go.work.sum in
 #                  the module's directory or above it, or, for a module below
 #                  a go.work the checkout holds, any go.mod or go.sum of the
-#                  checkout, or of a module that reads one of those the checkout
-#                  tracks as a link; a module with none is skipped)
+#                  checkout, or the file one of those the module reads leads
+#                  to where the checkout tracks it as a link; a module with
+#                  none is skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones
@@ -73,24 +74,25 @@ if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
 fi
 
 # A go.mod or go.sum the checkout tracks as a link (`go.mod` to `module.txt`) changes
-# when the file it leads to does, with no change of its own path, so no diff of a module's
-# manifests shows it: a module below a go.work, which reads every one, builds whole
-# (`run_module`). Read as none, a failed listing would leave such a module's files as the
-# base built them.
-LINKED_MODULE_FILES=0
+# when what it leads to does, with no change of its own path: LINKED_MODULE_FILES names a
+# NUL-separated list of them, which a module below a go.work, reading every one, reads
+# through (`run_module`), or is empty. Read as none, a failed listing would leave such a
+# module's files as the base built them.
+LINKED_MODULE_FILES=""
 if [[ -n "$BASE" && "$BASE" != "--full" ]]; then
   (cd "$CHECKOUT" && git ls-files -s -z -- go.mod '**/go.mod' go.sum '**/go.sum') \
     >"$WORK/module_files.txt" || {
     echo "git ls-files of the checkout's module files failed" >&2
     exit 1
   }
-  # `<mode> <object> <stage>`, then the path; a link's mode is 120000
+  : >"$WORK/linked_module_files.txt"
+  # `<mode> <object> <stage>`, a tab, then the path; a link's mode is 120000
   while IFS= read -r -d '' record; do
     if [[ "$record" == "120000 "* ]]; then
-      LINKED_MODULE_FILES=1
-      break
+      printf '%s\0' "${record#*$'\t'}" >>"$WORK/linked_module_files.txt"
     fi
   done <"$WORK/module_files.txt"
+  [[ ! -s "$WORK/linked_module_files.txt" ]] || LINKED_MODULE_FILES=$WORK/linked_module_files.txt
 fi
 
 # A module directory is a path: it may end in a newline, and `$(dirname ...)` would
@@ -163,6 +165,41 @@ literal_pathspec() {
     esac
   done
   printf -v "$1" '%s' "$out"
+}
+
+# link_reads <path>: print, NUL-terminated, the checkout-relative names a read of the link
+# <path> passes: each link on the way and the file it ends at, walked a name at a time as
+# the kernel walks them, a link's target read from the directory that holds the link (as
+# `scip_go_delta._link_reads` walks them). Fails where the walk leaves the checkout (an
+# absolute target, a `..` past its root), passes more than 40 links or ends at no file.
+link_reads() {
+  local rest=$1 at="" name step target hops=0
+  while [[ -n "$rest" ]]; do
+    name=${rest%%/*}
+    if [[ "$rest" == */* ]]; then rest=${rest#*/}; else rest=""; fi
+    case $name in
+      "" | .) continue ;;
+      ..)
+        [[ -n "$at" ]] || return 1
+        if [[ "$at" == */* ]]; then at=${at%/*}; else at=""; fi
+        continue
+        ;;
+    esac
+    step=${at:+$at/}$name
+    if [[ -L "$CHECKOUT/$step" ]]; then
+      printf '%s\0' "$step"
+      ((++hops <= 40)) || return 1
+      # the sentinel keeps a target's own trailing newlines, which $(...) strips
+      target=$(readlink -- "$CHECKOUT/$step" && printf x) || return 1
+      target=${target%$'\n'x}
+      [[ "$target" != /* ]] || return 1
+      rest=$target${rest:+/$rest}
+      continue
+    fi
+    at=$step
+  done
+  [[ -n "$at" && -f "$CHECKOUT/$at" ]] || return 1
+  printf '%s\0' "$at"
 }
 
 # output_name <var> <prefix>: set <var> to the name, without its suffix, of the module's
@@ -297,22 +334,26 @@ run_module() {
     # module outside its directory (`use ../b`), so below a go.work the checkout holds there
     # a go.mod or go.sum anywhere can move them too: no go.work is read, as the server's
     # marks read none. The worker runs the module for each: the module builds and its delta
-    # holds every document. Where one of those it reads is a link, which changes when the
-    # file it leads to does, with no change of its own path, the module builds whole.
+    # holds every document. One of those it reads that is a link changes when what it leads
+    # to does, with no change of its own path, so each name its read passes counts too
+    # (`link_reads`), and where the read leaves the checkout the module builds whole.
     local manifests=("${prefix:+$spec/}go.mod" "${prefix:+$spec/}go.sum") up=$prefix up_spec
-    local linked=0 f
+    local links=() more=() unread=0 f name
     for f in go.mod go.sum; do
-      if [[ -L "$CHECKOUT/${prefix:+$prefix/}$f" ]]; then linked=1; fi
+      if [[ -L "$CHECKOUT/${prefix:+$prefix/}$f" ]]; then links+=("${prefix:+$prefix/}$f"); fi
     done
     while :; do
       literal_pathspec up_spec "$up"
       manifests+=("${up:+$up_spec/}go.work" "${up:+$up_spec/}go.work.sum")
       for f in go.work go.work.sum; do
-        if [[ -L "$CHECKOUT/${up:+$up/}$f" ]]; then linked=1; fi
+        if [[ -L "$CHECKOUT/${up:+$up/}$f" ]]; then links+=("${up:+$up/}$f"); fi
       done
       if [[ -f "$CHECKOUT/${up:+$up/}go.work" ]]; then
         manifests+=(go.mod go.sum '*/go.mod' '*/go.sum')
-        if ((LINKED_MODULE_FILES)); then linked=1; fi
+        if [[ -n "$LINKED_MODULE_FILES" ]]; then
+          mapfile -t -d '' more <"$LINKED_MODULE_FILES"
+          links+=("${more[@]}")
+        fi
       fi
       [[ -n "$up" ]] || break
       case $up in
@@ -320,9 +361,19 @@ run_module() {
         *) up="" ;;
       esac
     done
-    ((linked)) || git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
+    for f in "${links[@]}"; do
+      if ! link_reads "$f" >"$work/link_reads.txt"; then
+        unread=1
+        break
+      fi
+      while IFS= read -r -d '' name; do
+        literal_pathspec name "$name"
+        manifests+=("$name")
+      done <"$work/link_reads.txt"
+    done
+    ((unread)) || git -C "$CHECKOUT" diff --quiet --end-of-options "$BASE" "$HEAD_SHA" -- \
       "${manifests[@]}" || rc=$?
-    if ((linked || rc == 1)); then
+    if ((unread || rc == 1)); then
       every=1
     elif ((rc != 0)); then
       echo "$(dir_token "$dir"): git diff of its module files failed (exit $rc)" >&2
@@ -389,8 +440,8 @@ if [[ -z "${DELTA_OUT_DIR:-}" ]]; then
   retire_unowned || exit 1
 fi
 
-export -f run_module dir_token literal_pathspec output_name nothing_to_build module_failed \
-  handed_on git_paths path_count window_files convert_delta
+export -f run_module dir_token literal_pathspec link_reads output_name nothing_to_build \
+  module_failed handed_on git_paths path_count window_files convert_delta
 export CHECKOUT SCIP_GO PYTHON HARNESS_DIR HEAD_SHA BASE LOOM_BASE_URL ORG NS MIN_GO_FILES DELTA_OUT_DIR LOOM_API_KEY EXCLUDE_GENERATED LINKED_MODULE_FILES
 # no module: printf would hand xargs one empty name, which runs the checkout as the root
 ((${#DIRS[@]})) || exit 0

@@ -11766,13 +11766,18 @@ in ClickHouse as before.
      `go.work.sum` that did or below it, or in that of one of the `go.work` files of the
      batch's commit where any `go.mod` or `go.sum` changed (a manifest row the fast tier
      wrote past the watermark's time, or one the window from the watermark's commit to the
-     batch's changes in the entry's mirror, the only read of a checksum file; the layout
-     the mirror's tree at the batch's commit where it holds it, else the fast tier's live
-     files; with more `go.mod` files than the 4,000 the read of the layout takes, every
-     file below the `go.work`),
+     batch's changes in the entry's mirror, the only read of a checksum file, each such
+     file of the batch's commit that is a link counting as changed where that window is
+     not empty; the layout the mirror's tree at the batch's commit where it holds it, the
+     batch waiting where its read fails, else the fast tier's live files, or none known for
+     an entry whose `path_prefixes` or `exclude` leave part of the tree out; with more
+     `go.mod` files than the 4,000 the read of the layout takes, every file below the
+     `go.work`),
      but one whose newest build, by the
      entry's mirror, read each such manifest as the batch's commit holds it, unless the
-     manifest's row holds bytes that commit lacks. It takes and gives up the namespace's
+     manifest's row holds bytes that commit lacks, one of them is a link, or the batch's
+     read of the builds' manifests passed 100,000 names before that build's. It takes and
+     gives up the namespace's
      file-rows fence (rule 561) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
@@ -11875,9 +11880,10 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     560), and so does an uploaded Go batch for a file of a module whose `go.mod` changed,
-     or in the directory of a `go.work` that did or below it, or in that of any `go.work`
-     where any `go.mod` changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
+     560), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
+     it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
+     changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
      file-rows fence (`code_file_rows:<org>/<namespace>`, a `lease_writes` key, no
      migration), and each N move but a JVM one, which reads no row, takes and gives up that
      fence after it chose its stamp and before it reads the rows. N-1's fast tier takes no

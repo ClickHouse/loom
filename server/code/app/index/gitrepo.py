@@ -1027,31 +1027,44 @@ async def diff_name_only(
     return nul_fields(out)[:limit]
 
 
-async def diff_moved(git_dir: str, base_sha: str, head_sha: str) -> list[str]:
-    """Paths the range adds or deletes (renames as D+A), and those it changes where a
-    symbolic link lies at either end, which git reports as `M` or `T`: a link retargeted
-    in place, a file turned into a link or a link into a file. Each can move what a path
-    through it resolves to, as adding or deleting one can. One `diff --raw`, by the modes
-    of its records, no blob read."""
+async def diff_raw(
+    git_dir: str, base_sha: str, head_sha: str, *pathspecs: str, diff_filter: str = ""
+) -> list[tuple[str, str, str, str]]:
+    """(old mode, new mode, status letter, path) of each path the range changes, under
+    `pathspecs` where given, renames as D+A: one `diff --raw`, no blob read. A symbolic
+    link's mode is `LINK_MODE`, and an absent end's is `000000`."""
     out = await _git(
         git_dir,
         "diff",
         "--raw",
         "-z",
         "--no-renames",
-        "--diff-filter=ADMT",
+        *([f"--diff-filter={diff_filter}"] if diff_filter else []),
         "--end-of-options",
         _rev(base_sha),
         _rev(head_sha),
+        *(["--", *pathspecs] if pathspecs else []),
     )
     fields = out.split("\0")
-    moved: list[str] = []
+    records: list[tuple[str, str, str, str]] = []
     # `:<old mode> <new mode> <old id> <new id> <status>`, then the path
     for meta, path in zip(fields[0:-1:2], fields[1::2], strict=True):
         old_mode, new_mode, *_, status = meta.removeprefix(":").split(" ")
-        if status in ("A", "D") or LINK_MODE in (old_mode, new_mode):
-            moved.append(path)
-    return moved
+        records.append((old_mode, new_mode, status, path))
+    return records
+
+
+async def diff_moved(git_dir: str, base_sha: str, head_sha: str) -> tuple[list[str], list[str]]:
+    """(the paths the range adds or deletes, renames as D+A; those it changes where a
+    symbolic link lies at either end, which git reports as `M` or `T`: a link retargeted
+    in place, a file turned into a link or a link into a file). Each can move what a path
+    through it resolves to. One `diff --raw` (`diff_raw`)."""
+    records = await diff_raw(git_dir, base_sha, head_sha, diff_filter="ADMT")
+    moved = [path for _, _, status, path in records if status in ("A", "D")]
+    linked = [
+        p for old, new, status, p in records if status in ("M", "T") and LINK_MODE in (old, new)
+    ]
+    return moved, linked
 
 
 async def missing_commits(
