@@ -282,28 +282,18 @@ async def find_pending_mutation(
 async def wait_for_saga_mutations(
     table: str, *, ch: _CHClient | None = None, wait_s: float | None = None
 ) -> None:
-    """Wait for the command the running saga left pending on `table`, under whichever
+    """Wait until the running saga has no command pending on `table`, under whichever
     step name it was sent; nothing outside a saga or with none pending. For a step whose
     runs name their commands apart, before a run sends its first: no run finds another's
     command by its own tag, so this is how a run waits on the command of the run before
     it, as `_submit_and_wait` does for a tag both runs share. One that keeps failing
     fails the run with its reason (MutationFailed), and one that is slow is not sent
-    again behind itself."""
+    again behind itself. Every poll reads the pending commands alone: the saga's tags
+    also match the commands it finished on the table, and a finished one created in
+    the pending command's second may be the newest listed."""
     tags = _saga_tags()
-    if not tags:
-        return
-    ch = ch or _default_client()
-    pending = await find_pending_mutation(table, tags, ch=ch)
-    if pending is None:
-        return
-    log.info(
-        "erasure: step re-run found the saga's mutation %s on %s still pending "
-        "(parts_to_do=%s); waiting before it submits its own",
-        pending.get("mutation_id"),
-        table,
-        pending.get("parts_to_do"),
-    )
-    await wait_for_mutation(table, tags, ch=ch, wait_s=wait_s)
+    if tags:
+        await wait_for_mutation(table, tags, ch=ch, wait_s=wait_s, pending_only=True)
 
 
 async def _submit_and_wait(
@@ -510,8 +500,12 @@ async def wait_for_mutation(
     *,
     ch: _CHClient | None = None,
     wait_s: float | None = None,
+    pending_only: bool = False,
 ) -> MutationRow | None:
-    """Poll system.mutations until the command carrying `tag` is done."""
+    """Poll system.mutations until the command carrying `tag` is done. With
+    `pending_only` every poll reads the pending commands alone, and the wait ends at the
+    first that lists none, the first poll too: for a tag several commands carry (a
+    saga's prefix), where the newest command listed may be a finished one."""
     ch = ch or _default_client()
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
@@ -523,11 +517,13 @@ async def wait_for_mutation(
     last_reason = ""
     while True:
         rows = await ch.query_all(
-            _mutation_sql(pending_only=False), params=_mutation_params(table, tag)
+            _mutation_sql(pending_only=pending_only), params=_mutation_params(table, tag)
         )
         row = rows[0] if rows else None
         elapsed = time.monotonic() - started
         if row is None:
+            if pending_only:  # none was pending, or the last one is done
+                return None
             if seen or elapsed >= _MUTATION_FIRST_SEEN_GRACE_S:
                 if not seen:
                     log.warning(
@@ -539,6 +535,13 @@ async def wait_for_mutation(
                     )
                 return None
         else:
+            if pending_only and not seen:
+                log.info(
+                    "erasure: mutation %s on %s is still pending (parts_to_do=%s); waiting for it",
+                    row.get("mutation_id"),
+                    table,
+                    row.get("parts_to_do"),
+                )
             seen = True
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))

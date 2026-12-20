@@ -45,7 +45,9 @@ class _Stores:
     each rewrite of the Postgres heads finds, in order (past a list, nothing), and the
     claims live at each read of them. `log` holds what the step did, in order.
     `commands` is what each read of system.mutations lists of the saga's commands on
-    loom.documents, in order (past the list, none): a row read is logged as `command`."""
+    loom.documents, in order (past the list, none): a row read is logged as `command`.
+    `finished` is a command of the saga that is done and was created in the second of
+    those: a read of the commands in any state lists it in place of them."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.found: list[list[tuple[str, str]]] = []
@@ -59,6 +61,7 @@ class _Stores:
         self.sequential: list[bool] = []  # whether each rewrite ran in the sequential scope
         self.claims_read_at: list[float] = []  # the clock at each read of the claims
         self.commands: list[dict[str, Any]] = []
+        self.finished: dict[str, Any] | None = None
         self.command_reads: list[str] = []  # the tags each read of system.mutations asked for
         self.clock = ManualClock()
         steps = saga_steps
@@ -70,11 +73,14 @@ class _Stores:
             async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
                 assert "FROM system.mutations" in sql and params["t"] == "documents"
                 stores.command_reads.append(params["pat"])
+                pending_only = "is_done = 0" in sql
+                if stores.finished is not None and not pending_only:
+                    return [stores.finished]
                 if not stores.commands:
                     return []
                 stores.log.append("command")
                 row = stores.commands.pop(0)
-                return [] if "is_done = 0" in sql and row["is_done"] else [row]
+                return [] if pending_only and row["is_done"] else [row]
 
         async def poll_sleep(seconds: float) -> None:  # a poll of a command waits no time
             self.clock.advance(seconds)
@@ -289,9 +295,30 @@ async def test_a_repeated_run_fails_on_the_rewrite_that_keeps_failing_and_sends_
         pytest.raises(mutations.MutationFailed, match="TYPE_MISMATCH"),
     ):
         await stores.run()
-    # The look that finds the command pending, then three polls of it.
-    assert stores.log == ["read"] + ["command"] * 4
-    assert stores.tags == [] and stores.command_reads == [E1_COMMANDS] * 4
+    # Three polls of the pending commands: the first is the look that finds one.
+    assert stores.log == ["read"] + ["command"] * 3
+    assert stores.tags == [] and stores.command_reads == [E1_COMMANDS] * 3
+
+
+async def test_a_finished_command_of_the_same_second_does_not_end_the_wait_on_a_pending_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the wait on the saga's pending command reads the saga's newest command
+    in any state: the commands the step sent on the table before its rewrite carry the
+    saga's tags too, system.mutations times a command to the second, and a finished one
+    of the pending command's second, read first, would end the wait, so the run would
+    send its rewrite behind the failing one."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    stores.commands = [_command(_CANNOT_APPLY)] * 5
+    stores.finished = _command(done=True)
+    with (
+        mutations.saga_scope("e1"),
+        mutations.step_scope("documents.tombstone"),
+        pytest.raises(mutations.MutationFailed, match="TYPE_MISMATCH"),
+    ):
+        await stores.run()
+    assert stores.tags == []
 
 
 async def test_a_repeated_run_waits_for_a_pending_rewrite_before_it_sends_its_own(
