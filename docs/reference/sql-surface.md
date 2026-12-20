@@ -414,12 +414,16 @@ and nothing else, each read is filtered on the caller's name, and its sessions a
 `statement_timeout` 30 s and `transaction_timeout` 60 s
 (`idle_in_transaction_session_timeout` on Postgres 16). Their number is the role's
 connection limit, `LOOM_SQL_SURFACE_PG_CONNECTIONS`, which the [connection
-budget](../operations/postgres.md#connection-budget) counts once for the cell. Each
-replica's pools get an equal share of it, so a burst waits in ClickHouse instead of being
-refused by Postgres. Where `LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas
-build pools of their own from the same tables: they share the limit, and every check below
-runs on them too. `loom migrate` makes the split from the replicas it counts: after setting
-`LOOM_CH_ANALYST_HOST` or changing either compute's number of replicas, run it again.
+budget](../operations/postgres.md#connection-budget) counts once for the cell. Each replica
+builds a pool for each of the three tables, and every pool gets an equal share of the limit,
+so a burst waits in ClickHouse instead of being refused by Postgres. Where
+`LOOM_CH_ANALYST_HOST` names a compute of its own, its replicas build pools of their own
+from the same tables: they share the limit, and every check below runs on them too.
+`loom migrate` makes the split from the replicas it counts and records that count in each
+table's comment. A limit under three connections per replica would leave a pool none, so
+the setup fails and names the limit to set. After setting `LOOM_CH_ANALYST_HOST` or adding
+replicas to either compute, run `loom migrate` again: until then `loom doctor` fails once
+the replicas it counts could open more sessions than the limit at the recorded split.
 
 Every boot checks this setup before it serves, and sets it up only when the views were never
 pointed at Postgres or a table they read is missing; `loom migrate` always sets it up:

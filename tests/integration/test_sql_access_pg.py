@@ -3,7 +3,8 @@
 no ClickHouse one, the views read it from its commit on and a rescope narrows them at its
 own, a namespace the directory's or the code registry's head restricts leaves them at once,
 pointing the views again, with a new password, keeps them open, closed views answer no row
-with no read of Postgres, and the compute LOOM_CH_ANALYST_HOST names reads the tables too.
+with no read of Postgres, the compute LOOM_CH_ANALYST_HOST names reads the tables too, and
+the tables record the replica count their pools were split for, which `loom doctor` checks.
 Skips without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
@@ -163,7 +164,7 @@ async def test_closed_views_answer_no_row_while_the_link_fails(ch: Any) -> None:
         await store.close_views(ch)
         # Every table now logs in with a password the role does not have.
         await store.run(ch, [f"ALTER NAMED COLLECTION `{name}` SET password = 'wrong'"])
-        await store.make_tables(ch, name, replace=True)
+        await store.make_tables(ch, name, replace=True, replicas=1)
         assert _rows(reader, _MEMORIES) == []
     finally:
         reopened = await sql_surface_pg.point(ch, rotate=True)
@@ -194,3 +195,53 @@ async def test_the_analyst_compute_reads_the_tables_on_a_client_of_its_own(
     finally:
         raw.close()
     assert sorted(t for (t,) in tables if t) == sorted(surface_pg.TABLES)
+
+
+async def test_the_tables_record_their_split_and_the_doctor_checks_it(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each table's comment records the replicas `loom migrate` counted. A doctor run that
+    counts more than that, or finds the comment changed, fails and asks for `loom migrate`,
+    which records the count again."""
+    db = database()
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    _, counted = await store.replicas(ch)
+    rows = await ch.query_all(
+        "SELECT name, comment FROM system.tables "
+        "WHERE database = {db:String} AND name IN {names:Array(String)}",
+        params={"db": db, "names": list(surface_pg.TABLES)},
+    )
+    recorded = surface_pg.split_comment(len(counted))
+    assert sorted((r["name"], r["comment"]) for r in rows) == [
+        (t, recorded) for t in sorted(surface_pg.TABLES)
+    ]
+
+    real = store.replicas
+
+    async def added(client: Any) -> tuple[bool, dict[str, str]]:
+        replicated, storage = await real(client)
+        return replicated, {**storage, **{f"added-{i}": "keeper" for i in range(5)}}
+
+    monkeypatch.setattr(store, "replicas", added)
+    limit = settings.sql_surface_pg_connections
+    split = surface_pg.pool_size(limit, len(counted))
+    sessions = len(surface_pg.TABLES) * (len(counted) + 5) * split
+    name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert (
+        f"split for {len(counted)} replica(s), and the {len(counted) + 5} that read them could "
+        f"open {sessions} sessions, past the role's limit of {limit}: run `loom migrate`"
+    ) in text
+    monkeypatch.setattr(store, "replicas", real)
+
+    try:
+        await store.run(ch, [f"ALTER TABLE {db}.{t} MODIFY COMMENT ''" for t in surface_pg.TABLES])
+        name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert "the source tables record no replica count: run `loom migrate`" in text
+    finally:
+        reopened = await sql_surface_pg.point(ch, rotate=True)
+    assert reopened == sql_surface_pg.Verdict()
+    assert (await store.read_surface(ch)).made_for() == len(counted)
+    name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+    assert "source tables" not in text
