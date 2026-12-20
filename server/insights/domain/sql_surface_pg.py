@@ -55,6 +55,8 @@ PG_VIEWS = tuple(sorted(view for view, _ in TABLES.values()))
 # What the role holds, spelled as `RoleState.privileges` spells it: USAGE on schema loom
 # and SELECT on the three views.
 _WANTED = frozenset({"loom USAGE", *(f"loom.{view} SELECT" for view in PG_VIEWS)})
+# What role_problem says the role holds its other privileges beyond.
+_BEYOND = "beyond USAGE on schema loom and SELECT on the three views"
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
 CLOSED_SCOPE = "SELECT '' AS user_name, '' AS org, '' AS namespace WHERE 0"
@@ -234,17 +236,21 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
         return f"it is a member of {', '.join(state.member_of)}"
     if state.attributes:
         return f"it holds {', '.join(state.attributes)}"
+    if others := sorted((p, g) for p, g in state.granted_by_others if p not in _WANTED):
+        # Before `made`: the owner's step below leaves a column grant the role made through
+        # a column option another role gave it, which that role's revoke with CASCADE takes.
+        held = ", ".join(f"{p} (granted by {g}, who revokes it)" for p, g in others)
+        return f"it holds {held}, {_BEYOND}"
     if state.made:
-        # The owner's revoke of the column option it grants first cascades to these grants,
-        # whatever the role holds on the table, and needs nobody to act as the role.
+        # The owner grants the role the column option, then revokes it with CASCADE, which
+        # takes these grants whatever the role holds on the table.
         return (
             f"it granted {', '.join(state.made)}; for each grant, the owner of the table "
             "grants the role that privilege on the column WITH GRANT OPTION, then revokes "
             "it from the role with CASCADE"
         )
     if extra := sorted(set(state.privileges) - _WANTED):
-        held = ", ".join(_granted(state, privilege) for privilege in extra)
-        return f"it holds {held}, beyond USAGE on schema loom and SELECT on the three views"
+        return f"it holds {', '.join(extra)}, {_BEYOND}"
     if missing := sorted(_WANTED - set(state.privileges)):
         return f"it lacks {', '.join(missing)}"
     if state.limit != limit:
@@ -256,15 +262,6 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
         if not found or found > most:
             return f"it sets {name} to {config.get(name, 'nothing')}, not at most {most}s"
     return ""
-
-
-def _granted(state: RoleState, privilege: str) -> str:
-    """`privilege` with each role other than the owner that granted it: the owner's revoke
-    leaves that grant."""
-    grantors = sorted(g for p, g in state.granted_by_others if p == privilege)
-    if not grantors:
-        return privilege
-    return ", ".join(f"{privilege} (granted by {g}, who revokes it)" for g in grantors)
 
 
 def holds_beyond_setup(state: RoleState) -> bool:

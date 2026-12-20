@@ -56,6 +56,10 @@ _OWNERS_STEP = (
     "GRANT OPTION, then revokes it from the role with CASCADE"
 )
 _GRANTED = f"it granted {_MADE}; {_OWNERS_STEP}"
+# The column option another role may give the role, which the owner's step leaves, and what
+# role_problem says of it.
+_COLUMN_OPTION = "loom.sql_surface_scope.user_name SELECT WITH GRANT OPTION"
+_BY_DBADM = f"it holds {_COLUMN_OPTION} (granted by dbadm, who revokes it), {_BEYOND}"
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
 ON_CLICKHOUSE = {
@@ -486,6 +490,14 @@ async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps
             f"it holds {_SCOPE_OPTION} (granted by g, who revokes it), {_BEYOND}",
         ),
         ({"made": [_MADE]}, _GRANTED),
+        (
+            {
+                "privileges": [*GOOD_ROLE["privileges"], _COLUMN_OPTION],
+                "granted_by_others": [[_COLUMN_OPTION, "dbadm"]],
+                "made": [_MADE],
+            },
+            _BY_DBADM,
+        ),
         (
             {"privileges": [*GOOD_ROLE["privileges"], "ownership of schema x"]},
             f"it holds ownership of schema x, {_BEYOND}",
@@ -960,6 +972,16 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         ),
         # A column grant the role made is named before the option `loom migrate` resets.
         (_state(privileges=(*GOOD_ROLE["privileges"], _SCOPE_OPTION), made=(_MADE,)), _GRANTED),
+        # A column option another role gave it comes first: the owner's step leaves a grant
+        # the role made through it, which that role's revoke with CASCADE takes.
+        (
+            _state(
+                privileges=(*GOOD_ROLE["privileges"], _COLUMN_OPTION),
+                granted_by_others=((_COLUMN_OPTION, "dbadm"),),
+                made=(_MADE,),
+            ),
+            _BY_DBADM,
+        ),
         # Two grants, left after a revoke of the option: one list, one step.
         (
             _state(made=(_MADE, "loom.sql_surface_scope.org SELECT to g")),
