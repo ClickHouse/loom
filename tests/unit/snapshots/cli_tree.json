@@ -53877,7 +53877,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token reads into a folder of its name, and import reads each such folder into the namespace it names",
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -54149,7 +54149,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token reads into a folder of its name, and import reads each such folder into the namespace it names",
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {

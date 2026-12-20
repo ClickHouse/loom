@@ -145,8 +145,10 @@ the token's subject. Afterwards it re-creates `relates_to` edges with `memory.li
 
 A folder that holds no `index.md` of its own, but folders that do, is read as one bundle
 per folder: `loom import DIR` writes each into the namespace the folder is named for, and
-`--namespace NS` imports only `DIR/NS`. That is the layout `loom export` without
-`--namespace` writes, and `loom lint DIR` checks each folder of it.
+`--namespace NS` imports only `DIR/NS`. With `--prune`, an empty namespace folder is
+reported and its prune skipped. That is the layout `loom export` without
+`--namespace` writes, and `loom lint DIR` checks each folder of it (with `--json`, one
+document keyed by namespace).
 
 Before writing, the import reads the live rows it may write (the `--agent` identity's, or
 every writer's without it) and skips every concept
@@ -155,9 +157,14 @@ tags, confidence, `valid_at`, `valid_to`, `source_trace` and `source_class` (the
 class, else `imported`), and the entities when the bundle carries them. A row no import
 wrote (its `source_trace` is not `okf:`), such as the source row when a bundle comes back
 to the namespace it was exported from, is compared without the import's own marks: its
-trace, the `imported` class that trace implies and the `okf:` tags. So an unedited round
-trip writes nothing, and an edited concept rewrites its row, as `imported` with the
-importer as actor. It skips edges
+trace, the `imported` class that trace implies and the `okf:` tags, and its value also
+counts as unchanged when the file's body is the one the export wrote, though it could not
+carry the value exactly (outer whitespace, the value's own `# <title>` line). So an
+unedited round trip writes nothing, and an edited concept rewrites its row, as `imported`
+with the importer as actor. Edits that travel only as `okf:` tags or a removed class (a
+changed `status` or `stale_after`, dropping a declared `source_class`) are not compared on
+such a row, and a concept with `sources:` rewrites it on every run, as below. It skips
+edges
 that are already live, and counts and skips a self link (both ends one key), which
 `memory.link` refuses (422 `SELF_LINK`). Concepts that land on the same row (with
 `--agent`, one key exported for several writers) are written once: the most recently updated wins. Re-sending
@@ -287,10 +294,12 @@ people can read than the namespace's grants.
 
 ## Keep memory in a git repository
 
-`loom export` without `--namespace` writes every memory namespace the token reads into a
-folder of its name under `--out`: every namespace of the org for an org admin, else the
-namespaces the caller is an active member of. For an org admin that includes every
-member's private namespaces, so check who can read the repository first. Only namespaces
+`loom export` without `--namespace` writes every memory namespace the token lists into a
+folder of its name under `--out`: for an org admin, every namespace of the org but a
+restricted one it holds no grant on; else the namespaces the caller holds an active role
+on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
+exports its granted namespaces). For an org admin that includes every member's private
+namespaces, so check who can read the repository first. Only namespaces
 of kind `memory` are exported; code-index, collection, tracker and benchmark namespaces
 are left out. Start from an empty directory: one that holds a single namespace's export
 (a root `index.md`) is read as that one bundle. A private git repository can then hold a

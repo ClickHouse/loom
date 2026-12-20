@@ -834,31 +834,53 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
                 if not cursor:
                     return sorted(names)
         except _OpRefused as e:
-            from server.transport.gates import ROLE_REFUSAL_CODE  # the server's, only here
-
-            if e.code != ROLE_REFUSAL_CODE:
-                raise  # any other refusal would narrow an org admin's export without a word
+            # namespace.list is the org admin's: a member's token gets the role refusal, a
+            # token scoped per namespace IDENTITY_INCOMPLETE. Any other refusal would narrow
+            # an org admin's export without a word.
+            if e.code not in ("AUTH_INSUFFICIENT", "IDENTITY_INCOMPLETE"):
+                raise
             mine = await client.post("namespace.list_mine", {"org": org})
-            rows = [r for r in mine.get("rows") or [] if r.get("status", "active") == "active"]
-            return sorted({r["namespace"] for r in rows if _memory_kind(r)})
+            scoped = e.code == "IDENTITY_INCOMPLETE"
+            return sorted(
+                r["namespace"]
+                for r in mine.get("rows") or []
+                if r.get("status", "active") == "active"
+                and _memory_kind(r)
+                and not _unreadable(r, scoped, bool(mine.get("token_roles_read")))
+            )
 
 
 def _memory_kind(row: dict[str, Any]) -> bool:
     return str(row.get("kind") or "memory") == "memory"
 
 
+def _unreadable(row: dict[str, Any], scoped: bool, roles_read: bool) -> bool:
+    """A namespace.list_mine row the token holds no role on: one whose `token_role` the
+    answer asked (every row for a token scoped per namespace, a `jwt` row for any) and
+    found none."""
+    asked = scoped or row.get("role") == "jwt"
+    return roles_read and asked and row.get("token_role") is None
+
+
 @run_notes()
 def _cmd_export_okf(args: argparse.Namespace) -> int:
+    if args.title and not args.namespace:
+        print(
+            "--title needs --namespace: each namespace's index is titled with its name",
+            file=sys.stderr,
+        )
+        return 2
     token = _resolve_token(args)
     org = _resolve_org(args, token)
     out_dir = Path(args.out)
     if args.namespace:
         return asyncio.run(_export_namespace(args, token, org, args.namespace, out_dir))
-    if args.title:
-        print("--title needs --namespace: each namespace's index is titled with its name")
-        return 2
     # Every memory namespace, each into a folder of its name, which `loom import` reads back.
-    names = asyncio.run(_memory_namespaces(args, token, org))
+    try:
+        names = asyncio.run(_memory_namespaces(args, token, org))
+    except _OpRefused as e:
+        print(f"could not list the namespaces to export: {e}", file=sys.stderr)
+        return 1
     if not names:
         print("no memory namespace this token reads: nothing exported")
     rc = 0
@@ -1143,9 +1165,8 @@ def _one_per_row(
     concepts: list[okf.Concept], org: str, args: argparse.Namespace
 ) -> list[tuple[okf.Concept, dict[str, Any]]]:
     """The concepts with their payloads, one per target row. An export holds a key once
-    per writer, but the import writes every concept under its own identity: of the
-    concepts that land on one row, the most recently updated is written, so a run does
-    not alternate between them."""
+    per writer; under `--agent` every concept of a key lands on one row, and of those the
+    most recently updated is written, so a run does not alternate between them."""
     newest: dict[Row, tuple[okf.Concept, dict[str, Any]]] = {}
     for c in concepts:
         p = _concept_payload(c, org, args)
@@ -1165,7 +1186,16 @@ def _updated_at(c: okf.Concept) -> str:
     return str(c.loom.get("updated_at") or "")
 
 
-def _unchanged(payload: dict[str, Any], row: dict[str, Any]) -> bool:
+def _exported_sha256(c: okf.Concept) -> str:
+    """The stored value's hash an unedited concept file records, which the body may not
+    carry exactly (outer whitespace, its own `# <title>` line); '' once the body changed."""
+    recorded = str(c.loom.get("content_sha256") or "")
+    if not recorded or okf_lint.edited_since_export({"title": c.title}, c.body, c.loom):
+        return ""
+    return recorded
+
+
+def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str = "") -> bool:
     """True when the live row already holds everything memory.set would write.
     `content_sha256` covers the value only, so the metadata is compared too. A row no
     import wrote (its trace is not `okf:`) is the concept coming home: the import's own
@@ -1175,13 +1205,15 @@ def _unchanged(payload: dict[str, Any], row: dict[str, Any]) -> bool:
         # memory.list does not return source_resource_id, and naming it in bulk_get's
         # `fields` is a 422 from a server that predates the field.
         return False
-    home = not str(row.get("source_trace") or "").startswith(_TRACE_PREFIX)
+    # A trace the read did not return says nothing: only a read one marks a row no import wrote.
+    home = "source_trace" in row and not str(row["source_trace"] or "").startswith(_TRACE_PREFIX)
     tags = [t for t in payload["tags"] if not (home and t.startswith(_TRACE_PREFIX))]
+    row_tags = [t for t in row.get("tags") or [] if not (home and t.startswith(_TRACE_PREFIX))]
     return (
-        row.get("content_sha256") == sha256_value(payload["value"])
+        row.get("content_sha256") in {sha256_value(payload["value"]), exported_sha256} - {""}
         and row.get("memory_type") == payload["memory_type"]
         and (home or row.get("source_trace") == payload["source_trace"])
-        and _comparable_tags(row.get("tags") or [], tags) == set(tags)
+        and _comparable_tags(row_tags, tags) == set(tags)
         and math.isclose(float(row.get("confidence") or 0), payload["confidence"], abs_tol=1e-6)
         # A bundle without entities leaves them to the target's extractor.
         and (
@@ -1226,7 +1258,7 @@ async def _import_concepts(
     for c, payload in planned:
         bundle_actor = okf.human_verified_actor(c)
         row = live.get(_row_of(payload))
-        if row is not None and _unchanged(payload, row):
+        if row is not None and _unchanged(payload, row, _exported_sha256(c)):
             n["unchanged"] += 1
             # A skipped row is re-attested when no attestation binds its current content.
             unattested = row.get("verification") in ("none", "stale")
@@ -1581,14 +1613,15 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
     for namespace, path in bundles:
         if len(bundles) > 1:
             print(f"{namespace}:")
-        rc = max(
-            rc, _import_bundle(argparse.Namespace(**{**vars(args), "namespace": namespace}), path)
-        )
+        one = argparse.Namespace(**{**vars(args), "namespace": namespace})
+        rc = max(rc, _import_bundle(one, path, in_folder=path != root))
     return rc
 
 
-def _import_bundle(args: argparse.Namespace, root: Path) -> int:
-    """`loom import` of the bundle at `root` into `args.namespace`."""
+def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = False) -> int:
+    """`loom import` of the bundle at `root` into `args.namespace`. In a folder of every
+    namespace, an empty one holds nothing to keep or delete, so its prune is skipped rather
+    than refused."""
     refused = _lint_before_import(root, args)
     if refused is not None:
         return refused
@@ -1597,6 +1630,9 @@ def _import_bundle(args: argparse.Namespace, root: Path) -> int:
     # bundle, even when the directory changes during the run.
     files = okf_lint.read_bundle(root)
     concepts = _walk_bundle(files)
+    if args.prune and in_folder and not concepts:
+        print("  no concepts: the prune of this namespace is skipped", file=sys.stderr)
+        args = argparse.Namespace(**{**vars(args), "prune": False})
     if args.prune:
         reason = _prune_refusal(files, concepts)
         if reason:
@@ -1678,7 +1714,7 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
     root = Path(args.path)
     bundles = _bundles(root, None) if root.is_dir() else [(None, root)]
     reports = [(ns, okf_lint.lint_bundle(path, strict=bool(args.strict))) for ns, path in bundles]
-    if args.json and len(reports) > 1:
+    if args.json and reports[0][0] is not None:
         # One document, keyed by namespace: a reader loads the whole output.
         print(json.dumps({ns: json.loads(okf_lint.report_json(r)) for ns, r in reports}, indent=2))
     else:
@@ -1699,8 +1735,8 @@ def _common(p: argparse.ArgumentParser) -> None:
         "--namespace",
         default=None,
         help="Namespace to export, or to import into. Without it, export writes every "
-        "memory namespace the token reads into a folder of its name, and import reads "
-        "each such folder into the namespace it names",
+        "memory namespace the token holds a role on (an org admin: the org's) into a folder "
+        "of its name, and import reads each such folder into the namespace it names",
     )
 
 

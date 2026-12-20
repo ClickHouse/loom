@@ -218,11 +218,12 @@ class _FakeLoom:
 
 class _Deployment:
     """A fake Loom per namespace, and the namespace listings a caller of every namespace
-    reads: the org's for an org admin, else its own."""
+    reads: the org's for an org admin, else its own, as a member or as a token scoped per
+    namespace, which list_mine also answers a namespace it holds no role on."""
 
-    def __init__(self, *, admin: bool = True, listing_fails: bool = False) -> None:
+    def __init__(self, *, caller: str = "admin", listing_fails: bool = False) -> None:
         self.by_namespace: dict[str, _FakeLoom] = {}
-        self.admin = admin
+        self.caller = caller
         self.listing_fails = listing_fails
 
     def __getitem__(self, namespace: str) -> _FakeLoom:
@@ -233,12 +234,18 @@ class _Deployment:
         if op == "namespace.list":
             if self.listing_fails:
                 raise cli_okf._OpRefused("namespace.list → HTTP 503", b'{"detail": {}}')
-            if not self.admin:
-                refusal = b'{"detail": {"code": "AUTH_INSUFFICIENT"}}'
-                raise cli_okf._OpRefused("namespace.list → HTTP 403 AUTH_INSUFFICIENT", refusal)
+            code = {"member": "AUTH_INSUFFICIENT", "scoped": "IDENTITY_INCOMPLETE"}.get(self.caller)
+            if code:
+                refusal = json.dumps({"detail": {"code": code}}).encode()
+                raise cli_okf._OpRefused(f"namespace.list → {code}", refusal)
             return {"rows": [*rows, {"namespace": "code-x", "kind": "code"}], "next_cursor": None}
         if op == "namespace.list_mine":
-            return {"rows": [*rows, {"namespace": "asked", "kind": "memory", "status": "pending"}]}
+            scoped = self.caller == "scoped"
+            mine = [{**r, "token_role": "writer" if scoped else None} for r in rows]
+            others = [{"namespace": "asked", "kind": "memory", "status": "pending"}]
+            if scoped:
+                others.append({"namespace": "unheld", "kind": "memory", "token_role": None})
+            return {"rows": [*mine, *others], "token_roles_read": scoped}
         return await self[body["namespace"]].post(op, body)
 
     async def __aenter__(self) -> _Deployment:
@@ -878,12 +885,12 @@ def test_a_complete_export_removes_the_evidence_of_rows_that_left(
     ).exists()
 
 
-@pytest.mark.parametrize("admin", [True, False], ids=["org admin", "member"])
+@pytest.mark.parametrize("caller", ["admin", "member", "scoped"])
 def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], admin: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caller: str
 ) -> None:
     monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
-    src, dst = _Deployment(admin=admin), _Deployment()
+    src, dst = _Deployment(caller=caller), _Deployment()
 
     def use(deployment: _Deployment) -> None:
         monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
@@ -894,9 +901,11 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert (
         _run(home, "--user-id", "alice", "--session-id", "s1", agent="codex", namespace="home") == 0
     )
+    src["quiet"]  # a memory namespace with no rows
     repo = tmp_path / "repo"
     _export(repo, namespace=None)
-    assert sorted(p.name for p in repo.iterdir()) == ["home", "work"]  # no code namespace
+    # no code namespace, and none the token holds no role on
+    assert sorted(p.name for p in repo.iterdir()) == ["home", "quiet", "work"]
     assert okf_lint.lint_bundle(repo / "home").exit_code == 0
 
     use(dst)
@@ -911,6 +920,14 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     assert _run(repo, agent=None, namespace=None) == 0
     assert dst["home"].writes() == dst["work"].writes() == []
 
+    # A machine that follows prunes every namespace but the empty one, and says so.
+    follow = _Deployment()
+    use(follow)
+    capsys.readouterr()
+    assert _run(repo, "--prune", agent="from-laptop", namespace=None) == 0
+    assert "the prune of this namespace is skipped" in capsys.readouterr().err
+    assert sorted(k for _a, _s, k in follow["work"].rows) == ["deploy"]
+
     # One namespace of the folder, and the lint of every one.
     only = _Deployment()
     use(only)
@@ -921,10 +938,10 @@ def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
     cli_okf.register_okf_cli(parser.add_subparsers())
     lint = parser.parse_args(["lint", str(repo)])
     assert int(lint.func(lint)) == 0
-    assert capsys.readouterr().out.count("root=") == 2
+    assert capsys.readouterr().out.count("root=") == 3
     lint = parser.parse_args(["lint", str(repo), "--json"])
     assert int(lint.func(lint)) == 0
-    assert sorted(json.loads(capsys.readouterr().out)) == ["home", "work"]
+    assert sorted(json.loads(capsys.readouterr().out)) == ["home", "quiet", "work"]
 
 
 def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
@@ -933,8 +950,12 @@ def test_an_org_admin_export_fails_rather_than_narrow_to_its_own_namespaces(
     broken = _Deployment(listing_fails=True)
     broken["work"].put("claude", "deploy")
     monkeypatch.setattr(cli_okf, "_Client", lambda *_a: broken)
-    with pytest.raises(cli_okf._OpRefused):
-        _export(tmp_path / "repo", namespace=None)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--out", str(tmp_path / "repo")]
+    )
+    assert int(args.func(args)) == 1
     assert not (tmp_path / "repo").exists()
 
 
@@ -956,6 +977,10 @@ def test_a_bundle_coming_home_writes_only_what_was_edited(
             "tags": ["lesson"],
         }
         asyncio.run(loom.post("memory.set", body))
+    # b's stored value ends in a newline, which its file cannot carry
+    loom.rows[("claude", "-", "b")].update(
+        value="b holds\n", content_sha256=sha256_value("b holds\n")
+    )
     repo = tmp_path / "repo"
     _export(repo)
     loom.calls.clear()
