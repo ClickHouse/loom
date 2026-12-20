@@ -329,6 +329,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (L, "loom.documents"),
         ),
     ),
@@ -619,6 +620,7 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.knowledge_ingest_cancels"),
             (D, "loom.datasets"),
             (D, "loom.dataset_rows"),
+            (D, "loom.knowledge_held_items"),
             (U, "loom.documents"),
             (L, "loom.documents"),
             (U, "loom.documents"),  # the user's name on others' documents, as `<erased>`
