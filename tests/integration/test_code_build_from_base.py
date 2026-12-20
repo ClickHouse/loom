@@ -1299,8 +1299,8 @@ _STOPS = {
     "before the files are bound": ("server.code.app.index.dependents.enqueue_pending", 0),
     "in the dependents step": ("server.code.app.index.dependents.run_for_commit", 0),
     "before the dependents are settled": ("server.code.app.index.dependents.settle_owed", 0),
-    "in the finish": ("server.code.app.index.bootstrap._finish", 0),
-    "after the finish, before the document": ("server.code.app.index.seed_state.complete", 0),
+    "in the document, before the finish": ("server.code.app.index.seed_state.complete", 0),
+    "after the document, before the finish": ("server.code.app.index.bootstrap._finish", 0),
 }
 
 
@@ -1335,9 +1335,14 @@ async def test_a_build_stopped_anywhere_goes_on(env, monkeypatch, stop) -> None:
         with pytest.raises(_Killed):
             await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
     if await repo.get_state(seeded.org, seeded.namespace, "git_head") == "":
-        steps = await _resume(repo, seeded, feat_sha)
-        assert steps[-1]["stage"] in ("ready", "embedding")
+        if (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE:
+            # stopped after the document, before the finish: the next pass is a full index
+            await _build_as_the_pass_does(repo, seeded, feat_sha, bind=True)
+        else:
+            steps = await _resume(repo, seeded, feat_sha)
+            assert steps[-1]["stage"] in ("ready", "embedding")
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == seed_state.DONE
     await _assert_same_as_full(repo, seeded, full)
 
 

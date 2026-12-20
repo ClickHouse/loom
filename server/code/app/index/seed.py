@@ -14,7 +14,7 @@ ingest pass then builds the branch here, resumed from the document's phase:
 3. repair: the reconcile of the ingest pass (`ingest_pass._maybe_reconcile`) at the head,
    pass after pass, until it owes nothing: it indexes the files the branch lacks and
    re-resolves the files that depend on them.
-4. finish: the end of a first index (`bootstrap._finish`).
+4. finish: the document ends (`seed_state.complete`), then the first index (`bootstrap._finish`).
 
 None qualifies, the nearest is too far, the head leaves the clone or the dependents queue
 overflows: the branch takes the full build (`bootstrap.index_slice`) and the document records
@@ -653,10 +653,12 @@ async def _progress(
 
 
 async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
-    """The end of a first index (`bootstrap._finish`), then the document's."""
+    """The document's end, then the end of a first index (`bootstrap._finish`): a stop between
+    them leaves a branch whose next pass is the full index, as the ingest pass finds no
+    build under way."""
     from server.code.app.index import bootstrap
 
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
-    stage = await bootstrap._finish(repo, cfg.org, cfg.namespace, head, files)
     await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
+    stage = await bootstrap._finish(repo, cfg.org, cfg.namespace, head, files)
     return {"done": files, "total": files, "stage": stage}
