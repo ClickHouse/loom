@@ -372,13 +372,12 @@ async def test_a_revocation_pass_reads_two_indexes_on_a_million_tokens(admin: An
     """1,000,000 tokens over 1,000 orgs, nearly all revoked or expired: a pass with no
     org, and the lineage hand-down's reads within one, read the matching rows through the
     (created_by) and GIN (lineage) indexes, not the table, and a person's inheriting tokens
-    are read through the folded creator's index and the wide creators' one, not the org's
-    rows."""
+    are read through the index of the creator the server lowered, not the org's rows."""
     await admin.execute(
-        "INSERT INTO loom.service_accounts (org, name, sa_subject, created_by, created_at, "
-        "expires_at, revoked_at, lineage) "
+        "INSERT INTO loom.service_accounts (org, name, sa_subject, created_by, "
+        "created_by_folded, created_at, expires_at, revoked_at, lineage) "
         "SELECT 'org-' || (i % 1000), 't-' || i, 'sa:t-' || i, 'p-' || (i % 200000) || '@x.io', "
-        "now() - interval '1 day', "
+        "'p-' || (i % 200000) || '@x.io', now() - interval '1 day', "
         "CASE WHEN i % 3 = 0 THEN now() - interval '1 hour' END, "
         "CASE WHEN i % 3 = 1 THEN now() END, "
         "ARRAY['p-' || (i % 200000) || '@x.io', 'sa:t-' || (i / 7)] "
@@ -406,7 +405,7 @@ async def test_a_revocation_pass_reads_two_indexes_on_a_million_tokens(admin: An
         plans.append("\n".join(r[0] for r in found))
     made, below, inheriting = plans
     assert "service_accounts_creator_folded" in inheriting, inheriting
-    assert "service_accounts_creator_wide" in inheriting, inheriting
+    assert "Seq Scan" not in inheriting, inheriting
     assert "BitmapOr" in made, made
     assert "service_accounts_made_by" in made and "service_accounts_lineage" in made, made
     assert "Seq Scan" not in made and "Seq Scan" not in below, below

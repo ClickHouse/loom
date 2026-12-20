@@ -16,7 +16,7 @@ from typing import Any
 from server.core import mode_steps, pg
 from server.core.errors import ValidationError
 from server.core.grant_sql import LIVE_GRANT
-from server.core.pg_registry import folded, folded_or_wide
+from server.core.pg_registry import folded
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +41,9 @@ COLUMNS = (
     "lineage",
     "saves_to",
 )
+# The columns a write sets: ClickHouse's, and the creator the server lowers, as
+# ClickHouse-only's lowerUTF8 lowers it, since Postgres's lower() follows the locale.
+_WRITTEN = (*COLUMNS, "created_by_folded")
 _TIMES = ("created_at", "expires_at", "revoked_at")
 _UNEXPIRED = "(expires_at IS NULL OR expires_at > clock_timestamp())"
 _SELECT = f"SELECT {', '.join(COLUMNS)} FROM loom.service_accounts"
@@ -87,6 +90,7 @@ def _values(row: Mapping[str, Any]) -> list[Any]:
         row.get("ns_roles") or "{}",
         list(row.get("lineage") or []),
         row.get("saves_to") or "",
+        row["created_by"].lower(),
     ]
 
 
@@ -105,10 +109,10 @@ async def upsert(row: dict[str, Any]) -> None:
     Called under the name's claim."""
     await mode_steps.ready(STEP)
     values = refuse(row)
-    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[2:])
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in _WRITTEN[2:])
     await pg.execute(
-        f"INSERT INTO loom.service_accounts ({', '.join(COLUMNS)}) "
-        f"VALUES ({', '.join(f'${i}' for i in range(1, len(COLUMNS) + 1))}) "
+        f"INSERT INTO loom.service_accounts ({', '.join(_WRITTEN)}) "
+        f"VALUES ({', '.join(f'${i}' for i in range(1, len(_WRITTEN) + 1))}) "
         f"ON CONFLICT (org, name) DO UPDATE SET {updates}",
         *values,
     )
@@ -164,32 +168,28 @@ async def creator_row(
     return None if row is None else _naive(row)
 
 
-# The tokens of org `$1` that `$2`, a lower-cased creator, may have made and that read
-# through its grants: a BitmapOr of the folded creator's index and the partial index of the
-# creators `folded_or_wide` cannot rule out.
+# The unrevoked tokens of org `$1` that `$2`, a lower-cased creator, made and that read
+# through its grants, on the creator the server lowered.
 _INHERITING = (
-    f"org = $1 AND {folded_or_wide('created_by', '$2')} "
-    "AND inherit_creator_grants AND revoked_at IS NULL"
+    "org = $1 AND created_by_folded = $2 AND inherit_creator_grants AND revoked_at IS NULL"
 )
 
 
 async def inheriting_tokens(org: str, person: str, limit: int) -> list[str]:
     """The subjects of the unrevoked tokens `person` made in `org`, in any case, that read
-    through the person's grants, newest first. The creator is lowered as ClickHouse-only's
-    lowerUTF8 lowers it: the rows `folded_or_wide` reads are lowered here, so the limit is
-    taken after."""
+    through the person's grants, newest first. The creator is matched as ClickHouse-only's
+    lowerUTF8 lowers it."""
     await mode_steps.ready(STEP)
     if pg.unstorable([org, person]):
         return []
-    lowered = person.lower()
     rows = await pg.fetch(
-        "SELECT sa_subject, created_by FROM loom.service_accounts "
-        f"WHERE {_INHERITING} ORDER BY created_at DESC",
+        f"SELECT sa_subject FROM loom.service_accounts WHERE {_INHERITING} "
+        "ORDER BY created_at DESC LIMIT $3",
         org,
-        lowered,
+        person.lower(),
+        limit,
     )
-    made = [str(r["sa_subject"]) for r in rows if str(r["created_by"]).lower() == lowered]
-    return made[:limit]
+    return [str(r["sa_subject"]) for r in rows]
 
 
 async def agent_signup_tokens(org: str, namespace: str, client: str, prefix: str) -> set[str]:
@@ -369,12 +369,13 @@ async def copy_rows(conn: Any, page: Sequence[dict[str, Any]]) -> int:
                 r["org"],
             )
             continue
-        kept.append({**row, **{t: mode_steps.json_time(row[t]) for t in _TIMES}})
+        times = {t: mode_steps.json_time(row[t]) for t in _TIMES}
+        kept.append({**row, **times, "created_by_folded": row["created_by"].lower()})
     if not kept:
         return 0
     status = await conn.execute(
-        f"INSERT INTO loom.service_accounts ({', '.join(COLUMNS)}) "
-        f"SELECT {', '.join(COLUMNS)} FROM jsonb_populate_recordset("
+        f"INSERT INTO loom.service_accounts ({', '.join(_WRITTEN)}) "
+        f"SELECT {', '.join(_WRITTEN)} FROM jsonb_populate_recordset("
         "NULL::loom.service_accounts, $1::jsonb) ON CONFLICT DO NOTHING",
         kept,
     )

@@ -179,10 +179,17 @@ async def test_the_copy_pages_by_key_and_skips_a_row_postgres_cannot_store() -> 
 
     conn = _Conn()
     inserted = await pg_service_accounts.copy_rows(
-        conn, [_account(), _account(name="bad\x00name"), _account(name="ok", lineage=["\ud800"])]
+        conn,
+        [
+            _account(created_by="JOSÉ@x.io"),
+            _account(name="bad\x00name"),
+            _account(name="ok", lineage=["\ud800"]),
+        ],
     )
     assert inserted == 1
     assert [r["name"] for r in conn.rows] == ["ci"]
+    # The creator as lowerUTF8 lowers it, whatever the database's locale.
+    assert conn.rows[0]["created_by_folded"] == "josé@x.io"
     assert conn.rows[0]["created_at"] == "2026-01-01T00:00:00+00:00"
     conn = _Conn()
     inserted = await pg_machines.copy_rows(
@@ -697,16 +704,51 @@ def _bare_folds(sql: str) -> list[str]:
     return bare
 
 
-def test_every_postgres_read_of_a_creator_folds_it_as_clickhouse_only_does() -> None:
+def _on_a_creator(sql: str) -> bool:
+    """Whether `sql` names a token's creator or its lineage."""
+    return "created_by" in sql or "lineage" in sql
+
+
+def test_no_postgres_read_folds_a_creator_by_the_database_locale() -> None:
     """A bare lower() on `created_by` or a lineage element folds as the database's locale
-    says; each statement folds under "C" (`pg_registry.folded`, `folded_or_wide`)."""
+    says; each statement folds under "C" (`pg_registry.folded`, `folded_or_wide`) or reads
+    `created_by_folded`, which the server lowers. The integration test checks that each
+    read answers as its ClickHouse-only statement does."""
+    lineage_fold = "EXISTS (SELECT 1 FROM unnest(lineage) AS s WHERE lower(s) = $2)"
     assert _bare_folds("WHERE org = $1 AND lower(created_by) = lower($2)") == ["created_by"]
-    assert _bare_folds("EXISTS (SELECT 1 FROM unnest(lineage) AS s WHERE lower(s) = $2)") == ["s"]
+    assert _on_a_creator(lineage_fold) and _bare_folds(lineage_fold) == ["s"]
     assert _bare_folds(f"WHERE {pg_registry.folded('created_by')} = $2") == []
     for module in _TOKEN_READERS:
-        statements = [s for s in _pg_statements(module) if "created_by" in s]
+        statements = [s for s in _pg_statements(module) if _on_a_creator(s)]
         assert statements, module.__name__
         assert [(s, _bare_folds(s)) for s in statements if _bare_folds(s)] == []
+
+
+async def test_a_write_stores_the_creator_lowered_and_a_persons_tokens_are_read_on_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The creator is stored lowered as lowerUTF8 lowers it, and a person's inheriting
+    tokens are read on it in any case, with the limit in the statement."""
+    sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(sql: str, *args: Any) -> str:
+        sent.append((sql, args))
+        return "INSERT 0 1"
+
+    async def fetch(sql: str, *args: Any) -> list[Any]:
+        sent.append((sql, args))
+        return [{"sa_subject": "sa:ci-1"}]
+
+    monkeypatch.setattr(mode_steps, "_passed", {pg_service_accounts.STEP})
+    monkeypatch.setattr(pg, "execute", execute)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    await pg_service_accounts.upsert(_account(created_by="JOSÉ@x.io"))
+    assert await pg_service_accounts.inheriting_tokens("acme", "José@X.io", 5) == ["sa:ci-1"]
+    (insert, written), (read, args) = sent
+    assert "created_by_folded = EXCLUDED.created_by_folded" in insert
+    assert written[-1] == "josé@x.io"
+    assert "created_by_folded = $2" in read and read.endswith("LIMIT $3")
+    assert args == ("acme", "josé@x.io", 5)
 
 
 async def test_a_bot_is_read_saved_and_found_by_issuer_in_postgres(

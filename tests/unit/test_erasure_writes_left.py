@@ -127,16 +127,24 @@ def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> No
 
 
 def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
-    """Under the Postgres authority the person's tokens are read first, each creator and
-    lineage lowered in Python as lowerUTF8 lowers them, then the heads are counted by the
-    writer in their stored row, with the same visibility; a user id Postgres cannot store
-    sends nothing."""
+    """Under the Postgres authority the person's tokens are read first, each creator on the
+    column the server lowers and each lineage lowered in Python, as lowerUTF8 lowers them,
+    then the heads are counted by the writer in their stored row, with the same visibility;
+    a user id Postgres cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
     tokens = [
-        {"sa_subject": "sa:mine", "created_by": "BÉN@adm.test", "lineage": ["BÉN@adm.test"]},
-        {"sa_subject": "sa:below", "created_by": "sa:mine", "lineage": ["BÉN@adm.test", "sa:mine"]},
-        # A creator the statement's ASCII fold cannot rule out, which is another person.
-        {"sa_subject": "sa:theirs", "created_by": "ÁNN@adm.test", "lineage": ["ÁNN@adm.test"]},
+        {"sa_subject": "sa:mine", "created_by_folded": "bén@adm.test", "lineage": ["BÉN@adm.test"]},
+        {
+            "sa_subject": "sa:below",
+            "created_by_folded": "sa:mine",
+            "lineage": ["BÉN@adm.test", "sa:mine"],
+        },
+        # A lineage the statement's ASCII fold cannot rule out, which is another person's.
+        {
+            "sa_subject": "sa:theirs",
+            "created_by_folded": "sa:other",
+            "lineage": ["ÁNN@adm.test", "sa:other"],
+        },
     ]
 
     async def _fetch(sql, *args):

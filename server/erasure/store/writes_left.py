@@ -8,10 +8,11 @@ is one of the user's spellings (`predicates.names_user`), or when it is a token 
 made, directly or below a token of theirs, revoked or expired ones included: a person
 leaving revokes every token they made before their erasure runs. Under ClickHouse-only the
 tokens are read inside the statement from `loom.service_accounts`, which shares the memory's
-store. Under the Postgres authority they are read from it first, so that a creator and a
-lineage are lowered in Python as lowerUTF8 lowers them, whatever the database's locale.
-Nothing is cached and no list is cut. A revoked token whose name a later token took has no
-row there (`ORDER BY (org, name)`), and its writes are not counted.
+store. Under the Postgres authority they are read from it first: the creator is matched on
+the column the server lowers, and a lineage is lowered in Python, each as lowerUTF8 lowers
+it, whatever the database's locale. Nothing is cached and no list is cut. A revoked token
+whose name a later token took has no row there (`ORDER BY (org, name)`), and its writes are
+not counted.
 """
 
 from __future__ import annotations
@@ -31,11 +32,11 @@ _TOKENS_MADE = (
     " WHERE org = {org:String} AND (lowerUTF8(created_by) IN {spellings:Array(String)}"
     " OR arrayExists(s -> has({spellings:Array(String)}, lowerUTF8(s)), lineage))"
 )
-# Under the Postgres authority, the tokens a spelling (`$2`) may have made, directly or
-# below a token of theirs, which `_pg_tokens_made` lowers as lowerUTF8 does.
+# Under the Postgres authority, the tokens a spelling (`$2`) made, on the creator the server
+# lowered, or may have made below a token of theirs, whose lineage `_made_by` lowers.
 _PG_TOKENS_MADE = (
-    "SELECT sa_subject, created_by, lineage FROM loom.service_accounts WHERE org = $1"
-    f" AND ({folded_or_wide('created_by', 'ANY($2::text[])')}"
+    "SELECT sa_subject, created_by_folded, lineage FROM loom.service_accounts"
+    " WHERE org = $1 AND (created_by_folded = ANY($2::text[])"
     " OR EXISTS (SELECT 1 FROM unnest(lineage) AS s"
     f" WHERE {folded_or_wide('s', 'ANY($2::text[])')}))"
 )
@@ -117,9 +118,13 @@ async def _pg_tokens_made(org: str, spellings: list[str]) -> list[str]:
     directly or below a token of theirs, revoked or expired ones too."""
     if not spellings:
         return []
+    rows = await pg.fetch(_PG_TOKENS_MADE, org, spellings)
     wanted = set(spellings)
-    return [
-        str(r["sa_subject"])
-        for r in await pg.fetch(_PG_TOKENS_MADE, org, spellings)
-        if str(r["created_by"]).lower() in wanted or any(s.lower() in wanted for s in r["lineage"])
-    ]
+    return [str(r["sa_subject"]) for r in rows if _made_by(r, wanted)]
+
+
+def _made_by(row: Any, wanted: set[str]) -> bool:
+    """Whether one of `wanted` made the token `row`, directly or below a token of theirs."""
+    if row["created_by_folded"] in wanted:
+        return True
+    return any(s.lower() in wanted for s in row["lineage"])
