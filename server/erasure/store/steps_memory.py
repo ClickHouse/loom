@@ -37,6 +37,7 @@ from server.core.vectors.index import pg_state
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store import steps_held as held_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
@@ -2490,25 +2491,38 @@ async def _without_bytes(
 async def catalog_rows_without_bytes(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> AsyncIterator[tuple[str, list[pg_steps.CatalogRow]]]:
-    """Under the Postgres authority, the catalog rows of `namespaces` whose bytes are
-    gone (`_without_bytes`): each namespace's catalog in hash order, a page of
-    `pg_erasure_page_rows` at a time, as (namespace, the page's rows). One walk for the
-    namespace's step, which deletes the rows of a page before it asks for the next, and
-    for its census, which counts them a page at a time. Read sequentially consistent, as
-    a decision: a replica behind a bytes row, or a short answer, would name an original
-    that is stored. A failed read or listing raises, with nothing of its page answered."""
+    """Under the Postgres authority, the catalog rows of the held namespaces
+    `namespaces` whose bytes are gone (`_without_bytes`) and whose original no held head
+    names: each namespace's catalog in hash order, a page of `pg_erasure_page_rows` at a
+    time, as (namespace, the page's rows). One walk for the namespace's step, which
+    deletes the rows of a page before it asks for the next, and for its census, which
+    counts them a page at a time. Read sequentially consistent, as a decision: a replica
+    behind a bytes row, or a short answer, would name an original that is stored. A page
+    with a row whose bytes are gone asks each store once which of those originals a held
+    head names (`steps_held.held_originals_among`), after one read of the namespace's
+    holds for the walk: a hold keeps the catalog row and the upload records of an
+    original its document names, also where neither store holds the bytes. A failed
+    read or listing raises, with nothing of its page answered, and so do holds that
+    cannot be read."""
     ch = ch or _default_client()
     bucket = settings.document_s3_bucket
     root = object_store.Location(bucket, object_store.root_prefix()).uri()
     limit = settings.pg_erasure_page_rows
     for namespace in namespaces:
         after = ""
+        holds: held_steps.NamespaceHolds | None = None
         while True:
             page = await pg_steps.catalog_page(org, namespace, after, limit, root)
             if not page:
                 break
             with sequential_reads(), decision_reads():
                 gone = await _without_bytes(org, namespace, page, bucket, ch)
+                if gone:
+                    holds = holds or await held_steps.namespace_holds(org, namespace, ch=ch)
+                    kept = await held_steps.held_originals_among(
+                        org, namespace, [row.sha for row in gone], holds, ch=ch
+                    )
+                    gone = [row for row in gone if row.sha not in kept]
             if gone:
                 yield namespace, gone
             if len(page) < limit:
@@ -2520,11 +2534,12 @@ async def delete_catalog_rows_without_bytes(
     org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Beside a legal hold, the catalog rows of the scope's held namespaces
-    (`steps_pg.held_namespaces_in`) whose bytes are gone, each page's with the upload
-    records of its originals: `documents.tombstone` erased those originals, and the
-    documents that named them are deleted, so the stores are what says which they are.
-    An original whose bytes stay keeps its row. Nothing with no hold, where
-    `pg_document_catalog.delete` deletes every row of the scope. The rows deleted."""
+    (`steps_pg.held_namespaces_in`) whose bytes are gone and whose original no held head
+    names, each page's with the upload records of its originals: `documents.tombstone`
+    erased those originals, and the documents that named them are deleted, so the stores
+    are what says which they are. An original whose bytes stay keeps its row, and so
+    does one a held head names. Nothing with no hold, where `pg_document_catalog.delete`
+    deletes every row of the scope. The rows deleted."""
     held = pg_steps.held_namespaces_in(namespaces_of(namespace))
     n = 0
     async for ns, gone in catalog_rows_without_bytes(org, held, ch=ch):

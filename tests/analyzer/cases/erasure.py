@@ -540,7 +540,8 @@ async def _decision_scrub(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """A scope with a held namespace: its held namespaces, whether it skips a held
     document, the held scope's four reads, the census's held addresses, a page of
-    erasable documents, a release runner's keys; then the document steps under the
+    erasable documents, a release runner's keys, and for a namespace the originals the
+    held heads name among a catalog page's hashes; then the document steps under the
     `mode` filter (one run excluding the held documents, the run outside the held
     namespaces, an include filter's page or release), the census and the re-verify counts
     with the held rows left out, and a release runner's document residue."""
@@ -570,6 +571,9 @@ async def _legal_hold_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     ]
     keys = await steps_held.release_keys(ORG, "n", ["doc://b"], user_id=uid, ch=ch)
     await steps_held.released_have_vectors(ORG, "n", ["doc://b"], user_id=uid, ch=ch)
+    if not user:
+        holds = await steps_held.namespace_holds(ORG, "n", ch=ch)
+        await steps_held.held_originals_among(ORG, "n", ["a" * 64], holds, ch=ch)
     filters = {
         "exclude": steps_held.exclusion(held),
         "outside": held.outside(),

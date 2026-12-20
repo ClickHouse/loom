@@ -483,3 +483,46 @@ def test_a_users_erasure_reads_their_originals_no_held_version_names(tmp_path: P
         ("team", _o("h")): ("docs://old-held",),
         ("team", _o("o")): ("docs://old-held",),
     }
+
+
+@pytest.mark.legal_holds  # the erasure's own hold reads, not the suite's stand-ins
+def test_a_namespace_erasure_keeps_the_records_of_an_original_a_held_head_names(
+    tmp_path: Path,
+) -> None:
+    """No bytes row is stored for any original here. Beside a hold a namespace's erasure
+    takes, in the held namespace, the upload records of the originals only erasable
+    heads name, and its census counts those alone: the record of an original a held head
+    names stays and is not counted, and so does one no head names. The walk of the
+    namespace's catalog under the Postgres authority asks which of a page's hashes a
+    held head names: the two the held heads name, and not the one an older version of a
+    held document names."""
+    from server.erasure.store import steps_held
+
+    tables = [t.removeprefix("loom.") for t in steps_held.ADDRESS_TABLES]
+    ch = clickhouse_local.KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        *map(clickhouse_local.ddl, (*tables, "legal_holds", "knowledge_mirrors", "blob_uploads")),
+    )
+    for rows in (_USERS_DOCUMENTS, _USERS_UPLOADS, _USERS_HOLD.format(state="active", version=1)):
+        asyncio.run(ch.execute(rows))
+    in_team = "org = {org:String} AND namespace = 'team'"
+    params = d.held_params(ORG, ["team"], owners={})
+
+    def records(condition: str, bound: dict[str, Any]) -> list[str]:
+        sql = f"SELECT toString(sha256) AS sha FROM loom.blob_uploads WHERE {in_team}{condition}"
+        rows = asyncio.run(ch.query_all(sql + " ORDER BY sha", {**params, **bound}))
+        return [str(r["sha"]) for r in rows]
+
+    held = asyncio.run(steps_held.held_scope(ORG, "namespace", "team", ch=ch))  # type: ignore[arg-type]
+    assert held.erasable_blobs == (("team", _o("f")), ("team", _o("t")))
+    exclude = steps_held.exclusion(held)
+    assert exclude is not None
+    assert records(*exclude.predicate("blob")) == [_o("f")]
+    counted = steps_held.held_exclusion("loom.blob_uploads", "namespace", ["team"])
+    assert records(counted, {}) == [_o("f")]
+
+    holds = asyncio.run(steps_held.namespace_holds(ORG, "team", ch=ch))  # type: ignore[arg-type]
+    page = [_o(letter) for letter in "fhkortu"]
+    kept = asyncio.run(steps_held.held_originals_among(ORG, "team", page, holds, ch=ch))  # type: ignore[arg-type]
+    assert kept == {_o("h"), _o("k")}

@@ -35,7 +35,7 @@ from server.core.errors import (
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, PG_ONLY_STEPS, USER_STEPS
 from server.erasure.domain.held_scope import HeldScope, include
 from server.erasure.domain.scopes import Unfinished
-from server.erasure.store import mutations, org_scope, steps_memory, steps_pg
+from server.erasure.store import mutations, org_scope, steps_held, steps_memory, steps_pg
 from server.knowledge.app import blobs_boot, originals_restore
 from server.knowledge.domain import sweep_cursors
 from server.knowledge.store import blobs, pg_blobs
@@ -1598,16 +1598,34 @@ def _walk_world(
     return catalog, store
 
 
-def _bytes_held(*shas: str, then: Callable[[], None] | None = None) -> RecordingCH:
+# The cut of the read of the originals the held heads name to a page's hashes.
+AMONG = " AND sha IN {shas:Array(String)}"
+
+
+def _bytes_held(
+    *shas: str, then: Callable[[], None] | None = None, named: Iterable[str] = ()
+) -> RecordingCH:
     """ClickHouse holding a bytes row of each of `shas`, and of no other original; `then`
-    runs once it answered."""
+    runs once it answered. The held heads it stores name the originals `named`, and the
+    namespace's holds read as rows of no target."""
+    held = set(named)
 
     def no_row(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         if then is not None:
             then()
         return [{"sha": sha} for sha in params["shas"] if sha not in shas]
 
-    return RecordingCH().on("FROM loom.document_blobs", no_row)
+    def kept(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        [namespace] = params["held_ns"]
+        return [{"namespace": namespace, "sha": sha} for sha in params["shas"] if sha in held]
+
+    ch = RecordingCH().on("FROM loom.document_blobs", no_row)
+    return ch.on(AMONG, kept).on("FROM loom.legal_holds", lambda _sql, _params: [])
+
+
+def _bytes_reads(ch: RecordingCH) -> list[Any]:
+    """The reads of the bytes rows among the statements `ch` was sent."""
+    return [call for call in ch.calls if call.sql == steps_memory._NO_BYTES_ROW]
 
 
 def _walked(ch: RecordingCH, namespace: str = "held") -> list[Any]:
@@ -1660,8 +1678,7 @@ def test_a_namespaces_catalog_step_deletes_beside_a_hold_the_rows_neither_store_
     assert [sha for sha, _ in catalog.rows["held"]] == [SHA, LISTED, REPLACED, UNNAMED]
     assert catalog.rows["open"] == [(SHA, "")]
     assert catalog.read() == ["held"]
-    [read] = ch.calls
-    assert read.sql == steps_memory._NO_BYTES_ROW
+    [read] = _bytes_reads(ch)
     assert read.params == {
         "org": "o",
         "ns": "held",
@@ -1673,6 +1690,114 @@ def test_a_namespaces_catalog_step_deletes_beside_a_hold_the_rows_neither_store_
     assert bucket.listings == [
         (objects.namespace_prefix("o", "held"), objects.original_prefix("o", "held", OTHER))
     ]
+
+
+def _fresh_head(sha: str) -> Any:
+    """`steps_held._unpublished` answering one held head of `held`, committed in Postgres
+    and not yet published, that names the original `sha`."""
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        return steps_held.Unpublished([("held", "doc://fresh.md", "", sha, "")], [])
+
+    return unpublished
+
+
+def test_a_held_namespaces_walk_keeps_the_rows_of_an_original_a_held_head_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neither store holds bytes of three originals of a held namespace. A held head
+    ClickHouse stores names the first, and a held head committed in Postgres and not yet
+    published names the second: the walk answers neither, so the census counts none of
+    their rows and the step keeps each one's catalog row and upload record. The third,
+    which no held head names, is counted and goes with its record. The page asks
+    ClickHouse once for the originals the held heads name, with the hashes whose bytes
+    are gone bound, and the namespace's holds are read once for the walk."""
+    from server.erasure.store import census
+
+    rows = {"held": [(SHA, ""), (OTHER, ""), (LOCATED, ""), (LISTED, "")]}
+    records = {"held": [(sha, BEFORE) for sha, _ in rows["held"]]}
+    catalog, _ = _walk_world(monkeypatch, rows, bucket="", records=records)
+    monkeypatch.setattr(steps_held, "_unpublished", _fresh_head(OTHER))
+    ch = _bytes_held(LISTED, named=[SHA])
+
+    counted = asyncio.run(census._gone_rows("o", "namespace", ["held"], ch=ch))
+    assert counted == steps_pg.GoneRows(catalog=1, uploaders=1)
+    with mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)):
+        deleted = asyncio.run(steps_memory.delete_catalog_rows_without_bytes("o", "held", ch=ch))
+
+    assert deleted == 2  # the catalog row and the upload record of the third
+    assert catalog.deletes() == [("o", "held", [LOCATED], [""], [WRITTEN])]
+    assert catalog.rows == {"held": [(SHA, ""), (OTHER, ""), (LISTED, "")]}
+    assert catalog.records == {"held": [(SHA, BEFORE), (OTHER, BEFORE), (LISTED, BEFORE)]}
+    among = [call for call in ch.calls if AMONG in call.sql]
+    assert [call.params["shas"] for call in among] == [[SHA, OTHER, LOCATED]] * 2
+    assert [call.params["held_ns"] for call in among] == [["held"]] * 2
+    holds = [call for call in ch.calls if call.sql.startswith("SELECT org, namespace, hold_no")]
+    assert len(holds) == 2  # one read a walk: the census's and the step's
+
+
+def test_a_walk_reads_the_held_heads_not_yet_published_before_the_stored_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page with a row whose bytes are gone reads the held heads committed in Postgres
+    and not yet published before the heads ClickHouse stores: a head published between
+    the two reads is stored at the second. A page whose bytes all stand reads neither."""
+    order: list[str] = []
+
+    async def unpublished(*_: Any, **__: Any) -> steps_held.Unpublished:
+        order.append("unpublished")
+        return steps_held.Unpublished([], [])
+
+    def stored(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        order.append("stored")
+        return []
+
+    _walk_world(monkeypatch, {"held": [(SHA, "")]}, bucket="")
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    no_bytes = RecordingCH().on("FROM loom.document_blobs", lambda _sql, p: [{"sha": SHA}])
+    no_bytes.on(AMONG, stored).on("FROM loom.legal_holds", lambda _sql, _params: [])
+
+    assert _walked(no_bytes) == [("held", [SHA])]
+    assert order == ["unpublished", "stored"]
+    order.clear()
+    assert _walked(_bytes_held(SHA)) == []
+    assert order == []
+
+
+@pytest.mark.parametrize("unread", ["the heads not yet published", "the stored heads"])
+def test_a_walk_whose_held_heads_cannot_be_read_fails_and_deletes_nothing_of_its_page(
+    monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """The page holds a row whose bytes are gone, and the held heads cannot be read, in
+    Postgres or in ClickHouse: the step raises as holds that cannot be read, and the row
+    stays with its upload record for the run that reads the page again."""
+    rows = {"held": [(OTHER, "")]}
+    records = {"held": [(OTHER, BEFORE)]}
+    catalog, _ = _walk_world(monkeypatch, rows, bucket="", records=records)
+    ch = RecordingCH().on("FROM loom.document_blobs", lambda _sql, p: [{"sha": OTHER}])
+
+    async def refused(*_: Any, **__: Any) -> steps_held.Unpublished:
+        raise steps_held.HoldsUnreadable("ConnectionError")
+
+    def no_replica(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise OperationalError("no replica answered")
+
+    if unread == "the heads not yet published":
+        monkeypatch.setattr(steps_held, "_unpublished", refused)
+        ch.on(AMONG, lambda _sql, _params: [])
+    else:
+        monkeypatch.setattr(steps_held, "_unpublished", _fresh_head(SHA))
+        ch.on(AMONG, no_replica)
+    ch.on("FROM loom.legal_holds", lambda _sql, _params: [])
+
+    with (
+        mutations.doc_filter_scope(HELD.exclusion(ch_params.chunks)),
+        pytest.raises(steps_held.HoldsUnreadable),
+    ):
+        asyncio.run(steps_memory.delete_catalog_rows_without_bytes("o", "held", ch=ch))
+
+    assert catalog.deletes() == []
+    assert catalog.rows == rows and catalog.records == records
 
 
 def test_a_page_deletes_with_its_rows_the_upload_records_written_no_later_than_them(
@@ -2102,6 +2227,13 @@ class _Census:
         monkeypatch.setattr(census, "count_upload_records_as_read", records)
 
 
+def _unreadable(cause: Exception) -> steps_held.HoldsUnreadable:
+    """Holds that could not be read, as a hold read raises it over the store's error."""
+    error = steps_held.HoldsUnreadable(type(cause).__name__)
+    error.__cause__ = cause
+    return error
+
+
 async def _two_rows_gone(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
     assert (org, list(namespaces)) == ("o", ["held"])
     yield "held", [steps_pg.CatalogRow(sha, "", False, WRITTEN) for sha in (OTHER, LOCATED)]
@@ -2138,6 +2270,8 @@ def test_both_censuses_count_what_the_walk_of_a_held_namespace_finds(
         (pg.PostgresUnavailableError("Postgres did not answer"), "postgres"),
         (pg.PgPoolBusyError("every pooled Postgres connection is in use"), "postgres"),
         (RuntimeError("a statement Postgres refused"), "postgres"),
+        (_unreadable(OperationalError("no replica answered")), "clickhouse"),
+        (_unreadable(pg.PostgresUnavailableError("Postgres did not answer")), "postgres"),
     ],
     ids=[
         "a listing",
@@ -2149,6 +2283,8 @@ def test_both_censuses_count_what_the_walk_of_a_held_namespace_finds(
         "a page read",
         "a busy Postgres pool",
         "a count of records",
+        "the held heads ClickHouse stores",
+        "the held heads not yet published",
     ],
 )
 def test_an_evidence_census_whose_walk_fails_leaves_out_the_walks_counts_and_names_the_store(

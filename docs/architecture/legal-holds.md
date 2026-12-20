@@ -555,20 +555,26 @@ namespace's erasure keeps every original of a held namespace but those an erasab
 names and no held head does.
 
 Under the Postgres authority its `pg_document_catalog.delete` then deletes, in a held
-namespace, the catalog row of each original whose bytes are gone with the upload records
-of that original, and the upload records whose original has no catalog row. The
-documents that named an erased original are deleted by then, so the step reads the
-stores, a page of the namespace's catalog at a time, and one rule decides a row: it goes
-only when neither store holds bytes of its original. ClickHouse answers which of the
-page's hashes `loom.document_blobs` holds no bytes row of, one statement per 64 KiB of
-hashes. With a bucket, one range listing of the namespace's prefix then answers which of
-those originals have an object, from the first of them to the last: a page costs one
-listing and one more for each 1,000 objects in that range, and none when ClickHouse
-holds the bytes of every row. An original whose bytes stay keeps its catalog row and its
-upload records: one a held document names, and one no head names. A row naming an object
-the listing cannot reach stays and is not counted, since nothing shows its bytes are
-gone: an object outside the configured bucket and prefix or outside the prefix of its
-own original, or any object while no bucket is configured.
+namespace, the catalog row of each original whose bytes are gone and that no held head
+names, with the upload records of that original, and the upload records whose original
+has no catalog row. The documents that named an erased original are deleted by then, so
+the step reads the stores, a page of the namespace's catalog at a time, and one rule
+decides a row: it goes only when neither store holds bytes of its original and no held
+head names it. ClickHouse answers which of the page's hashes `loom.document_blobs` holds
+no bytes row of, one statement per 64 KiB of hashes. With a bucket, one range listing of
+the namespace's prefix then answers which of those originals have an object, from the
+first of them to the last: a page costs one listing and one more for each 1,000 objects
+in that range, and none when ClickHouse holds the bytes of every row. A page with a row
+whose bytes are gone then asks each store once which of those originals a held head
+names (`held_originals_among`): Postgres for the held heads committed and not yet
+published, then ClickHouse for the heads it stores, with the hashes bound. The
+namespace's holds are read once for the walk, and holds or heads that cannot be read
+fail the step. An original whose bytes stay keeps its catalog row and its upload
+records: one a held document names, and one no head names. An original a held head
+names keeps them whether a store holds its bytes or not. A row naming an object the
+listing cannot reach stays and is not counted, since nothing shows its bytes are gone:
+an object outside the configured bucket and prefix or outside the prefix of its own
+original, or any object while no bucket is configured.
 
 A page's rows are deleted in one transaction with the upload records of their originals:
 a row only while its location and its write time are those the page read, and a record
@@ -582,9 +588,9 @@ storing its bytes: it stays until a later erasure of the namespace or an erasure
 uploader deletes it.
 
 The census of a namespace scope counts the same rows in a held namespace, by the walk
-the step deletes by and a page at a time: the catalog rows whose bytes are gone with
-their upload records, and the upload records with no catalog row under the same age
-bound. The census fails an erasure while it counts such a row, and resuming the erasure
+the step deletes by and a page at a time: the catalog rows whose bytes are gone and that
+no held head names, with their upload records, and the upload records with no catalog
+row under the same age bound. The census fails an erasure while it counts such a row, and resuming the erasure
 runs the step, which deletes it. A replay after a Postgres restore runs the same step on
 the restored rows, under the filter by address.
 

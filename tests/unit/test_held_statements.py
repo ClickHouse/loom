@@ -719,6 +719,45 @@ def test_a_users_held_originals_are_those_of_every_stored_version(
     assert _OF_HEADS in text and _OF_STORED not in text
 
 
+@pytest.mark.legal_holds
+def test_a_page_of_a_catalog_walk_reads_the_originals_the_held_heads_name_among_its_hashes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A page of a held namespace's catalog walk asks which of its hashes a held head
+    names: one statement over the heads ClickHouse stores, the read of the kept
+    originals cut to the hashes bound, and the held heads not yet published, read with
+    the holds the walk read once. It answers, of the hashes given, those either names."""
+    from server.knowledge.domain.legal_holds import HeldSet
+
+    stored, fresh, theirs, free, elsewhere = (letter * 64 for letter in "abcde")
+    given: list[dict[str, Any]] = []
+
+    async def unpublished(org: str, held_ns: Any, spellings: Any, **kw: Any) -> Any:
+        given.append({"held_ns": held_ns, "spellings": spellings, **kw})
+        return steps_held.Unpublished(
+            [(NS, "doc://fresh.md", "", fresh, "")],
+            [(NS, "doc://theirs.md", "", "", theirs), ("other", "doc://x.md", "", elsewhere, "")],
+        )
+
+    def answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"namespace": NS, "sha": sha} for sha in params["shas"] if sha == stored]
+
+    monkeypatch.setattr(steps_held, "_unpublished", unpublished)
+    ch = _Recording(answer)
+    holds = steps_held.NamespaceHolds({}, {NS: HeldSet({"plans": (1,)}, {})})
+    shas = [free, elsewhere, theirs, fresh, stored]
+    kept = asyncio.run(steps_held.held_originals_among(ORG, NS, shas, holds, ch=ch))  # type: ignore[arg-type]
+
+    assert kept == {stored, fresh, theirs}
+    [(sql, params)] = ch.statements
+    of_heads = steps_held._originals_sql(held=True)
+    assert sql == of_heads + " AND sha IN {shas:Array(String)}" and _OF_HEADS in sql
+    assert params == {"org": ORG, "held_ns": [NS], "held_mirrors": [], "shas": sorted(shas)}
+    [read] = given
+    assert read["held_ns"] == [NS] and read["spellings"] == ()
+    assert read["sets"] is holds.sets and read["owners"] is holds.owners
+
+
 def test_a_users_census_leaves_out_only_the_originals_a_held_version_names() -> None:
     """Of a user's upload records in a held namespace the census leaves out those of an
     original a stored version of a held document names, and counts every other: the

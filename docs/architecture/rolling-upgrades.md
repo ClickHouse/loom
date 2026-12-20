@@ -12347,9 +12347,10 @@ in ClickHouse as before.
 577. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
      it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
      no stored form, no step name): in a held namespace of a namespace erasure's scope
-     N's step deletes the catalog row of each original whose bytes are gone with its
-     upload records, and the upload records older than `document_blob_min_age_seconds`
-     whose original has no catalog row, and N's census counts those rows there. A replay
+     N's step deletes the catalog row of each original whose bytes are gone and that no
+     held head names, with its upload records, and the upload records older than
+     `document_blob_min_age_seconds` whose original has no catalog row, and N's census
+     counts those rows there. A replay
      after a Postgres restore runs the same step. An erasure whose step an N-1 replica
      runs and whose census N runs fails on those rows, and passes when it is resumed on
      N: `loom erasure-re-verify` lists a failed erasure with what its census counts now,

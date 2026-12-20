@@ -1822,10 +1822,10 @@ async def _gone_rows(
 ) -> GoneRows:
     """What a namespace scope's `pg_document_catalog.delete` deletes in its held
     namespaces by its walk (`steps_memory.catalog_rows_without_bytes`), counted a page
-    at a time as the walk goes: the catalog rows whose bytes are gone, and the upload
-    records the step deletes with each page of them. The census walks as the step
-    does, so it counts no row the step keeps. Nothing for another scope, and nothing
-    with no held namespace."""
+    at a time as the walk goes: the catalog rows whose bytes are gone and whose original
+    no held head names, and the upload records the step deletes with each page of them.
+    The census walks as the step does, so it counts no row the step keeps. Nothing for
+    another scope, and nothing with no held namespace."""
     if scope_type != "namespace" or not held_ns:
         return GoneRows()
     catalog = uploaders = 0
@@ -1843,7 +1843,10 @@ def _unread_store(e: Exception) -> str:
     its deadline and a busy pool among them (`BACKEND_NOT_NOW`). Postgres otherwise,
     which holds the pages the walk reads and the upload records it counts. Both reads
     are pooled, and a busy Postgres pool is checked before ClickHouse's errors, since
-    `BACKEND_NOT_NOW` holds its base class."""
+    `BACKEND_NOT_NOW` holds its base class. Holds that could not be read are filed under
+    the store whose read failed."""
+    if isinstance(e, steps_held.HoldsUnreadable) and isinstance(e.__cause__, Exception):
+        e = e.__cause__
     if isinstance(e, (object_store.ObjectStoreError, EgressRefused)):
         return "bucket"
     if object_store.client_missing(e):

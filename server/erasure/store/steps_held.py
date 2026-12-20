@@ -308,19 +308,20 @@ def _in_user_scope(user: bool) -> str:
     return f" AND (namespace, source_uri) IN ({scope_addresses_sql(user=True)})" if user else ""
 
 
-def _originals_sql(*, held: bool, stored: bool = False) -> str:
+def _originals_sql(*, held: bool, stored: bool = False, among: bool = False) -> str:
     """The (namespace, sha) of the originals and artifacts of the held namespaces'
     documents a hold keeps (`held`), else of those it does not keep: those their heads
     name, or with `stored` those every stored version of them names, as a user's scope
     reads the kept ones. A hold keeps a document's stored versions, so the original of an
-    older version stays while its row does."""
+    older version stays while its row does. With `among`, only those of the hashes bound
+    as `{shas}`."""
     final = "" if stored else " FINAL"
     return (
         "SELECT DISTINCT namespace, sha FROM (SELECT namespace, "
         f"arrayJoin([blob_path, artifact_sha256]) AS sha FROM loom.documents{final} "
         f"WHERE org = {{org:String}} AND namespace IN {_HELD_NS} "
         f"AND (namespace, source_uri) {'' if held else 'NOT '}IN ({HELD_DOCUMENTS_SQL})"
-        ") WHERE sha != ''"
+        ") WHERE sha != ''" + (" AND sha IN {shas:Array(String)}" if among else "")
     )
 
 
@@ -379,6 +380,7 @@ async def _unpublished(
     *,
     owners: Mapping[str, str],
     before: datetime | None = None,
+    sets: Mapping[str, HeldSet] | None = None,
     ch: _CHClient | None = None,
 ) -> Unpublished:
     """Under the Postgres authority, the heads committed in Postgres whose loom.documents
@@ -386,12 +388,14 @@ async def _unpublished(
     loom.documents, so a new document of a held source is invisible to it until its
     delivery lands. One read answers every writer's, and says which are the scope's
     (`held_unpublished_heads`): those of `spellings`, and with `before`, a replay's
-    bound, only the ones its erasure covered. The two lists are its rows split by that."""
+    bound, only the ones its erasure covered. The two lists are its rows split by that.
+    `sets`: the `held_sets` of `held_ns`, when the caller read them."""
     if not pg.enabled() or not held_ns:
         return Unpublished([], [])
     from server.erasure.store import steps_pg
 
-    sets = await held_sets(org, held_ns, owners=owners, ch=ch)
+    if sets is None:
+        sets = await held_sets(org, held_ns, owners=owners, ch=ch)
     tags = sorted({t for s in sets.values() for t in s.source_tags()})
     uris = sorted({u for s in sets.values() for u in s.docs})
     prefixes = sorted({p for s in sets.values() for p in s.repo_prefixes()})
@@ -478,6 +482,50 @@ def _named_originals(
     named = {(str(r["namespace"]), str(r["sha"])) for r in rows}
     heads = (*unpublished.mine, *unpublished.others)
     return named | {(ns, sha) for ns, _, _, b, a in heads for sha in (b, a) if sha}
+
+
+class NamespaceHolds(NamedTuple):
+    """The active holds of one held namespace, read once for a walk of its catalog
+    (`namespace_holds`): what each page of the walk binds (`held_originals_among`)."""
+
+    owners: Mapping[str, str]  # the namespace of the mirror, when the namespace is one
+    sets: Mapping[str, HeldSet]  # what the holds cover (`held_sets`)
+
+
+async def namespace_holds(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> NamespaceHolds:
+    """The holds of the held namespace `namespace`. HoldsUnreadable when a read fails."""
+    owners = await _owners_of(org, [namespace], ch=ch)
+    return NamespaceHolds(owners, await held_sets(org, [namespace], owners=owners, ch=ch))
+
+
+async def held_originals_among(
+    org: str,
+    namespace: str,
+    shas: Sequence[str],
+    holds: NamespaceHolds,
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Of the hashes `shas` of one held namespace, the originals and artifacts a
+    namespace's scope keeps: those a held head names, one committed in Postgres and not
+    yet published (`_unpublished`) or one ClickHouse stores (`_originals_sql(held=True)`
+    cut to the hashes). One statement in each store, as many hashes as a parameter
+    carries in ClickHouse's, and Postgres's first, as `held_scope` orders them: a head
+    published between the two is stored at the second. HoldsUnreadable when either
+    cannot be read."""
+    unpublished = await _unpublished(
+        org, [namespace], (), owners=holds.owners, sets=holds.sets, ch=ch
+    )
+    rows = await _read(
+        _originals_sql(held=True, among=True),
+        {**held_params(org, [namespace], owners=holds.owners), "shas": sorted(set(shas))},
+        ch=ch,
+        sliced="shas",
+    )
+    named = _named_originals(rows, unpublished)
+    return {sha for sha in shas if (namespace, sha) in named}
 
 
 def _held_uploads(

@@ -308,15 +308,32 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
 
 async def _catalog_walk(client: _SettingsRecorder) -> None:
     """The walk of a held namespace's catalog, which a namespace erasure's step and its
-    census read beside a legal hold: one page of one original."""
+    census read beside a legal hold: one page of one original with no bytes row, so the
+    walk also reads the namespace's holds and the originals the held heads name."""
+    sha = "a" * 64
 
     async def page(org: str, namespace: str, after: str, limit: int, root: str) -> list[Any]:
-        return [] if after else [steps_pg.CatalogRow("a" * 64, "", False, datetime(2026, 1, 1))]
+        return [] if after else [steps_pg.CatalogRow(sha, "", False, datetime(2026, 1, 1))]
+
+    async def no_bytes_row(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        client._record(sql, settings)
+        return [{"sha": sha}] if sql == steps_memory._NO_BYTES_ROW else []
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(steps_pg, "catalog_page", page)
-        async for _ in steps_memory.catalog_rows_without_bytes("acme", ["held"], ch=client):  # type: ignore[arg-type]
-            pass
+        patch.setattr(client, "query_all", no_bytes_row)
+        walked = [
+            rows
+            async for _, rows in steps_memory.catalog_rows_without_bytes(
+                "acme",
+                ["held"],
+                ch=client,  # type: ignore[arg-type]
+            )
+        ]
+    assert [[row.sha for row in rows] for rows in walked] == [[sha]]
+    assert len(client.sent) == 3  # the bytes rows, the holds, the held heads' originals
 
 
 async def _provisioning_decision(client: _SettingsRecorder) -> None:
