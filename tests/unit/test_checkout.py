@@ -362,22 +362,23 @@ def _repository_options(
     parser: argparse.ArgumentParser, command: tuple[str, ...] = ()
 ) -> Iterator[tuple[str, argparse.Action]]:
     """(command, option) for each option of `parser` and of its subcommands that is
-    `--repo` or ends in `-repo`."""
+    `--repo` or `--repository`, or ends in `-repo` or `-repository`."""
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for name, sub in action.choices.items():
                 yield from _repository_options(sub, (*command, name))
-        elif any(s.endswith("-repo") for s in action.option_strings):
+        elif any(s.endswith(("-repo", "-repository")) for s in action.option_strings):
             yield " ".join(command), action
 
 
 def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule() -> None:
     """Fails when an option of a command the SDK package serves (`cli.build_parser()`)
-    named `--repo`, or whose name ends in `-repo`, is declared without
-    `type=_checkout.without_user_info`, or when the commands that take one are not the
-    ones listed here: a new one is declared the same way and added. An option that names
-    a repository under another spelling is not seen here; a command the server package
-    adds to the `loom` program is held by tests/unit/test_repo_reference_fields.py."""
+    named `--repo` or `--repository`, or whose name ends in `-repo` or `-repository`, is
+    declared without `type=_checkout.without_user_info`, or when the commands that take
+    one are not the ones listed here: a new one is declared the same way and added. An
+    option that names a repository under another spelling is not seen here; a command
+    the server package adds to the `loom` program is held by
+    tests/unit/test_repo_reference_fields.py."""
     options = list(_repository_options(cli.build_parser()))
     assert {command for command, _ in options} == {
         "catch-up",
@@ -389,6 +390,9 @@ def test_every_option_that_takes_a_repository_reference_reads_it_by_the_one_rule
         "docs protect",
         "docs stale",
         "docs unprotect",
+        "holds place",
+        "holds show",
+        "holds update",
         "pr decisions",
         "runs",
         "skill save",
@@ -456,8 +460,8 @@ def test_the_origin_is_read_without_the_user_info_of_its_url(
 
 def test_an_origin_with_a_path_of_one_part_is_named_by_its_host_and_name(tmp_path: Path) -> None:
     """Fails when the origin read of a URL whose path has one part holds its login, or
-    when the owner/name the server reduces the value returned, or the URL as git prints
-    it, to is not the host and the name."""
+    when the server reduces the value returned, or the URL as git prints it, to anything
+    but the host and the name."""
     url = "ssh://git@git.example/api.git"
     returned = _checkout.origin_repo(str(_origin(tmp_path, url)))
     assert returned == "ssh://git.example/api.git"

@@ -203,6 +203,22 @@ async def forget(org: str, namespace: str, by: str) -> None:
         w.changing(org)
 
 
+def refuse(
+    email: str,
+    accounts: Sequence[tuple[str, str]],
+    by: str,
+    *,
+    hosted_domain: str = "",
+    issuer: str = "",
+) -> None:
+    """ValidationError (422) for links holding text or a key Postgres cannot store. `write`
+    runs it, and a governed write's caller runs it before `governed_write`."""
+    if pg.unstorable([by, hosted_domain, issuer]) or any(
+        pg.unstorable_key((org, namespace, email)) for org, namespace in accounts
+    ):
+        raise ValidationError("a link holds text or a key Postgres cannot store")
+
+
 async def write(
     email: str,
     accounts: Sequence[tuple[str, str]],
@@ -216,11 +232,8 @@ async def write(
     the accounts' orgs' grant generations in the same transaction: a link verifies an
     account's email, which ties it to its owner's grants."""
     await mode_steps.ready(STEP)
+    refuse(email, accounts, by, hosted_domain=hosted_domain, issuer=issuer)
     keys = sorted(set(accounts))
-    if pg.unstorable([by, hosted_domain, issuer]) or any(
-        pg.unstorable_key((org, namespace, email)) for org, namespace in keys
-    ):
-        raise ValidationError("a link holds text or a key Postgres cannot store")
     async with grant_cache.writing() as w:
         await w.conn.execute(
             "INSERT INTO loom.sso_links (org, namespace, email, linked, linked_by, linked_at, "

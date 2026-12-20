@@ -137,6 +137,17 @@ class _Store:
     ) -> dict[str, Any]:
         return {n: self.states[n] for n in names if n in self.states}
 
+    async def read_follow_states(
+        self, org: str, ns: str, names: dict[str, str]
+    ) -> dict[str, dict[str, Any]]:
+        details = {
+            n: json.loads(s["detail"]) for n, s in (await self.read_states(org, ns, names)).items()
+        }
+        return {
+            n: {m: d.get(m) or {} for m in ("slack_channels", "follow_confirmed", "slack_config")}
+            for n, d in details.items()
+        }
+
     async def write_state(
         self, org: str, ns: str, name: str, *, source_id: str, state_value: str, detail: Any
     ):
@@ -2631,6 +2642,22 @@ def test_a_request_made_again_in_the_same_second_is_a_new_request(
     asyncio.run(source_sync._write_state(src, read, source_sync.TurnResult()))
     detail = json.loads(fake.states["design-decks"]["detail"])
     assert detail["status"] == "ok" and detail["requested_at"] == again
+
+
+def test_a_turn_recorded_for_a_source_that_never_followed_writes_no_follow_key(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when recording a turn of a source that never held a follow item adds the
+    follow keys a removed one is cleared to."""
+    from server.knowledge.app import source_sync
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    monkeypatch.setattr(source_sync, "store", fake)
+    src = fake.rows[(ORG, NS, "design-decks")]
+    asyncio.run(source_sync._write_state(src, {}, source_sync.TurnResult()))
+    detail = json.loads(fake.states["design-decks"]["detail"])
+    assert detail["status"] == "ok"
+    assert [key for key in detail if key.startswith("follow_")] == []
 
 
 @pytest.mark.parametrize("writer", ["sync_now", "sync_now_full", "full_sync", "update"])

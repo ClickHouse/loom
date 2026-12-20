@@ -146,7 +146,10 @@ class Head(NamedTuple):
     tombstoned_at: datetime | None
     summary_msg_id: str
     released: bool
-    # The releasing user and the head's ts then; None for a release that names no user.
+    # The releasing user and the head's ts then: '-' for a removing unsave by the saver '-',
+    # None for its flag-clearing unsave, after the releaser's erasure and in a head a
+    # Postgres restore inserted. A ClickHouse restore runs the removing unsave again for a
+    # head that names a releaser (`state_restore._send`).
     released_by: str | None
     released_ts: datetime | None
     ts: datetime

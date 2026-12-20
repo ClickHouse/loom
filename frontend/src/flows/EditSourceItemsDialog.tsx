@@ -25,6 +25,8 @@ import {
   backfillDaysValid,
   CHANNEL_SHORT,
   commentsChoice,
+  followItem,
+  followPatternProblems,
   channelLabel,
   channelName,
   detailsHidden,
@@ -39,6 +41,7 @@ import {
   sourceItemText,
   sourceLinkProblems,
   sourceLinks,
+  storedFollowItem,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
 } from "../lib/knowledgeSources";
@@ -47,6 +50,8 @@ import { NoticeChanged, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
+import { FollowPatterns } from "./FollowPatterns";
+import { FOLLOW_CHANNELS_LABEL, FOLLOW_NOTHING_READ } from "./SourceRegistrationFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -128,6 +133,20 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   const [storedMining, setStoredMining] = useState(hasMiningSwitch(source) ? source.mine_decisions === true : null);
   const [mining, setMining] = useState(storedMining);
   const miningChanged = mining !== storedMining;
+  // A slack source's follow item as the server holds it (null: none), and the switch and
+  // its patterns as the form has them. A changed item replaces the stored one in
+  // `add_items`; the switch turned off removes it.
+  const [storedFollow, setStoredFollow] = useState(() => (slack ? storedFollowItem(source.items) : null));
+  const [following, setFollowing] = useState(storedFollow !== null);
+  const [includeText, setIncludeText] = useState((storedFollow?.include ?? []).join("\n"));
+  const [excludeText, setExcludeText] = useState((storedFollow?.exclude ?? []).join("\n"));
+  const followSent = following ? followItem(includeText, excludeText) : null;
+  const followChanged =
+    slack &&
+    (following !== (storedFollow !== null) ||
+      (following &&
+        (JSON.stringify(followSent?.include) !== JSON.stringify(storedFollow?.include ?? []) ||
+          JSON.stringify(followSent?.exclude) !== JSON.stringify(storedFollow?.exclude ?? []))));
   // The author tags likewise; null: the source takes no kind options.
   const [storedTags, setStoredTags] = useState(source.kind_options ? authorTagsChoice(source.kind_options) : null);
   const [tags, setTags] = useState(storedTags);
@@ -156,6 +175,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
     ...(daysChanged ? { backfill_days: days } : {}),
   };
   const switchedWords = [
+    followChanged && (following ? "channels followed by name" : "channels no longer followed by name"),
     miningChanged && `decision mining turned ${mining ? "on" : "off"}`,
     daysChanged && `threads read back ${fmtInt(days)} ${days === 1 ? "day" : "days"}`,
     tagsChanged && `author tags turned ${tags}`,
@@ -179,12 +199,13 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // A slack source's notice the mining switch rewrote, to post again; Done closes.
   const [changedNotice, setChangedNotice] = useState("");
   const links = sourceLinks(linksText);
-  const stamp = JSON.stringify([links, removed, mining, tags, comments, days]);
+  const stamp = JSON.stringify([links, removed, mining, tags, comments, days, followSent]);
   const rows = slack ? channels.length : items.length;
   const selected = items.filter((_, index) => !slack && removed.includes(index));
   const selectedChannels = channels.filter((_, index) => slack && removed.includes(index));
   const removals = slack ? selectedChannels.length : selected.length;
-  const changed = links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged || daysChanged;
+  const changed =
+    links.length > 0 || removals > 0 || miningChanged || tagsChanged || commentsChanged || daysChanged || followChanged;
   // A slack source's added channels and a wider window need the check's notice and the
   // person's statement; a removal, a narrower window or a switch alone needs neither.
   const needsNotice = slack && (links.length > 0 || widens);
@@ -196,9 +217,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
   // The server decides the source's total, counting a link to an item it holds once; its
   // refusal of a total over the cap keeps the review.
   const problems = sourceLinkProblems(source.kind, links);
-  // The server refuses removing every item: a source with none is retired instead.
-  if (rows > 0 && removals === rows && links.length === 0)
+  // The server refuses removing every item: a source with none is retired instead. A slack
+  // source's follow item is no row, and it stays unless the switch is turned off.
+  if ((rows > 0 || storedFollow !== null) && removals === rows && links.length === 0 && !following)
     problems.push("A source keeps at least one item: retire the source to remove them all.");
+  if (following) problems.push(...followPatternProblems(includeText, excludeText));
   if (storedDays !== null && !daysValid) problems.push(BACKFILL_PROBLEM);
 
   const run = async (save: boolean) => {
@@ -226,13 +249,16 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
           await checkChannels(controller.signal);
         }
       } else {
+        // A channel is removed by its id alone: its `read_from` is the server's.
+        const removeItems = [
+          ...selected,
+          ...selectedChannels.map((c) => ({ type: "channel", id: c.id })),
+          ...(followChanged && !following ? [{ type: "follow" }] : []),
+        ];
         const body: KnowledgeSourceUpdateChanges = {
           ...(links.length ? { add_links: links } : {}),
-          ...(selected.length ? { remove_items: selected } : {}),
-          // A channel is removed by its id alone: its `read_from` is the server's.
-          ...(selectedChannels.length
-            ? { remove_items: selectedChannels.map((c) => ({ type: "channel", id: c.id })) }
-            : {}),
+          ...(followChanged && followSent ? { add_items: [followSent] } : {}),
+          ...(removeItems.length ? { remove_items: removeItems } : {}),
           ...switched,
           ...(needsNotice ? { members_notified: true } : {}),
         };
@@ -296,6 +322,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       setStoredComments(comments);
     }
     if (!missed.includes("backfill_days")) setStoredDays(days ?? storedDays);
+    if (!missed.includes("add_items") && !missed.includes("remove_items")) setStoredFollow(storedFollowItem(out.items));
     setReview(null);
   };
 
@@ -395,6 +422,11 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       const freshDays = slack ? (fresh.backfill_days ?? null) : null;
       setStoredDays(freshDays);
       setDaysText(freshDays === null ? "" : String(freshDays));
+      const freshFollow = slack ? storedFollowItem(fresh.items) : null;
+      setStoredFollow(freshFollow);
+      setFollowing(freshFollow !== null);
+      setIncludeText((freshFollow?.include ?? []).join("\n"));
+      setExcludeText((freshFollow?.exclude ?? []).join("\n"));
       setReview(null);
       setNeedsReload(false);
       // The reload button goes with its note; focus moves to the field that comes next.
@@ -417,7 +449,7 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
         }}
         title={`Edit items · ${source.name}`}
       >
-        <NoticeChanged notice={changedNotice} names={okChannelNames(channels)} onDone={onClose} />
+        <NoticeChanged notice={changedNotice} names={okChannelNames(source.channels)} onDone={onClose} />
       </DialogFrame>
     );
   return (
@@ -431,8 +463,8 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
       description={
         slack
           ? mining === null
-            ? "Add channel links, remove selected channels, or change how far back this source reads."
-            : "Add channel links, remove selected channels, change how far back this source reads, or turn decision mining on or off."
+            ? "Add channel links, remove selected channels, follow channels by name, or change how far back this source reads."
+            : "Add channel links, remove selected channels, follow channels by name, change how far back this source reads, or turn decision mining on or off."
           : mining === null
             ? "Add content links or remove selected items from this source."
             : "Add content links, remove selected items, or turn decision mining on or off for this source."
@@ -536,6 +568,30 @@ function EditSourceItems({ org, namespace, source, canManage, onClose, onUpdated
             autoFocus
           />
         </div>
+        {slack && (
+          <div className="space-y-2">
+            <div>
+              <Switch
+                label={FOLLOW_CHANNELS_LABEL}
+                checked={following}
+                onCheckedChange={(on) => setFollowing(on === true)}
+                aria-describedby="source-follow-note"
+              />
+              <p id="source-follow-note" className="mt-1 text-xs text-text-muted">
+                {FOLLOW_NOTHING_READ}
+              </p>
+            </div>
+            {following && (
+              <FollowPatterns
+                idPrefix="source"
+                include={includeText}
+                exclude={excludeText}
+                onInclude={setIncludeText}
+                onExclude={setExcludeText}
+              />
+            )}
+          </div>
+        )}
         {storedDays !== null && (
           <div>
             <div className="flex flex-wrap items-center gap-2 text-sm">

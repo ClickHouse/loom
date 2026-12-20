@@ -22,7 +22,7 @@ _PATH_WORD = re.compile(r"[a-z][a-z-]*(\|[a-z][a-z-]*)*")
 def section(page: Path, heading: str) -> str:
     """The text under `heading`, up to the next heading of its level or above."""
     level = heading.split(" ", 1)[0]
-    body = page.read_text().split(f"\n{heading}\n", 1)[1]
+    body = page.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
     return re.split(rf"\n#{{1,{len(level)}}} ", body, maxsplit=1)[0]
 
 

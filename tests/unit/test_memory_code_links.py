@@ -18,11 +18,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.binding import format_bind_value
 
 from server.code.app import anchor_follow, anchor_reads
 from server.code.domain import anchor_rows
 from server.code.domain.anchor import NO_BASELINE, Definition, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
+from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
 from server.erasure.store import steps_memory
 from server.identity.app.request_scope import request_scope
@@ -40,6 +42,7 @@ from server.memory.domain import code_change
 from server.observability import degradations
 from server.settings import settings
 from tests.unit.principals import acting_as, principal
+from tests.unit.test_event_refs_store import _Recording as _Statements
 
 # the policy's own texts and judge, which the `world` fixture stubs
 _TEXTS, _JUDGE = code_link_policy._texts, code_link_policy._judge
@@ -2682,6 +2685,46 @@ async def test_live_links_are_read_by_identity_through_the_key_index() -> None:
     ((sql, params),) = ch.sql
     assert params["ids"] == [ident] and params["mks"] == ["k"]  # the memory_key index narrows
     assert "FINAL WHERE tombstoned_at IS NULL" in sql
+
+
+# 500 identities whose keys are 211 characters long: more than one parameter carries
+_LONG_IDENTS = [("n", "a", "-", "-", f"{n:03d}" + "k" * 208) for n in range(500)]
+
+
+@pytest.mark.asyncio
+async def test_a_long_identity_list_of_links_is_read_in_slices_that_each_fit() -> None:
+    """The links of a list longer than one parameter carries are read by one statement
+    text a slice at a time, the identities and the keys of each slice inside the bound on
+    a parameter, the keys those of the slice's own identities, and every identity read
+    once."""
+    recorded = _Statements()
+    assert await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded) == []
+    sent = [params for _, params in recorded.reads]
+    assert len(sent) > 1
+    assert len({sql for sql, _ in recorded.reads}) == 1
+    for params in sent:
+        sizes = {name: len(format_bind_value(params[name]).encode()) for name in ("ids", "mks")}
+        assert max(sizes.values()) <= FIELD_BYTES, sizes
+        assert params["mks"] == sorted({i[4] for i in params["ids"]})
+    assert [i for params in sent for i in params["ids"]] == _LONG_IDENTS
+
+
+@pytest.mark.asyncio
+async def test_a_failing_slice_fails_the_read_of_the_links() -> None:
+    """The second slice's statement fails: the read raises that error and answers no
+    links, so the first slice's are never taken for those of the whole list."""
+
+    class _SecondFails(_Statements):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+            await super().query_all(sql, params)
+            if len(self.reads) == 2:
+                raise LookupError("the second slice")
+            return []
+
+    recorded = _SecondFails()
+    with pytest.raises(LookupError):
+        await code_links.store.live_links("o", _LONG_IDENTS, ch=recorded)
+    assert len(recorded.reads) == 2
 
 
 def test_links_off_never_hide_a_memory(monkeypatch) -> None:

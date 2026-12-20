@@ -487,9 +487,53 @@ def test_an_add_is_refused_on_mcp_and_so_is_an_updates_attestation(
     updated = _loom_op(control_plane_url, org, "knowledge.source.update", update)
     assert updated["code"] == "OP_NOT_ON_MCP"
     assert updated["fields"] == ["members_notified"]
+    # A confirmation of a followed channel's notice is a person's statement too.
+    confirm = {**update, "confirm_channels": ["C0123ABCE"]}
+    del confirm["add_links"]
+    confirmed = _loom_op(control_plane_url, org, "knowledge.source.update", confirm)
+    assert confirmed["code"] == "OP_NOT_ON_MCP"
+    # The refusal says where a person confirms a channel: the confirmation's field first.
+    assert confirmed["fields"] == ["confirm_channels", "members_notified"]
+    assert "Channels waiting for their notice" in confirmed["instead"]
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == []
+
+
+def test_a_follow_item_with_a_pattern_out_of_bounds_is_refused_before_slack_is_asked(
+    control_plane_url: str,
+) -> None:
+    org = unique_org("kslack")
+    follow = {"type": "follow", "include": ["eng-*", "Eng Team!"]}
+    out = _post(
+        control_plane_url, "knowledge.source.add", _slack_add(org, links=None, items=[follow])
+    )
+    assert out.status_code == 422, out.text
+    detail = out.json()["detail"]
+    assert detail["code"] == "BAD_CONFIG"
+    assert "at most 20 patterns of 1 to 100 characters" in detail["message"]
+    twice = _slack_add(org, links=None, items=[follow | {"include": ["a"]}, {"type": "follow"}])
+    out = _post(control_plane_url, "knowledge.source.add", twice)
+    assert out.status_code == 422 and "one follow item per source" in out.text, out.text
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.json()["sources"] == []
+
+
+def test_a_confirmation_names_a_source_and_at_most_100_channels(control_plane_url: str) -> None:
+    org = unique_org("kslack")
+    confirm = {
+        "org": org,
+        "namespace": "notes",
+        "name": "eng-slack",
+        "confirm_channels": ["C0123ABCD"],
+        "members_notified": True,
+    }
+    missing = _post(control_plane_url, "knowledge.source.update", confirm)
+    assert missing.status_code == 404, missing.text
+    assert missing.json()["detail"]["code"] == "SOURCE_NOT_FOUND"
+    oversized = {**confirm, "confirm_channels": [f"C{n:08d}" for n in range(101)]}
+    out = _post(control_plane_url, "knowledge.source.update", oversized)
+    assert out.status_code == 422, out.text
 
 
 def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenant: Any) -> None:
@@ -502,7 +546,8 @@ def test_read_again_is_an_option_of_a_slack_source(control_plane_url: str, tenan
     detail = out.json()["detail"]
     assert detail["code"] == "BAD_CONFIG"
     assert detail["message"] == (
-        "members_notified, read_again, optout_reaction and backfill_days: options of a slack source"
+        "members_notified, read_again, confirm_channels, expected_notice_sha256, "
+        "optout_reaction and backfill_days: options of a slack source"
     )
     seen = _post(
         control_plane_url, "knowledge.source.inspect", {"org": org, "namespace": ns, "name": name}

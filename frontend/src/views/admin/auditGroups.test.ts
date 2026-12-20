@@ -198,6 +198,27 @@ describe("groupRows", () => {
     expect(eventLabel("knowledge.document.rewritten")).toBe("Document rewritten");
   });
 
+  // Fails when an attribution opt-out's rewrites read as a speaker erasure that removed
+  // words, or a line drops the count of turns renamed.
+  it("labels an attribution opt-out's rewritten meetings", () => {
+    const rewritten = [3, 1].map((turns) =>
+      row("knowledge.document.rewritten", {
+        address_sha256: "h",
+        cause: "attribution_opt_out",
+        pass_id: "oo_1",
+        turns,
+        participants: 1,
+        retitled: false,
+      }),
+    );
+    const [item] = groupRows(rewritten, false);
+    expect(labelText(item)).toBe("Names removed from 2 meetings for the attribution opt-out");
+    expect(rewritten.map((r) => groupLine(r, rewritten, {}))).toEqual([
+      "3 turns renamed Participant",
+      "1 turn renamed Participant",
+    ]);
+  });
+
   it("leaves a row of no pass as it is", () => {
     const items = groupRows([row("knowledge.delete", { source_uri: "docs://a.md" })], false);
     expect(items).toEqual([expect.objectContaining({ kind: "row" })]);

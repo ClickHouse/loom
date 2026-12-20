@@ -18,7 +18,8 @@ the subject's decision is asked there: one in a suspended org is still named, an
 decision that cannot be read answers 503. An `sso.adopt` that applies without
 `keep_tokens` cuts off the tokens of each owner it links by a cutoff that names no org, so
 it is applied only for a caller every org admits; any other caller answers one 403, the
-same for every body, before the plan is read."""
+same for every body whose org is active here and admits the caller, before the plan is
+read. A body whose org admits the caller and is suspended answers 403 `ORG_SUSPENDED`."""
 
 from __future__ import annotations
 
@@ -548,10 +549,15 @@ def test_an_adopt_that_cuts_tokens_off_is_applied_only_for_a_caller_every_org_ad
 ) -> None:
     """An adopt that applies without `keep_tokens` cuts off each owner it links by a
     cutoff that names no org and holds in every org. Fails when a caller one org refuses
-    applies one, when the refusal differs by the body, names an org, a domain or an
-    account, or when a refused call writes; when the same call with `keep_tokens` does
-    not link or writes a cutoff; when the plan is not answered; when a caller every org
-    admits is refused; or when the directory is read under another query tag."""
+    applies one, when the refusal differs among the bodies whose org is active here and
+    admits the caller, names an org, a domain or an account, or when a refused call
+    writes; when a body that names an org that refuses the caller is answered anything
+    but that org's 403, or one that names a suspended org that admits the caller
+    anything but 403 `ORG_SUSPENDED`, or either after every org was asked; when a
+    service account's token applies one with `keep_tokens`; when a person's same call
+    with `keep_tokens` does not link or writes a cutoff; when the plan is not answered;
+    when a caller every org admits is refused; or when the directory is read under
+    another query tag."""
     bodies: list[dict[str, Any]] = [
         {"domain": "old.example", "apply": True},
         {"domain": "old.example", "org": "acme", "apply": True},
@@ -566,6 +572,29 @@ def test_an_adopt_that_cuts_tokens_off_is_applied_only_for_a_caller_every_org_ad
     assert not [n for n in (_REFUSING, "acme", "pat", ".example") if n in refused[0].text]
     assert world.writes == []
     assert world.tags == ["admin.sso_adopt"] * 4
+
+    named = _post("sso.adopt", {"domain": "old.example", "org": _REFUSING, "apply": True})
+    assert (named.status_code, _refusal(named)["code"]) == (403, "AUTH_INSUFFICIENT")
+    assert _refusal(named)["message"] != _ADOPT_REFUSED
+    assert _REFUSING in _refusal(named)["message"]
+    assert world.writes == []
+    assert len(world.tags) == 4  # the org the body names refuses before every org is asked
+
+    world.suspended = {"paused": "suspended"}
+    paused = _post("sso.adopt", {"domain": "paused.example", "org": "paused", "apply": True})
+    assert (paused.status_code, _refusal(paused)["code"]) == (403, "ORG_SUSPENDED")
+    assert world.writes == []
+    assert len(world.tags) == 4  # the org's state answers before every org is asked
+    world.suspended = {}
+
+    bot = mint_token("ops", "acme", ["*"], ["platform_admin"], is_service_account=True)
+    body = {"domain": "old.example", "apply": True, "keep_tokens": True}
+    by_bot = _client().post(
+        "/v1/admin/sso.adopt", json=body, headers={"Authorization": f"Bearer {bot}"}
+    )
+    assert (by_bot.status_code, _refusal(by_bot)["code"]) == (403, "AUTH_INSUFFICIENT")
+    assert "never with a service account's token" in _refusal(by_bot)["message"]
+    assert world.writes == []
 
     kept = _post("sso.adopt", {"domain": "old.example", "apply": True, "keep_tokens": True})
     assert kept.status_code == 200, kept.text

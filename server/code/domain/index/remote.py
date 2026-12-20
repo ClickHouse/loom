@@ -432,7 +432,9 @@ def _parts(address: str) -> list[str]:
     rest = re.sub(r":/" if portless else r":(\d+)?/", "/", u[at:], count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", (u[:at] + rest).rstrip("/"), flags=re.I).rstrip("/").lower()
     parts = [p for p in u.split("/") if p]
-    if parts:
+    # A path of two parts has an owner and no host before its name, and the owner keeps
+    # its `@`: `repo_slug` in server/code/app/repos.py reads the key of a path from it.
+    if parts and not (len(parts) == 2 and address.startswith("/")):
         parts[0] = parts[0].rpartition("@")[2]
     return parts
 
@@ -448,7 +450,9 @@ def remote_parts(remote: str) -> list[str]:
     them. A host written in brackets is one part, with the `:` it holds. The first part
     is read after its last `@`: a host holds no `@`, so what stands before it is a
     login. Where nothing follows that `@` the first part is the empty text, so no
-    later part stands in the host's place. A path on the machine is reduced to its
+    later part stands in the host's place. A value that starts with `/` and has two
+    parts is the one exception: they are an owner and a name, and the owner keeps its
+    `@`. A path on the machine is reduced to its
     folders, which name no repository: a registry entry whose remote is one is read by
     its name (`entry_host_owner_name`), and a reference has the parts `identity_parts`
     gives it."""

@@ -29,9 +29,11 @@ class LiveSourceOutcome(BaseModel):
     # `searched`: the source answered, with `hits` of its results in the section (0 =
     # it had none). `skipped`: Loom does not search it for this caller (`reason`).
     # `cut_off`: it was not asked, or its answer was dropped (`reason`). `unavailable`:
-    # the search could not be made or confirmed; no cause is given. `not_found`: no
-    # such source in a namespace the request reads.
-    status: Literal["searched", "skipped", "unavailable", "cut_off", "not_found"]
+    # the search could not be made or confirmed; no cause is given. `rate_limited`: the
+    # source's upstream budget refused the call, or the upstream answered with a rate
+    # limit; no call is retried within the request. `not_found`: no such source in a
+    # namespace the request reads.
+    status: Literal["searched", "skipped", "unavailable", "rate_limited", "cut_off", "not_found"]
     # How many of the section's `results` came from this source.
     hits: int = Field(default=0, ge=0)
     # With `skipped`: `kind` (not a source with a live search), `owner` (another

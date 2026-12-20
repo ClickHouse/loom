@@ -90,7 +90,7 @@ def _shown(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def accepts(org: str, namespace: str) -> None:
         return None
 
-    monkeypatch.setattr(source_ops, "_source_refusal", accepts)
+    monkeypatch.setattr(source_ops, "place_refusal", accepts)
 
     async def listed() -> Any:
         with acting_as(principal("viewer", subject="vera", namespaces=(ops.HOME,))):

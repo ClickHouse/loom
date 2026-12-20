@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import batched, chain
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 from urllib.parse import urlencode
 
 from server.auth import authz, machines
@@ -40,8 +41,10 @@ from server.code.store.index import CodeRepo
 from server.core import ch, cursors, request_work
 from server.core.background import bounded_gather
 from server.core.datetimes import iso_utc_ms
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
+    BackendUnavailableError,
     DocumentLockedError,
     DraftLimitError,
     NotFoundError,
@@ -50,6 +53,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text
+from server.core.listed_names import quoted_name
 from server.identity.app.policy_gate import gate_row
 from server.identity.domain import join_policy
 from server.knowledge.app import code_drafts, document_rules
@@ -67,6 +71,8 @@ from server.observability.budget_shape import note_budget_shape
 from server.observability.genai import staged
 from server.operations.base import Role
 from server.settings import settings
+
+logger = logging.getLogger(__name__)
 
 # Every replica reads code drafts of a new address and serves the rests_on links of the
 # decisions a document lists (rolling upgrades, "Documents drafted from code"): computed,
@@ -182,10 +188,7 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
     )
     as_of = await index_as_of(repo, org, call.trunk)
     if not as_of:
-        raise PreconditionFailedError(
-            f"{call.repo_label} has no indexed head yet; drafting works once indexing finishes.",
-            reason="index_not_ready",
-        )
+        await _refuse_without_as_of(call)
     head = str(as_of.get("commit") or "")
     sf = await draft_doc_facts.resolve_scope(repo, org, call.trunk, path)
     if sf is None:
@@ -208,6 +211,42 @@ async def handle_code_draft_doc(input: CodeDraftDocInput) -> CodeDraftDocOutput:
         return _answer(call, [row], as_of)
     note_budget_shape("tree")
     return await _tree(call, sf, as_of)
+
+
+async def _refuse_without_as_of(call: _Call) -> NoReturn:
+    """`index_as_of` answers no block both for a trunk with no indexed head and for a read
+    that failed, so the head is read to tell them apart: no head yet is a 409, a failed read
+    a 503 that the call may be resent after, since nothing was drafted."""
+    try:
+        head = await call.repo.get_state(call.org, call.trunk, "git_head")
+    except Exception as e:  # any failed read is resent, never "not indexed yet"
+        raise _index_unread(call, f"failed ({error_summary(e)})") from e
+    if not head:
+        raise PreconditionFailedError(
+            f"{call.repo_label} has no indexed head yet; drafting works once indexing finishes.",
+            reason="index_not_ready",
+        )
+    # The block's own read failed, or indexing stored the head after it.
+    raise _index_unread(call, f"answered {head[:12]}")
+
+
+def _index_unread(call: _Call, head_read: str) -> BackendUnavailableError:
+    """The 503 for an index that could not be read, logged first: neither the error answer
+    nor the ledger row carries the notes in which `index_as_of` keeps its failure."""
+    logger.warning(
+        "code.draft_doc %s/%s: index unread; head read %s; notes: %s",
+        call.org,
+        call.trunk,
+        head_read,
+        "; ".join(degradations.current()) or "none",
+    )
+    return BackendUnavailableError(
+        f"The index of {quoted_name(call.repo_label)} could not be read; nothing was drafted. "
+        "Retry shortly.",
+        operation="code.draft_doc",
+        reason="index_unread",
+        retryable=True,
+    )
 
 
 async def _require_gate() -> None:

@@ -25,16 +25,22 @@ _META = '{"ingested_format":"transcript"}'
 
 
 def _map(
-    ns: str, uri: str, revision: int, version: int, keys: list[str], speakers: list[str] = ()
+    ns: str,
+    uri: str,
+    revision: int,
+    version: int,
+    keys: list[str],
+    speakers: list[str] = (),
+    kind: str = "meeting",
 ) -> str:
-    """A map whose turns are spoken by `speakers`, one turn each."""
+    """A `kind` map whose turns are spoken by `speakers`, one turn each."""
     n = len(speakers)
     return (
         "INSERT INTO loom.discussion_turns (org, namespace, source_uri, revision, doc_id, kind, "
         "item_type, time_precision, speaker_keys, turn_speaker, turn_speaker_ref, turn_start_ms, "
         "turn_end_ms, turn_file, turn_said_at, turn_char_start, turn_char_end, turn_permalink, "
         f"turn_confidence, low_confidence, version) VALUES ('acme', '{ns}', '{uri}', {revision}, "
-        f"'{_DOC_ID}', 'meeting', 'meeting_transcript', 'turn', {keys!r}, {list(speakers)!r}, "
+        f"'{_DOC_ID}', '{kind}', 'meeting_transcript', 'turn', {keys!r}, {list(speakers)!r}, "
         f"{[-1] * n}, {[0] * n}, {[0] * n}, {[1] * n}, {['2026-11-03 14:00:00'] * n}, {[0] * n}, "
         f"{[1] * n}, {[''] * n}, {[0.0] * n}, [], {version})"
     )
@@ -95,7 +101,7 @@ def test_s7_answers_no_row_for_another_addresss_map_at_the_revision() -> None:
 
 
 def test_s0_leaves_reserved_names_out_on_both_legs() -> None:
-    assert sm.DISCUSSION_NAMESPACES.count(not_reserved_sql()) == 2
+    assert sm.discussion_namespaces_sql().count(not_reserved_sql()) == 2
     rows = _rows(
         [
             _map("eng", "zoom://a", 1, 1, ["name:ana"]),
@@ -103,7 +109,7 @@ def test_s0_leaves_reserved_names_out_on_both_legs() -> None:
             _doc("ops", "zoom://b", 1),
             _doc(RESERVED, "zoom://b", 1),
         ],
-        sm.DISCUSSION_NAMESPACES,
+        sm.discussion_namespaces_sql(),
         {"org": "acme", "limit": 10},
     )
     assert [r["namespace"] for r in rows] == ["eng", "ops"]
@@ -237,8 +243,8 @@ _ANA = "email:ana@acme.com"
 _BEN = "email:ben@acme.com"
 
 
-def _s6(setup: list[str]) -> list[tuple[str, int]]:
-    """S6's email and Slack hits for Ana over `setup`, live heads only."""
+def _s6(setup: list[str], kind: str = "") -> list[tuple[str, int]]:
+    """S6's email and Slack hits for Ana over `setup`, live heads only, maps of `kind`."""
     p = key_prefix("acme")
     params = {
         "org": "acme",
@@ -250,6 +256,8 @@ def _s6(setup: list[str]) -> list[tuple[str, int]]:
         "name_only": False,
         "deleted": False,
         "limit": 10,
+        "after": "",
+        "kind": kind,
     }
     return [
         (r["source_uri"], int(r["revision"])) for r in _rows(setup, sm.MATCHING_BY_HASH, params)
@@ -282,3 +290,89 @@ def test_s6_reads_the_head_revision_over_a_higher_version_of_an_older_one(
         _doc("eng", "zoom://a", 2),
     ]
     assert _s6(setup) == ([("zoom://a", 2)] if matched else [])
+
+
+@pytest.mark.parametrize(
+    ("kind", "matched"), [("", ["zoom://a", "zoom://b"]), ("meeting", ["zoom://a"])]
+)
+def test_s6_with_a_kind_keeps_the_maps_of_that_kind(kind: str, matched: list[str]) -> None:
+    setup = [
+        _map("eng", "zoom://a", 1, 1, [_ANA]),
+        _map("eng", "zoom://b", 1, 1, [_ANA], kind="chat"),
+        _doc("eng", "zoom://a", 1),
+        _doc("eng", "zoom://b", 1),
+    ]
+    assert _s6(setup, kind) == [(u, 1) for u in matched]
+
+
+_ANA_NAME = "name:ana ruiz"
+
+
+def _s6v(setup: list[str], after: str = "") -> list[tuple[str, int]]:
+    """S6v's hits for Ana, by email and by name, over `setup`."""
+    p = key_prefix("acme")
+    params = {
+        "org": "acme",
+        "ns": "eng",
+        "p": p,
+        "emails": [hashlib.sha256(f"{p}{_ANA}".encode()).hexdigest()],
+        "names": [hashlib.sha256(f"{p}{_ANA_NAME}".encode()).hexdigest()],
+        "limit": 10,
+        "after": after,
+    }
+    return [(r["source_uri"], int(r["revision"])) for r in _rows(setup, sm.VERSIONS_NAMING, params)]
+
+
+def test_s6v_finds_a_head_that_left_the_person_while_a_version_below_names_them() -> None:
+    setup = [
+        # relabelled: an older version names her by email, the head does not
+        _map("eng", "zoom://a", 1, 1, [_ANA, _BEN]),
+        _map("eng", "zoom://a", 2, 2, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+        # by name alone below the head
+        _map("eng", "zoom://b", 1, 1, [_ANA_NAME]),
+        _map("eng", "zoom://b", 3, 2, [_BEN]),
+        _doc("eng", "zoom://b", 3),
+        # the head still names her: the rewrite's, not the purge's
+        _map("eng", "zoom://c", 1, 1, [_ANA]),
+        _map("eng", "zoom://c", 2, 2, [_ANA]),
+        _doc("eng", "zoom://c", 2),
+        # one version only, naming nobody listed
+        _map("eng", "zoom://d", 1, 1, [_BEN]),
+        _doc("eng", "zoom://d", 1),
+        # a chat below the head is not a meeting map
+        _map("eng", "zoom://e", 1, 1, [_ANA], kind="chat"),
+        _map("eng", "zoom://e", 2, 2, [_BEN]),
+        _doc("eng", "zoom://e", 2),
+        # deleted, and another namespace's
+        _map("eng", "zoom://f", 1, 1, [_ANA]),
+        _map("eng", "zoom://f", 2, 2, [_BEN]),
+        _doc("eng", "zoom://f", 2, deleted=True),
+        _map("ops", "zoom://g", 1, 1, [_ANA]),
+        _map("ops", "zoom://g", 2, 2, [_BEN]),
+        _doc("ops", "zoom://g", 2),
+    ]
+    assert _s6v(setup) == [("zoom://a", 2), ("zoom://b", 3)]
+    assert _s6v(setup, after="zoom://a") == [("zoom://b", 3)]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "found"), [([_ANA], [_BEN], False), ([_BEN], [_ANA], True)]
+)
+def test_s6v_reads_the_later_of_two_unmerged_versions_of_a_revision(
+    first: list[str], second: list[str], found: bool
+) -> None:
+    """A map rewritten at the same revision: the later version is the map."""
+    setup = [
+        _map("eng", "zoom://a", 1, 1, first),
+        _map("eng", "zoom://a", 1, 2, second),
+        _map("eng", "zoom://a", 2, 3, [_BEN]),
+        _doc("eng", "zoom://a", 2),
+    ]
+    assert _s6v(setup) == ([("zoom://a", 2)] if found else [])
+
+
+def test_s6v_finds_nothing_while_the_naming_version_is_the_head() -> None:
+    """A rewrite whose publication is still owed: ClickHouse's head names her."""
+    setup = [_map("eng", "zoom://a", 1, 1, [_ANA]), _doc("eng", "zoom://a", 1)]
+    assert _s6v(setup) == []

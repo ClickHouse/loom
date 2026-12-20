@@ -76,6 +76,7 @@ const TIMELINE_LABELS: Record<string, string> = {
 const REWRITE_LABELS: Record<string, string> = {
   erasure: "Rewritten by a speaker erasure",
   retention: "Older messages removed for retention",
+  attribution_opt_out: "Names removed for the attribution opt-out",
 };
 /** A retention row's label by its `action` (server/knowledge/app/source_controls.py). */
 const RETENTION_LABELS: Record<string, string> = {
@@ -186,6 +187,12 @@ export function retentionRewrite(row: Row): boolean {
   return row.event_type === REWRITTEN && subjectRecord(row.subject)["cause"] === "retention";
 }
 
+/** Whether a rewrite read people on the namespace's attribution opt-out list as
+ *  `Participant`, keeping their words. */
+export function optOutRewrite(row: Row): boolean {
+  return row.event_type === REWRITTEN && subjectRecord(row.subject)["cause"] === "attribution_opt_out";
+}
+
 /** (turns, participants) of a rewrite; a missing or non-integer value reads 0. */
 export function rewriteCounts(row: Row): [number, number] {
   const s = subjectRecord(row.subject);
@@ -255,6 +262,8 @@ function sentence(
       const [turns, participants] = rewriteCounts(row);
       if (retentionRewrite(row))
         return `Older messages were removed from it by its source's retention on ${at}${passed}.`;
+      if (optOutRewrite(row))
+        return `People on the attribution opt-out list were renamed Participant in it on ${at}; their words stay.`;
       return turns === 0 && participants > 0
         ? `A person was removed from its participant list by a speaker erasure on ${at}.`
         : `A person's words were removed from it by a speaker erasure on ${at}.`;
@@ -317,7 +326,8 @@ export interface TimelineEntry {
 function timelineLabel(row: Row, known: KnownHashes): string {
   if (row.event_type === EXCLUDE) return letBackIn(row, known) ? LET_BACK_IN : EXCLUDED;
   if (row.event_type === RESTORE && subjectRecord(row.subject)["restored"] === false) return "Restore refused";
-  if (row.event_type === REWRITTEN) return REWRITE_LABELS[retentionRewrite(row) ? "retention" : "erasure"];
+  if (row.event_type === REWRITTEN)
+    return REWRITE_LABELS[retentionRewrite(row) ? "retention" : optOutRewrite(row) ? "attribution_opt_out" : "erasure"];
   return TIMELINE_LABELS[row.event_type] ?? row.event_type;
 }
 
@@ -450,6 +460,12 @@ export function groupLabel(
   // One pass id names a retention pass alone: an erasure's rewrite names its erasure.
   if (retentionRewrite(first))
     return { lead: `Older messages removed from ${count} ${plural(n, "thread")} for retention`, source: "", tail: "" };
+  if (optOutRewrite(first))
+    return {
+      lead: `Names removed from ${count} ${plural(n, "meeting")} for the attribution opt-out`,
+      source: "",
+      tail: "",
+    };
   switch (first.event_type) {
     case REMOVED: {
       const types = new Set(item.rows.map((r) => text(subjectRecord(r.subject)["item_type"])));
@@ -482,6 +498,10 @@ export function groupLine(row: Row, rows: readonly Row[], kinds: SourceKinds): s
   if (retentionRewrite(row)) {
     const [turns] = rewriteCounts(row);
     return `${turns.toLocaleString()} older ${plural(turns, "message")} removed`;
+  }
+  if (optOutRewrite(row)) {
+    const [turns] = rewriteCounts(row);
+    return `${turns.toLocaleString()} ${plural(turns, "turn")} renamed Participant`;
   }
   const facts = removalOf(row, rows);
   const type = text(facts["item_type"]);

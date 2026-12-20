@@ -619,8 +619,11 @@ def citation_link(
 ) -> Callable[[str, int, int], str | None]:
     """A citation's link: the repository's link template at the indexed commit (which
     fills `{branch}` too), plus the line anchor GitHub and Forgejo read. None without a
-    template."""
+    template, and for one that names `{doc_path}`: it links a rendered documentation
+    site, which holds no source file."""
     lines = forge in ("github", "forgejo")
+    if repo_documents.DOC_PATH in template:
+        template = ""
 
     def link(path: str, start: int, end: int) -> str | None:
         url = repo_documents.link(template, branch=commit, path=path, commit=commit)

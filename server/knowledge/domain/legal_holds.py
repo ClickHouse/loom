@@ -55,7 +55,10 @@ def parse_hold_label(label: str) -> int:
     """ "H-7" or "h-7" -> 7; ValueError for anything else."""
     m = _LABEL.match(label.strip())
     if m is None:
-        raise ValueError(f"{label!r} is not a legal hold id (H-<number>)")
+        raise ValueError(
+            "a legal hold id is H-<number>, where the number is at least 1, has no leading "
+            "zero and has at most nine digits"
+        )
     return int(m.group(1))
 
 
@@ -292,8 +295,8 @@ def _repository_id(value: str) -> str:
 
 def normalized_targets(raw: Sequence[tuple[str, str]]) -> tuple[Target, ...]:
     """Each (kind, value) once, in the order given: a source's name normalized, an
-    address stripped, a repository taken as its id. ValidationError naming the first
-    entry of an unknown kind, with no value, or naming no repository."""
+    address stripped, a repository taken as its id. ValidationError for the first entry
+    of an unknown kind, with no value, or naming no repository."""
     out: dict[tuple[str, str], Target] = {}
     for kind, value in raw:
         if kind not in TARGET_KINDS:

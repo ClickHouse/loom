@@ -10,8 +10,8 @@ read for the command: recorded while the cell is `recording` and the directory a
 it is `attaching`, refused once it is `enforced` (or the directory does not say
 `attaching`), never placed. With `LOOM_CELL` unset, under the Postgres authority, a command
 that declares an org is refused once its deployment is a cell past `recording`
-(`check_unset_cell`): its rows would land unchecked in a cell. A command that runs an
-erasure saga waits, under the Postgres authority, for the first boot's one-time steps
+(`check_unset_cell`): its rows would land unchecked in a cell. A command that must not run
+before the first boot's one-time copies waits, under the Postgres authority, for them
 (`check_mode_steps`).
 `tests/unit/test_cell_cli_orgs.py` fails on a connect that declares neither, on an
 org-free one that does not say which kind it is, and on a connect under `server/cli/`
@@ -35,6 +35,7 @@ from server.cli._proc import run_interruptible
 if TYPE_CHECKING:
     from server.boot import Fenced
     from server.core.ch import CHClient, ExternalCHClient
+    from server.insights.app.sql_surface_pg import Verdict
     from server.knowledge.app import saved_boot
     from server.knowledge.app.threads_boot import Copied
 
@@ -368,23 +369,23 @@ class ClickHouseUnreachable(SystemExit):
 
 
 class ModeStepsOpen(SystemExit):
-    """A command would run an erasure saga before the first boot under the Postgres
-    authority passed its one-time steps: it exits with the message."""
+    """A command that must not run before the copies of the first boot under the Postgres
+    authority found one of its one-time steps open: it exits with the message."""
 
 
 async def check_mode_steps() -> None:
-    """Under the Postgres authority, refuse an erasure saga while a one-time step of the
-    first boot (`boot.MODE_STEPS`) or its copy of the conversation threads (`threads_boot`)
-    or of the saved messages (`saved_boot`) has not passed, or its record cannot be read; a
-    command calls this before its first saga (docs/architecture/storage-layout.md, "How a
-    table moves")."""
+    """Under the Postgres authority, refuse a command that must not run before the copies
+    while a one-time step of the first boot (`boot.MODE_STEPS`) or its copy of the
+    conversation threads (`threads_boot`) or of the saved messages (`saved_boot`) has not
+    passed, or its record cannot be read; the command calls this before the work that waits
+    for them (docs/architecture/storage-layout.md, "How a table moves")."""
     from server.core import pg
 
     if not pg.enabled():
         return
     try:
         pending = await asyncio.wait_for(_open_mode_steps(), timeout=_STATE_READ_S)
-    except Exception as e:  # noqa: BLE001 — an unread record refuses the saga
+    except Exception as e:  # noqa: BLE001 — an unread record refuses the command
         raise ModeStepsOpen(
             f"refusing: the first Postgres-mode boot's step records could not be read "
             f"({type(e).__name__}: {_read_failure(e)})"
@@ -556,15 +557,18 @@ def run_postgres_migrations() -> int:
 
 def run_postgres_copies(*, one_time_steps: bool) -> int:
     """Under Postgres, `loom migrate`'s last step once its files applied, on one client: the
-    copy of the document sources' sync rows (`source_states_boot`), then, with
-    `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and of
-    the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of the
-    first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry the
-    tables this release moves to Postgres. Here with no startup probe to outlast and before
-    any server starts, so the next boot has none of them to run."""
+    copy of the document sources' sync rows (`source_states_boot`), then the SQL surface's
+    source views pointed at Postgres, with a new password when Loom owns its role
+    (`sql_surface_pg.point`; a surface that stays closed is reported, not a failure), then,
+    with `one_time_steps`, the copies of the conversation threads (`threads_boot.walk`) and
+    of the saved messages (`saved_boot.walk`), with no row bound, and the one-time steps of
+    the first Postgres boot that have not passed (`boot.carry_moved_queues`), which carry
+    the tables this release moves to Postgres. Here with no startup probe to outlast and
+    before any server starts, so the next boot has none of them to run."""
     from server import boot
     from server.core import pg, pg_profile
     from server.core.ch import get_client
+    from server.insights.app import sql_surface_pg
     from server.knowledge.app import saved_boot, source_states_boot, threads_boot
 
     async def _go() -> int:
@@ -579,6 +583,10 @@ def run_postgres_copies(*, one_time_steps: bool) -> int:
             await pg_profile.check_recorded_deployment(ch)
             states = await source_states_boot.copy_at_boot(ch)
             print(f"  ✓ Postgres: {states} document source sync state(s) copied")
+            # Before the one-time steps: the grants' copy refuses while the views read
+            # ClickHouse.
+            doing = "pointing the SQL surface at Postgres"
+            _print_sql_surface(await sql_surface_pg.point(ch, rotate=True))
             if one_time_steps:
                 doing = "the copy of the conversation threads"
                 threads = await threads_boot.walk(ch, say=_threads_progress)
@@ -627,6 +635,23 @@ def _saved_progress(copied: saved_boot.Copied) -> None:
             f"  · Postgres: {copied.heads} saved conversation message(s) copied so far",
             flush=True,
         )
+
+
+def _print_sql_surface(verdict: Verdict) -> None:
+    """`loom migrate`'s line for the SQL surface: a surface that stays closed or went
+    unprobed is reported, not a failure."""
+    if verdict.closed:
+        print(f"  ✗ Postgres: the SQL surface admits no row: {verdict.closed}", file=sys.stderr)
+    elif verdict.unpointed:
+        print(f"  · Postgres: {verdict.unpointed}")
+    elif verdict.unprobed:
+        print(
+            "  ! Postgres: the SQL surface reads its grants from Postgres, but its probe did "
+            f"not run: {verdict.unprobed}",
+            file=sys.stderr,
+        )
+    else:
+        print("  ✓ Postgres: the SQL surface reads its grants from Postgres")
 
 
 def run_fenced_migrations(

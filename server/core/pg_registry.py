@@ -7,9 +7,13 @@ clock (`updated_at`, whole seconds, a second past the row it replaces), its mirr
 but for an autoregistration the org's `namespaces` generation, which names the namespace so
 the registry caches of every process drop that row alone, and, for a row the claim cap reads
 account ties from (`grants`), the org's grants generation and policy. A writer answers once
-the sender landed its row, as its last step (`landing`), so the SQL surface, which reads
-the mirror outside Loom's barrier, sees it as on main. A row is written whole, as an insert
-replaces it in ClickHouse: a column it leaves out takes the table's default.
+the sender landed its row, as its last step (`landing`), so a ClickHouse statement that
+reads the mirror outside Loom's barrier sees it as on main (the SQL surface reads the head,
+`server.insights.app.sql_surface_pg`). A row is written whole, as an insert
+replaces it in ClickHouse: a column it leaves out takes the table's default. A row read to
+be edited and written back holds only the columns this build knows (`COLUMNS`), so the
+build serves on a later build's head and keeps the columns that build added; the mirror's
+read takes every column, which the ClickHouse table, migrated beside the head, holds.
 
 ClickHouse-only deployments never run this module's statements: each caller branches on
 `pg.enabled()`. A `landing` block runs in both modes and, with nothing written, waits on
@@ -32,7 +36,7 @@ from collections.abc import (
     Sequence,
 )
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from server.core import (
@@ -108,6 +112,10 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("conversation_logging_set_at", "UInt64"),
     ("user_corrections", "Nullable(Bool)"),
     ("link_suggestions", "Nullable(Bool)"),
+    ("archived_on", "Nullable(Date)"),
+    ("preferred_namespaces", "Array(String)"),
+    ("archived_down_rank_factor", "Nullable(Float32)"),
+    ("attribution_opt_out", "String"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -146,6 +154,8 @@ def _kind(column: str) -> str:
         return "seconds"
     if t == "DateTime64(3)":
         return "millis"
+    if "Date" in t:
+        return "date"
     if "Float" in t:
         return "float"
     if "UInt" in t:
@@ -168,6 +178,19 @@ def _time(column: str, value: Any) -> datetime:
     return aware.replace(microsecond=aware.microsecond // 1000 * 1000)
 
 
+def _date(column: str, value: Any) -> date | None:
+    """A nullable date column's value: None for none, a day for a day or its ISO text."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        return date.fromisoformat(value)
+    raise ValidationError(f"{column} is not a date")
+
+
 def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
     """A registry row as a writer builds it for ClickHouse, as the head's values: times
     aware UTC at their column's precision. A column the table lacks, text Postgres cannot
@@ -184,6 +207,8 @@ def head_values(row: Mapping[str, Any]) -> dict[str, Any]:
         kind = _kind(column)
         if kind in ("seconds", "millis"):
             value = _time(column, value)
+        elif kind == "date":
+            value = _date(column, value)
         elif kind == "list":
             value = [str(v) for v in value or []]
         elif kind == "int":
@@ -222,7 +247,10 @@ def as_row(record: Mapping[str, Any]) -> dict[str, Any]:
 
 # -- reads --------------------------------------------------------------------------------
 
-_ROW = "SELECT * FROM loom.namespaces WHERE org = $1 AND namespace = $2"
+# This build's columns, never `*`: a later build's migration may add a column this build
+# does not know, which `head_values` would refuse when an edit writes the row back, and
+# which the upsert leaves as stored (`_upsert_sql`).
+_ROW = f"SELECT {', '.join(NAMES)} FROM loom.namespaces WHERE org = $1 AND namespace = $2"
 
 
 async def fetch(
@@ -236,8 +264,8 @@ async def fetch(
 
 
 async def row(org: str, namespace: str, columns: Sequence[str] = ()) -> dict[str, Any] | None:
-    """The head row of (org, namespace), active or not, every column or only `columns`;
-    None for a name never registered."""
+    """The head row of (org, namespace), active or not, every column this build knows or
+    only `columns`; None for a name never registered."""
     if pg.unstorable((org, namespace)):
         return None
     sql = _ROW
@@ -470,7 +498,8 @@ def register_mirror() -> None:
 
 def _upsert_sql(columns: Sequence[str], *, versioned: bool) -> str:
     """Insert a row of `columns`, or replace the row of its key whole: every column it
-    leaves out takes its default, as in ClickHouse. `versioned`: the row carries its own
+    leaves out takes its default, as in ClickHouse, but one a later build added, which
+    this build does not name, keeps its stored value. `versioned`: the row carries its own
     `updated_at` and replaces only a row of a lower one (an autoregistration)."""
     values = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
     kept = [c for c in NAMES if c not in ("org", "namespace", _VERSION)]
@@ -543,8 +572,7 @@ def landing_keeps[**P, R](
 
 
 async def land(owed: Mapping[str, Sequence[int]]) -> None:
-    """Leave `owed` to the enclosing `landing` block, or with none wait for it now. The
-    repository registry's writes wait this way too (`server.core.pg_code_repos`)."""
+    """Leave `owed` to the enclosing `landing` block, or with none wait for it now."""
     block = _landing.get()
     if block is not None and block.open:
         for org, seqs in owed.items():
@@ -552,6 +580,13 @@ async def land(owed: Mapping[str, Sequence[int]]) -> None:
         return
     for org, seqs in owed.items():
         await pg_mirrors.landed(org, seqs)
+
+
+def refuse(rows: Sequence[Mapping[str, Any]]) -> None:
+    """ValidationError (422) for a row `write` or `autoregister` would refuse. A governed
+    write's caller runs it before `governed_write`."""
+    for row in rows:
+        head_values(row)
 
 
 async def put(

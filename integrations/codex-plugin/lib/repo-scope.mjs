@@ -50,15 +50,11 @@ export function standsFor(entry, timeoutMs) {
   return !entry.unresolved || entry.boundMs >= timeoutMs;
 }
 
-/** The last two segments of a repository's name, lower-cased: the key an
- *  index's name and a checkout's slug are compared by. For a name of the form
- *  `owner/name` or `host/owner/name`, which is how an index is named, it is
- *  the key `code.repos` matches by on the server (`repo_slug` in
- *  server/code/app/repos.py), so an index of a host other than GitHub is
- *  found by the checkout's `owner/name`. The server reduces a reference
- *  before it takes the two parts, so for a URL, a `.git` ending written with
- *  a capital or an invisible character the two can differ. "" for a name of
- *  one segment. */
+/** The name a row of a `code.repos` answer and a candidate's slug are compared
+ *  by here: the last two segments of the value split at `:` and `/`,
+ *  lower-cased, without a trailing `/` or `.git`. An index of a host other
+ *  than GitHub is named `host/owner/name`, and the checkout's `owner/name`
+ *  finds it. "" for a name of one segment. */
 export function nameSlug(repo) {
   const parts = withoutTrailingSlashes(String(repo || "").trim())
     .replace(/\.git$/, "")
@@ -163,8 +159,8 @@ function onAnotherHost(repo, at) {
 /** What a `code.repos` answer says about `slug` (lowercase owner/name):
  *  `{ unresolved: true }` when the call did not answer (null, no `repos`
  *  array) — the caller must not treat that as "not indexed";
- *  `{ hit }` for a readable entry whose repo is the slug, as the server
- *  matches it (`nameSlug`), and is not on another host than the candidate's
+ *  `{ hit }` for a readable entry whose repo is the slug by the plugins'
+ *  own rule (`nameSlug`), and is not on another host than the candidate's
  *  remote (`at`, when it has one); where an entry names that remote's own
  *  repository, only such entries are picked among. Of those, the checkout's
  *  `branch` picks its own index; a branch with none reads the repository's

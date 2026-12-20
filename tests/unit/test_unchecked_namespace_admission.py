@@ -200,9 +200,12 @@ def drafting(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Drafting:
     async def _no_targets(*_a: Any, **_k: Any) -> dict[str, Any]:
         return {}
 
-    async def _no_head(*_a: Any, **_k: Any) -> dict[str, Any]:
+    async def _no_block(*_a: Any, **_k: Any) -> dict[str, Any]:
         out.order.append("past the target check")
         return {}
+
+    async def _no_head(*_a: Any) -> str:
+        return ""
 
     async def _checked(auth: Any, role: Any, org: Any = None, namespace: Any = None) -> None:
         out.order.append(f"role check on {namespace}")
@@ -226,7 +229,8 @@ def drafting(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Drafting:
         repo_scope, "namespace_repo_tag", lambda _o, ns: "repo:r1" if ns == "trunk" else ""
     )
     monkeypatch.setattr(repo_scope, "anchor_targets", _no_targets)
-    monkeypatch.setattr(draft_doc, "index_as_of", _no_head)
+    monkeypatch.setattr(draft_doc, "index_as_of", _no_block)
+    monkeypatch.setattr(draft_doc, "CodeRepo", lambda: SimpleNamespace(get_state=_no_head))
     monkeypatch.setattr(draft_doc.document_rules, "review_actor", lambda: "human:alice")
     monkeypatch.setattr(draft_doc, "_model", lambda: None)
     wired = wire(monkeypatch, [OPERATIONS_BY_NAME[_DRAFT]], rows)

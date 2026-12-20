@@ -127,7 +127,10 @@ def without_user_info(reference: str) -> str:
     compares is the value read here; what it sends and prints is what names the
     repository in that value (`repo_reference`, or the `canonical_remote` or `owner_name`
     a lookup asks by), and nothing of a value that names none and holds `://`, an `@`,
-    a `?` or a `#`, written or percent-encoded, or a `\\`, or is a path on the machine."""
+    a `?` or a `#`, written or percent-encoded, or a `\\`, or is a path on the machine.
+    `loom holds`, whose operations derive a repository id from the value alone, sends
+    and prints the value read here in place of a reduction the server reads as another
+    repository, or as none (`cli_holds._repository`)."""
     value = _invisible.strip(reference).strip()
     scheme = SCHEME.match(value)
     if scheme is None:

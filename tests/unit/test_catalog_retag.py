@@ -105,7 +105,6 @@ class _World:
         self.admitted: list[list[str]] = []
         self.edits: list[list[tuple[str, list[str], dict[str, Any]]]] = []
         self.rows: list[Any] = []  # every row a store was asked to write
-        self.effects: list[str] = []
         self.states: list[dict[str, Any]] = []
 
         async def copy_page(org: str, ns: str, **kw: Any) -> list[CopyRow]:
@@ -132,7 +131,10 @@ class _World:
             checks = {pair: FAILED for pair in pairs if pair[0] in self.covered}
             return decide(org, ns, pairs, checks, {uri: "f" * 64 for uri, _ in checks})
 
-        async def store_edits(lives: Any, rows: Any, admission: Any) -> None:
+        async def store_edits(
+            lives: Any, rows: Any, admission: Any, *, route: str, actor: str
+        ) -> None:
+            assert (route, actor) == (ct.ROUTE, owner.actor)
             for row in rows:
                 assert admission.admits(row)
             self.rows += rows
@@ -147,10 +149,6 @@ class _World:
                     update={"tags": list(row["tags"]), "metadata": row["metadata"]}
                 )
 
-        async def after_publish_many(ctxs: Any) -> None:
-            self.effects += [c.source_uri for c in ctxs]
-            assert all(c.route == ct.ROUTE for c in ctxs)
-
         async def write_owner_state(org: str, ns: str, key: str, detail: Any) -> None:
             assert (org, ns, key) == (ORG, *owner.state_at)
             self.states.append(detail)
@@ -161,7 +159,6 @@ class _World:
         monkeypatch.setattr(ct.documents, "get_many_by_uris", get_many_by_uris)
         monkeypatch.setattr(ct.document_gate, "admit", admit)
         monkeypatch.setattr(ct.writes, "store_edits", store_edits)
-        monkeypatch.setattr(ct, "after_publish_many", after_publish_many)
 
     @staticmethod
     def _proposed(doc: DocumentRow) -> CopyRow:
@@ -213,7 +210,6 @@ def test_every_copy_that_differs_is_rewritten_once_with_its_text_and_stamp(
         {**created, CATALOG_TAGS_KEY: ["team:support"]},  # a facet's prefix finds it
     )
     assert d[1] == ["source-kind:design_doc", TAG, "mine:keep", "team:support"]
-    assert world.effects == ["doc://a", "doc://d"]
     (state,) = world.states
     assert state["digest"] == WANT.digest and state["card_version"] == 4
     assert state["pending"] is False and state["cursor"] is None and state["checked_at"]
@@ -297,7 +293,7 @@ def test_a_copy_a_required_suite_holds_is_left_and_the_rest_written(
     world = _World(monkeypatch, _doc("doc://a"), _doc("doc://b"))
     world.covered.add("doc://a")
     out = _retag()
-    assert world.written() == ["doc://b"] and world.effects == ["doc://b"]
+    assert world.written() == ["doc://b"]
     assert (out.rewritten, out.busy, out.pending) == (1, 1, True)
 
 
@@ -307,18 +303,17 @@ def test_a_head_another_writer_moved_is_the_next_passes(
     world = _World(monkeypatch, _doc("doc://a"))
     world.store_error = HeadMoved("doc://a")
     out = _retag()
-    assert (out.rewritten, out.busy, out.pending) == (0, 1, True) and world.effects == []
+    assert (out.rewritten, out.busy, out.pending) == (0, 1, True)
 
 
-def test_a_publication_left_to_the_worker_counts_and_leaves_its_effects_to_it(
+def test_a_publication_left_to_the_worker_counts_as_rewritten(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A committed row the delivery worker publishes ran none of its write's effects: the
-    reconcile it asks for brings them, as for any write a request did not publish."""
+    """A row committed for the delivery worker to publish is stored: nothing is left owed."""
     world = _World(monkeypatch, _doc("doc://a"))
     world.store_error = PublicationPending()
     out = _retag()
-    assert (out.rewritten, out.busy, out.pending) == (1, 0, False) and world.effects == []
+    assert (out.rewritten, out.busy, out.pending) == (1, 0, False)
 
 
 def test_a_store_failure_stops_the_scan_and_records_nothing(
@@ -328,7 +323,7 @@ def test_a_store_failure_stops_the_scan_and_records_nothing(
     world.store_error = BackendUnavailableError("the retagged chunks did not all land")
     with pytest.raises(BackendUnavailableError):
         _retag()
-    assert world.states == [] and world.effects == []
+    assert world.states == []
 
 
 def test_a_budget_cut_saves_the_cursor_and_the_next_scan_goes_on_from_it(
