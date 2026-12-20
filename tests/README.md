@@ -62,6 +62,10 @@ Each helper is narrow, typed and has its own test. A helper builds the input or 
 | `tests/unit/clock_fake.py`            | `ManualClock`: time that moves only when told, and a record of every sleep; `idle_time`: a loop whose deadlines expire only while every task waits |
 | `tests/unit/principals.py`            | `principal(...)` builds an `AuthInfo`; `acting_as(...)` sets it and always resets it                                                               |
 | `tests/unit/not_public.py`            | `not_public(kind)`, `NOT_PUBLIC`: a block where diagnostics are not public (private work, a mirror-marked owner); `unfiltered_lines`: what it logs |
+| `tests/unit/posture_world.py`         | `RestrictedDirectory`, `sent`, `wire_client`, `WireLLM`, hits, and the `ask` and `assistant` answers: model calls judged by their text's namespace |
+| `tests/unit/identity_world.py`        | `IdentityDirectory`, `directory`: identity headers' reads, stubbed; `request_as(...)`: a token's request; `embedding_stub(...)`: a job's row       |
+| `tests/unit/memory_ask_world.py`      | `make_env(...)` and `ask_memory(...)`: a two-call `memory.ask` against fakes, whose model records each call                                        |
+| `tests/unit/model_cache_fake.py`      | `CacheTables`: the model caches' tables; `settle()`: waits for the cache writes left running                                                       |
 | `tests/unit/memory_rows.py`           | a full `loom.memory` FINAL projection row                                                                                                          |
 | `tests/unit/schema_ddl.py`            | one object's DDL and columns from `schemas/schema.sql`                                                                                             |
 | `tests/unit/_tracker_config.py`       | the tracker source and credential JSON, the way a deploy sets them                                                                                 |

@@ -446,7 +446,7 @@ def plain_http_embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Any, 
     from server.auth import directory as directory_mod
     from server.clients import _http
     from server.embedding import compatible
-    from tests.unit.test_endpoint_posture import _Directory
+    from tests.unit.posture_world import RestrictedDirectory
 
     sent: list[Any] = []
 
@@ -465,7 +465,7 @@ def plain_http_embedder(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Any, 
     monkeypatch.setattr(settings, "embedding_base_url", "http://emb.internal:8080/v1")
     switch_off()
     kept = directory_mod._directory
-    directory_mod.use_directory(_Directory(frozenset({"secret"})))  # type: ignore[arg-type]
+    directory_mod.use_directory(RestrictedDirectory(frozenset({"secret"})))  # type: ignore[arg-type]
     embedder = compatible.CompatibleEmbedder(
         model="m", dim=2, api_key="", base_url=settings.embedding_base_url
     )

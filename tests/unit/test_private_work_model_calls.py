@@ -36,18 +36,23 @@ from server.llm import endpoint_posture as ep
 from server.memory.app import rerank as R
 from server.observability import degradations, genai
 from server.settings import catalog, settings
+from tests.unit._search_plan import NO_DEADLINE, section_plan
+from tests.unit.identity_world import directory as directory  # the fixture
+from tests.unit.identity_world import request_as
+from tests.unit.memory_ask_world import ask_memory
+from tests.unit.model_cache_fake import CacheTables, settle
 from tests.unit.not_public import NOT_PUBLIC, NotPublic, not_public, unfiltered_lines
-from tests.unit.switch_state import switch_off
-from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
-from tests.unit.test_model_cache_per_org import _CH, _settle
-from tests.unit.test_model_call_identity import directory  # noqa: F401
-from tests.unit.test_model_client_posture import (  # noqa: F401
-    _hit,
-    _memory_hit,
-    ask,
-    assistant,
-    sent,
+from tests.unit.posture_world import (
+    MIRROR,
+    ORG,
+    RestrictedDirectory,
+    knowledge_hit,
+    memory_hit,
 )
+from tests.unit.posture_world import ask as ask  # the fixture
+from tests.unit.posture_world import assistant as assistant  # the fixture
+from tests.unit.posture_world import sent as sent  # the fixture
+from tests.unit.switch_state import switch_off
 
 OFF = "off"  # an org whose admin switched its model calls off
 
@@ -122,11 +127,11 @@ async def test_a_switched_off_orgs_chat_is_refused_under_private_work_too(
 
 
 @pytest.fixture
-def shared_tier(monkeypatch: pytest.MonkeyPatch) -> _CH:
+def shared_tier(monkeypatch: pytest.MonkeyPatch) -> CacheTables:
     """The embedding cache's shared table, on, with the process tier empty."""
     import server.core.ch as ch_mod
 
-    fake = _CH()
+    fake = CacheTables()
     monkeypatch.setattr(ch_mod, "get_client", lambda: fake)
     monkeypatch.setattr(settings, "embedding_cache_shared", True)
     monkeypatch.setattr(settings, "embedding_cache_shared_max_chars", 2000)
@@ -135,7 +140,7 @@ def shared_tier(monkeypatch: pytest.MonkeyPatch) -> _CH:
 
 
 async def test_an_embedding_under_private_work_is_refused_when_switched_off_and_kept_nowhere(
-    shared_tier: _CH,
+    shared_tier: CacheTables,
 ) -> None:
     fetched: list[str] = []
 
@@ -153,7 +158,7 @@ async def test_an_embedding_under_private_work_is_refused_when_switched_off_and_
     _admitted(ORG)
     with private_work():
         _, hit = await ec.cached_embed("m", "a mirrored passage", fetch, dim=2)
-    await _settle()
+    await settle()
     assert hit is False and fetched == ["a mirrored passage"]
     assert shared_tier.rows == {} and len(ec._cache) == 0
     _, hit = await ec.cached_embed("m", "a mirrored passage", fetch, dim=2)
@@ -263,14 +268,13 @@ async def test_a_metered_knowledge_search_beside_a_mirrored_source_names_its_cus
 
 @pytest.mark.parametrize("private", [False, True])
 async def test_identity_headers_reach_the_gateway_under_private_work(
-    directory: Any,  # noqa: F811
+    directory: Any,
     monkeypatch: pytest.MonkeyPatch,
     private: bool,
 ) -> None:
     """LOOM_INFERENCE_IDENTITY_HEADERS_JSON names the token's person, the org, the
     namespace and the user on the request a rerank sends through the model client."""
     from tests.unit.model_client import through_the_model_client
-    from tests.unit.test_model_call_identity import _as
 
     monkeypatch.setattr(settings, "inference_gateway_hosts", "gateway.example")
     monkeypatch.setattr(settings, "model_endpoint_insecure_allowed", '{"gateway.example": "t"}')
@@ -283,7 +287,7 @@ async def test_identity_headers_reach_the_gateway_under_private_work(
 
     client = through_the_model_client(monkeypatch)
     monkeypatch.setattr(client, "_transport", httpx.MockTransport(answer))
-    _as("sso-alice", service=False, namespace="ns", user_id="end-user-1")
+    request_as("sso-alice", service=False, namespace="ns", user_id="end-user-1")
     with _scope(private):
         await R.rerank(endpoint="gw", prompt_template="", query="q", candidates=_candidates())
     [request] = seen
@@ -306,8 +310,6 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
     from server.embedding.fake import FakeNGramEmbedder
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.app.loom_search import fanout, sections
-    from tests.unit._search_plan import NO_DEADLINE
-    from tests.unit.test_search_sections import _plan
 
     outcomes: list[str] = []
     private: list[bool] = []  # whether the section ran under private work
@@ -335,7 +337,7 @@ async def test_a_search_query_section_beside_a_mirrored_source_is_refused_when_s
     switch_off(ORG)
     genai.set_identity(org=ORG, namespace="home", operation="search.query")
     plan = dataclasses.replace(
-        _plan("memory"), knowledge=("knowledge", ReadPlan(ORG, marked=marked))
+        section_plan("memory"), knowledge=("knowledge", ReadPlan(ORG, marked=marked))
     )
     await fanout.search_sections(plan, NO_DEADLINE)
     assert outcomes == ["refused"]
@@ -347,7 +349,7 @@ def plain_http_wire(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[httpx.Requ
     """A keyless operator reranker at a plain-HTTP host, on the model client, with
     namespace `secret` of ORG restricted: what reached the client's wire."""
     kept = directory_mod._directory
-    directory_mod.use_directory(_Directory(frozenset({"secret"})))  # type: ignore[arg-type]
+    directory_mod.use_directory(RestrictedDirectory(frozenset({"secret"})))  # type: ignore[arg-type]
     seen: list[httpx.Request] = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -373,7 +375,7 @@ async def test_a_rerank_carrying_a_mirrors_text_is_held_from_an_insecure_endpoin
     from server.knowledge.app.knowledge_search import _rerank
 
     _admitted(ORG)
-    mirrored = [_hit("team"), _hit("team", stored_in=MIRROR)]
+    mirrored = [knowledge_hit("team"), knowledge_hit("team", stored_in=MIRROR)]
     with _scope(private):
         assert await _rerank("lab", "q", mirrored, 2) == (mirrored, False)
     assert plain_http_wire == []
@@ -404,8 +406,10 @@ async def test_span_narrowing_of_a_mirrors_or_restricted_hit_is_held_from_an_ins
     from server.knowledge.app.knowledge_search import _narrow_spans
 
     _admitted(ORG)
-    held = _hit("team", stored_in=MIRROR) if stored == "mirror" else _hit("secret")
-    ordinary = _hit("team")
+    held = (
+        knowledge_hit("team", stored_in=MIRROR) if stored == "mirror" else knowledge_hit("secret")
+    )
+    ordinary = knowledge_hit("team")
     for hit in (held, ordinary):
         hit.content = "One fact here. Two facts here. Three facts here."
     with _scope(private), degradations.scoped() as notes:
@@ -449,8 +453,6 @@ async def test_a_search_query_section_held_from_an_insecure_embedder_is_reported
     from server.core.read_envelope import LegCoverage
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.app.loom_search import fanout, sections
-    from tests.unit._search_plan import NO_DEADLINE
-    from tests.unit.test_search_sections import _plan
 
     private: list[bool] = []  # whether the section ran under private work
 
@@ -483,7 +485,7 @@ async def test_a_search_query_section_held_from_an_insecure_embedder_is_reported
     sections.register_section(_Embeds())
     sections.register_section(_Serves())
     genai.set_identity(org=ORG, namespace="secret", operation="search.query")
-    plan = _plan("memory", "profile")
+    plan = section_plan("memory", "profile")
     plan = dataclasses.replace(
         plan,
         input=plan.input.model_copy(update={"namespace": "secret"}),
@@ -545,12 +547,12 @@ async def test_a_context_pack_section_held_from_an_insecure_embedder_is_left_out
 
 @pytest.fixture
 def plain_http_chat(
-    sent: list[httpx.Request],  # noqa: F811
+    sent: list[httpx.Request],
     monkeypatch: pytest.MonkeyPatch,
 ) -> list[httpx.Request]:
     """The answering model a keyless local server at a plain-HTTP host, on the model
     client, which checks the call's customer before it sends, as every model client does:
-    what reached its wire (test_model_client_posture's `sent`, where `secret` is
+    what reached its wire (posture_world's `sent`, where `secret` is
     restricted)."""
     import server.llm.client as llm_client
     from server.llm import openai as chat_mod
@@ -588,11 +590,11 @@ def judged_private(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 
 @pytest.fixture
 def marked_ask(
-    ask: SimpleNamespace,  # noqa: F811
+    ask: SimpleNamespace,
     plain_http_chat: list[httpx.Request],
     monkeypatch: pytest.MonkeyPatch,
 ) -> SimpleNamespace:
-    """test_model_client_posture's memory.ask on `open`, answered by `plain_http_chat` and
+    """posture_world's memory.ask on `open`, answered by `plain_http_chat` and
     admitted as the transport admits it (no `for_org`). Its knowledge plan is marked, as
     source access marks one beside an active mirrored source, so the whole answer runs
     under `prepared.scope()`. Its search finds two rows of `open`; `run(org)` answers for
@@ -601,7 +603,6 @@ def marked_ask(
     from server.knowledge.app.source_access import ReadPlan
     from server.memory.app.ask import pipeline, source_context
     from server.memory.app.ask.context_blocks import AskBlock
-    from tests.unit.test_ask_synth_accounting import _ask
 
     async def prepare(input: Any, question: str, **_: Any) -> source_context.PreparedKnowledge:
         return source_context.PreparedKnowledge(None, ReadPlan(input.org, marked=True))
@@ -632,9 +633,9 @@ def marked_ask(
 
     async def run(org: str) -> Any:
         genai.set_identity(org=org, namespace="open", user_id="ada", operation="memory.ask")
-        return await _ask(org=org, namespace="open")
+        return await ask_memory(org=org, namespace="open")
 
-    ask.found, ask.run = [_memory_hit("k0"), _memory_hit("k1")], run
+    ask.found, ask.run = [memory_hit("k0"), memory_hit("k1")], run
     return ask
 
 
@@ -652,13 +653,13 @@ async def test_a_marked_memory_ask_of_a_switched_off_org_is_refused(
 async def test_a_marked_memory_ask_carrying_a_mirrors_passage_is_held_from_an_insecure_model(
     marked_ask: SimpleNamespace, plain_http_chat: list[httpx.Request], judged_private: list[bool]
 ) -> None:
-    marked_ask.passages = [_hit("open", stored_in=MIRROR)]
+    marked_ask.passages = [knowledge_hit("open", stored_in=MIRROR)]
     with pytest.raises(ModelEndpointInsecure) as held:
         await marked_ask.run(ORG)
     assert held.value.status_code == 503
     assert plain_http_chat == []
     assert judged_private == [True]
-    marked_ask.passages = [_hit("open")]
+    marked_ask.passages = [knowledge_hit("open")]
     await marked_ask.run(ORG)
     assert plain_http_chat
     assert set(judged_private) == {True}  # every call it made
@@ -733,11 +734,11 @@ async def test_a_marked_synthesis_of_a_mirrors_chunk_is_held_from_an_insecure_mo
 
 @pytest.fixture
 def mirrored_answer(
-    assistant: Any,  # noqa: F811
-    sent: list[httpx.Request],  # noqa: F811
+    assistant: Any,
+    sent: list[httpx.Request],
     monkeypatch: pytest.MonkeyPatch,
 ) -> Any:
-    """test_model_client_posture's native answer on `open`, streamed by `runtime.stream`
+    """posture_world's native answer on `open`, streamed by `runtime.stream`
     from a ticket admitted beside an active mirrored source, which runs each step of the
     answer under private work. Its model is the HTTP agent client (`HTTPAgentModel`) on a
     keyless local server at a plain-HTTP host; what reached its wire is `sent`.
@@ -780,7 +781,7 @@ def mirrored_answer(
 
 async def test_a_mirrored_assistant_answer_of_a_switched_off_org_is_refused_while_it_streams(
     mirrored_answer: Any,
-    sent: list[httpx.Request],  # noqa: F811
+    sent: list[httpx.Request],
     judged_private: list[bool],
 ) -> None:
     """The org's switch turned off after the answer was admitted."""
@@ -793,7 +794,7 @@ async def test_a_mirrored_assistant_answer_of_a_switched_off_org_is_refused_whil
 
 async def test_a_mirrored_assistant_answer_reading_mirrors_is_held_from_an_insecure_model(
     mirrored_answer: Any,
-    sent: list[httpx.Request],  # noqa: F811
+    sent: list[httpx.Request],
     judged_private: list[bool],
 ) -> None:
     with pytest.raises(ModelEndpointInsecure):
@@ -838,12 +839,12 @@ async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
         with not_public(kind):
             assert genai.admitted_org() == ORG
             assert genai.cache_org() == ("" if kind == "private_work" else ORG)
-            await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held
+            await _rerank("lab", "q", [knowledge_hit("team", stored_in=MIRROR)], 1)  # held
         traced_before = [s.name for s in spans.get_finished_spans()]
         assert lines == []
         # The same hold under an ordinary request is logged naming the org: the first used
         # up no minute of its log line.
-        await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)
+        await _rerank("lab", "q", [knowledge_hit("team", stored_in=MIRROR)], 1)
     assert f"a call for {ORG}/team carrying text of {ORG}/{MIRROR} " in caplog.text
     assert plain_http_wire == []
     if kind == "private_work":  # private work opens no span

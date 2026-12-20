@@ -4,6 +4,7 @@
 request's connection stood in by the fields a test names. The fan-out and the knowledge
 scope are read as `build_plan` reads them, so a test that patches them reads its own.
 Consent is not narrowed: a test that checks it patches `narrow_to` and calls the handler.
+`section_plan` builds a plan by hand, for a test of the section runner.
 """
 
 from __future__ import annotations
@@ -82,6 +83,29 @@ async def search_plan(
         mock.patch.object(capture_consent, "narrow_to", no_consent),
     ):
         return await plan.build_plan(input)
+
+
+def section_plan(*names: str, **fields: Any) -> SearchPlan:
+    """A plan built by hand that runs the sections `names` for "deploy day" in acme/home
+    alone, with no tracker or knowledge scope, not narrowed; `fields` go to its input."""
+    input = SearchInput(org="acme", namespace="home", query="deploy day", **fields)
+    return SearchPlan(
+        input=input,
+        org="acme",
+        namespace="home",
+        agent="a",
+        query=input.query,
+        top_k=input.top_k,
+        namespace_scope="this",
+        namespaces=("home",),
+        namespaces_skipped=(),
+        repo_namespace="",
+        tracker=None,
+        sections=frozenset(names),
+        narrowed=False,
+        view="summary",
+        knowledge=None,
+    )
 
 
 def turns_found(hits: Sequence[Any] = ()) -> ConversationSearchOutput:
