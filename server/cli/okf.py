@@ -900,7 +900,11 @@ def _cmd_export_okf(args: argparse.Namespace) -> int:
         print(f"could not list the namespaces to export: {e}", file=sys.stderr)
         return 1
     if not names:
-        print("no memory namespace this token reads: nothing exported")
+        print(
+            "no memory namespace is listed for this token: nothing exported (a namespace "
+            "it reads but is not listed, under a `*` claim or written without a token, "
+            "exports with --namespace)"
+        )
     rc = 0
     for namespace in names:
         print(f"{namespace}:")
@@ -1214,7 +1218,7 @@ def _exported_sha256(c: okf.Concept) -> str:
     return recorded
 
 
-def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str = "") -> bool:
+def _unchanged(payload: dict[str, Any], row: dict[str, Any], exported_sha256: str) -> bool:
     """True when the live row already holds everything memory.set would write.
     `content_sha256` covers the value only, so the metadata is compared too. A row no
     import wrote (its trace is not `okf:`) is the concept coming home: the import's own
@@ -1410,9 +1414,7 @@ def _edge_key(e: dict[str, str]) -> tuple[str, str, str]:
     return edge.from_key, edge.to_key, edge.relation
 
 
-def _prune_refusal(
-    files: dict[str, str], concepts: list[okf.Concept], *, empty_ok: bool = False
-) -> str:
+def _prune_refusal(files: dict[str, str], concepts: list[okf.Concept], *, empty_ok: bool) -> str:
     """Why this bundle must not be imported with --prune at all, or ''. An empty bundle
     (unless `empty_ok`) or one whose files no longer hash to `loom.corpus_digest` is not
     what the export wrote."""
@@ -1646,7 +1648,7 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
     return rc
 
 
-def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool = False) -> int:
+def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> int:
     """`loom import` of the bundle at `root` into `args.namespace`. In a folder of every
     namespace, the folder's name is one the export listed, so an empty bundle is that
     namespace with no rows left, which prune follows when the export marked it complete."""

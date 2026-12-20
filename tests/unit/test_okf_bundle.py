@@ -225,6 +225,8 @@ def test_round_trip_preserves_key_type_value_tags_and_source() -> None:
     unsure = okf.plan_bundle([_entry(confidence=0.0)], namespace="ns", exported_at=_NOW)
     c = okf.parse_concept("semantic/deploy_window.md", unsure["semantic/deploy_window.md"])
     assert okf.concept_to_memory(c)["confidence"] == 0.0  # a stored 0.0 is a confidence too
+    c.loom["confidence"] = ""  # emptied by hand: the default, as for a missing one
+    assert okf.concept_to_memory(c)["confidence"] == 1.0
 
 
 def test_round_trip_json_value() -> None:

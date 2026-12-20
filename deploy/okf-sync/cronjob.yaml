@@ -13,8 +13,7 @@
 #   kubernetes.io/metadata.name: loom   the namespace the private Loom runs in
 #   ghcr.io/clickhouse/loom:1.4.1       the Loom image (pin a digest): a release that has
 #                                       the `loom export` and `loom import` the commands
-#                                       below run (older ones name them export-okf and
-#                                       import-okf)
+#                                       below run
 #
 # The Secret `okf-sync` holds the two tokens (see the runbook):
 #   kubectl create secret generic okf-sync \

@@ -300,7 +300,10 @@ people can read than the namespace's grants.
 folder of its name under `--out`: for an org admin, every namespace of the org but a
 restricted one it holds no grant on; else the namespaces the caller holds an active role
 on (a token scoped per namespace, its own; a `*` claim is not listed, so such a token
-exports its granted namespaces). For an org admin that includes every member's private
+exports its granted namespaces). The listing reads the namespace registry, and a write
+made without a token (auth off, as on Loom Lite by default) does not register its
+namespace, so export such a namespace with `loom export --namespace NS --out DIR/NS`,
+which writes the folder the import of `DIR` reads. For an org admin that includes every member's private
 namespaces, so check who can read the repository first. A listing that says it left
 namespaces out (a restricted namespace whose gate could not be read, a token's inherited
 namespaces) ends the export with exit 1 before any folder is written. Only namespaces
@@ -316,13 +319,18 @@ git -C ~/loom-memory commit -m "Export memory" && git -C ~/loom-memory push
 ```
 
 On a new machine, with Loom running and signed in, clone the repository and import it.
-Each namespace folder lands in the namespace it is named for, which its first write
-registers, and each row under the agent, user and session it was exported with:
+Each namespace folder lands in the namespace it is named for, and each row under the
+agent, user and session it was exported with:
 
 ```bash
 git clone <repository> ~/loom-memory
 loom import ~/loom-memory
 ```
+
+A namespace named outside the current naming rule (lowercase letters, digits and
+hyphens), which only an older namespace can hold, is refused as a new name by a Loom
+that stores nothing under it, so its folder imports only into a Loom that already holds
+that namespace.
 
 The rows are stored with an `okf:` source trace and `source_class: imported`, unless a
 file declares `derived` or `external`, because the new machine's Loom did not see them
