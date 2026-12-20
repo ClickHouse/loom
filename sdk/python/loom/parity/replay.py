@@ -88,6 +88,7 @@ FILTER_FIELDS: Final = frozenset(
     {
         "tags",
         "tags_every",
+        "exclude_tags",
         "since",
         "until",
         "uri_prefix",

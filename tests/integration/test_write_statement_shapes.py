@@ -136,6 +136,7 @@ READS = [
     "knowledge.search",
     "conversation.get",
     "memory_schema.list",
+    "memory.record.query",
 ]
 # The cases whose cache-filling and read sends carry a token naming the namespace and no
 # traffic class: such a get reads the namespace's class and the subject's grant map, which
@@ -589,6 +590,16 @@ async def _decision_record(call: Call, ident: dict[str, str]) -> list[dict[str, 
     ]
 
 
+async def _record_query(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A schema with no identity field and a record written with no key: under Postgres
+    the query reads it from ClickHouse by id, as no head holds it."""
+    await call("memory_schema.register", _schema(ident, "shapes"))
+    fields = {"title": {"value": _text(0, 4)}, "state": {"value": "open"}}
+    await call("memory.record.write", {**ident, "schema_name": "shapes", "fields": fields})
+    scope = {"org": ident["org"], "namespace": ident["namespace"]}
+    return [{**scope, "schema_name": "shapes"}] * 2
+
+
 # What each op needs stored, then its two request bodies: the one that fills the
 # caches and the one whose statements are read.
 _BODIES: dict[str, Bodies] = {
@@ -634,6 +645,7 @@ _BODIES: dict[str, Bodies] = {
     "conversation.update": _conversation_update,
     "conversation.get": _conversation_get,
     "memory_schema.list": _schema_list,
+    "memory.record.query": _record_query,
 }
 
 # Registries a process reads again once its copy is older than a period: the read is

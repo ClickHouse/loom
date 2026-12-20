@@ -6652,15 +6652,16 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
-     `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
-     partition key, and `table_copied:instances`, which copies every process's heartbeat
-     row, stopped and old ones too, before the first beat and keeps the KeeperMap. A step
-     may be added only by a release whose upgrade is a full stop: a process of the build
-     before it would run sagas while the step copies. N is the first release after 1.4,
-     whose upgrade is a full stop, so no N-1 process runs beside N's first boot. Under the
-     ClickHouse authority N runs no step and reads no record. A rollback is the full
-     stop's restore; N-1 ignores the table.
+     487), `heads_copied:records` and `heads_copied:record_fields`, the record heads' and
+     their field rows' copies (rule 553), `shared_copy` and `shared_unpartition`, which copy
+     each shared copy's newest `loom.shared` row into its Postgres head, then rebuild
+     `loom.shared` without its partition key, and `table_copied:instances`, which copies
+     every process's heartbeat row, stopped and old ones too, before the first beat and
+     keeps the KeeperMap. A step may be added only by a release whose upgrade is a full
+     stop: a process of the build before it would run sagas while the step copies. N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process runs beside
+     N's first boot. Under the ClickHouse authority N runs no step and reads no record. A
+     rollback is the full stop's restore; N-1 ignores the table.
      `tests/unit/test_mode_steps.py` and `tests/integration/test_mode_steps_pg.py` check the
      steps and the gate; the mixed-version gate does not check this rule.
 
@@ -8443,7 +8444,14 @@ in ClickHouse as before.
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote
      has no identity is named by its `repo:<id>`, its code namespace or its
-     `owner/name`. A repository the code registry holds, and the caller reads, is
+     `owner/name`. N keys an entry of the code registry and a candidate of
+     `code.repos` by the last two parts of the reduction of each, reading a value with
+     no `:` before its first `/` as a path that holds no login; a replica of N-1 keys
+     both by its own rule, so while both builds serve, the two can answer one
+     `code.repos` request differently for a repository whose `repo` is a URL with a
+     port or a login and a path of one part. N answers a stored `document_repo_ref`
+     whose key differs from the key of its repository, and that is no other name of
+     it, as `""`. A repository the code registry holds, and the caller reads, is
      stored under the registry's name on both builds, a name that holds an `@`
      included. N answers a stored `repo_name` that holds an `@`, a `?` or a `#` as
      `""` (`repo` of `run.get` and `run.active`, and in `repos_read` the name of a
@@ -8828,24 +8836,25 @@ in ClickHouse as before.
      rule's namespace holds a marked call in the leaf's window, among its operations
      where it names any, under the label the judged call's exposure rows carry or under
      the label the call's ledger row is filed under, and for a call judged in its
-     handler under the label its ledger row is filed under and, for a leaf keyed by user
-     or session, that label without the white space around it (`-` when nothing is
-     left); where the two are equal the leaf reads one label. An enforcing rule then
-     refuses the call, a read included, with 403 `POLICY_FORBIDDEN` and the reason
-     `protected history unavailable`, and a shadow rule records the reason. For a leaf
-     keyed by user or session the label the exposure rows carry is the one without the
-     white space around it, `-` when nothing is left: N counts the exposure rows and
-     reads the marked calls under it, for a call judged in its handler too, and N-1 does
-     both under the label as sent, so the two builds bind another label only for one
-     sent with white space around it, one of white space alone or, for a call judged in
-     its handler, an empty one. A call is judged by the build of the replica it reaches,
-     so this holds for every call once every replica runs N, and while two builds serve
-     one call can be refused by one replica and served by another. A `lead` answer of
-     `code.symbol` and `code.grep` is judged by the build its call reaches too: on N
-     under the agent, user and session the call's ledger row is filed under, which its
-     decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored in a new
-     shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py` checks N's
-     side; the mixed-version gate does not check this rule.
+     handler under the label its ledger row is filed under and the label the leaf counts
+     under: that label, without the white space around it for a leaf keyed by user or
+     session, and `-` where it is empty or nothing is left; where the two are equal the
+     leaf reads one label. An enforcing rule then refuses the call, a read included, with
+     403 `POLICY_FORBIDDEN` and the reason `protected history unavailable`, and a shadow
+     rule records the reason. For a leaf keyed by user or session the label the exposure
+     rows carry is the one without the white space around it, `-` when nothing is left:
+     N counts the exposure rows and reads the marked calls under it, for a call judged in
+     its handler too, and N-1 does both under the label as sent. So the two builds bind
+     another label only for a user or session sent with white space around it or of
+     white space alone, and, for a call judged in its handler, for an empty agent, user
+     or session, which N binds to `-`. A call is judged by the build of the replica it
+     reaches, so this holds for every call once every replica runs N, and while two
+     builds serve one call can be refused by one replica and served by another. A `lead`
+     answer of `code.symbol` and `code.grep` is judged by the build its call reaches
+     too: on N under the agent, user and session the call's ledger row is filed under,
+     which its decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored
+     in a new shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 434. **The Documents page is at `/documents`** (no migration): N's server serves the
      dashboard at `/documents` and at `/library`, and N's dashboard moves a `/library`
@@ -10171,17 +10180,15 @@ in ClickHouse as before.
      and `tests/integration/test_text_index_merges.py` check N's side; the mixed-version
      gate does not check this rule.
 
-490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with
-     its field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N
-     holds the tables, the `record.publish` publisher that sends a job's rows to
-     `memory_records`, `memory_record_fields` and `memory_record_conflicts` in that
-     order, the retention sweep of its finished jobs (`swept_record_jobs`), the erasure
-     step `pg_records.delete`, and the Postgres steps of a redaction and of the decision
-     purge. No record write of N commits a head or a job yet: under the Postgres
-     authority a record write inserts into ClickHouse as N-1 does, and the new steps find
-     nothing. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
-     process runs beside N. Under the ClickHouse authority N sends the statements N-1
-     sends. A rollback is the full stop's restore: N-1 ignores the Postgres tables.
+490. **Record heads live in Postgres under the Postgres authority** (`loom.records` with its
+     field rows in `loom.record_fields`, Postgres migration `111_records.sql`): N holds the
+     tables, the `record.publish` publisher that sends a job's rows to `memory_records`,
+     `memory_record_fields` and `memory_record_conflicts` in that order, the retention sweep
+     of its finished jobs (`swept_record_jobs`), the erasure step `pg_records.delete`, and
+     the Postgres steps of a redaction and of the decision purge; its record writers are
+     rule 553. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+     process runs beside N. Under the ClickHouse authority N sends the statements N-1 sends.
+     A rollback is the full stop's restore: N-1 ignores the Postgres tables.
      `tests/unit/test_pg_records.py` and `tests/integration/test_pg_records.py` check the
      paths; the mixed-version gate does not check this rule.
 
@@ -11497,7 +11504,132 @@ in ClickHouse as before.
      stored maps stays done. `tests/unit/test_attribution_optout_change.py` checks the gate
      and `tests/unit/test_namespace_register_preserve.py` that a register carries the list.
 
-550. **An org other than a token's own admits only a token issued after the person's
+550. **The agent of the exposure row of a read that names none** (no migration, no
+     stored form): N files the agent `-` in the exposure row of a read that names no
+     agent or whose op takes none (`memory.keys`, `memory.inspect`, `skill.check`,
+     `memory.changes` sent with none, and a read other than a search or an ask sent with
+     an empty agent), and N-1 files an empty agent; a search or an ask that names no
+     agent files `*`, and a `memory.get` that names none `-`, on both. A `breadth_within`
+     leaf keyed by agent is bound to `-` for such a call on both builds, so it counts
+     those rows N filed and none of those N-1 filed, which leave its window as time
+     passes (at most `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops).
+     For a call judged in its handler whose ledger row is filed under an empty agent, N
+     binds `-` and reads the marked calls under `-` and the empty label (rule 433), and
+     N-1 binds the empty label: N counts the rows N filed and N-1 the rows N-1 filed, and
+     a call is judged by the build of the replica it reaches. `memory.exposure_summary`
+     and `memory.owner_report` list the two labels as two agents while their window
+     holds rows of both builds. Nothing is stored in a new shape (the column already
+     holds `-`, the default agent of `memory.get`), and a rollback needs no step.
+     `tests/unit/test_exposure_ledger.py`, `tests/unit/test_policy_breadth.py` and
+     `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+551. **The exposure rows of a call carry the agent of the call** (no migration, no
+     stored form): N files the exposure rows of a call under the agent of the call's
+     validated input, whatever agent its handler hands the read it makes, and N-1 under
+     the agent of that read: `*` for `context.pack`, `search.query`, a search or an ask
+     sent an empty agent and the memory rows of a `code.ask`. A `breadth_within` leaf
+     keyed by agent is bound to the agent of the call's validated input on both builds.
+     Bound to an agent other than `*`, it counts the rows N filed under it for such a
+     call and none of those N-1 filed, which leave its window as time passes (at most
+     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). Bound to `*`
+     (such as a `memory.search` or a `memory.ask` that names no agent, or a call that
+     names `*`), it counts the `*` rows N-1 filed for those calls until they leave its
+     window, and of the rows N files for them only those of a call whose own agent is
+     `*`. For a call of a token pinned to a user on an op that takes no user (such as
+     `search.query`, the one of them that files exposure rows), N binds a leaf keyed by
+     user to the pin and N-1 to `-`; the rows carry the pin on both builds, and a call
+     is judged by the build of the replica it reaches. For that call N reads the marked
+     calls recorded under the pin (rule 433), and N-1 those recorded under `-` and the
+     pin. `memory.exposure_summary` and `memory.owner_report` list a call such as a
+     `context.pack` or a `search.query` under two agents while their window holds rows
+     of both builds. Nothing is stored in a new shape (the column already holds agent
+     names and `-`), and a rollback needs no step. `tests/unit/test_exposure_ledger.py`,
+     `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_row_namespace.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+552. **The `Server-Timing` header of a request that reads below the whole namespace has
+     no `ch` and no `pg` part** (no migration, no stored form, no wire field): N leaves
+     the two parts out for a request whose token is pinned to a user, whose read scope is
+     `own_user` or `own_session` by its token or its body, or whose scope does not
+     resolve, on `POST /v1/{op}`, where the header carries `app`, `handler` and
+     `provider`, and on the `/v1/me/*` routes, and sends them to a request that reads the
+     whole namespace. No client reads the two parts: the SDKs read `app`. The ledger row
+     carries every store figure. A rollback needs no step.
+     `tests/unit/test_server_timing.py` and `tests/unit/test_me_routes_measured.py` check
+     N's side; the mixed-version gate does not check this rule.
+
+553. **Record writes commit their heads in Postgres under the Postgres authority** (Postgres
+     migration `130_record_writer_heads.sql`, which keys `loom.records` by writer): a keyed
+     `memory.record.write`, decision.record's record write and the record write of
+     `requirement.record`, `hypothesis.record` and `experiment.record` take the key's record
+     lock, draw the version under it, fold onto the head and its field rows, and replace the
+     head in one transaction, which inserts a `record.publish` job its writer holds
+     (`jobs.enqueue_held`) and sends before it answers. A key holds one head, and one for
+     each writer (agent, user and session) of a requirement, hypothesis or experiment, whose
+     record is its writer's own (rule 372). A send that fails leaves the job to the publish
+     loop; `memory.record.write` answers 503 `PUBLICATION_PENDING` with `committed` and the
+     `record_id`, and a decision or kind op, whose reads serve the head, goes on as after a
+     send. A record with no key commits its job alone. Every closing of a keyed record goes
+     through its head: the record of a deleted kind row retires in the delivery's
+     transaction, which deletes the heads whose writer has no live row of the kind and
+     clears the delivery's target (`pg_records.retire`); a decision.record that supersedes
+     earlier decisions closes their heads as `superseded` with the same statement; and a
+     kind's or a decision's record write keeps no head for a writer whose row was deleted
+     first. The reads by key, by writer, by id and by run, and the namespaces holding a
+     decision, read the heads, and the record history and the records with no key stay
+     ClickHouse reads with no FINAL. N's first boot runs the steps `heads_copied:records`,
+     which writes the newest active ClickHouse record of each head as that head and closes
+     the head's other active records in ready jobs, and `heads_copied:record_fields`, which
+     copies the field rows of the records the heads hold (rule 335); `loom reconcile` makes
+     the projection's active records the heads again after a restore. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process writes records beside N.
+     Under the ClickHouse authority N sends the statements N-1 sends. A rollback is the full
+     stop's restore: N-1 ignores the Postgres tables, and the projection holds every record
+     N wrote once its jobs are sent. `tests/unit/test_pg_records.py`,
+     `tests/unit/test_records_boot.py` and `tests/integration/test_records_writers_pg.py`
+     check the paths; the mixed-version gate does not check this rule.
+
+554. **`search.query` takes `tags_every` and `exclude_tags`, and `knowledge.search` takes
+     `exclude_tags`** (no migration; nothing stored). N sends both fields of a
+     `search.query` to its memory leg, the scoped repository's decisions, its knowledge
+     leg and its search at another time, `exclude_tags` alone to the scoped repository's
+     documents, and applies `exclude_tags` in every leg of `knowledge.search` and in its
+     search with `known_as_of`. N-1 answers as though the new fields were not sent and
+     names them in `ignored_args`, on which the Python, TypeScript, Go, Ruby and Rust SDKs
+     raise their not-applied error (`APPLIED_FIELDS`); the Java and .NET SDKs return the
+     rows as served. A `search.query` page call reaches the memory page `memory.search`
+     parked (rule 523). This rule assumes rule 523 and this one ship in the same release,
+     so N-1 neither reads nor writes a page's `tag_filter` key. An N call sends the page
+     its tag filter: a page N-1 parked carries no key, so under `exclude_tags`, or
+     `tags_every` over two tags or more, `memory.search` refuses it and the memory section
+     reads `unavailable` while the other sections answer. An N-1 call drops the fields and
+     reads any page as parked, so a page N parked under them serves the rows its first
+     page's filter kept, while the knowledge leg leaves no tag out. Between a build with
+     rule 523 and not this one and N, that N-1 call sends the page any one of its `tags`
+     and nothing left out. When it sends `tags`, that filter is not the one N parked under
+     `exclude_tags`, or under `tags_every` over two tags or more, so the call is refused
+     and its memory section reads `unavailable`. Under `tags_every` with one tag and no
+     excluded tag, N parks any one of that tag, the same filter, and the page is served.
+     One that sends no `tags` reads the page as parked. A `knowledge.search` cursor's
+     digest holds `exclude_tags` only when the request sets it, so N-1 refuses with
+     `CURSOR_FILTERS_CHANGED` the cursor N issued under the field and N refuses N-1's for
+     the same request, while a request without it pages across both. N drops a blank tag
+     from `tags` and `exclude_tags` where it reads a `memory.search`,
+     `memory.search_trace`, `knowledge.search` or `search.query` request. So
+     `knowledge.search` with `tags: [""]` answers no document on N-1, which filters by the
+     blank tag, and answers unfiltered on N; N-1 refuses it beside `live_sources` and
+     records no gap for it, and a cursor one build issued for it the other refuses. A
+     `memory.search` with `tags: [""]` runs its hard filter without the blank tag on both
+     builds, but on N-1 it records no gap, skips the records and term legs, and in the
+     `related` mode admits only rows sharing a named entity; on N it runs as without
+     tags. A `search.query` with `tags: [""]` asks no live source and records no gap on
+     N-1, and on N runs as without tags. After a rollback N-1 ignores the fields again.
+     `tests/unit/test_loom_search_tag_filters.py`,
+     `tests/unit/test_knowledge_search_filters.py` and `tests/unit/test_applied_fields.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+555. **An org other than a token's own admits only a token issued after the person's
      newest link, and a session ends at its refresh once its account names another
      address** (`scim.refuses_auth` and `scim.refuses_subject`, on a cell that requires
      SCIM provisioning; no migration, no stored form): on N an org other than a token's

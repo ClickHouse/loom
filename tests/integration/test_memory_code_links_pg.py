@@ -20,7 +20,7 @@ import pytest
 from server.core import pg
 from server.core.hashing import sha256_value
 from server.memory.store import pg_memory
-from tests.integration._indexed_repo import Repo, index_commit
+from tests.integration._indexed_repo import Repo, index_commit, registry_snapshot
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -102,7 +102,7 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
                 )
                 for org in orgs
             ]
-            monkeypatch.setattr(repo_registry, "refresh_db_repos", _registry_kept)
+            monkeypatch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
             set_registry_repos(entries, frozenset())
             for cfg in entries:
                 await index_commit(cfg.org, cfg.namespace, repo, sha, [PATH])
@@ -111,14 +111,6 @@ async def world(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
             set_registry_repos([], frozenset())
             await ch.disconnect()
             await pool.close()
-
-
-async def _registry_kept(**_: Any) -> list[Any]:
-    """The registry as the fixture configured it: a timed read of loom.code_repos, which
-    holds none of its entries, would replace them."""
-    from server.code.domain.index.repos import registry_repos
-
-    return registry_repos()
 
 
 async def _commit(
