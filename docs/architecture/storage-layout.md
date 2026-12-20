@@ -2671,7 +2671,9 @@ committed after it:
 - Every projection of a Postgres head that is not journaled (`operator_edges`, `agent_runs`,
   `namespaces`, `code_repos`, and `knowledge_ingestions` from `knowledge_jobs`) is rebuilt
   whole from its heads after a restore of either store (`loom reconcile --restored` rebuilds
-  the `namespaces` mirror into a twin, exchanges it in and deletes the table's deliveries),
+  the `namespaces` mirror into a twin, exchanges it in and deletes the table's deliveries,
+  and after a Postgres restore does so again after the erasures when the table has a
+  delivery owed or parked),
   so a projection row of a head the restore lost is not served; every read that uses one as
   a delete or access filter (live conversation reads, graph joins) fails closed until that
   rebuild is done. The rebuild of
