@@ -1,6 +1,5 @@
 # The sandbox of bench/issue_fix_long/run.py: one Python, the agent CLI, git and what the
 # repositories' installs compile against. Every session of both arms runs in this image.
-# A task's install passes `--group`, which needs pip 25.1 or later (pip-requirements.txt).
 FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS cli
 COPY agent-cli/package.json agent-cli/package-lock.json agent-cli/bind-native.cjs /opt/agent-cli/
 RUN npm ci --prefix /opt/agent-cli --ignore-scripts --no-audit --no-fund --loglevel=error
@@ -17,7 +16,7 @@ RUN ln -s /opt/agent-cli/node_modules/.bin/claude /usr/local/bin/claude \
  && useradd --create-home --uid 1000 --shell /bin/bash agent \
  && mkdir -p /work \
  && python -m venv /opt/venv \
- && /opt/venv/bin/pip install --no-cache-dir --quiet --only-binary=:all: --require-hashes \
+ && /opt/venv/bin/pip install --no-cache-dir --quiet --require-hashes \
       -r /opt/pip-requirements.txt \
  && chown -R agent:agent /work /opt/venv
 USER agent

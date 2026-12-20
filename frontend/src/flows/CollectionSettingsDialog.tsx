@@ -63,7 +63,7 @@ export function CollectionSettingsDialog({
     if (info === null) return <Loading label="Loading collection settings" />;
     if (info instanceof Error)
       return <p className="m-0 text-sm text-danger">{`Couldn't load the collection's settings: ${info.message}`}</p>;
-    return <SettingRows tab={t} subject={subject} info={info} locked={false} reread={reread} />;
+    return <SettingRows tab={t} subject={subject} info={info} admin locked={false} reread={reread} />;
   };
 
   return (
