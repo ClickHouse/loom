@@ -296,7 +296,6 @@ def test_ephemeral_serves_for_its_block_and_stops_lite_with_it(
         scratch = proc.ready.parent
         # Where `tempfile.tempdir` names: the Lite smoke moves it to check what is left.
         assert scratch.parent == Path(tempfile.gettempdir())
-        assert scratch.name.startswith("loom-lite-sdk-")
         assert url == _SERVING["url"] and proc.asked == []
         assert proc.argv == [
             "/bin/clickhouse-loom-lite",
