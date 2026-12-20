@@ -11782,6 +11782,102 @@ in ClickHouse as before.
      `tests/integration/test_pg_reports_erasure.py` check the paths; the mixed-version gate
      does not check this rule.
 
+562. **A document write stores no name a user erasure replaced** (`knowledge.add`,
+     `knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`,
+     `knowledge.move`, `knowledge.restore`, an ingest's publication and a write that
+     replaces a document under another address; no migration, no stored form): N's write
+     reads again, under its source's claim, a document whose row names a person, and
+     stores `<erased>` where a user erasure wrote it. A write that replaces a live
+     document under another address, as a repository file's document under a new
+     repository id does, holds the claims of both addresses from its read of the former
+     document to its insert; N-1's holds the claim of its own address alone. Under the
+     Postgres authority N's read answers `<erased>` for a name the source's head holds
+     so at the head's version, and a read a write makes under its claim reads again,
+     with sequential consistency, every source with no head and every row newer than its
+     head, where N-1 answers the name a replica may still hold. N's user erasure waits
+     for the writes that held a claim when its rewrite ended and rewrites again until no
+     version names the user. An N-1 server's write does not read the person columns
+     under its claim, and stores a name it read before the erasure's rewrite. Names an
+     erasure rewrote while servers of both builds ran are rewritten by
+     `loom erasure-re-verify --completed-since <start of the roll> --resume` once every
+     server runs N: for each user erasure completed since, it rewrites the names set
+     before the erasure's census. The command waits for no document write in flight, so
+     run it again until a run counts no document that names the user. Both builds store
+     rows of one form, and a rollback needs no step.
+     `tests/unit/test_knowledge_write_claims.py`, `tests/unit/test_source_claims.py`,
+     `tests/unit/test_knowledge_move.py`, `tests/unit/test_knowledge_ingest.py`,
+     `tests/unit/test_knowledge_restore.py`, `tests/unit/test_documents_repo.py`,
+     `tests/unit/test_erasure_document_people_step.py` and
+     `tests/integration/test_erasure_legal_holds.py` check N's side; the mixed-version
+     gate does not check this rule.
+
+563. **An MCP result names each continuation as the connection calls it, and a document
+     hit leaves out its default evidence values** (no migration, no stored form): N's
+     MCP result renders each `next` and `next_live` for the listing of the connection's
+     URL, as `{tool, arguments}`, as `loom_op` with the op inside where only `loom_op`
+     routes it, or not at all where the connection can call neither; N-1 serves
+     `{op, arguments}` as the op answers it. N's document hit of `loom_search` and of
+     `knowledge.search` leaves out `evidence`, `authority` and `ranked_by` at their
+     documented default, a false `noise` and a `current` lifecycle status, and, on every
+     schema profile but a compact-shaped one, a `next` that reads its own whole
+     document, so a `loom_search` hit in the searched namespace keeps its `namespace`.
+     N-1 serves each of these values and leaves that `namespace` out, except a false
+     `noise` on a `loom_search` hit, which its lean pass already leaves out: on N-1
+     only a `knowledge.search` hit called by name carries `noise: false`. N names each
+     author of a hit's passages once, by name, in `locator.authors`, where N-1 sends one
+     `{name, at, permalink}` per passage; `locator.authors_total` counts the passages on
+     both. N's meeting or chat `discussion` leaves out each field at its model default,
+     in the block and in each cited turn, and a `title` equal to the hit's; N-1 sends
+     them all. HTTP and the SDKs answer the same on both builds. A client follows either
+     continuation: `tool` names the tool to call, and `op` the op to call through
+     `loom_op`. N's `loom_search` description says that a hit without `next` is read
+     whole by its `source_uri` and `namespace`. A client that N-1 listed has a
+     description without that sentence, so it is not told how to read such a hit until
+     it lists the tools again. On `?schema_profile=full`, N declares a continuation as
+     `{tool, arguments}` and also accepts `{op, arguments}`, and a lifecycle without a
+     required `status`, so a client that N listed accepts an N-1 reply. N-1 declares
+     `NextCall` with `op` required and no other key, and requires `status`, so a client
+     that checks `structuredContent` against a schema N-1 listed refuses N's reply to a
+     call whose result holds a continuation or a document hit, until every replica runs
+     N and the client lists the tools again. Closing that window would take the widened
+     schema in a release of its own before this rendering. It is left open, as rule
+     457's is, because it reaches only a client served the full profile that checks its
+     results, and it ends at that client's next listing. The release after this one
+     removes `op` from the continuation N declares (`_RENDERED_NEXT` in
+     `server/transport/mcp_schemas.py`). A rollback leaves nothing behind.
+     `tests/unit/test_next_render.py`, `tests/unit/test_mcp_lean_results.py`,
+     `tests/unit/test_knowledge_hits_lean.py` and `tests/integration/test_next_replay.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+564. **A source assigned to a worker subject with `access: mirrored`**
+     (`306_access_lists_gate.sql`, no statement). N-1 reads an assigned row only with
+     `access: namespace`, so it never offers, proves or serves a mirrored one: its claim
+     skips it, a turn's call on it answers `CLAIM_LOST`, and its read plan reads none of
+     its copies. N-1 reads an access list that holds `checked_at` as unread, so a mirror
+     copy N wrote admits nobody on N-1. N therefore writes a mirrored assignment only once
+     every live process reports the migration (`machines.fleet_at`); before then
+     `knowledge.source.worker_assign` and its preview refuse it with 503 `OVERLOADED`,
+     `reason: rollout_incomplete`, retry after 30 s, its claim offers no mirrored source
+     and names no `access_lists` in `server_features`, and `ops.capabilities` answers
+     `access_lists: pending`. A claim names `access_lists` so a worker can tell a server
+     that stores lists; no source worker release sends one yet. N-1 names `access` on a
+     put, a `bulk_add` entry and an assignment in `ignored_args`; N refuses a list on a
+     `bulk_add` entry and on a namespace source's put, so a client sends one only while
+     `ops.capabilities` answers `enforced`. Under the Postgres authority, Postgres
+     migration `132_knowledge_sources_assigned_walk.sql` builds, concurrently, the index
+     N's walk of the assigned sources reads, whose predicate names both accesses; the
+     index `102_knowledge_sources.sql` built, which names `namespace` alone, stays for
+     N-1's walk, and the release after N, which no N-1 process runs beside, drops it. A
+     namespace assignment's stored registration and a list without `checked_at` keep the
+     bytes N-1 writes, so no existing row reads otherwise on either build. A retirement
+     entry N queued at a mirror is read by N-1 as a mirrored source's and retired by the
+     `source-id:` tag every mirror copy carries. A rollback keeps the rows: N-1 lists a
+     mirrored assignment, offers it no turn and serves its copies to nobody, and a removal
+     on N-1 retires them through its mirror entry. `tests/unit/test_assigned_source.py`
+     and `tests/unit/test_source_worker_mirrored.py` check N's side, and the mixed-version
+     gate checks the assignment refusal, its reason, the capability and N-1's
+     `ignored_args` (`access_lists_wait_for_the_fleet`).
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -11853,6 +11949,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   the base build has stopped, this build answers the empty dry run 422 `MODE_REQUIRED`
   with a positive `max_bytes` and `max_parts`, and beside a base build with the table it
   does so at once (rule 510);
+- while a base build without the access lists gate serves, this build answers
+  `ops.capabilities` with `access_lists: pending`, refuses
+  `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503
+  `rollout_incomplete` and a 30-second retry, and lists no source of that name, and the
+  base build names `access` in `ignored_args` of the same assignment, whose source is
+  then removed (`access_lists_wait_for_the_fleet`, rule 564; skipped where the base
+  build has the gate);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

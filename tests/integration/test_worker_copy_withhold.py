@@ -1217,6 +1217,7 @@ STAMP_ASKS = 8
 def _stamp_source(org: str, namespace: str) -> Any:
     """The registry row of a source assigned in `namespace`, as the assign op writes it."""
     from server.knowledge.domain import assigned_source
+    from server.knowledge.domain.sources import NAMESPACE_ACCESS
 
     return assigned_source.encode_assigned_source(
         org=org,
@@ -1225,6 +1226,7 @@ def _stamp_source(org: str, namespace: str) -> Any:
         source_id=str(uuid.uuid4()),
         worker_subject="sa:stamp-worker",
         registrant="sa:stamp-host",
+        access=NAMESPACE_ACCESS,
         config=assigned_source.AssignedSourceConfig(
             version=1,
             reader="pages",
@@ -1628,7 +1630,7 @@ async def test_a_reader_of_another_namespace_sees_none_of_the_fields(
     beside the withheld one carries one of the three fields or is counted."""
     import dataclasses
 
-    from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+    from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import sources as store
     from tests.integration.test_assigned_source_ch import _row
 
@@ -1637,9 +1639,8 @@ async def test_a_reader_of_another_namespace_sees_none_of_the_fields(
     _left(ch_client, org, "notes", "ok", TWO_DAYS)
     shown, _counts = _sources(base, worker, org)
     _copies(ch_client, org, shown["notes"]["source_id"], 2)
-    private = dataclasses.replace(
-        _row(org, str(uuid.uuid4())), name="owned", access=MIRRORED_ACCESS
-    )
+    # An access this build does not write: a worker row it reads as no assignment.
+    private = dataclasses.replace(_row(org, str(uuid.uuid4())), name="owned", access="team")
     assert private.worker_history is not None
     await store._insert(private, store._history_columns(private, private.worker_history), ch=None)
     await store.insert_source(

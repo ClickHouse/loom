@@ -373,6 +373,7 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
     from server.memory.api.models_search import MemorySearchOutput
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_outcome import _search_answer
+    from server.transport.next_render import mcp_listing
 
     memory = MemorySearchOutput(results=[], embedding_model="m").model_dump()
     payload = {"memory": memory, "knowledge": {}, "profile": {}, "conversations": {}}
@@ -384,6 +385,8 @@ def test_loom_search_says_degraded_in_its_text_and_its_structured_result():
         rl_ns="team",
         auth=None,
         mcp_session_id="",
+        listing=lambda: mcp_listing(None, None),
+        reads_by_address=lambda: True,
     )
     D.begin()
     clean = _search_answer(call, result)  # type: ignore[arg-type]

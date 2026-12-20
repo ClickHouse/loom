@@ -542,7 +542,9 @@
           "subject": {
             "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
             "purge_cause": "attribution_opt_out",
-            "pass_id": "oo_4b7e19c2d05a"
+            "pass_id": "oo_4b7e19c2d05a",
+            "older_versions": true,
+            "mechanism": "attribution_opt_out"
           }
         },
         {
@@ -573,6 +575,109 @@
           "label": "Names removed for the attribution opt-out",
           "actor": "attribution-opt-out (process)",
           "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "an attribution opt-out's purge of the older versions, a row without older_versions",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:30Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "process:attribution-opt-out",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "purge_cause": "attribution_opt_out",
+            "pass_id": "oo_4b7e19c2d05a",
+            "mechanism": "attribution_opt_out"
+          }
+        }
+      ],
+      "sentence": "Older versions of it were deleted for good for the attribution opt-out on {when}, pass oo_4b7e19c2d05a.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "attribution-opt-out (process)",
+          "cause": "attribution opt-out",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "a speaker erasure's rewrite, then its purge of the older versions",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:30Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:erasure",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "purge_cause": "erasure",
+            "pass_id": "e_51c2",
+            "older_versions": true,
+            "mechanism": "erasure"
+          }
+        },
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.rewritten",
+          "actor": "worker:erasure",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "cause": "erasure",
+            "erasure_id": "e_51c2",
+            "turns": 3,
+            "participants": 1,
+            "retitled": false
+          }
+        }
+      ],
+      "sentence": "Older versions of it were deleted for good by an erasure on {when}, pass e_51c2.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "worker:erasure",
+          "cause": "erased",
+          "item_type": "",
+          "item_time": ""
+        },
+        {
+          "label": "Rewritten by a speaker erasure",
+          "actor": "worker:erasure",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "a deleted document's purge by a speaker erasure",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:30Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "worker:erasure",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "purge_cause": "erasure",
+            "pass_id": "e_51c2",
+            "mechanism": "erasure"
+          }
+        }
+      ],
+      "sentence": "Deleted for good by an erasure on {when}, pass e_51c2.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "worker:erasure",
+          "cause": "erased",
           "item_type": "",
           "item_time": ""
         }

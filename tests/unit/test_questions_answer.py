@@ -242,12 +242,13 @@ async def test_a_decision_whose_publication_is_pending_closes_the_question_then_
     assert (polled.answer.label, polled.answer.note) == ("Float on latest", "the mirror is slow")
 
 
-async def test_a_pending_decision_deleted_since_leaves_the_question_open(
+async def test_a_decision_deleted_while_recorded_leaves_the_question_open(
     world: World,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when the 409 of a pending decision whose row was deleted while it was written
-    closes the question, or the call answers anything else: the answer can be sent again."""
+    """Fails when the 409 of a decision whose row was deleted while it was recorded under
+    Postgres, its publication pending or not, closes the question, or the call answers
+    anything else: the answer can be sent again."""
     asked = await ask()
 
     async def deleted(input: Any, *, provenance: Any) -> Any:
