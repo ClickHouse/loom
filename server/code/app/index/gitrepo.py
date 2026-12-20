@@ -1926,29 +1926,58 @@ async def blob_ids_at(
     return await blob_ids_of(git_dir, dict.fromkeys(shas, paths))
 
 
+def _followed_answers(out: str) -> list[str]:
+    """The one-line answers of a `cat-file --batch-check --follow-symlinks`: a link it
+    could not follow in the tree answers on two lines, `dangling`, `loop` or `notdir` with
+    the name asked, or `symlink` with the target outside the tree, of the size the header
+    gives, which reads here as ''."""
+    answers: list[str] = []
+    at = 0
+    while at < len(out):
+        end = out.find("\n", at)
+        end = len(out) if end < 0 else end
+        line, at = out[at:end], end + 1
+        kind, _, size = line.partition(" ")
+        if kind in ("dangling", "loop", "notdir"):
+            name_end = out.find("\n", at)  # the name asked, which holds no newline
+            at = len(out) if name_end < 0 else name_end + 1
+            line = ""
+        elif kind == "symlink" and size.isdigit():
+            at += int(size) + 1  # the target, which can hold one
+            line = ""
+        answers.append(line)
+    return answers
+
+
 # The `<revision>:<path>` names one `cat-file --batch-check` of `blob_ids_of` asks for at
 # most: a caller's pairs are read in parts, not in one payload and answer of them all.
 _BLOB_NAMES = 10_000
 
 
 async def blob_ids_of(
-    git_dir: str, wanted: Mapping[str, Collection[str]]
+    git_dir: str, wanted: Mapping[str, Collection[str]], *, follow: bool = False
 ) -> dict[str, dict[str, str]]:
     """Revision -> {path: blob id} for the exact paths `wanted` names at each revision that
     hold a blob there: only those pairs, `_BLOB_NAMES` of them per `cat-file
     --batch-check`, no blob read. A path that holds none at a revision (absent, a
     directory, a submodule) is left out of its map, as is one the batch input cannot name
-    (`_batch_paths`)."""
+    (`_batch_paths`). With `follow`, a link is read through to the blob it leads to in the
+    tree (`--follow-symlinks`), and one that leads out of it, to nothing or round in a loop
+    is left out."""
     found: dict[str, dict[str, str]] = {_rev(sha): {} for sha in wanted}
     pairs = ((sha, path) for sha, paths in wanted.items() for path in _batch_paths(paths))
     for part in batched(pairs, _BLOB_NAMES):
         payload = "".join(f"{revision}:{path}\n" for revision, path in part).encode()
         out = await _git(
-            git_dir, "cat-file", "--batch-check=%(objecttype) %(objectname)", stdin=payload
+            git_dir,
+            "cat-file",
+            "--batch-check=%(objecttype) %(objectname)",
+            *(["--follow-symlinks"] if follow else []),
+            stdin=payload,
         )
         # A name git cannot resolve answers `<name> missing`, path included: split on the
         # newline alone, which no name holds.
-        lines = out.split("\n")[:-1]
+        lines = _followed_answers(out) if follow else out.split("\n")[:-1]
         if len(lines) != len(part):
             raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(part)} names")
         for (revision, path), line in zip(part, lines, strict=True):

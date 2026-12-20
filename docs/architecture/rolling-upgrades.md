@@ -11767,16 +11767,17 @@ in ClickHouse as before.
      batch's commit where any `go.mod` or `go.sum` changed (a manifest row the fast tier
      wrote past the watermark's time, or one the window from the watermark's commit to the
      batch's changes in the entry's mirror, the only read of a checksum file, each such
-     file of the batch's commit that is a link counting as changed where that window is
-     not empty; the layout the mirror's tree at the batch's commit where it holds it, the
-     batch waiting where its read fails, else the fast tier's live files, or none known for
-     an entry whose `path_prefixes` or `exclude` leave part of the tree out; with more
-     `go.mod` files than the 4,000 the read of the layout takes, every file below the
-     `go.work`),
+     file of the batch's commit that is a link counting as changed where the file it leads
+     to changed in that window; the layout read from the mirror's tree at the batch's
+     commit where it holds it, the batch waiting where that read fails, else from the fast
+     tier's live files, or none known for an entry whose `path_prefixes` or `exclude`
+     leave part of the tree out; with more `go.mod` files than the 4,000 the read of the
+     layout takes, every file below the `go.work`),
      but one whose newest build, by the
-     entry's mirror, read each such manifest as the batch's commit holds it, unless the
-     manifest's row holds bytes that commit lacks, one of them is a link, or the batch's
-     read of the builds' manifests passed 100,000 names before that build's. It takes and
+     entry's mirror, read each such manifest as the batch's commit holds it, a link read
+     through to the file it leads to, unless the manifest's row holds bytes that commit
+     lacks or the batch's read of the builds' manifests passed 100,000 names before that
+     build's. It takes and
      gives up the namespace's
      file-rows fence (rule 561) before its first read, then inside the fence reads the rows
      stamped since and writes the
@@ -11802,10 +11803,10 @@ in ClickHouse as before.
      moves, as does the commit of a native watermark whose window base the clone lacks,
      before the full run that clears it. N-1 neither writes nor reads the key, so a full
      run N-1 makes from the cleared watermark leaves them until N's next pass. N's
-     harness builds a module whose own `go.mod` or `go.sum` a window changed, or that
-     reads a module or workspace file the checkout tracks as a link, and applies every
-     file its index holds, the native pass counting such a link as changed where the
-     window changed a path its read passes, and N runs and builds so each module in the
+     harness builds a module whose own `go.mod` or `go.sum` a window changed, a module or
+     workspace file it reads that the checkout tracks as a link counting as changed where
+     the window changed a path the link's read passes, or where that read leaves the
+     checkout, and applies every file its index holds, and N runs and builds so each module in the
      directory of a `go.work` or `go.work.sum` the window changed or below it, and each
      one below a `go.work` there whose window changed any `go.mod` or `go.sum`, wherever
      it is, as a `go.work` can use a module outside its directory; N-1's skips the
@@ -12008,9 +12009,10 @@ in ClickHouse as before.
      tier's watermark holds marks stale at its commit the files of its tier whose bytes
      differ between the two and that it does not list, and for TypeScript each file of a
      name an added or deleted one of them has beside it; where that window changes a file
-     the tier's build reads beside its sources (`build_input`), or for TypeScript adds or
-     deletes any path or changes a link where the base holds a `package.json`, it marks each
-     file of its tier
+     the tier's build reads beside its sources (`build_input`), a Go one that is a link
+     counting as changed where the file it leads to did, or for TypeScript adds or deletes
+     any path or changes a link where the base holds a `package.json`, it marks each file
+     of its tier
      it does not list that the
      change can reach with `window:` and the window, and the
      batch of exactly that window ends each such mark of a file it does not name (a window

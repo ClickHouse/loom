@@ -4152,18 +4152,22 @@ _GO_LINKED = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("order", ["unbuilt", "module-batches"])
+@pytest.mark.parametrize("order", ["unbuilt", "module-batches", "built-first", "other-change"])
 async def test_a_go_batch_marks_the_files_a_linked_go_mod_s_target_change_reaches(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, order: str
 ) -> None:
     """`w/a/go.mod` is a link to `w/a/module.txt`, and a commit edits only the `replace` in
     `module.txt`, which git reports as a change of that file alone: the go command reads it
-    for `w/a` and, through `w/go.work`, for `w/b`. The tree's modes do not say what a link
-    leads to, so a window that changes any path counts such a link as changed: past a
-    window no build covered, `w/b`'s batch marks `w/a/x.go` with the window, and with each
-    module applied at `c1`, `w/b`'s batch of `c2` marks `w/a/x.go`, whose newest build the
-    link's own bytes cannot show read the new `replace`."""
-    edit = {"w/a/module.txt": "module example.com/a\n\nreplace example.com/dep => ../v2\n"}
+    for `w/a` and, through `w/go.work`, for `w/b`. Read through the link at both ends, the
+    `go.mod` changed: past a window no build covered, `w/b`'s batch marks `w/a/x.go` with
+    the window, and with each module applied at `c1`, `w/b`'s batch of `c2` marks
+    `w/a/x.go`. Where `w/a`'s batch of `c2` applied first, its build read the new `replace`
+    through the link, and `w/b`'s leaves the file; and a commit that changes only
+    `w/b/y.go` changes nothing the link reads, so it marks none."""
+    if order == "other-change":
+        edit = {"w/b/y.go": "package b\n//\n"}
+    else:
+        edit = {"w/a/module.txt": "module example.com/a\n\nreplace example.com/dep => ../v2\n"}
     if order == "unbuilt":
         steps = [("base", _GO_LINKED), ("a", edit), ("b", {"w/b/y.go": "package b\n//\n"})]
     else:
@@ -4183,20 +4187,27 @@ async def test_a_go_batch_marks_the_files_a_linked_go_mod_s_target_change_reache
         await _stage(repo, org, ns, delta, producer="go")
         await _apply_uploads(org, monkeypatch, _ago(ago))
 
+    marked = {"w/a/x.go"}
     if order == "unbuilt":
         await apply(ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths]), 170)
         b_batch = ScipDelta(commit=c["b"], base=c["a"], files=[_symbol_file("w/b/y.go", "y.b")])
         await apply(b_batch, 150)
         assert await repo.get_state(org, ns, "scip_commit_go") == c["b"]
         window = f"window:{c['base']}..{c['a']}"
-        assert await repo.scip_stale_marks(org, ns, "go", value=window) == {"w/a/x.go"}
+        assert await repo.scip_stale_marks(org, ns, "go", value=window) == marked
     else:
         for i, path in enumerate(paths):
             await apply(ScipDelta(commit=c["c1"], files=[_symbol_file(path, path)]), 170 - i)
-        b_batch = ScipDelta(commit=c["c2"], base=c["c1"], files=[_symbol_file("w/b/y.go", "y.c2")])
+        if order == "built-first":
+            a_batch = ScipDelta(commit=c["c2"], base=c["c1"], files=[_symbol_file(paths[0], "x2")])
+            await apply(a_batch, 130)
+            marked = set()
+        elif order == "other-change":
+            marked = set()
+        b_batch = ScipDelta(commit=c["c2"], base=c["c1"], files=[_symbol_file(paths[1], "y2")])
         await apply(b_batch, 120)
         assert await repo.get_state(org, ns, "scip_commit_go") == c["c2"]
-    assert await repo.scip_stale_paths(org, ns, paths) == {"w/a/x.go"}
+    assert await repo.scip_stale_paths(org, ns, paths) == marked
 
 
 @pytest.mark.asyncio

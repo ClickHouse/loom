@@ -981,8 +981,8 @@ async def _mark_unbuilt_modules(
     commit to the batch's, by the entry's mirror (`window_files_named`), their checksum
     files included, of which the fast tier keeps no row, as the native pass and the harness
     rebuild a module for them too (`scip_go_delta._module_file_changed`), and each of those
-    files of the batch's commit that is a link, whose change of what it leads to no diff of
-    its path shows (`go_links_at`), where that window is not empty: a row the fast tier
+    files of the batch's commit that is a link where the window changed the file it leads
+    to, which no diff of its own path shows (`go_links_changed`): a row the fast tier
     wrote before the previous move is older than the stamp, and one an earlier batch's move
     did not read, as its mirror lacked its commit and the fast tier had not written it, is
     in no later window. A change both reads miss stays unmarked: one in a window no mirror
@@ -992,8 +992,8 @@ async def _mark_unbuilt_modules(
     not marked, nor is a file below a changed `go.work` of a module above it, but where the
     read of the module layout stopped at its cap (`go_named_dirs`), nor is a file whose
     newest build read each changed manifest that reaches it as the batch's commit holds it,
-    as another module's batch of that commit does (`_built_at`), but where one of them is
-    such a link, whose own bytes do not show what the build read. A mark in force stands, but
+    as another module's batch of that commit does (`_built_at`), a link read through to the
+    file it leads to. A mark in force stands, but
     a `REVISION_MARK`, which a later move ends once the file's row ties to its commit
     (`end_tied_marks`), takes the mark at the batch's commit. The module layout is the tree
     of the batch's commit where a mirror here holds it, a module or workspace the fast
@@ -1002,7 +1002,11 @@ async def _mark_unbuilt_modules(
     The `go.work` files are read only where a `go.mod` or `go.sum` changed, and one past
     their read's cap is taken at the root. Each file costs its depth, in a thread. The
     marks are written `MARKS_PAGE` at a time."""
-    from server.code.app.index.scip_delta import go_links_at, go_named_dirs, window_files_named
+    from server.code.app.index.scip_delta import (
+        go_links_changed,
+        go_named_dirs,
+        window_files_named,
+    )
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
     from server.code.workers.scip_go_delta import _MODULE_FILES, _WORKSPACE_FILES
     from server.core.ch import own_write_reads
@@ -1025,7 +1029,6 @@ async def _mark_unbuilt_modules(
         if len(page) < MARKS_PAGE:
             break
     window: list[str] = []
-    links: set[str] = set()
     if since is None:  # the window is the same for the call in the fence
         with own_write_reads():
             entry = await repo.get_state_entry(org, ns, watermark_key_for("go")) or {}
@@ -1033,7 +1036,7 @@ async def _mark_unbuilt_modules(
         names = (*_MODULE_FILES, *_WORKSPACE_FILES)
         window = await window_files_named(org, ns, held, delta.commit, names) or []
         if held and held != delta.commit:
-            links = await go_links_at(org, ns, delta.commit)
+            links = await go_links_changed(org, ns, held, delta.commit)
             window += sorted(links - set(window))
     if not (changed or window):
         return
@@ -1051,8 +1054,7 @@ async def _mark_unbuilt_modules(
     reach = await asyncio.to_thread(
         _reaching, rowed - listed, every, modules, workspaces=workspaces, cut=cut
     )
-    built = await _built_at(repo, org, ns, delta.commit, reach, changed, links)
-    asked = sorted(set(reach) - built)
+    asked = sorted(set(reach) - await _built_at(repo, org, ns, delta.commit, reach, changed))
     prefix = f"{SCIP_STALE_PREFIX}go:"
     for start in range(0, len(asked), MARKS_PAGE):
         keys = [prefix + p for p in asked[start : start + MARKS_PAGE]]
@@ -1147,7 +1149,6 @@ async def _built_at(
     commit: str,
     reach: dict[str, frozenset[str]],
     written: list[str],
-    links: set[str],
 ) -> set[str]:
     """Of the files a manifest change reaches, each with the manifests that reach it
     (`reach`, `_reaching`), those whose newest build read each of those as `commit` holds
@@ -1157,16 +1158,14 @@ async def _built_at(
     window to `commit` left as it was. A manifest the fast tier wrote past the watermark's
     stamp (`written`) whose row holds bytes `commit` lacks (`uncovered_of`, a fast tier
     ahead of the batch) is a change no such build read, and a file it reaches is not among
-    them, nor is one a link among them reaches (`links`), whose own bytes do not show what
-    the build read. None is where no mirror here holds `commit` or a read of it fails."""
+    them. None is where no mirror here holds `commit` or a read of it fails."""
     from server.code.app.index.scip_delta import built_against, uncovered_of
     from server.core.ch import own_write_reads
 
     if not reach:
         return set()
     later = await uncovered_of(repo, org, ns, commit, sorted(set(written))) if written else set()
-    unread = later | links
-    if not (asked := {p: hits for p, hits in reach.items() if not hits & unread}):
+    if not (asked := {p: hits for p, hits in reach.items() if not hits & later}):
         return set()
     with own_write_reads():
         rows = await repo.scip_row_commits(org, ns, sorted(asked))

@@ -395,7 +395,10 @@ def _mirror(
             probes.append(tip)
         return {s for s in shas if s not in _contained(tip)}
 
-    async def blobs(git_dir: str, wanted: dict[str, set[str]]) -> dict[str, dict[str, str]]:
+    async def blobs(
+        git_dir: str, wanted: dict[str, set[str]], *, follow: bool = False
+    ) -> dict[str, dict[str, str]]:
+        assert follow  # a link reads as the file it leads to
         new = {s for s in wanted if s == FORK or CHANGED in _contained(s)}
         return {s: {p: "new" if s in new else "old" for p in ps} for s, ps in wanted.items()}
 
@@ -502,7 +505,10 @@ def _manifest_reads(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, set[str]]
     async def not_contained(git_dir: str, shas: Any, tip: str) -> set[str]:
         return set(shas) - {tip}
 
-    async def blobs(git_dir: str, wanted: dict[str, set[str]]) -> dict[str, dict[str, str]]:
+    async def blobs(
+        git_dir: str, wanted: dict[str, set[str]], *, follow: bool = False
+    ) -> dict[str, dict[str, str]]:
+        assert follow  # a link reads as the file it leads to
         reads.append({s: set(ps) for s, ps in wanted.items()})
         return {s: dict.fromkeys(ps, "same") for s, ps in wanted.items()}
 
@@ -740,6 +746,78 @@ async def test_a_go_batch_whose_layout_read_fails_waits_for_one_that_works(
     # the batch's own files, whose rows its apply may have written (`_keep_stale`)
     assert repo.writes == [("marks", {"scip_stale:go:b/y.go": C})]
     assert "b0 applied" not in repo.statuses
+
+
+@pytest.mark.asyncio
+async def test_a_go_link_counts_as_changed_where_what_it_leads_to_changed(
+    tmp_path: Path,
+) -> None:
+    """`a/go.mod` is a link to `a/module.txt`: it counts as changed from `c1` to `c2`, whose
+    edit of `module.txt` alone git reports, and not to `c3`, which changes another file, nor
+    to `c4`, which retargets it to a file of the same bytes, as the go command reads the
+    same `go.mod` there. One that leads out of the tree or to nothing counts in any window,
+    as no read here shows what it leads to."""
+    import subprocess
+
+    wt = tmp_path / "m"
+    (wt / "a").mkdir(parents=True)
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(wt), *args], check=True, capture_output=True)
+        return done.stdout.decode().strip()
+
+    def commit(message: str) -> str:
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+        return git("rev-parse", "HEAD")
+
+    git("init", "-q", "-b", "main")
+    (wt / "a" / "module.txt").write_text("module a\n")
+    (wt / "a" / "go.mod").symlink_to("module.txt")
+    (wt / "a" / "x.go").write_text("package a\n")
+    c1 = commit("c1")
+    (wt / "a" / "module.txt").write_text("module a\n\nreplace dep => ../v2\n")
+    c2 = commit("c2")
+    (wt / "a" / "x.go").write_text("package a\n//\n")
+    c3 = commit("c3")
+    (wt / "a" / "copy.txt").write_text((wt / "a" / "module.txt").read_text())
+    (wt / "a" / "go.mod").unlink()
+    (wt / "a" / "go.mod").symlink_to("copy.txt")
+    c4 = commit("c4")
+    (wt / "b").mkdir()
+    (wt / "b" / "go.mod").symlink_to("/outside.mod")
+    (wt / "go.work").symlink_to("missing.work")
+    c5 = commit("c5")
+    (wt / "a" / "x.go").write_text("package a\n")
+    c6 = commit("c6")
+    git_dir = str(wt / ".git")
+    changed = scip_delta._changed_links
+    assert await changed(git_dir, c1, c2) == {"a/go.mod"}
+    assert await changed(git_dir, c2, c3) == set()
+    assert await changed(git_dir, c3, c4) == set()
+    assert await changed(git_dir, c5, c6) == {"b/go.mod", "go.work"}
+    assert await changed(git_dir, c6, c6) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_go_link_read_that_fails_makes_the_batch_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mirror here holds the batch's commit, but its read of the links fails: the batch
+    waits for a read that works (`OrderUnread`), as it does for the window's other reads."""
+    from server.code.app.index import gitrepo
+    from server.code.app.index.entry_lock import OrderUnread
+
+    async def mirror(org: str, ns: str, commit: str) -> str:
+        return "mirror.git"
+
+    async def fails(*args: object, **kw: object) -> list[str]:
+        raise gitrepo.GitError("git cat-file rc=128")
+
+    monkeypatch.setattr(scip_delta, "_mirror_here", mirror)
+    monkeypatch.setattr(gitrepo, "missing_commits", fails)
+    with pytest.raises(OrderUnread):
+        await scip_delta.go_links_changed("o", "n", E, C)
 
 
 @pytest.mark.asyncio

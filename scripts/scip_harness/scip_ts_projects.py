@@ -1583,15 +1583,16 @@ def sources_moved(
     nor a `package.json` (`_stubbed`), which owns its generated config then: such a
     member `packages/lib/examples`, inside `@x/lib`, takes the aliases of `@x/lib`. A
     changed path the window's diff lists as added is an added one, and without `base`
-    each changed path is. A changed path that is a link at either end of the window
-    (`_relinked_at`), a link retargeted or a file turned into a link or back, moves an
-    alias wherever the rewrite takes one: the files the base resolved through it are not
-    read here. Any other edit adds or deletes nothing, and a file no resolution reaches,
-    or one it reaches after the file it takes, moves no alias."""
+    each changed path is. A path the window changes where a link lies at either end of it
+    (`_relinked_at`), a link retargeted, added or deleted, or a file turned into a link or
+    back, moves an alias where a read of the sources the rewrite takes at the head passes
+    it (`_reads_through`): the files the base resolved through it are not read here. Any
+    other edit adds or deletes nothing, and a file no resolution reaches, or one it reaches
+    after the file it takes, moves no alias."""
     deleted = frozenset(map(posix_path, deleted))
     changed = frozenset(map(posix_path, changed))
     added = _added_at(checkout, base, changed)
-    relinked = _relinked_at(checkout, base, changed - added)
+    relinked = _relinked_at(checkout, base, changed | deleted)
     if not added and not deleted and not relinked:
         return False
     if str(_HERE) not in sys.path:
@@ -1612,7 +1613,11 @@ def sources_moved(
         if pkg[1] in real  # a stub exports nothing
     }
     if relinked and aliased:
-        return True
+        read = _ReadPaths()
+        for name, pkg_dir, data in aliased.values():
+            rewrite.package_sources(name, pkg_dir, data, read)
+        if _reads_through(root, relinked, read.asked):
+            return True
     at_base = _FilesAtBase(root, added, deleted)
     return any(
         rewrite.package_sources(name, pkg_dir, data)
@@ -1631,17 +1636,47 @@ def _stubbed(member: Path) -> bool:
     )
 
 
+class _ReadPaths:
+    """The checkout as it is, as `scip_ts_paths` reads it on disk, each path a read of a
+    package's sources asks about kept (`asked`)."""
+
+    def __init__(self) -> None:
+        self.asked: set[Path] = set()
+
+    def is_file(self, path: Path) -> bool:
+        self.asked.add(path)
+        return path.is_file()
+
+    def is_dir(self, path: Path) -> bool:
+        self.asked.add(path)
+        return path.is_dir()
+
+    def entries(self, directory: Path) -> list[tuple[str, bool]]:
+        self.asked.add(directory)
+        return [(entry.name, entry.is_file()) for entry in sorted(directory.iterdir())]
+
+
+def _reads_through(root: Path, relinked: frozenset[str], asked: Iterable[Path]) -> bool:
+    """Whether a read of the paths `asked` passes one of `relinked`: a path it asks about,
+    or a name its resolution passes (`_reported_names`), is one of them, lies below one,
+    or holds one, as a directory whose entries it lists."""
+    names = {name for path in asked for name in _reported_names(path, root, root)}
+    return any(
+        n == p or n.startswith(f"{p}/") or p.startswith(f"{n}/") for p in relinked for n in names
+    )
+
+
 def _relinked_at(checkout: Path, base: str | None, changed: frozenset[str]) -> frozenset[str]:
     """The paths of `changed` that `git diff --raw` from `base` to the checkout's commit, the
-    window's head, reports as a link at either end, by the modes of its records: a link
-    retargeted in place, a file turned into a link or a link into a file, which git reports
-    as changed, not added or deleted. None without a base, where each changed path is an
-    added one (`_added_at`)."""
+    window's head, reports with a link at either end, by the modes of its records: a link
+    retargeted in place, added or deleted, or a file turned into a link or a link into a
+    file, as when a directory link gives way to a directory of that name. None without a
+    base, where each changed path is an added one (`_added_at`)."""
     if not base or not changed:
         return frozenset()
     listed = _git_out(
         checkout,
-        *("diff", "--raw", "-z", "--no-renames", "--diff-filter=MT"),
+        *("diff", "--raw", "-z", "--no-renames", "--diff-filter=ADMT"),
         *("--end-of-options", base, "HEAD"),
     )
     fields = listed.split(b"\0")

@@ -870,13 +870,13 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     Go module's is, moved the watermark to the batch's commit (`_own_window`); where the two
     hold it differently, the window's change of it, which no build of the batch's commit
     built, counts as any other. Where the window between changes a file the tier's build
-    reads beside its sources (`build_input`), or for the TypeScript tier adds or deletes a
-    path or changes a link (`gitrepo.diff_moved`), which can move a package's export where
-    the base holds a `package.json`, each file of the tier holding compiler rows that the
-    batch does not list and that the change can reach (`_reach`) is one too, as the change
-    can move its rows and leave its bytes; for the Go tier each module or workspace file
-    of the base that is a link counts as changed in a window that changes any path
-    (`_go_links`): after a late move back,
+    reads beside its sources (`build_input`; a Go module or workspace file that is a link
+    counts as changed where the file it leads to does, `_changed_links`), or for the
+    TypeScript tier adds or deletes a path or changes a link (`gitrepo.diff_moved`), which
+    can move a package's export where the base holds a `package.json`, each file of the
+    tier holding compiler rows that the batch does not list and that the change can reach
+    (`_reach`) is one too, as the change can move its rows and leave its bytes: after a
+    late move back,
     for a file the late batch wrote at the watermark's commit a change since that commit,
     and for any other a change since the kept one. Where the kept commit's build ran from
     the watermark's commit (`moved_bases_of`), the rows the late batch wrote hold at both
@@ -945,13 +945,13 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         reach_held, reach_kept = moved_held | relinked_held, moved_kept | relinked_kept
         if (reach_held or reach_kept) and not await _holds_package(git_dir, base):
             reach_held, reach_kept = set(), set()  # no export to move: `_reach`
-        if tier == "go" and (changed or since_kept):
-            links = await _go_links(git_dir, base)  # what each leads to can have changed
-            if changed:
-                changed |= links
-            if since_kept:
-                since_kept |= links
-        own_held, own_kept = await _own_window(git_dir, (held, kept, base), delta.commit)
+        if tier == "go" and changed:
+            changed |= await _changed_links(git_dir, held, base)
+        if tier == "go" and since_kept:
+            since_kept |= await _changed_links(git_dir, kept, base)
+        own_held, own_kept = await _own_window(
+            git_dir, (held, kept, base), delta.commit, links=tier == "go"
+        )
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the window {held[:12]}..{base[:12]}: {caller_text(e)}"
@@ -982,7 +982,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
 
 
 async def _own_window(
-    git_dir: str, commits: tuple[str, str, str], commit: str
+    git_dir: str, commits: tuple[str, str, str], commit: str, *, links: bool = False
 ) -> tuple[set[str], set[str]]:
     """The paths a batch's own window, from its base to `commit`, changes, to leave out of
     the window from the watermark's commit and of the one from the kept commit
@@ -991,17 +991,19 @@ async def _own_window(
     of it, as where another batch of the same build, one Go module's, moved the watermark
     to `commit`, or where the own window put back what the earlier window changed. A path
     the two commits hold differently is the earlier window's change, which no build of
-    `commit` built, and stays in that window."""
+    `commit` built, and stays in that window. With `links`, a Go module or workspace file
+    that is a link counts by what it reads (`_changed_links`), as the windows count it."""
     from server.code.app.index import gitrepo
 
+    async def changes(since: str) -> set[str]:
+        found = set(await gitrepo.diff_name_only(git_dir, since, commit, limit=sys.maxsize))
+        return found | (await _changed_links(git_dir, since, commit) if links else set())
+
     held, kept, base = commits
-    own = set(await gitrepo.diff_name_only(git_dir, base, commit, limit=sys.maxsize))
-    if not own:
+    if not (own := await changes(base)):
         return set(), set()
-    held_own = own - set(await gitrepo.diff_name_only(git_dir, held, commit, limit=sys.maxsize))
-    kept_own: set[str] = set()
-    if kept:
-        kept_own = own - set(await gitrepo.diff_name_only(git_dir, kept, commit, limit=sys.maxsize))
+    held_own = own - await changes(held)
+    kept_own = own - await changes(kept) if kept else set()
     return held_own, kept_own
 
 
@@ -1076,8 +1078,9 @@ async def _late_unbuilt(
     a build input the window changed, or for the TypeScript tier a path it added or deleted
     or a link it changed (`gitrepo.diff_moved`) where `later` holds a `package.json`, can
     reach (`_reach`, with the Go module layout where a workspace file changed,
-    `_workspace_layout`, and each Go module or workspace file of `later` that is a link
-    counted as changed, `_go_links`) is marked with `WINDOW_MARK` and that window, the mark the next
+    `_workspace_layout`, and a Go module or workspace file that is a link counted as
+    changed where the file it leads to did, `_changed_links`) is marked with `WINDOW_MARK`
+    and that window, the mark the next
     batch from `later` gives a file the late batch wrote at the watermark's commit
     (`_window_reached`), so that batch keeps it, and the batch of
     exactly that window ends it where it does not name the file, but for the Go tier
@@ -1106,7 +1109,7 @@ async def _late_unbuilt(
                 if moved and not await _holds_package(git_dir, later):
                     moved = []  # no export to move: `_reach`
             if tier == "go" and changed:
-                changed |= await _go_links(git_dir, later)  # what each leads to can have changed
+                changed |= await _changed_links(git_dir, commit, later)
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the window {commit[:12]}..{later[:12]}: {caller_text(e)}"
@@ -1175,32 +1178,44 @@ async def _tree_named(git_dir: str, commit: str, name: str, limit: int) -> list[
 _GO_BUILD_FILES = ("go.mod", "go.sum", *_GO_WORKSPACE_FILES)
 
 
-async def _go_links(git_dir: str, commit: str) -> set[str]:
-    """The `go.mod`, `go.sum`, `go.work` and `go.work.sum` files at `commit` that are
-    links: each changes when what it leads to does, with no change of its own path, and
-    the native pass and the harness build what reads one again for a change of what it
-    leads to (`scip_go_delta._linked_module_files`). The tree's modes do not say what that
-    is, so a window that changes any path counts each as changed. A diff from the empty
-    tree over their pathspecs, by its records' modes."""
+async def _changed_links(git_dir: str, since: str, commit: str) -> set[str]:
+    """The `go.mod`, `go.sum`, `go.work` and `go.work.sum` files at `commit` that are links
+    and whose read, the file each leads to in the tree, holds other bytes at `since` than
+    at `commit`, or leads out of the tree, to nothing or round in a loop at either: each
+    changes with what it leads to, with no change of its own path, as the native pass and
+    the harness read it (`scip_go_delta._linked_module_files`). The links are found by the
+    modes of a diff from the empty tree over their pathspecs, and read through
+    (`blob_ids_of` with `follow`) at both commits in one more read."""
     from server.code.app.index import gitrepo
 
     specs = (spec for name in _GO_BUILD_FILES for spec in (name, f"*/{name}"))
     records = await gitrepo.diff_raw(git_dir, _EMPTY_TREE, commit, *specs)
-    return {
+    links = {
         path
         for _, mode, _, path in records
         if mode == gitrepo.LINK_MODE and path.rpartition("/")[2] in _GO_BUILD_FILES
     }
+    if not links or since == commit:
+        return set()
+    read = await gitrepo.blob_ids_of(git_dir, dict.fromkeys((since, commit), links), follow=True)
+    return {p for p in links if not (was := read[since].get(p)) or was != read[commit].get(p)}
 
 
-async def go_links_at(org: str, ns: str, commit: str) -> set[str]:
-    """`_go_links` at `commit` by the entry's mirror: none where no mirror here holds it;
-    `OrderUnread` where its read fails, and the batch waits."""
+async def go_links_changed(org: str, ns: str, since: str, commit: str) -> set[str]:
+    """`_changed_links` from `since` to `commit` by the entry's mirror: none where no
+    mirror here holds `commit`, or where it lacks `since`, whose window no read here
+    covers; `OrderUnread` where a read of it fails, and the batch waits."""
+    from server.code.app.index import gitrepo
+
     try:
-        if git_dir := await _mirror_here(org, ns, commit):
-            return await _go_links(git_dir, commit)
+        if (git_dir := await _mirror_here(org, ns, commit)) and not await gitrepo.missing_commits(
+            git_dir, [since]
+        ):
+            return await _changed_links(git_dir, since, commit)
     except _unread_mirror() as e:
-        raise OrderUnread(f"no read of the Go links at {commit[:12]}: {caller_text(e)}") from e
+        raise OrderUnread(
+            f"no read of the Go links of {since[:12]}..{commit[:12]}: {caller_text(e)}"
+        ) from e
     return set()
 
 
@@ -1424,16 +1439,17 @@ async def built_against(
     """Of the files `reach` names, each with the files beside it that its build reads (a Go
     module's `go.mod`), those whose newest build read each of them as `commit` holds it, by
     the entry's mirror: the commit among those of the file's compiler rows (`rows`,
-    `scip_row_commits`) that contains every other one holds the same blob of each, or the
-    same absence, as `commit`. A build that applies a file writes one of its rows at its
-    commit, unchanged or not (`_apply_file`), so the file's rows are that build's. No file
-    is among them where no mirror here holds `commit` or a read of it fails (logged), nor
-    one whose rows hold a commit the mirror lacks, or none that contains the others, nor
-    one with no such file beside it or one whose name a batch read cannot carry. Files that
-    share their set of files beside them (`scip_apply._reaching` gives a module's files
-    one) are compared once per newest commit. Each newest commit is read for the files
-    beside its own files alone, and `commit` for those of them all; past `_BUILT_NAMES`
-    names, the newest commits left are not read, and no file of theirs is among them."""
+    `scip_row_commits`) that contains every other one holds the same blob of each, read
+    through a link to the file it leads to, or the same absence, as `commit`. A build that
+    applies a file writes one of its rows at its commit, unchanged or not (`_apply_file`),
+    so the file's rows are that build's. No file is among them where no mirror here holds
+    `commit` or a read of it fails (logged), nor one whose rows hold a commit the mirror
+    lacks, or none that contains the others, nor one with no such file beside it or one
+    whose name a batch read cannot carry. Files that share their set of files beside them
+    (`scip_apply._reaching` gives a module's files one) are compared once per newest commit.
+    Each newest commit is read for the files beside its own files alone, and `commit` for
+    those of them all; past `_BUILT_NAMES` names, the newest commits left are not read, and
+    no file of theirs is among them."""
     from server.code.app.index import gitrepo
 
     if not reach or not (git_dir := await _mirror_for(org, ns, commit)):
@@ -1463,7 +1479,7 @@ async def built_against(
             if (left := left - len(reads[top])) < 0:
                 break
             asked[top] = reads[top]
-        blobs = await gitrepo.blob_ids_of(git_dir, asked)
+        blobs = await gitrepo.blob_ids_of(git_dir, asked, follow=True)
     except _unread_mirror() as e:
         logger.warning(
             "compiler tier: %s: no read of the builds' manifests at %s: %s",
