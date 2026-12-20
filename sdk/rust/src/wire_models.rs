@@ -3058,6 +3058,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("exclude_tags", ""), ("tags_every", "")],
     ),
     ("memory.link", &[("reaffirm", ""), ("successor_key", "")]),
+    (
+        "memory.update",
+        &[("clear_valid_to", ""), ("valid_at", ""), ("valid_to", "")],
+    ),
+    (
+        "memory.update_by_id",
+        &[("clear_valid_to", ""), ("valid_at", ""), ("valid_to", "")],
+    ),
     ("memory.set_from_messages", &[("source_class", "")]),
     ("namespace.worklist", &[("upstream_key", "")]),
     ("run.active", &[("my_repos", ""), ("pr_number", "")]),

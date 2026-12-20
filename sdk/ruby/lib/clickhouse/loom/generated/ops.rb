@@ -638,6 +638,8 @@ module ClickHouse
         "memory.search" => { "exclude_tags" => "", "since" => "", "tags_every" => "", "until" => "" }.freeze,
         "memory.search_trace" => { "exclude_tags" => "", "tags_every" => "" }.freeze,
         "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,
+        "memory.update" => { "clear_valid_to" => "", "valid_at" => "", "valid_to" => "" }.freeze,
+        "memory.update_by_id" => { "clear_valid_to" => "", "valid_at" => "", "valid_to" => "" }.freeze,
         "memory.set_from_messages" => { "source_class" => "" }.freeze,
         "namespace.worklist" => { "upstream_key" => "" }.freeze,
         "run.active" => { "my_repos" => "", "pr_number" => "" }.freeze,

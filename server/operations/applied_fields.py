@@ -210,6 +210,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind stores the edge as a plain re-link: the call's fields and
     # the caller as its author, at to_key.
     "memory.link": {"reaffirm": "", "successor_key": ""},
+    # A server a release behind writes the revision with the row's own span: `ignored_args`
+    # alone tells.
+    "memory.update": {"clear_valid_to": "", "valid_at": "", "valid_to": ""},
+    "memory.update_by_id": {"clear_valid_to": "", "valid_at": "", "valid_to": ""},
     # The answer echoes no class: `ignored_args` alone tells.
     "memory.set_from_messages": {"source_class": ""},
     # No answer field proves it was applied: `ignored_args` alone tells.

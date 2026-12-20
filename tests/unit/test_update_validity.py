@@ -142,9 +142,28 @@ def test_an_end_before_the_stored_start_is_refused(model: type) -> None:
 
 
 @BOTH
+def test_the_last_second_the_column_holds_is_kept_and_the_next_refused(model: type) -> None:
+    # The bounds the guide names: 2^32 seconds after the epoch is the first refused.
+    last = datetime(2106, 2, 7, 6, 28, 15, tzinfo=UTC)
+    assert revised_validity(_input(model, valid_to=last), _row()) == (
+        None,
+        last.replace(tzinfo=None),
+    )
+    with pytest.raises(ValidationError, match="between 1970 and 2106"):
+        revised_validity(_input(model, valid_to=last + timedelta(seconds=1)), _row())
+    first = datetime(1970, 1, 1, tzinfo=UTC)
+    assert revised_validity(_input(model, valid_at=first), _row()) == (
+        first.replace(tzinfo=None),
+        None,
+    )
+
+
+@BOTH
 def test_a_start_after_the_stored_end_is_refused(model: type) -> None:
-    with pytest.raises(ValidationError, match="the span is empty"):
+    with pytest.raises(ValidationError, match="the span is empty") as e:
         revised_validity(_input(model, valid_at=datetime(2026, 1, 1)), _row(valid_to=END))
+    # The call sent only the start, so the refusal names it.
+    assert e.value.extra["field"] == "valid_at"
 
 
 @BOTH

@@ -459,9 +459,11 @@ recorded by then) from the version history, with what the answer covers
 
 `memory.update` and `memory.update_by_id` take `valid_at`, `valid_to` and
 `clear_valid_to`. A bound a call leaves out keeps the row's own, so a call that sends
-only `valid_to` ends the memory and changes nothing else. Leave `value` out to keep the
+only `valid_to` ends the memory and keeps its start. Leave `value` out to keep the
 text: the call writes a new version with the same text and hash, and the earlier versions
-stay readable. Use it to end a memory on the day its successor takes effect.
+stay readable. Use it to end a memory on the day its successor takes effect. The call
+writes the revision as any update does: the caller becomes its writer, and the row's
+`char_limit` is dropped unless the call sends it, so pass the row's cap to keep it.
 
 ```bash
 curl -s -X POST "$LOOM_BASE_URL/v1/memory.update" \
@@ -477,10 +479,11 @@ curl -s -X POST "$LOOM_BASE_URL/v1/memory.update" \
 `valid_to`, not both (422).
 
 A time with an offset is converted to UTC, and a time without one is read as UTC. The
-row stores whole seconds, so fractions of a second are cut. A time before 1970 or from
-2106 on answers 422, and so does a span that is empty, where the resulting `valid_to` is
-not after the resulting `valid_at`; the message names both instants and nothing is
-written. A call that sends none of the three fields keeps both bounds as they are.
+row stores whole seconds, so fractions of a second are cut. A time before
+`1970-01-01T00:00:00Z`, or at or after `2106-02-07T06:28:16Z`, answers 422, and so does a
+span that is empty, where the resulting `valid_to` is not after the resulting `valid_at`;
+the message names both instants and nothing is written. A call that sends none of the
+three fields keeps both bounds as they are.
 
 ## Tags, entities and files
 

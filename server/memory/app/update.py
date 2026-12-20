@@ -727,10 +727,12 @@ def revised_validity(input: Any, existing: MemoryRow) -> dict[str, datetime | No
     valid_at = bound(input.valid_at, existing.valid_at)
     valid_to = None if input.clear_valid_to else bound(input.valid_to, existing.valid_to)
     if valid_at is not None and valid_to is not None and valid_to <= valid_at:
+        # Name the bound the call sent: a start alone past the stored end is the start's fault.
+        moved = "valid_at" if input.valid_to is None and input.valid_at is not None else "valid_to"
         raise ValidationError(
             f"the span is empty: valid_to ({valid_to.isoformat()}Z) must be after "
             f"valid_at ({valid_at.isoformat()}Z)",
-            field="valid_to",
+            field=moved,
         )
     return {"valid_at": valid_at, "valid_to": valid_to}
 

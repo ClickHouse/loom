@@ -11768,6 +11768,19 @@ in ClickHouse as before.
      and `tests/unit/test_knowledge_literal_leg.py` check N's side, and the mixed-version
      gate checks the filters and `phrase` across both builds (`literal_filters_across`).
 
+561. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+     and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
+     nothing new stored: the columns exist). N writes the new version with the span the
+     call asks for. N-1 names the three fields in `ignored_args` and writes the same new
+     version with the row's own span, so a call meant to end a memory leaves it open on
+     N-1. The Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied error when
+     the call set one (`APPLIED_FIELDS`); a call through MCP `loom_op` passes no SDK, and
+     its caller reads `ignored_args` and sends the call again, which N applies. A call
+     that sends none of the fields writes the same row on both builds. After a rollback
+     N-1 ignores the fields again; versions N wrote keep their span and read as any
+     version with that span. `tests/unit/test_update_validity.py` and
+     `tests/unit/test_memory_update_by_key.py` check N's side.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
