@@ -200,9 +200,10 @@ VER: Final = "doc_version < " + _FLOOR % "vers"
 PVER: Final = "version < " + _FLOOR % "pvers"
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # Tables with no revision column (knowledge_ingestions written before revisions read 0):
-# only a whole purge deletes their rows, so a purge below a live head's revision keeps
-# the live document's ingestions, marks, links, drafts and the decision proposals that
-# quote it.
+# only a whole purge deletes their rows. A purge below a live head's revision keeps the
+# live document's ingestions, marks, links and drafts, and every decision proposal that
+# quotes the address, one mined from a purged revision too: a proposal stores no
+# revision.
 WHOLE_ONLY: Final = (
     "loom.knowledge_ingestions",
     "loom.document_open_marks",

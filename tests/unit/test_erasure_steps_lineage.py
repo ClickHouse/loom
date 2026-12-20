@@ -280,7 +280,7 @@ async def test_the_users_documents_are_bound_a_form_field_at_a_time() -> None:
     """A user with more documents than one form field carries: one count a slice, each
     with the user's id, and every slice fits the field."""
     docs = [{"h": 2**63 + i} for i in range(10_000)]
-    ch = RecordingCH().on("AS h FROM loom.documents", docs)
+    ch = RecordingCH().on("AS h FROM (SELECT namespace, source_uri FROM loom.documents", docs)
     ch.on("count() AS n FROM loom.decision_proposals", [{"n": 0}])
     assert await steps_lineage.delete_proposals_by_user("o", "u", ch=ch) == 0
     counts = ch.statements("count() AS n FROM loom.decision_proposals")

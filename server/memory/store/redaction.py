@@ -57,7 +57,10 @@ the text of a version, and what this module scrubs:
     with the changes its source stated, and is deleted with it. The purge finds a
     proposal by that record only: no path accepts a proposal yet, and the one that makes
     an accepted proposal's record the key's new record must also find the proposal by
-    the record it became.
+    the record it became. No path stores a proposal yet either, and the one that does
+    must let a privacy purge below a live revision reach the proposals quoting a purged
+    revision (`document_purge.WHOLE_ONLY` keeps them), for example by storing the quoted
+    `doc_revision` and adding the table to `document_purge._FLOORED`.
   loom.memory_suggestions, a link or kind suggestion bound to the redacted version at
     either end: its `reason` and `quote` copy or paraphrase that text. A pending one gets
     a `dropped` version with both blanked, and every older version that still holds
