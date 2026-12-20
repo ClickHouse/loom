@@ -7448,7 +7448,7 @@
         "outbound_hosts_allowlist": {
           "default": "",
           "type": "string",
-          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are listed too."
+          "description": "Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are listed too, and an approved live source's hosts are listed for its org's live calls, even once removed here."
         },
         "outbound_hosts_mode": {
           "default": "off",

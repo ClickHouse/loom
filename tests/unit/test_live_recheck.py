@@ -2,8 +2,9 @@
 """Checking a stored live source again (`sources.recheck`, `live.source.check`): the golden
 item stays as approval left it, a failed run keeps the passing check's time and the stored
 objects, tells the owners' inbox on every run and audits only the turn to refused, a run
-cut at its bound writes only when it ran, and a registration changed under the check, or
-removed before it, is left as it is."""
+cut at its bound writes only when it ran, a registration changed under the check, or
+removed before it, is left as it is, and under `enforce` no check runs before the process
+reads the approved live hosts."""
 
 from __future__ import annotations
 
@@ -14,11 +15,12 @@ from typing import Any
 
 import pytest
 
-from server.core.errors import NotFoundError, ValidationError
+from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
 from server.live.api.models_sources import LiveSourceCheckInput
-from server.live.app import notices
+from server.live.app import egress_hosts, notices
 from server.live.app import sources as handlers
 from server.memory.app import reminders
+from server.settings import settings
 from server.tasks.app.inbox_notices import InboxNotice
 from tests.unit.test_live_sources import _GOLDEN, _T, Store, store  # noqa: F401 — fixture reuse
 
@@ -154,6 +156,23 @@ async def test_check_answers_the_verdict_without_a_notice(store: Store, told: To
     assert out.check_state == "refused" and out.serving == "refused"
     failing = [c.code for c in out.checks or [] if not c.ok]
     assert failing == ["readonly"] and told == Told()
+
+
+async def test_under_enforce_no_check_runs_before_the_approved_hosts_are_read(
+    store: Store, told: Told, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Item 1 would refuse a host only the unread hosts list, and the refused state would
+    # stand until the next re-check.
+    _ready(store)
+    written = len(store.rows)
+    monkeypatch.setattr(egress_hosts, "_read", False)
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    with pytest.raises(BackendUnavailableError) as e:
+        await handlers.handle_check(
+            LiveSourceCheckInput(org="acme", namespace="team", name="events")
+        )
+    assert e.value.extra["retry_after_s"] == 30
+    assert len(store.rows) == written and store.connects == [] and told == Told()
 
 
 async def test_check_of_a_missing_source_is_not_found(store: Store) -> None:

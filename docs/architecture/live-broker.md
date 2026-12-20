@@ -423,11 +423,11 @@ its golden item does not stand, after a move to another target.
 
 `live.source.approve` takes the digest, never the text. It reads the pending rows back,
 refuses them unless they still give the digest, parses them again against the
-registration's limits as they are now, vets the host and every replica host as item 1
-does (a refusal fails item 1), and runs the golden check (item 12,
-`checklist.check_spec`) before it takes the namespace's claim: each operation's statement,
-bound to its golden parameters, runs as `SELECT * FROM (<statement>) LIMIT 0` on one
-connection to the pinned host, `limits.max_in_flight` at once, each statement bounded at
+registration's limits as they are now, and runs the golden check (item 12,
+`checklist.check_spec`) before it takes the namespace's claim. The check first vets the
+host and every replica host as item 1 does (a refusal fails item 1); then each operation's
+statement, bound to its golden parameters, runs as `SELECT * FROM (<statement>) LIMIT 0` on
+one connection to the pinned host, `limits.max_in_flight` at once, each statement bounded at
 10 s and the check at 60 s (`APPROVE_CHECK_S`, below the op's 90 s client timeout), with
 the `log_comment` `{"loom_check": 12, "op": "<id>"}`. The header it answers must equal the
 declared columns. A failure names the operation and a fixed class, `columns_mismatch` with
@@ -464,7 +464,11 @@ behind the others due. A worker run that turns a registration refused writes a
 `live.source.notice` audit row, and each worker run that reads it refused, when its
 namespace names a reminder inbox, sends a `live.source.refused` inbox event, stored once
 per registration and UTC day, so a notice a failed read or delivery lost goes out on a
-later run.
+later run. Under `enforce`, a process that has not read the approved live hosts yet runs
+no re-check: item 1 would refuse a host only they list, and the refused state would stand
+until the next run, so the pass checks nothing and `live.source.check` answers
+`BACKEND_UNAVAILABLE` with a 30 s wait
+([approved live hosts](security.md#approved-live-hosts)).
 
 `registrations.serving_state` is the one rule for whether a registration serves, read by
 the broker's classify step and by `live.source.list` (`serving`, `check_expires_at`): a

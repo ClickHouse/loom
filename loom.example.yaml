@@ -6824,8 +6824,9 @@ settings:
   # http_client_max_keepalive_connections: 20
 
   # Hosts outbound calls may reach under outbound_hosts_mode, comma-separated: a host, a
-  # .suffix (a domain and its subdomains) or a CIDR; endpoint settings' URL hosts are
-  # listed too. [live]
+  # .suffix (a domain and its subdomains) or a CIDR. Endpoint settings' URL hosts are
+  # listed too, and an approved live source's hosts are listed for its org's live calls,
+  # even once removed here. [live]
   # outbound_hosts_allowlist: ""
 
   # off: no check. report: a call to an unlisted host is logged and sent. enforce: it is

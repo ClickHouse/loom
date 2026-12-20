@@ -68,8 +68,10 @@ async def test_an_approved_host_is_listed_for_its_org_on_every_process(
         assert approved.status_code == 200, approved.text[:800]
         assert approved.json()["check_state"] == "ready"
 
-        # Another process, which has not read the store since: enforce refuses the host.
+        # Another process, which read the store before the approval and not since:
+        # enforce refuses the host.
         hosts.set_approved_hosts({})
+        monkeypatch.setattr(egress_hosts, "_read", True)
         _mode(monkeypatch, "enforce", "api.example.com")
         checked = await post(served, admin, "live.source.check", where)
         assert checked.status_code == 200, checked.text[:800]

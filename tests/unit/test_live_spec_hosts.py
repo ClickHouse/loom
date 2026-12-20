@@ -2,8 +2,8 @@
 """What setting a live source's spec answers about the outbound hosts its approval adds,
 and what an approval lists: `live.source.set_spec` answers the source's hosts the outbound
 host check does not list for its org's live calls (none under `enforce`), an approval vets
-every one of them first, and once `live.source.approve` commits, the approving process
-lists them for that org's live calls alone."""
+every one of them once before the golden check connects, and once `live.source.approve`
+commits, the approving process lists them for that org's live calls alone."""
 
 from __future__ import annotations
 
@@ -89,6 +89,19 @@ async def test_an_approval_lists_its_hosts_for_its_orgs_live_calls_on_this_proce
         "db.example.com is not on the outbound host allowlist (outbound_hosts_mode=enforce)",
         "",
     )
+
+
+async def test_an_approval_vets_each_host_of_the_source_once(
+    store: Store, ch: SpecCH, golden: Golden
+) -> None:
+    store.seed(check_items=_PASSED, replica_hosts=["db2.example.com"])
+    await handlers.handle_set_spec(_set())
+    before = len(store.vetted)
+    await handlers.handle_approve(_approve())
+    assert sorted(store.vetted[before:]) == [
+        ("acme", "db.example.com"),
+        ("acme", "db2.example.com"),
+    ]
 
 
 async def test_under_enforce_an_approval_refuses_an_unlisted_replica_host_and_lists_none(

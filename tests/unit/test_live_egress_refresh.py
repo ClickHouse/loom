@@ -1,6 +1,7 @@
 """Every process reads the hosts of each org's live sources whose spec is approved into
 the outbound host check: the first read before the process serves, a read replaces them,
-a failed read keeps the last ones, and every read is tagged."""
+a failed read keeps the last ones, every read is tagged, and under `enforce` the hosts
+read as unread until a read succeeds."""
 
 from __future__ import annotations
 
@@ -13,11 +14,13 @@ import pytest
 from server.core import hosts
 from server.core.ch import current_query_tag
 from server.live.app import egress_hosts, registrations
+from server.settings import settings
 
 
 @pytest.fixture(autouse=True)
 def _no_hosts_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(hosts, "_approved", {})
+    monkeypatch.setattr(egress_hosts, "_read", False)
 
 
 async def test_a_read_installs_what_the_store_holds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,3 +78,25 @@ async def test_the_first_read_lands_before_the_refresher_returns_and_the_loop_re
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert tags[:2] == ["live.egress_hosts_refresh"] * 2
+
+
+async def test_under_enforce_the_hosts_are_unread_until_a_read_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def failing(ch: Any = None) -> dict[str, frozenset[str]]:
+        raise ConnectionError("refused")
+
+    async def empty(ch: Any = None) -> dict[str, frozenset[str]]:
+        return {}
+
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "report")
+    assert not egress_hosts.unread()  # report refuses no host
+    monkeypatch.setattr(settings, "outbound_hosts_mode", "enforce")
+    assert egress_hosts.unread()
+    monkeypatch.setattr(registrations, "approved_hosts", failing)
+    await egress_hosts.refresh()
+    assert egress_hosts.unread()
+    # A read that finds no approved host still reads them.
+    monkeypatch.setattr(registrations, "approved_hosts", empty)
+    await egress_hosts.refresh()
+    assert not egress_hosts.unread()
