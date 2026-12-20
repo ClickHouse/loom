@@ -468,11 +468,7 @@ async def _reconcile(
     if store == "clickhouse":
         await _print_republication(after)
     if not apply:
-        with _timed(steps, "source_cleanup"):
-            failed = await _private_sources(ch, apply=False, restored=store)
-        if store == "postgres" and not failed:
-            await _source_requests(after, apply=False, ch=ch, steps=steps)
-        return failed
+        return await _dry_run(ch, store, after, steps)
     from server.code.app.index import repo_registry
 
     await _code_repos_mirror(ch, steps)
@@ -508,6 +504,9 @@ async def _reconcile(
         [*erasures, *still_open], point, steps
     ):
         return 1
+    # Before the erasures: a replay runs beside the legal holds the restored store holds.
+    if not await _legal_holds(ch, store, apply=True, steps=steps):
+        return 1
     failed = await _erasures(store, point, erasures, still_open, steps)
     failed += await _index_reset(steps)
     if store == "clickhouse":
@@ -541,6 +540,19 @@ async def _reconcile(
     offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
     return max(shared, offloads, conversations)
+
+
+async def _dry_run(ch: Any, store: Restored, after: datetime, steps: list[StepTime]) -> int:
+    """What a dry run lists past the erasures and redactions: the source cleanup, after a
+    Postgres restore the sources to list in full again, and the legal holds the restored
+    store is behind on. Its exit code."""
+    with _timed(steps, "source_cleanup"):
+        failed = await _private_sources(ch, apply=False, restored=store)
+    if store == "postgres" and not failed:
+        await _source_requests(after, apply=False, ch=ch, steps=steps)
+    if not await _legal_holds(ch, store, apply=False, steps=steps):
+        return 1
+    return failed
 
 
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
@@ -787,6 +799,36 @@ async def _copy_refusals_back(
             return False
         step.rows = copied
         print(f"  refusal rows in ClickHouse's twin: {copied}, each copied where missing")
+    return True
+
+
+async def _legal_holds(ch: Any, store: Restored, *, apply: bool, steps: list[StepTime]) -> bool:
+    """The restored store brought up to the other's newer row of each legal hold, before
+    any erasure runs again: after a ClickHouse restore the recorded rows ClickHouse lacks
+    or holds at an older version are inserted there, after a Postgres restore the
+    ClickHouse rows the record lacks or holds at an older version are recorded
+    (`server.knowledge.app.legal_holds_boot`). The dry run lists them. False, with the
+    failure printed, when they were not all brought forward; then nothing else runs."""
+    from server.erasure.store import org_deletions
+    from server.knowledge.app import legal_holds_boot
+
+    with _timed(steps, "legal_holds") as step:
+        if store == "clickhouse":
+            found = await _run_entry(legal_holds_boot.write_back(ch, apply=apply))
+        else:
+            found = await _run_entry(
+                legal_holds_boot.record_behind(ch, org_deletions.past_batches, apply=apply)
+            )
+        if found == "failed":
+            print(
+                "loom reconcile: the legal holds were not brought forward, and no erasure "
+                "was run again; run again",
+                file=sys.stderr,
+            )
+            return False
+        step.rows = len(found.behind)
+        for line in legal_holds_boot.lines(found, store, apply=apply):
+            print(line)
     return True
 
 

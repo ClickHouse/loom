@@ -6652,7 +6652,8 @@ in ClickHouse as before.
      `heads_copied:knowledge_source_retirements` and
      `heads_copied:knowledge_source_exclusions`, the retirement queue's and the exclusion
      lists' copies (rule 460), `heads_copied:record_schemas`, the record schemas' copy (rule
-     487), `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
+     487), `heads_copied:legal_holds`, the legal holds' copy into their record (rule 546),
+     `shared_copy` and `shared_unpartition`, which copy each shared copy's newest
      `loom.shared` row into its Postgres head, then rebuild `loom.shared` without its
      partition key, and `table_copied:instances`, which copies every process's heartbeat
      row, stopped and old ones too, before the first beat and keeps the KeeperMap. A step
@@ -11367,20 +11368,27 @@ in ClickHouse as before.
      `tests/integration/test_document_drafts.py` check N's side; the mixed-version gate
      does not check this rule.
 
-546. **The time of a knowledge head's first commit** (`first_committed_at` on
-     `loom.knowledge_heads`, Postgres migration `127_knowledge_head_first_commit.sql`):
-     no build writes the column. Each insert of a head names its columns, so a head
-     either build inserts takes the column's default, the time of that insert, and no
-     commit of either build sets it; a head stored before the column reads the time the
-     column was added. N-1 reads a head by named columns and serves on N's schema as
-     before. After a ClickHouse restore N's replay of a completed namespace erasure
-     reads the column to record the held heads a delivery still owes that the erasure
-     covered ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)). The
-     reconcile runs on one build with every server stopped, and a rollback needs no
-     step. `tests/unit/test_knowledge_pg_commit.py` checks that no insert or commit of
-     a head names the column, and `tests/integration/test_restore_reconcile.py` N's
-     read; `scripts/gates/mixed_version.py` starts no Postgres, so the mixed-version
-     gate does not check this rule.
+546. **The record of the legal holds** (Postgres `loom.legal_holds`, migration
+     `124_legal_holds.sql`; the one-time step `heads_copied:legal_holds`; no ClickHouse
+     migration, no wire field): under the Postgres authority every hold write of N
+     inserts its ClickHouse row and then records it in Postgres, the higher version kept,
+     and every hold read stays on ClickHouse. N's first boot runs the step
+     `heads_copied:legal_holds`, which records each hold's newest ClickHouse row, leaves
+     out the rows of an org whose deletion has passed its Postgres batches, and leaves
+     the ClickHouse rows in place; a hold of an org or namespace whose name Postgres
+     cannot store is left out and logged, and stays read from ClickHouse like every
+     hold. The first pass of the release leg records what a hold
+     write left behind: each pass records the newest ClickHouse row of a hold the record
+     lacks or holds at an older version. N-1 writes a hold to ClickHouse alone: N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process writes a
+     hold beside N. Under the ClickHouse authority N writes no record and reads none. A
+     missing or older record never moves a hold back: the reconcile inserts into
+     ClickHouse only a recorded row with a higher version than ClickHouse holds. A
+     rollback is the full stop's restore: N-1 ignores the Postgres table.
+     `tests/unit/test_legal_holds_record.py`, `tests/unit/test_hold_release_leg.py`,
+     `tests/unit/test_restore_reconcile.py` and
+     `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 547. **A namespace erasure beside a legal hold deletes the Postgres rows of the originals
      it erased** (`pg_document_catalog.delete` under the Postgres authority; no migration,
@@ -11397,6 +11405,21 @@ in ClickHouse as before.
      `tests/integration/test_document_catalog_pg.py` and
      `tests/integration/test_restore_reconcile.py` check N's side; the mixed-version gate
      does not check this rule.
+
+548. **The time of a knowledge head's first commit** (`first_committed_at` on
+     `loom.knowledge_heads`, Postgres migration `127_knowledge_head_first_commit.sql`):
+     no build writes the column. Each insert of a head names its columns, so a head
+     either build inserts takes the column's default, the time of that insert, and no
+     commit of either build sets it; a head stored before the column reads the time the
+     column was added. N-1 reads a head by named columns and serves on N's schema as
+     before. After a ClickHouse restore N's replay of a completed namespace erasure
+     reads the column to record the held heads a delivery still owes that the erasure
+     covered ([erasures and legal holds](legal-holds.md#erasures-and-legal-holds)). The
+     reconcile runs on one build with every server stopped, and a rollback needs no
+     step. `tests/unit/test_knowledge_pg_commit.py` checks that no insert or commit of
+     a head names the column, and `tests/integration/test_restore_reconcile.py` N's
+     read; `scripts/gates/mixed_version.py` starts no Postgres, so the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 
