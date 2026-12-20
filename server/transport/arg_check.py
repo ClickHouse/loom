@@ -144,6 +144,7 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "text": ("addition",),  # working_memory.append
     "limit": ("top_k",),  # tracker.similar
     "key_prefix": ("prefix",),  # memory.list
+    "phrase": ("contains",),  # search.query, whose `contains` replaced it
 }
 # Prefixes a model adds to a field's name that the field itself leaves off
 # ("memory_keys" for ApplyTarget.keys, "key_prefix" for prefix).

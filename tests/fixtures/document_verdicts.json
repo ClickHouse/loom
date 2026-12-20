@@ -474,6 +474,111 @@
       ]
     },
     {
+      "name": "rewritten, names removed for the attribution opt-out",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.rewritten",
+          "actor": "process:attribution-opt-out",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "cause": "attribution_opt_out",
+            "pass_id": "oo_4b7e19c2d05a",
+            "turns": 3,
+            "participants": 1,
+            "retitled": false
+          }
+        }
+      ],
+      "sentence": "People on the attribution opt-out list were renamed Participant in it on {when}; their words stay.",
+      "timeline": [
+        {
+          "label": "Names removed for the attribution opt-out",
+          "actor": "attribution-opt-out (process)",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "rewritten for the attribution opt-out, a participant who never spoke",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.rewritten",
+          "actor": "process:attribution-opt-out",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "cause": "attribution_opt_out",
+            "pass_id": "oo_4b7e19c2d05a",
+            "turns": 0,
+            "participants": 1,
+            "retitled": false
+          }
+        }
+      ],
+      "sentence": "People on the attribution opt-out list were removed from its participant list on {when}.",
+      "timeline": [
+        {
+          "label": "Names removed for the attribution opt-out",
+          "actor": "attribution-opt-out (process)",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
+      "name": "an attribution opt-out's rewrite, then its purge of the older versions",
+      "rows": [
+        {
+          "ts": "2026-12-03T14:12:30Z",
+          "event_type": "knowledge.document.purged",
+          "actor": "process:attribution-opt-out",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "purge_cause": "attribution_opt_out",
+            "pass_id": "oo_4b7e19c2d05a"
+          }
+        },
+        {
+          "ts": "2026-12-03T14:12:00Z",
+          "event_type": "knowledge.document.rewritten",
+          "actor": "process:attribution-opt-out",
+          "namespace": "legal",
+          "subject": {
+            "address_sha256": "5a751dbdcb7220597c17667c74d095d9746221ee017cdfae104f54f4da3fca8d",
+            "cause": "attribution_opt_out",
+            "pass_id": "oo_4b7e19c2d05a",
+            "turns": 3,
+            "participants": 1,
+            "retitled": false
+          }
+        }
+      ],
+      "sentence": "Older versions of it were deleted for good for the attribution opt-out on {when}, pass oo_4b7e19c2d05a.",
+      "timeline": [
+        {
+          "label": "Purged",
+          "actor": "attribution-opt-out (process)",
+          "cause": "attribution opt-out",
+          "item_type": "",
+          "item_time": ""
+        },
+        {
+          "label": "Names removed for the attribution opt-out",
+          "actor": "attribution-opt-out (process)",
+          "cause": "",
+          "item_type": "",
+          "item_time": ""
+        }
+      ]
+    },
+    {
       "name": "a waiting erasure finished",
       "rows": [
         {

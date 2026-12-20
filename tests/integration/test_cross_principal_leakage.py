@@ -11039,6 +11039,64 @@ async def test_a_copy_s_origin_reaches_only_a_caller_its_access_list_admits(
     assert board not in elsewhere.text and "file-1" not in elsewhere.text
 
 
+async def test_the_literal_leg_serves_and_counts_no_copy_its_access_list_leaves_out(
+    control_plane_url, mint_test_token
+) -> None:
+    """A mirrored copy holds `x-ab-12`, and its access list names its owner alone. Fails
+    when a search whose query names the identifier, under `literal: "auto"`, serves the
+    copy to a viewer the list leaves out, or counts it in that viewer's `hits`, `trimmed`
+    or `withheld`, on `search.query` or on `knowledge.search`. The control: the owner is
+    served the copy as a literal match, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, ns = unique_org("leak-literal"), f"team-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.install(
+            org, ns, f"{nonce} rollout notes for x-ab-12", AccessList(owner="source-owner")
+        )
+    at = {"org": org, "namespace": ns, "namespace_scope": "this", "coverage": "full"}
+    asked = {**at, "query": "where is x-ab-12 rolled out", "literal": "auto"}
+    bodies = {"search.query": {**asked, "sections": ["knowledge"]}, "knowledge.search": asked}
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str, op: str) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+        r = _post(control_plane_url, token, op, bodies[op])
+        assert r.status_code == 200, r.text[:300]
+        answer = r.json()
+        hits = answer["knowledge"]["results"] if op == "search.query" else answer["results"]
+        return r.text, hits, answer["coverage"]
+
+    def documents(coverage: dict[str, Any]) -> dict[str, Any]:
+        (leg,) = [leg for leg in coverage["legs"] if leg["leg"] == "knowledge"]
+        return dict(leg)
+
+    owner, outsider = person("source-owner"), person("outsider")
+    for op in bodies:
+        _text, hits, coverage = search(owner, op)
+        (hit,) = [h for h in hits if nonce in h["content"]]
+        assert "literal" in hit["matched_by"], (op, hit["matched_by"])
+        assert documents(coverage)["literal"] == "first", (op, coverage)
+        text, hits, coverage = search(outsider, op)
+        assert hits == [] and nonce not in text, (op, text[:300])
+        leg = documents(coverage)
+        assert (leg.get("hits", 0), leg["literal"]) == (0, "none"), (op, leg)
+        assert (coverage["trimmed"], coverage["withheld"]) == ({}, {}), (op, coverage)
+
+
 async def test_a_chat_hit_names_no_author_outside_the_passage_it_cites(
     control_plane_url, mint_test_token
 ) -> None:

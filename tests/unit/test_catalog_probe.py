@@ -152,7 +152,7 @@ class _Run:
             if input.query in self.noted:  # as `source_access.prepare` notes unread evidence
                 degradations.partial("knowledge", "mirror_unread")
             # A search always ranks some copy: a far one answers nothing.
-            hit = SimpleNamespace(similarity=found, keys_matched=False)
+            hit = SimpleNamespace(similarity=found, keys_matched=False, matched_by=[])
             return SimpleNamespace(results=[hit])
 
         async def fleet() -> bool:
@@ -334,7 +334,7 @@ def test_a_probe_body_reads_back_whole() -> None:
 
 def test_a_hit_answers_when_it_is_close_or_an_exact_key_match() -> None:
     def hit(similarity: float, keys: bool = False) -> Any:
-        return SimpleNamespace(similarity=similarity, keys_matched=keys)
+        return SimpleNamespace(similarity=similarity, keys_matched=keys, matched_by=[])
 
     assert knowledge_search.answered([hit(0.05), hit(0.9)])
     assert knowledge_search.answered([hit(0.0, keys=True)])
