@@ -594,6 +594,11 @@ P_KEPT: tuple[Kept, ...] = (
                 "knowledge_source_archive_imports",
             ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
+            *_seq(
+                "erasure.store.steps_lineage.delete_proposals_by_user",
+                "decision_proposals",
+                "documents",
+            ),
             # the legal holds the steps work beside
             *_seq("erasure.store.steps_held._read", "legal_holds"),
             *_seq("erasure.store.steps_discussion_turns._user_keys", "discussion_turns"),

@@ -185,6 +185,7 @@ USER_DOCS_SUBQ = (
 # finds it after the documents step deleted the user's documents; USER_DOCS_SUBQ reads
 # every version (no FINAL) while they exist, so a document the user wrote and another
 # writer replaced, or an edge written before `doc_user_id` was known, still counts.
+# A read predicate: a step reads the keys it matches and mutates by those.
 USER_DOC_EDGE_MATCH = (
     f"(doc_user_id = {{uid:String}} OR (doc_namespace, source_uri) IN {USER_DOCS_SUBQ})"
 )

@@ -59,6 +59,18 @@ _KEY_COLUMNS: Final = "namespace, agent, user_id, session_id, memory_key, doc_na
 _KEY: Final = f"({_KEY_COLUMNS})"
 _KEYS: Final = "{keys:Array(Tuple(String, String, String, String, String, String, String))}"
 _CROSS: Final = "doc_namespace IN {ns:Array(String)} AND namespace NOT IN {ns:Array(String)}"
+# A proposal's sort key below `org`: what a user delete reads and binds.
+_PROPOSAL_KEY: Final = ("namespace", "agent", "user_id", "session_id", "memory_key", "proposal_id")
+_PROPOSAL_KEY_COLUMNS: Final = ", ".join(_PROPOSAL_KEY)
+_PROPOSAL_KEYS_IN: Final = (
+    f"({_PROPOSAL_KEY_COLUMNS}) IN"
+    " {keys:Array(Tuple(String, String, String, String, String, String))}"
+)
+# The proposals quoting a document the user wrote, in key order: a step run again over the
+# same proposals cuts the same slices, so it finds a delete of its own still pending by tag.
+_USER_PROPOSALS: Final = f"""SELECT DISTINCT {_PROPOSAL_KEY_COLUMNS} FROM loom.decision_proposals
+    WHERE org = {{org:String}} AND {USER_DOC_EDGE_MATCH}
+    ORDER BY {_PROPOSAL_KEY_COLUMNS}"""
 # No expression reads a column, so REPLACE shadows nothing (`steps_principals`' form). The
 # speaker of an edge's outcome quote and its person keys go with the quotes.
 _STAMP: Final = (
@@ -251,7 +263,17 @@ async def delete_proposals_by_namespace(
 
 async def delete_proposals_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
     """Every version of the proposals quoting a document the user wrote: a proposal is
-    mined text, and its reviewer's act lives in the reviews."""
-    return await delete_scoped(
-        PROPOSALS, org=org, scope_where=USER_DOC_EDGE_MATCH, params={"uid": user_id}, ch=ch
-    )
+    mined text, and its reviewer's act lives in the reviews. The proposals are read, then
+    deleted by sort key, a slice at a time: keys and not the user's document addresses,
+    since one read covers both arms of the match and only a proposal that exists costs a
+    statement. Answers the versions deleted, each counted once: a key is in one slice."""
+    client = ch or _default_client()
+    with own_write_reads():
+        rows = await client.query_all(_USER_PROPOSALS, {"org": org, "uid": user_id})
+    keys = [tuple(str(r[c]) for c in _PROPOSAL_KEY) for r in rows]
+    deleted = 0
+    for part in ch_params.chunks(keys):
+        deleted += await delete_scoped(
+            PROPOSALS, org=org, scope_where=_PROPOSAL_KEYS_IN, params={"keys": part}, ch=client
+        )
+    return deleted

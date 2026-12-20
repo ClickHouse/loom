@@ -274,3 +274,117 @@ async def test_a_namespace_repair_deletes_and_scrubs_up_to_the_census(ch: _Hooke
         ("docs", "decision:new", ""),
         ("trunk", "decision:k", "erasure"),
     ]
+
+
+class _Sent(_Hooked):
+    """Keeps every statement sent to execute, with the values it bound."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, sql: str, params: Any = None, *, settings: Any = None) -> None:
+        self.sent.append((sql, dict(params or {})))
+        await super().execute(sql, params, settings=settings)
+
+    def deletes(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(sql, bound) for sql, bound in self.sent if sql.split()[0] == "DELETE"]
+
+
+@pytest.fixture
+def proposals(tmp_path: Path) -> _Sent:
+    return _Sent(tmp_path, ddl("decision_proposals"), ddl("documents"))
+
+
+_PROPOSE = (
+    "INSERT INTO loom.decision_proposals (org, namespace, agent, memory_key, proposal_id,"
+    " doc_namespace, source_uri, doc_user_id, quotes, state, version) "
+)
+
+
+async def _propose(ch: Any, proposal_id: str, uri: str, uploader: str, **over: Any) -> None:
+    await ch.execute(
+        _PROPOSE + "VALUES ({org:String}, 'trunk', {agent:String}, 'decision:k', {id:String},"
+        " 'docs', {uri:String}, {uploader:String}, '[\"ship it now\"]', 'pending', {v:UInt64})",
+        {"org": "o", "agent": AGENT, "id": proposal_id, "uri": uri, "uploader": uploader, "v": V1}
+        | over,
+    )
+
+
+async def _wrote(ch: Any, uri: str, user_id: str) -> None:
+    await ch.execute(
+        "INSERT INTO loom.documents (org, namespace, source_uri, user_id) VALUES"
+        " ('o', 'docs', {uri:String}, {uid:String})",
+        {"uri": uri, "uid": user_id},
+    )
+
+
+async def _left(ch: Any) -> list[tuple[str, str]]:
+    rows = await ch.query_all(
+        "SELECT org, proposal_id FROM loom.decision_proposals ORDER BY org, proposal_id"
+    )
+    return [(r["org"], r["proposal_id"]) for r in rows]
+
+
+@local
+async def test_a_user_delete_takes_the_proposals_of_both_arms_by_bound_keys(
+    proposals: _Sent,
+) -> None:
+    """Every version of a proposal stamped with the user and of one that only a document
+    the user wrote names goes, each counted once; another user's and another org's stay.
+    No delete holds a subquery, and a run that reads no proposal sends nothing."""
+    await _propose(proposals, "stamped", "doc.md", "u")
+    await _propose(proposals, "stamped", "doc.md", "u", v=V1 + 1)
+    await _wrote(proposals, "doc.md", "u")  # the same proposal through both arms
+    await _propose(proposals, "unstamped", "old.md", "")
+    await _wrote(proposals, "old.md", "u")
+    await _propose(proposals, "theirs", "theirs.md", "v")
+    await _wrote(proposals, "theirs.md", "v")
+    await _propose(proposals, "elsewhere", "doc.md", "u", org="o2")
+    assert await steps_lineage.delete_proposals_by_user("o", "u", ch=proposals) == 3
+    assert await _left(proposals) == [("o", "theirs"), ("o2", "elsewhere")]
+    (delete,) = proposals.deletes()
+    assert "SELECT" not in delete[0]
+    assert sorted(key[5] for key in delete[1]["keys"]) == ["stamped", "unstamped"]
+    sent = len(proposals.sent)
+    assert await steps_lineage.delete_proposals_by_user("o", "u", ch=proposals) == 0
+    assert len(proposals.sent) == sent
+
+
+@local
+async def test_a_user_delete_of_more_keys_than_a_field_holds_goes_a_slice_at_a_time(
+    proposals: _Sent,
+) -> None:
+    """Each delete binds keys that fit one form field, and a run stopped after a slice
+    reads what is left when it runs again."""
+    await proposals.execute(
+        _PROPOSE + "SELECT 'o', 'trunk', {agent:String},"
+        " concat('decision:', repeat('k', 200), toString(number)), concat('p', toString(number)),"
+        " 'docs', 'doc.md', 'u', '[]', 'pending', 1 FROM numbers(600)",
+        {"agent": AGENT},
+    )
+    await _propose(proposals, "theirs", "theirs.md", "v")
+
+    async def stop() -> None:
+        raise RuntimeError("stopped")
+
+    proposals.hooks[("DELETE", 1)] = stop
+    with pytest.raises(RuntimeError):
+        await steps_lineage.delete_proposals_by_user("o", "u", ch=proposals)
+    (first,) = proposals.deletes()
+    left = 600 - len(first[1]["keys"])
+    assert 0 < left < 600 and len(await _left(proposals)) == left + 1
+    assert await steps_lineage.delete_proposals_by_user("o", "u", ch=proposals) == left
+    assert await _left(proposals) == [("o", "theirs")]
+    deletes = proposals.deletes()
+    assert len(deletes) > 2
+    for sql, bound in deletes:
+        assert "SELECT" not in sql
+        assert len(ch_params.format_bind_value(bound["keys"]).encode()) <= ch_params.FIELD_BYTES
+    assert len({tuple(key) for _, bound in deletes for key in bound["keys"]}) == 600
+
+
+async def test_a_user_delete_that_reads_no_proposal_sends_no_other_statement() -> None:
+    ch = RecordingCH().on("FROM loom.decision_proposals", [])
+    assert await steps_lineage.delete_proposals_by_user("o", "u", ch=ch) == 0
+    assert [(s.kind, s.sql.split()[0]) for s in ch.calls] == [("query_all", "SELECT")]

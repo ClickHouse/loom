@@ -177,8 +177,9 @@ async def _conversations_by_user(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _lineage_steps(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The lineage edge steps: a scrub round's key read, stamp and delete (the stub
     answers a key every round, so the scrub stops at its round bound), the namespace
-    delete and the delete of the scope's proposals; with `repair`, re-verify's count and
-    the forms bounded to a census."""
+    delete and the delete of the scope's proposals (a user's: the key read, then the count
+    and the delete of the key it answers); with `repair`, re-verify's count and the forms
+    bounded to a census."""
     from server.erasure.store import mutations as erasure_mutations
     from server.erasure.store import steps_lineage
 
@@ -213,8 +214,23 @@ _LINEAGE_KEY = {
 }
 
 
+# One proposal a user delete's key read answers, so its count and delete by key render.
+_PROPOSAL_KEY = {
+    "namespace": "n",
+    "agent": "loom-decisions",
+    "user_id": "-",
+    "session_id": "-",
+    "memory_key": "k",
+    "proposal_id": "p",
+}
+
+
 def _lineage_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    return [_LINEAGE_KEY] if "AS top FROM loom.decision_sources" in sql else _ROWS(sql, params)
+    if "AS top FROM loom.decision_sources" in sql:
+        return [_LINEAGE_KEY]
+    if sql.startswith("SELECT DISTINCT") and "FROM loom.decision_proposals" in sql:
+        return [_PROPOSAL_KEY]
+    return _ROWS(sql, params)
 
 
 async def _session_census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
