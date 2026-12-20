@@ -13,6 +13,7 @@ from server.auth.grant_claims import admins_change, grant_change, group_change
 from server.core import grant_cache, pg, pg_grants, pg_registry
 from server.core.cursors import decode_bound_cursor, encode_bound_cursor
 from server.core.errors import GrantBusyError, ValidationError
+from server.core.listed_names import quoted_name
 from server.identity.api.models_grants import (
     GrantsApproveInput,
     GrantsApproveOutput,
@@ -185,7 +186,7 @@ async def _group_held(org: str, subject: str) -> AsyncIterator[None]:
         return
     async with group_change(org, group_id):
         if await fetch_group(org, group_id) is None:
-            raise ValidationError(f"no group {group_id!r} in {org}")
+            raise ValidationError(f"no group {group_id!r} in {quoted_name(org)}")
         yield
 
 

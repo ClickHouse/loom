@@ -316,7 +316,7 @@ async def test_a_verified_email_is_granted_under_its_handle(world: World) -> Non
 
 @pytest.mark.asyncio
 async def test_a_handle_no_account_holds_is_refused_and_writes_nothing(world: World) -> None:
-    with pytest.raises(NotFoundError, match="no account in o signs in as 'robinn'"):
+    with pytest.raises(NotFoundError, match="no account in 'o' signs in as 'robinn'"):
         await invite("robinn")
     assert world.grants == [] and world.invites == {}
 
@@ -1222,7 +1222,7 @@ async def test_an_expired_or_cancelled_link_admits_nobody(world: World) -> None:
         ("sa:bot", "o", True, "", "a person"),
         ("bot", "o", True, "", "a person"),  # a service account's token, its subject unprefixed
         ("group:eng", "o", False, "", "a person"),
-        ("robin", "other", False, "", "sign in to o"),
+        ("robin", "other", False, "", "sign in to 'o'"),
         # A trusted caller acting for robin, whatever its own token: robin signs in himself.
         ("robin", "o", False, "gateway", "a person"),
         ("robin", "o", True, "gateway", "a person"),
@@ -1252,7 +1252,7 @@ async def test_an_org_wildcard_or_other_org_token_is_refused_at_accept(
             subject="robin", org=org, namespaces=("*",), roles=(role,), is_service_account=False
         )
     )
-    with pytest.raises(ValidationError, match="sign in to o"):
+    with pytest.raises(ValidationError, match="sign in to 'o'"):
         await accept(secret)
     assert world.invites[domain.invite_id(secret)].state == "open"
 

@@ -107,10 +107,10 @@ class ToolCaller(Protocol):
 
 
 class SourceReader(Protocol):
-    # True: the turn paces each upstream call of the reader to its share of the source's
-    # upstream budget. False, for an upstream that answers no rate limit to learn from,
-    # such as a database: the reader is paced only when a namespace admin declared the
-    # source's rate, and paces itself otherwise.
+    # True: the turn paces each step of the reader (a page, a fetch, a removal or move
+    # check) to its share of the source's upstream budget. False, for an upstream that
+    # answers no rate limit to learn from, such as a database: the reader is paced only
+    # when a namespace admin declared the source's rate, and paces itself otherwise.
     budgeted: ClassVar[bool]
 
     def list_since(
@@ -127,7 +127,11 @@ class SourceReader(Protocol):
 
     async def removed(
         self, document_id: str, *, deadline: float
-    ) -> Literal["gone", "present", "unknown"]: ...
+    ) -> Literal["gone", "present", "unknown"]:
+        """Whether the upstream still has the document `document_id`. A failure is
+        `unknown`, but for the upstream's rate limit, which raises `rate_limited` and
+        ends the turn as at any step."""
+        ...
 
 
 @runtime_checkable

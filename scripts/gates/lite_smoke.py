@@ -89,11 +89,18 @@ def ephemeral_pair() -> None:
         own = {"TMPDIR": str(tmp), "LOOM_LOCAL_EMBEDDING_MODEL_DIR": str(Path(models).expanduser())}
         if sys.platform != "win32":
             own["HOME"] = str(home)
-        # In the environment for the block alone: the two Lites inherit it.
-        with patch.dict(os.environ, own), lite.ephemeral() as first, lite.ephemeral() as second:
+        # For the block alone. The two Lites inherit the environment. This process has
+        # already settled on its temporary directory, so the one `loom.lite` makes for
+        # each start goes under `tmp` only once `tempfile.tempdir` names it.
+        with (
+            patch.dict(os.environ, own),
+            patch.object(tempfile, "tempdir", str(tmp)),
+            lite.ephemeral() as first,
+            lite.ephemeral() as second,
+        ):
             assert first != second, f"both ephemeral instances serve {first}"
             asyncio.run(exercise_pair(first, second))
-        left = sorted(str(p.relative_to(scratch)) for d in (home, tmp) for p in d.iterdir())
+        left = sorted(p.relative_to(scratch).as_posix() for d in (home, tmp) for p in d.iterdir())
         assert not left, f"the ephemeral instances left {left}"
 
 

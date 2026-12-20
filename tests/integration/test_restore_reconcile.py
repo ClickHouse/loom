@@ -8,8 +8,9 @@ the restore, and nothing erased or redacted after the copy is back.
 The Postgres authority job runs this file with no background workers, so the reconcile is
 the only publisher; it runs in this process. After a Postgres restore it runs with
 `--allow-live` (the server under test is up), which leaves out and fails the steps that need
-every server stopped: the context offload step, the conversation thread projection's rebuild
-and, once the shared copies are in Postgres, the `shared_heads` step (`reconciled_live`).
+every server stopped: the context offload step, the conversation thread projection's rebuild,
+the `transfers` step and, once the shared copies are in Postgres, the `shared_heads` step
+(`reconciled_live`).
 After a ClickHouse restore, which refuses it, it runs as with every worker stopped, then one
 embedding pass gives the search documents it sent their vectors, as the embedding worker
 does once the deployment starts.
@@ -253,6 +254,7 @@ async def reconciled_live(restored: str, point: datetime, *, apply: bool, ch: An
     left_out = {
         cli_restore.THREADS_NOT_REBUILT_LIVE,
         cli_restore.SHARED_NOT_FOLLOWED_LIVE,
+        cli_restore.TRANSFERS_NOT_ENDED_LIVE,
         cli_restore.OFFLOADS_NOT_RECONCILED_LIVE,
     }
     if failures and set(failures) <= left_out:
@@ -2381,6 +2383,182 @@ async def test_a_postgres_restore_takes_an_erasures_refusals_back_from_the_twin(
     )
     assert again.status_code == 422, again.text
     assert again.json()["detail"]["reason"] == "forgotten"
+
+
+async def _transfer(kind: str, status: str, index: list[str], **fields: Any) -> str:
+    """An instance transfer as its handler and its run leave it: the job, then the index
+    rows of the orgs it names. A stored bundle or a finished import is a job that ended an
+    hour ago, so no erasure waits out a run of it; any other is due in an hour."""
+    from server.core import pg
+    from server.identity.domain import transfer_jobs
+    from server.identity.store import instance_transfers, pg_transfers
+
+    row = instance_transfers.new_row(kind, status, "user:drill-admin", 24, **fields)
+    job = await pg_transfers.add(row, delay_s=3600)
+    if status in ("ready", "done"):
+        await pg.execute(
+            "UPDATE loom.jobs SET state = 'done', lease_until = now() - interval '1 hour', "
+            "finished_at = now() - interval '1 hour' WHERE org = $1 AND kind = $2 AND id = $3",
+            transfer_jobs.ORG,
+            transfer_jobs.KIND,
+            uuid.UUID(job["id"]),
+        )
+    if index:
+        await instance_transfers.index_orgs(job["id"], index, job["expires_at"])
+    return str(job["id"])
+
+
+def _indexed(ch_sync: Any, transfer_id: str) -> set[str]:
+    """The orgs the org index names for the transfer."""
+    rows = ch_sync.query(
+        "SELECT DISTINCT org FROM loom.instance_transfer_orgs WHERE transfer_id = {t:String}",
+        settings=_SEQUENTIAL,
+        parameters={"t": transfer_id},
+    ).result_rows
+    return {r[0] for r in rows}
+
+
+async def _copy_transfer_jobs(ids: list[str]) -> str:
+    """The backup of the transfer jobs `ids`. A transfer's job is under no org, so the copy
+    of an org's rows leaves it out: these are copied by id. Returns the copy's tag."""
+    from server.core import pg
+    from server.identity.domain import transfer_jobs
+
+    tag = uuid.uuid4().hex[:8]
+    async with pg.dedicated() as conn:
+        await conn.execute(
+            f"CREATE TABLE public.drill_{tag}_jobs AS SELECT * FROM loom.jobs "
+            "WHERE org = $1 AND kind = $2 AND id = ANY($3::uuid[])",
+            transfer_jobs.ORG,
+            transfer_jobs.KIND,
+            [uuid.UUID(i) for i in ids],
+        )
+    return tag
+
+
+async def _put_transfer_jobs_back(tag: str, ids: list[str]) -> None:
+    """The restore of the transfer jobs `ids`: each as the copy `tag` holds it, and none
+    where the copy holds none; the copy is then dropped."""
+    from server.core import pg
+    from server.identity.domain import transfer_jobs
+
+    async with pg.dedicated() as conn, conn.transaction():
+        await conn.execute(
+            "DELETE FROM loom.jobs WHERE org = $1 AND kind = $2 AND id = ANY($3::uuid[])",
+            transfer_jobs.ORG,
+            transfer_jobs.KIND,
+            [uuid.UUID(i) for i in ids],
+        )
+        await conn.execute(f"INSERT INTO loom.jobs SELECT * FROM public.drill_{tag}_jobs")
+    async with pg.dedicated() as conn:
+        await conn.execute(f"DROP TABLE public.drill_{tag}_jobs")
+
+
+async def test_a_postgres_reconcile_ends_each_transfer_the_org_index_does_not_name_for_an_org(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """Under the Postgres authority an instance transfer is a job, which an erasure finds
+    through ClickHouse's org index: it ends each transfer the index names for its org and
+    deletes that org's index rows. After a Postgres restore the reconcile ends each job that
+    names an org the index holds no row of it for: a finished import whose map names the
+    erased user's org, and an export of two orgs, whose other org keeps its index row. A
+    stored bundle that names an org and has no index row is ended with the part it holds. A
+    transfer the index names for each of its orgs and an upload that names no org yet are
+    left as they are. `--allow-live` leaves the step out, so the drill runs it as a run
+    with every server and worker stopped does: no transfer is queued while it runs."""
+    from server.cli import restore as cli_restore
+    from server.core import jobs
+    from server.core.ch import get_client
+    from server.identity.domain import transfer_jobs
+    from server.identity.store import instance_transfers, pg_transfers
+
+    o = _Org(control_plane_url, mint_test_token)
+    source, other = unique_org("restore-source"), unique_org("restore-other")
+    await o.set("u1", "k1", "the harbour office opens at nine")
+    await _settled(o.org)
+    mapped = json.dumps({"orgs": {source: o.org}, "subjects": {f"{source}/u1@example.com": "keep"}})
+    plan = json.dumps({"plan": ["subject u1@example.com: keep"], "digest": "d1" * 8})
+    imported = await _transfer(
+        "import",
+        "done",
+        sorted({source, o.org}),
+        orgs=[source],
+        bundle_id=str(uuid.uuid4()),
+        map_yaml=mapped,
+        result=plan,
+    )
+    both = sorted({o.org, other})
+    exported = await _transfer("export", "ready", both, orgs=both, result='{"orgs": 2}')
+    elsewhere = await _transfer("export", "ready", [other], orgs=[other])
+    receiving = await _transfer("upload", "receiving", [])
+    # A stored bundle of an org the index holds no row of it for, with one part: no erasure
+    # finds it, so the reconcile's own ending deletes the part.
+    unnamed = await _transfer("export", "ready", [], orgs=[other], parts=1)
+    stored = await pg_transfers.get(unnamed)
+    assert stored is not None
+    made = [imported, exported, elsewhere, receiving, unnamed]
+    try:
+        await instance_transfers.put_part(unnamed, 0, b"one stored part", stored["expires_at"])
+        tag = await _copy_authority_rows(o.org)
+        jobs_tag = await _copy_transfer_jobs(made)
+        point = datetime.now(UTC)
+        await asyncio.sleep(1)
+        done = await o.call(
+            "erasure.request",
+            {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"},
+        )
+        assert done["status"] == "completed", done
+        # The erasure ended the two transfers that name its org, and left the other org's
+        # index row of the export.
+        assert await pg_transfers.get(imported) is None
+        assert await pg_transfers.get(exported) is None
+        assert _indexed(ch_client, imported) == {source}
+        assert _indexed(ch_client, exported) == {other}
+
+        await _put_back(o.org, tag)
+        await _put_transfer_jobs_back(jobs_tag, made)
+        back = await pg_transfers.get(imported)
+        assert back is not None and (back["map_yaml"], back["result"]) == (mapped, plan)
+        assert await pg_transfers.get(exported) is not None
+
+        rc = await reconciled_live("postgres", point, apply=True, ch=stores)
+        assert rc == 0
+        # A dry run counts the three and ends none.
+        steps: list[Any] = []
+        assert (
+            await cli_restore._transfers(stores, "postgres", apply=False, live=True, steps=steps)
+            == 0
+        )
+        assert steps[0].rows >= 3
+        assert await pg_transfers.get(imported) is not None
+        assert await pg_transfers.get(exported) is not None
+        assert await pg_transfers.get(unnamed) is not None
+        assert await instance_transfers.held_parts(unnamed) == [0]
+        assert (
+            await cli_restore._transfers(stores, "postgres", apply=True, live=False, steps=steps)
+            == 0
+        )
+        assert [step.step for step in steps] == ["transfers", "transfers"] and steps[1].rows >= 3
+        assert await pg_transfers.get(imported) is None
+        assert await pg_transfers.get(exported) is None
+        # The stored part is deleted, then the job.
+        assert await instance_transfers.held_parts(unnamed) == []
+        assert await pg_transfers.get(unnamed) is None
+        # No index row is deleted: the other org's erasure finds nothing to end twice.
+        assert _indexed(ch_client, imported) == {source}
+        assert _indexed(ch_client, exported) == {other}
+        kept = await pg_transfers.get(elsewhere)
+        assert kept is not None and kept["status"] == "ready" and kept["orgs"] == [other]
+        upload = await pg_transfers.get(receiving)
+        assert upload is not None and upload["status"] == "receiving"
+        assert _indexed(ch_client, elsewhere) == {other}
+    finally:
+        await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, [uuid.UUID(i) for i in made])
+        await instance_transfers.drop_parts(unnamed)
+        await get_client().execute(
+            "DELETE FROM loom.instance_transfer_orgs WHERE transfer_id IN {ids:Array(String)}",
+            params={"ids": made},
+        )
 
 
 @dataclass(frozen=True)

@@ -738,12 +738,14 @@ down-rank factor has no field: `loom call` sets it
 ([settings of a namespace](namespaces-and-sharing.md#settings-of-a-namespace-or-a-collection)).
 Governance's **Attribution opt-out** lists the people on the
 [list](namespaces-and-sharing.md#attribution-opt-out), masked, with when each was added.
-**Add…** takes up to 50 people, one a line, and **Remove…** one email; each first shows
-its dry run, the stored meeting maps the change rewrites and the people it adds or takes
-off the list, and **Confirm** applies it. A removal that matches no one says so and
-cannot be confirmed. A server a release behind counts every email a removal sends, so a
-confirmed removal whose list read back still holds everyone it held says "The list read
-back still holds everyone it held before" and keeps the email. When the list changed
+To the owner who completes a namespace's registration without administering it, the row
+says "Only an admin of the namespace reads this list." with **Add…** and **Remove…**
+unavailable. **Add…** takes up to 50 people, one a line, and **Remove…** one email; each
+first shows its dry run, the stored meeting maps the change rewrites and the people it
+adds or takes off the list, and **Confirm** applies it. A removal that matches no one says
+so and cannot be confirmed. A server a release behind counts every email a removal sends,
+so a confirmed removal whose list read back still holds everyone it held says "The list
+read back still holds everyone it held before" and keeps the email. When the list changed
 since the dry run, the dialog says so and offers the dry run again. A server a release
 behind that ignores a field answers "Not applied by this server: …", and what was typed
 stays. When the settings cannot be read again after a stored change, the dialog says

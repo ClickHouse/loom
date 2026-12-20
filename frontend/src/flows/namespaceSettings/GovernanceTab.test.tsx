@@ -1,10 +1,12 @@
 /** The Governance tab of a namespace's and a collection's settings: the attribution opt-out
  *  list by its masked hints, additions and a removal each through a dry run and a confirm,
- *  and the row read-only on a server that does not serve it. */
+ *  the row read-only on a server that does not serve it, and locked with why to the owner
+ *  completing a namespace's registration, who is not its admin. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { NamespaceInfo } from "../../api";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
+import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { renderAsRoles, ROLE_NAMESPACE, roleState } from "../../test/renderAsRoles";
@@ -80,6 +82,7 @@ async function tab(subject: SettingsSubject = NAMESPACE, info: Partial<Namespace
     <GovernanceTab
       subject={subject}
       info={info as NamespaceInfo}
+      admin
       locked={false}
       reread={reread}
       hold={(run) => run()}
@@ -125,6 +128,35 @@ describe("the Governance tab", () => {
     const panel = screen.getByRole("tabpanel", { name: "Governance" });
     expect(within(panel).getByRole("group", { name: "Attribution opt-out" })).toBeInTheDocument();
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual(["/v1/namespace.get"]);
+  });
+
+  // Fails when the owner completing the registration, whom namespace.get answers the list as
+  // null, reads that it could not be read or gets controls the server refuses.
+  it("tells the owner completing the registration that only an admin reads the list", async () => {
+    // The owner the row names, with no grant on the name: the caller the server lets complete it.
+    stored = { ...INFO, completes_registration: true, attribution_opt_out: null };
+    resetNamespaceRoleCache();
+    useStore.setState({
+      whoami: { authenticated: true, subject: INFO.owner_email, org: "dev", roles: ["USER"] },
+      myNamespaces: [],
+    });
+    render(<NamespaceSettingsDialog open onOpenChange={() => {}} org="dev" namespace={ROLE_NAMESPACE} />);
+    await settle();
+    fireEvent.mouseDown(screen.getByRole("tab", { name: "Governance" }));
+    const panel = screen.getByRole("tabpanel", { name: "Governance" });
+    const row = within(panel).getByRole("group", { name: "Attribution opt-out" });
+    expect(within(row).getByText("Only an admin of the namespace reads this list.")).toBeInTheDocument();
+    expect(within(row).queryByText("Loom couldn't read the list.")).toBeNull();
+    expect(within(row).getByLabelText("Add people")).toBeDisabled();
+    expect(within(row).getByLabelText("Email to remove")).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Add…" })).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Remove…" })).toBeDisabled();
+  });
+
+  // Fails when an admin's list the server did not serve stops saying it could not be read.
+  it("tells an admin when their list could not be read", async () => {
+    await tab(NAMESPACE, { ...INFO, attribution_opt_out: null });
+    expect(screen.getByText("Loom couldn't read the list.")).toBeInTheDocument();
   });
 
   // Fails when a hint is not shown as served, its date is lost, or an empty list says nothing.

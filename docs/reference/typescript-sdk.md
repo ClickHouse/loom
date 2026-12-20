@@ -286,7 +286,11 @@ const status = await loom.knowledge.ingestFile({
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one `{ type: "answer",
 answer }` with its `runId`, usage and the citations the server checked (`{ kind, text,
-verified, reason, ref }`), and its `support` (`AssistantSupport`:
+verified, reason, ref, anchor }`, and for a verified one the display fields of the item it
+matched: `title`, `link`, `date`, `dateKind`, `modifiedAt`, `createdAt`, `syncedAt`,
+`status`, `authority`, `complete`, `origin`, `namespace`, `source`, `sourceKind`, `tags`,
+`snippet` and `sqlDigest` ([citation fields](../architecture/assistant.md#citation-fields);
+empty from an older server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it read, one `{ op,
 text, ok }` per tool call ([steps](../architecture/assistant.md#steps); `[]` from an older

@@ -56,6 +56,10 @@ OFFLOADS_NOT_RECONCILED_LIVE = (
     "loom reconcile: the context offload heads were not reconciled under --allow-live; run "
     "again with every server and worker stopped"
 )
+TRANSFERS_NOT_ENDED_LIVE = (
+    "loom reconcile: the instance transfers the org index does not name for each of their "
+    "orgs were not ended under --allow-live; run again with every server and worker stopped"
+)
 # The conversation state step runs only after the thread projection's rebuild, which waits
 # for the erasures, redactions and index reset.
 STATES_SKIPPED = "  conversation states: not reconciled, since a step before them failed"
@@ -480,7 +484,7 @@ async def _reconcile(
     if store == "clickhouse":
         await _print_republication(after)
     if not apply:
-        return await _dry_run(ch, store, after, steps)
+        return await _dry_run(ch, store, after, live=live, steps=steps)
     from server.code.app.index import repo_registry
 
     await _code_repos_mirror(ch, steps)
@@ -543,14 +547,70 @@ async def _reconcile(
     shared = 0 if failed else await _shared_heads(ch, store, live=live, steps=steps)
     offloads = 0 if failed else await _context_offloads(ch, store, live=live, steps=steps)
     conversations = await _conversations(ch, store, after, failed=failed, live=live, steps=steps)
-    return max(shared, offloads, conversations)
+    # Last, whether or not an erasure failed: the org index alone decides which jobs stay.
+    return max(
+        shared,
+        offloads,
+        conversations,
+        await _transfers(ch, store, apply=True, live=live, steps=steps),
+    )
 
 
-async def _dry_run(ch: Any, store: Restored, after: datetime, steps: list[StepTime]) -> int:
+async def _transfers(
+    ch: Any, store: Restored, *, apply: bool, live: bool, steps: list[StepTime]
+) -> int:
+    """After a Postgres restore, each instance transfer job that names an org the org index
+    holds no row of that transfer for is ended (`transfers_restore`), or counted by the dry
+    run: 0, or 1 with its failure printed or when `--allow-live` skips the ending."""
+    from server.core import pg
+
+    if store != "postgres" or not pg.enabled():
+        return 0
+    if apply and live:
+        # A transfer queued under the comparison has its job before its index rows.
+        print(TRANSFERS_NOT_ENDED_LIVE, file=sys.stderr)
+        return 1
+    with _timed(steps, "transfers") as step:
+        found = await _run_entry(_unindexed_transfers(ch, apply=apply))
+        if found == "failed":
+            state = "ended" if apply else "counted"
+            print(f"loom reconcile: instance transfers not {state}; run again", file=sys.stderr)
+            return 1
+        step.rows = len(found.ids)
+        verb = "ended" if apply else "to end"
+        print(
+            "  instance transfers the org index does not name for each of their orgs, "
+            f"{verb}: {step.rows}"
+        )
+        for transfer_id in found.unparsed:  # the id alone: a map names subjects
+            print(f"    among them, with a map that does not parse: {transfer_id}")
+    return 0
+
+
+async def _unindexed_transfers(ch: Any, *, apply: bool) -> Any:
+    """The transfers `transfers_restore.unindexed` finds, each ended when `apply` as an
+    erasure's step ends one, under the path that records an erasure's removals."""
+    from server.core import governance_journal
+    from server.core.ch import sequential_reads
+    from server.core.ch_params import chunks
+    from server.erasure.store import steps_ledgers
+    from server.identity.app import transfers_restore
+
+    found = await transfers_restore.unindexed(ch)
+    if apply:
+        with sequential_reads(), governance_journal.journalled_by("erasure.request"):
+            for ids in chunks(found.ids):
+                await steps_ledgers.end_instance_transfers(ids, ch=ch)
+    return found
+
+
+async def _dry_run(
+    ch: Any, store: Restored, after: datetime, *, live: bool, steps: list[StepTime]
+) -> int:
     """What a dry run lists past the erasures and redactions: the source cleanup, after a
     Postgres restore the sources to list in full again, the legal holds the restored
-    store is behind on, and the record heads and projection records to send again or
-    close. Its exit code."""
+    store is behind on, the record heads and projection records to send again or close,
+    and after a Postgres restore the instance transfers to end. Its exit code."""
     with _timed(steps, "source_cleanup"):
         failed = await _private_sources(ch, apply=False, restored=store)
     if store == "postgres" and not failed:
@@ -558,7 +618,7 @@ async def _dry_run(ch: Any, store: Restored, after: datetime, steps: list[StepTi
     if not await _legal_holds(ch, store, apply=False, steps=steps):
         return 1
     await _records(after, apply=False, ch=ch, steps=steps)
-    return failed
+    return max(failed, await _transfers(ch, store, apply=False, live=live, steps=steps))
 
 
 async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
@@ -766,8 +826,8 @@ async def _thread_projection(ch: Any, *, live: bool, steps: list[StepTime]) -> i
 async def _conversations(
     ch: Any, store: Restored, since: datetime, *, failed: int, live: bool, steps: list[StepTime]
 ) -> int:
-    """Last, once the erasures, redactions and index reset completed: the conversation
-    thread projection rebuilt, then the message states brought together. 1 when one of those
+    """Once the erasures, redactions and index reset completed: the conversation thread
+    projection rebuilt, then the message states brought together. 1 when one of those
     failed, or a step here."""
     from server.core import pg
 

@@ -8,6 +8,7 @@ import { NOTHING_TO_SET, type SettingsSubject } from "./tabs";
 export function GovernanceTab({
   subject,
   info,
+  admin,
   locked,
   reread,
   hold,
@@ -15,6 +16,8 @@ export function GovernanceTab({
 }: {
   subject: SettingsSubject;
   info: NamespaceInfo;
+  /** The caller administers the namespace: only an admin reads and changes its opt-out list. */
+  admin: boolean;
   locked: boolean;
   reread: () => Promise<NamespaceInfo | null>;
   /** Each save runs under it: a namespace's dialog's lock. */
@@ -22,5 +25,15 @@ export function GovernanceTab({
   repository?: boolean;
 }) {
   if (repository) return <p className="m-0 text-sm text-text-muted">{NOTHING_TO_SET}</p>;
-  return <SettingRows tab="governance" subject={subject} info={info} locked={locked} reread={reread} hold={hold} />;
+  return (
+    <SettingRows
+      tab="governance"
+      subject={subject}
+      info={info}
+      admin={admin}
+      locked={locked}
+      reread={reread}
+      hold={hold}
+    />
+  );
 }
