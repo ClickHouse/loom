@@ -1,14 +1,14 @@
 """Knowledge reports written and read under the Postgres authority, against Postgres on a
 database of the test's own (LOOM_PG_DSN) and the ClickHouse the run names (LOOM_CH_HOST):
 concurrent filings of one report write one head and concurrent changes lose none; a write
-beside an erasure page answers the reports' busy error and writes nothing; no report op,
-nor another op's read of the reports, sends a ClickHouse statement naming their table;
-while a user erasure is open a write reads the directory between two transactions, and the
+beside an erasure page answers the reports' busy error and writes nothing; no report op, nor
+another op's read of the reports, sends a ClickHouse statement naming their table; while a
+user erasure is open a write reads the directory on its transaction's connection, and the
 writer's own erasure refuses it; every read answers what the ClickHouse read answers on one
 seed, a walk says when it stopped at its scan cap and reads its index under a generic plan;
-the first boot's step copies each report's newest version, resuming after a stop and
-leaving what Postgres cannot store; and a change that removes a copied report's note
-rewrites its frozen ClickHouse versions (server/knowledge/store/pg_reports.py,
+the first boot's step copies each report's newest version, resuming after a stop and leaving
+what Postgres cannot store; and a change that removes a copied report's note rewrites its
+frozen ClickHouse versions (server/knowledge/store/pg_reports.py,
 server/knowledge/app/reports_boot.py)."""
 
 from __future__ import annotations
@@ -265,46 +265,46 @@ async def _open_user_erasure(org: str, user: str) -> None:
 
 
 class _Watched:
-    """Each transaction a write opens and the directory read, in order: `begin`, then
-    `commit` or `rollback`, and `directory`, which must come with no transaction open."""
+    """Each transaction a write opens and each directory read, in order: `begin`, then
+    `commit` or `rollback`, and `directory` with whether it came on the open transaction's
+    connection."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, down: bool = False) -> None:
-        self.events: list[str] = []
-        self.open = False
+        self.events: list[Any] = []
+        self.conn: Any = None
         transaction = pg.transaction
 
         @contextlib.asynccontextmanager
         async def watched() -> AsyncIterator[Any]:
             self.events.append("begin")
-            self.open = True
             try:
                 async with transaction() as conn:
+                    self.conn = conn
                     yield conn
             except BaseException:
                 self.events.append("rollback")
                 raise
             finally:
-                self.open = False
+                self.conn = None
             self.events.append("commit")
 
-        async def spellings(org: str, asker: str) -> list[str]:
-            assert not self.open, "the directory was read inside a transaction"
-            self.events.append("directory")
+        async def spellings(org: str, asker: str, *, conn: Any = None) -> list[str]:
+            self.events.append(("directory", conn is not None and conn is self.conn))
             if down:
-                raise ConnectionError("ClickHouse did not answer")
+                raise ConnectionError("the directory did not answer")
             return [asker]
 
         monkeypatch.setattr(pg, "transaction", watched)
         monkeypatch.setattr("server.auth.aliases.spellings", spellings)
 
 
-async def test_an_open_user_erasure_reads_the_directory_between_two_transactions(
+async def test_an_open_user_erasure_reads_the_directory_on_the_write_s_transaction(
     org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _open_user_erasure(org, "olga")
     watched = _Watched(monkeypatch)
     out = await _file(org)
-    assert watched.events == ["begin", "rollback", "directory", "begin", "commit"]
+    assert watched.events == ["begin", ("directory", True), "commit"]
     assert await _head(org, out.report_id) is not None
 
 

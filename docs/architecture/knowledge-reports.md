@@ -877,10 +877,8 @@ the org's report lock shared, reads the erasure ledger on its connection with th
 rule, and writes (`record_writes.committed`), so it sends Postgres statements alone while
 it holds the lock. A wait for the lock, or for a head another write holds, past
 `pg_commit_lock_timeout_ms` answers 503 with a retry. While a user erasure is open the
-check needs the spellings of the people the write names, a ClickHouse read of the
-directory: the first transaction rolls back with nothing written, the spellings are read
-with no transaction open, and a second transaction decides from them. A directory that
-cannot be read answers 409 as an erasure does.
+check reads the spellings of the people the write names from the directory on the same
+connection, and a directory that cannot be read answers 409 as an erasure does.
 
 ## Rolling upgrades
 

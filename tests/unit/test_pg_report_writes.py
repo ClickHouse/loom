@@ -1,12 +1,10 @@
 """A record write under the Postgres authority (`record_writes.committed`): one transaction
 that bounds its lock waits, takes the org's lock shared, reads the erasure ledger on its own
-connection and writes. The directory read an open user erasure needs runs with no
-transaction open, and a lock wait past the timeout answers the record's busy error. The
+connection and writes, and a lock wait past the timeout answers the record's busy error. The
 reports' ClickHouse erasure steps take the writers' fence only where writers take it.
 
-These tests fail when the ledger is read on another connection or before the lock, when the
-spellings are read inside a transaction, when an unreadable directory lets the write through,
-and when a lock wait reaches the caller as an outage instead of the record's busy error."""
+These tests fail when the ledger is read on another connection or before the lock, and when
+a lock wait reaches the caller as an outage instead of the record's busy error."""
 
 from __future__ import annotations
 
@@ -45,7 +43,6 @@ class _Tx:
 
     def __init__(self) -> None:
         self.log: list[tuple[Any, ...]] = []
-        self.open = False
         self.conns: list[_Conn] = []
         self.refuse = ""
 
@@ -53,7 +50,6 @@ class _Tx:
     async def __call__(self) -> AsyncIterator[_Conn]:
         conn = _Conn(self.log, self.refuse)
         self.conns.append(conn)
-        self.open = True
         self.log.append(("begin",))
         try:
             yield conn
@@ -63,8 +59,6 @@ class _Tx:
             raise
         else:
             self.log.append(("commit",))
-        finally:
-            self.open = False
 
 
 @pytest.fixture
@@ -75,26 +69,18 @@ def tx(monkeypatch: pytest.MonkeyPatch) -> _Tx:
 
 
 def _ledger(
-    monkeypatch: pytest.MonkeyPatch, tx: _Tx, answer: Any = False
-) -> list[tuple[Any, set[str] | None, set[str] | None]]:
-    """The ledger check answers `answer` (an exception class is raised while no spellings
-    are passed); returns the connection, the askers and the spellings of each check."""
-    asked: list[tuple[Any, set[str] | None, set[str] | None]] = []
+    monkeypatch: pytest.MonkeyPatch, tx: _Tx, answer: bool = False
+) -> list[tuple[Any, set[str] | None]]:
+    """The ledger check answers `answer`; returns the connection and the askers of each
+    check."""
+    asked: list[tuple[Any, set[str] | None]] = []
 
     async def since(
-        org: str,
-        namespace: str,
-        since_s: int,
-        askers: set[str] | None,
-        *,
-        conn: Any = None,
-        spelled: set[str] | None = None,
+        org: str, namespace: str, since_s: int, askers: set[str] | None, *, conn: Any = None
     ) -> bool:
         tx.log.append(("ledger",))
-        asked.append((conn, askers, spelled))
-        if isinstance(answer, type) and spelled is None:
-            raise answer()
-        return bool(answer) and not isinstance(answer, type)
+        asked.append((conn, askers))
+        return answer
 
     monkeypatch.setattr(gaps, "erasure_since", since)
     return asked
@@ -123,7 +109,7 @@ async def test_a_write_reads_the_ledger_under_the_lock_on_its_own_connection(
     written: list[Any] = []
     assert await _commit(written) == "written"
     [conn] = tx.conns
-    assert written == [conn] and asked == [(conn, {"ana@acme.com"}, None)]
+    assert written == [conn] and asked == [(conn, {"ana@acme.com"})]
     steps = [e[0] if e[0] != "execute" else e[1] for e in tx.log]
     assert steps == [
         "begin",
@@ -133,47 +119,6 @@ async def test_a_write_reads_the_ledger_under_the_lock_on_its_own_connection(
         "commit",
     ]
     assert tx.log[2][2] == (ORG,)
-
-
-async def test_an_open_user_erasure_reads_the_spellings_with_no_transaction_open(
-    tx: _Tx, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    asked = _ledger(monkeypatch, tx, gaps.SpellingsNeeded)
-
-    async def spellings(org: str, askers: set[str]) -> set[str]:
-        assert not tx.open, "the directory was read inside a transaction"
-        tx.log.append(("directory",))
-        return {"ana@acme.com", "ana.l@acme.com"}
-
-    monkeypatch.setattr(gaps, "asker_spellings", spellings)
-    written: list[Any] = []
-    assert await _commit(written) == "written"
-    assert [e[0] for e in tx.log if e[0] != "execute"] == [
-        "begin",
-        "ledger",
-        "rollback",
-        "directory",
-        "begin",
-        "ledger",
-        "commit",
-    ]
-    assert asked[-1] == (tx.conns[1], {"ana@acme.com"}, {"ana@acme.com", "ana.l@acme.com"})
-    assert written == [tx.conns[1]]
-
-
-async def test_an_unreadable_directory_refuses_as_an_erasure_does(
-    tx: _Tx, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _ledger(monkeypatch, tx, gaps.SpellingsNeeded)
-
-    async def unreadable(org: str, askers: set[str]) -> set[str]:
-        raise RuntimeError("ClickHouse did not answer")
-
-    monkeypatch.setattr(gaps, "asker_spellings", unreadable)
-    written: list[Any] = []
-    with pytest.raises(ErasureRunningError):
-        await _commit(written)
-    assert written == []
 
 
 async def test_an_erasure_reaching_the_record_refuses_with_nothing_written(

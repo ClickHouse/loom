@@ -13,7 +13,6 @@ alone, so writers wait for each other on no fence, only for one page of an erasu
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from typing import Any
@@ -30,8 +29,6 @@ from server.core.errors import (
 from server.knowledge.app.people import PersonUnresolved, folded_person, token_person
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.provenance import source_class_for
-
-log = logging.getLogger(__name__)
 
 # A record's changes are read-modify-write under its claim, one writer at a time.
 CLAIM_TTL_S = 30.0  # not a setting: one change's bound, not a capacity
@@ -122,43 +119,22 @@ async def committed[T](
     """Under the Postgres authority, `write(conn)` in one transaction that holds the org's
     lock `lock_key` (`$1` the org) shared, refusing while an erasure reaching the record
     or one of `people` is unfinished or has finished since `started_s`, as `refuse_erased`
-    does; the ledger is read on the transaction's connection. A wait for the lock, or for
-    a row another write holds, past `pg_commit_lock_timeout_ms` raises `busy`, a retryable
-    503.
+    does; the ledger, and the directory an open user erasure needs, are read on the
+    transaction's connection, so it holds the lock shared for a few Postgres round trips.
+    A wait for the lock, or for a row another write holds, past `pg_commit_lock_timeout_ms`
+    raises `busy`, a retryable 503."""
+    from server.knowledge.app.gaps import erasure_since
 
-    The transaction sends Postgres statements only, so it holds the lock shared for a few
-    round trips. While a user erasure is open, the ledger check needs the people's
-    spellings, a ClickHouse read of the directory: the first transaction rolls back with
-    nothing written, the spellings are read with no transaction open, and a second
-    transaction decides from them. An unreadable directory refuses as an erasure does."""
-    from server.knowledge.app.gaps import SpellingsNeeded, asker_spellings, erasure_since
-
-    reaching = _reaching(people)
-
-    async def attempt(spelled: set[str] | None) -> T:
-        async with pg.transaction() as conn:
-            # Caught inside the block: the transaction answers a lock wait as an outage.
-            try:
-                await pg.bound_lock_waits(conn)
-                await conn.execute(f"SELECT pg_advisory_xact_lock_shared({lock_key})", org)
-                if await erasure_since(
-                    org, namespace, started_s, reaching, conn=conn, spelled=spelled
-                ):
-                    raise _erased()
-                return await write(conn)
-            except asyncpg.exceptions.LockNotAvailableError:
-                raise busy("another change holds this record; retry", retry_after_s=1) from None
-
-    try:
-        return await attempt(None)
-    except SpellingsNeeded:
-        pass
-    try:
-        spelled = await asker_spellings(org, reaching)
-    except Exception as e:  # re-raised as 409: an unread directory refuses, never passes
-        log.warning("record write: directory unreadable for %s: %s", org, e)
-        raise _erased() from e
-    return await attempt(spelled)
+    async with pg.transaction() as conn:
+        # Caught inside the block: the transaction answers a lock wait as an outage.
+        try:
+            await pg.bound_lock_waits(conn)
+            await conn.execute(f"SELECT pg_advisory_xact_lock_shared({lock_key})", org)
+            if await erasure_since(org, namespace, started_s, _reaching(people), conn=conn):
+                raise _erased()
+            return await write(conn)
+        except asyncpg.exceptions.LockNotAvailableError:
+            raise busy("another change holds this record; retry", retry_after_s=1) from None
 
 
 async def fenced_insert(
