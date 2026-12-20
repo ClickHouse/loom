@@ -3442,6 +3442,10 @@ a client built any other way.
 | `report`        | logged, counted and recorded, then sent                                                                                                                                                                               |
 | `enforce`       | logged, counted and recorded, and refused before any byte is sent: `EGRESS_REFUSED` (503, category `configuration`, never retried); a webhook or tracker host check answers the same sentence through its own refusal |
 
+A call made under [private work](live-broker.md#private-work) or while a mirror-marked
+request's HTTP owner is bound is sent or refused the same way, and leaves no log line,
+count or row (below).
+
 A host is listed when `outbound_hosts_allowlist` names it: an exact host
 (`api.provider.example`), a suffix entry that covers a domain and its subdomains
 (`.provider.example`), or a CIDR that covers address literals (`198.51.100.0/24`, never a

@@ -9,6 +9,7 @@ logs and spans still name no org, and no model cache keeps what it embeds."""
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, nullcontext
@@ -192,6 +193,7 @@ def _plain_search(
     Cohere, its query embedded by `embedder`, by default the fake embedder (which checks
     the call's customer); `private` gets whether each query embedding ran under private
     work.
+
     `marked` is the plan `source_access.prepare` binds when a searched namespace holds an
     active mirrored source, whatever the hits: the search then runs under private work
     (`run_checked_search`)."""
@@ -573,13 +575,13 @@ def plain_http_chat(
 def judged_private(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Whether each model call's `customer.require()`, which every model client calls
     before it sends, ran under private work."""
+    judged: list[bool] = []
     require = customer.require
 
     async def noted() -> customer.Customer:
         judged.append(codes_only())
         return await require()
 
-    judged: list[bool] = []
     monkeypatch.setattr(customer, "require", noted)
     return judged
 
@@ -732,28 +734,35 @@ async def test_a_marked_synthesis_of_a_mirrors_chunk_is_held_from_an_insecure_mo
 @pytest.fixture
 def mirrored_answer(
     assistant: Any,  # noqa: F811
+    sent: list[httpx.Request],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> Any:
     """test_model_client_posture's native answer on `open`, streamed by `runtime.stream`
     from a ticket admitted beside an active mirrored source, which runs each step of the
-    answer under private work. Its model checks the call's customer before it sends, as
-    the HTTP agent client does. `run(org, question, reads_mirrors=)` answers for `org`,
-    admitted as the assistant route admits it."""
+    answer under private work. Its model is the HTTP agent client (`HTTPAgentModel`) on a
+    keyless local server at a plain-HTTP host; what reached its wire is `sent`.
+    `run(org, question, reads_mirrors=)` answers for `org`, admitted as the assistant
+    route admits it."""
     from server.assistant.app import runtime
     from server.llm import agent as model
+    from server.llm import agent_http
 
-    wire_model = model.model_for
+    frames = [
+        {"choices": [{"delta": {"content": "An answer."}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1}},
+    ]
+    streamed = "".join(f"data: {json.dumps(f)}\n\n" for f in frames) + "data: [DONE]\n\n"
 
-    class _Checked:
-        def __init__(self, inner: Any) -> None:
-            self.inner = inner
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, text=streamed, headers={"content-type": "text/event-stream"})
 
-        async def stream(self, *args: Any) -> Any:
-            await customer.require()
-            async for text in self.inner.stream(*args):
-                yield text
-
-    monkeypatch.setattr(model, "model_for", lambda *a: _Checked(wire_model(*a)))
+    wire = _http._build(
+        transport=httpx.MockTransport(answer), event_hooks={"request": [_http._on_request]}
+    )
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://llm.internal/v1")
+    monkeypatch.setattr(agent_http, "get_model_client", lambda: wire)
+    monkeypatch.setattr(model, "model_for", lambda *_: agent_http.HTTPAgentModel("local", "m"))
 
     async def run(org: str, question: str, *, reads_mirrors: bool = False) -> None:
         genai.set_identity(
@@ -792,7 +801,7 @@ async def test_a_mirrored_assistant_answer_reading_mirrors_is_held_from_an_insec
     assert sent == []
     assert judged_private == [True]
     await mirrored_answer(ORG, "our deployment policy")
-    assert len(sent) == 1
+    assert [str(r.url) for r in sent] == ["http://llm.internal/v1/chat/completions"]
     assert set(judged_private) == {True}  # every call it made
 
 
@@ -812,24 +821,41 @@ def spans(monkeypatch: pytest.MonkeyPatch) -> Iterator[InMemorySpanExporter]:
     provider.shutdown()
 
 
+class _Lines(logging.Handler):
+    """Every record's message, with no filter."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
 @pytest.mark.parametrize("kind", NOT_PUBLIC)
 async def test_a_hold_while_diagnostics_are_not_public_names_no_org_or_slot(
     plain_http_wire: list[httpx.Request],
     spans: InMemorySpanExporter,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
     from server.knowledge.app.knowledge_search import _rerank
 
     _admitted(ORG)
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    # Private work puts `public_log` on the root's handlers, caplog's included. This one is
+    # on the module's logger, unfiltered: a line `_log_held` wrote while diagnostics are
+    # not public would show in it.
+    unfiltered = _Lines()
+    monkeypatch.setattr(logging.getLogger(ep.__name__), "handlers", [unfiltered])
     with caplog.at_level(logging.WARNING, logger=ep.__name__):
         with not_public(kind):
             assert genai.admitted_org() == ORG
             assert genai.cache_org() == ("" if kind == "private_work" else ORG)
             await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)  # held
         traced_before = [s.name for s in spans.get_finished_spans()]
-        assert ORG not in caplog.text and MIRROR not in caplog.text
+        assert unfiltered.lines == []
         # The same hold under an ordinary request is logged naming the org: the first used
         # up no minute of its log line.
         await _rerank("lab", "q", [_hit("team", stored_in=MIRROR)], 1)

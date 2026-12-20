@@ -10198,7 +10198,9 @@ in ClickHouse as before.
      `egress_pending`. N-1 answers `ops.capabilities` without `egress`, which N's SDKs
      read as `off`. A call N reports or refuses writes a `loom.agent_events` row in
      columns N-1 has (org and namespace `''`, kind `egress`), at most one a minute per
-     host, component and mode in each N process, and none under `off`. Every per-org read
+     host, component and mode in each N process, none under `off`, and none for a call
+     made under [private work](live-broker.md#private-work) or while a mirror-marked
+     request's HTTP owner is bound. Every per-org read
      filters by org, every view over the table keeps to requests, tenant rows, priced
      calls or a token's calls, and N's reads across orgs leave kind `egress` out. N-1's do
      not: until the rollout ends, N-1's `fleet.cost` counts these rows as calls of org
