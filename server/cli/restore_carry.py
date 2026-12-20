@@ -974,7 +974,8 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
 def _redaction_entry(
     org: str, r: dict[str, Any]
 ) -> tuple[dict[str, Any], tuple[str, str, str, str]]:
-    """A `_REDACTIONS` row's entry, with its key taken off it (`_record_key`)."""
+    """A `_REDACTIONS` row's entry, with its key but for the memory key taken off it
+    (`_record_key`)."""
     at, head_sha, head_served = r.pop("redacted_at"), r.pop("head_sha"), r.pop("head_served")
     beside = {"head_quotes": r.pop("head_quotes"), "head_terms": r.pop("head_terms")}
     ended, ended_at = r.pop("ended"), r.pop("ended_at")
@@ -2776,6 +2777,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
         return await _scrub_beside(run, e, head, held, quotes=quotes, terms=terms, records=records)
     if not run.apply:
         run.redactions.add(_call(e))
+        run.cleared_keys.add((org, str(e["memory_key"])))  # the call deletes its caches
         return WOULD
     # Read again: a redaction an earlier entry ran scrubbed its copies on the key too. The
     # read prefers any marked row of the version, and the copy can hold one beside the
@@ -2804,6 +2806,7 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     )
     versions = [(memory_id, v) for v in (version, *copies)] + built
     run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
+    run.cleared_keys.add((org, target.memory_key))  # the call deleted its caches
     await _keep_history(run, e, held, target)
     await _redacted(e)
     return ISSUED
@@ -2848,21 +2851,20 @@ async def _scrub_beside(
     apply of the record wrote that row (`applied`), which leaves nothing to clear and
     finds no cache to delete, issues nothing: a restore of the cache tables alone brings
     back caches it deletes again. A head whose history row the copy lacks gets one, as the
-    head holds it once cleared (`_keep_history`). The dry run counts no cache, so it lists
-    such a head as it would issue it."""
+    head holds it once cleared (`_keep_history`). The dry run counts the caches, and
+    lists what it would issue as the apply decides it."""
     import server.memory.store as memory_repo
     from server.core import namespace_write_marks
     from server.memory.app.curation import record_schemas
 
-    if not run.apply:
-        run.cleared_keys.add((str(e["org"]), target.memory_key))
-        return f"{WOULD}, {_VALUE_KEPT}"
     org, memory_id, version = str(e["org"]), str(e["memory_id"]), int(e["version"])
     key = _target_key(org, target)
     removed = await _key_caches(run, org, target.memory_key)
     if held["applied"] and not (quotes or terms or records) and not removed:
         await _keep_history(run, e, held, target)  # an earlier run stopped before it
         return "skipped: the copy's head, whose text the store's head still serves"
+    if not run.apply:
+        return f"{WOULD}, {_VALUE_KEPT}"
     await _redacted(e)
     if records:
         schemas = record_schemas(target)
@@ -2891,8 +2893,8 @@ async def _absent_version(run: _Apply, e: dict[str, Any]) -> str:
 
 async def _key_caches(run: _Apply, org: str, memory_key: str) -> bool:
     """The cached answers and precedents of `memory_key` deleted, as `memory.redact`
-    deletes them, or in a dry run counted: whether there were any. None for a key an
-    earlier entry of this run cleared, or would have."""
+    deletes them, or in a dry run counted: whether there were any. False for a key an
+    earlier entry of this run cleared, or would have, its redaction call included."""
     import server.memory.store as memory_repo
 
     if (org, memory_key) in run.cleared_keys:

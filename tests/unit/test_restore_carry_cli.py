@@ -2195,9 +2195,10 @@ def test_the_copy_s_head_keeps_the_value_the_store_serves_and_loses_what_its_red
         return 2
 
     def deleter(name: str) -> Any:
-        async def delete(org: str, memory_key: str, **_: Any) -> int:
+        async def delete(org: str, memory_key: str, *, apply: bool = True, **_: Any) -> int:
             assert (org, memory_key) == ("o", "k")
-            writes.append(name)
+            if apply:  # the dry run counts them
+                writes.append(name)
             return 0
 
         return delete
@@ -2354,11 +2355,11 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
     ((op, _),) = copy.audits
     assert op == "memory.redact"
     applied.append({"mid": entry["memory_id"], "version": 4, "last": NOW})
-    # The dry run counts no cache: it lists the head as the apply would issue it.
-    assert _run(path, apply=False, ch=copy.ch) == 0
-    assert f"{line}would issue, {kept}\n" in capsys.readouterr().out
-    assert _run(path, apply=True, ch=copy.ch) == 0
+    # The dry run counts the caches, finds none, and skips the head as the apply does.
     skipped = "skipped: the copy's head, whose text the store's head still serves"
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert f"{line}{skipped}\n" in capsys.readouterr().out
+    assert _run(path, apply=True, ch=copy.ch) == 0
     assert f"{line}{skipped}\n" in capsys.readouterr().out
     assert len(purged) == (1 if dropped else 0) and len(copy.audits) == 1
     # A restore of the cache tables alone brings a precedent back: it goes again.
@@ -2367,6 +2368,8 @@ def test_the_copy_s_head_loses_the_typed_records_the_store_s_redaction_deleted(
         return 1
 
     monkeypatch.setattr(memory_repo, "delete_ask_precedents_by_key", one)
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert f"{line}would issue, {kept}\n" in capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
     assert f"{line}issued, {kept}\n" in capsys.readouterr().out and len(copy.audits) == 2
 
@@ -2606,6 +2609,82 @@ def test_a_carried_redaction_of_a_version_the_copy_lacks_deletes_its_key_s_cache
         out = capsys.readouterr().out
         assert f"{line}{skipped}" in out and f"{copied}{skipped}" in out
     assert copy.audits == [] and copy.issued == []
+
+
+@pytest.mark.parametrize("first", ["beside", "redacted"])
+def test_a_key_s_caches_an_earlier_entry_takes_leave_none_for_a_version_the_copy_lacks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    first: str,
+) -> None:
+    """The copy holds v4 of a key and not v5, a copy of its text the same redaction
+    marked. v4's entry deletes the key's cached answers and precedents: beside a head
+    whose value the store's head serves, or in its redaction call. v5's entry then finds
+    none, in the dry run as in the apply."""
+    import server.memory.store as memory_repo
+    from server.memory.app import curation
+
+    def versions(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{"mid": m, "version": v, "redacted_at": None} for m, v in params["pairs"] if v == 4]
+
+    def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if first != "beside":
+            return []
+        row = {"served": '"text"', **_NOTHING_BESIDE}
+        return [{"mid": m, "version": v, **row} for m, v in params["pairs"] if v == 4]
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", heads)
+    copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
+    target = SimpleNamespace(
+        memory_id=_redaction(AFTER)["memory_id"],
+        namespace="n",
+        redacted_at=None,
+        **_KEY,
+        memory_type="semantic",
+        tags=[],
+    )
+
+    async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
+        return target
+
+    async def redact(*args: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None), ()
+
+    held = {"delete_llm_response_cache_by_key": 1, "delete_ask_precedents_by_key": 1}
+    held["delete_code_answers_by_key"] = 0
+    asked: list[str] = []
+
+    def deleting(name: str) -> Any:
+        async def delete(org: str, memory_key: str, *, apply: bool = True, **_: Any) -> int:
+            asked.append(name)
+            n = held[name]
+            if apply:
+                held[name] = 0
+            return n
+
+        return delete
+
+    monkeypatch.setattr(memory_repo, "find_history_target", find)
+    monkeypatch.setattr(curation, "redact_version_with_copies", redact)
+    for name in list(held):
+        monkeypatch.setattr(memory_repo, name, deleting(name))
+    keeps = int(first == "beside")
+    entries = [_redaction(AFTER) | {"head_keeps": keeps, "version": v} for v in (4, 5)]
+    path = _record(tmp_path, *entries)
+    status = "issued, its value kept, which the store's head still serves" if keeps else "issued"
+    skipped = f"v5 at {_iso(AFTER)}: skipped: the copy does not hold the version\n"
+    # The redaction call deletes the key's caches itself, as `memory.redact` does.
+    reads = 3 if keeps else 0
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    would = status.replace("issued", "would issue", 1)
+    assert f"v4 at {_iso(AFTER)}: {would}\n" in out and skipped in out
+    assert len(asked) == reads
+    assert _run(path, apply=True, ch=copy.ch) == 0
+    out = capsys.readouterr().out
+    assert f"v4 at {_iso(AFTER)}: {status}\n" in out and skipped in out
+    assert len(asked) == reads * 2
 
 
 def test_a_dry_run_lists_the_copies_a_redaction_scrubs_with_its_version(
