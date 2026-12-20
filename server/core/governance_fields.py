@@ -486,6 +486,9 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "review_policy",
         "user_corrections",
         "link_suggestions",
+        "archived_on",
+        "preferred_namespaces",
+        "archived_down_rank_factor",
     ),
     **_ordinary(
         "loom.namespaces",

@@ -29,6 +29,7 @@ import type {
   WouldDelete,
 } from "../lib/knowledgeSources";
 import type { RuleInput } from "../lib/sourceRules";
+import type { SourceLifecycle } from "../lib/sourceArchive";
 import { sourceAddBody } from "../lib/knowledgeSources";
 
 // Namespace-scoped requests; the server authorizes each source-management action.
@@ -78,6 +79,10 @@ export interface KnowledgeSourceUpdateChanges {
   confirm?: string;
   /** A shared source of a native kind: the options to set; one not sent stays as stored. */
   kind_options?: KnowledgeSourceKindOptions;
+  /** The card's archive date, YYYY-MM-DD; "" clears it. Sent apart from any other change. */
+  archived_on?: string;
+  /** The sources that replace it: a name in this place, or namespace/name; [] clears them. */
+  preferred_sources?: string[];
 }
 
 export interface KnowledgeSourceUpdateResult {
@@ -101,6 +106,8 @@ export interface KnowledgeSourceUpdateResult {
   author_tag_types?: string[] | null;
   /** A confirmation: the channels whose reading it started. */
   confirmed?: string[];
+  /** A card change: the card as stored, here only its archive. */
+  card?: { lifecycle?: SourceLifecycle | null } | null;
   /** The request fields the server did not know. */
   ignored_args?: string[];
 }

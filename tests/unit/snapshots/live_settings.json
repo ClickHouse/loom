@@ -518,6 +518,7 @@
  "run_stuck_fail_streak",
  "run_stuck_idle_seconds",
  "schema_status_ttl_s",
+ "search_archived_down_rank_factor",
  "search_scope_ceiling_rows",
  "search_trace_log_enabled",
  "self_signup_new_org",

@@ -3056,10 +3056,14 @@ complete resolution and a confirmation store how many channels wait for their no
 the one waiting longest (`follow_pending_count`, `follow_pending_oldest`: id, name and
 since) in the sync state, for a reader of the state alone; a notice or follow patterns
 changed since move them only at the next complete resolution or confirmation, a removed
-follow item clears them at once, and a follow item change asks for a turn at once. A
-list or inspect answer, which builds the notice, counts the waiting channels itself,
-from the entries, the patterns and the confirmations against the notice as it reads now,
-so a confirmation, a notice change or a new pattern shows at once.
+follow item clears them at once, and a follow item change asks for a turn at once. Every
+turn recorded while the source holds no follow item clears the follow keys again
+(`slack_follow.clear_follow_state`, under the sources lease), so a turn that resolved
+the item before its removal and ended after it, or one an earlier build recorded, leaves
+no waiting channel behind for the readers below. A list or inspect answer, which builds
+the notice, counts the waiting channels itself, from the entries, the patterns and the
+confirmations against the notice as it reads now, so a confirmation, a notice change or
+a new pattern shows at once.
 
 Three readers take the waiting channels from the sync state. The namespace worklist's
 `channel_pending_notice` kind lists each one to an admin of the namespace by the same

@@ -364,7 +364,8 @@ def test_the_journal_files() -> None:
         "301_knowledge_source_stats.sql",
         "302_card_examples.sql",
         "303_repo_documents_collection.sql",
-        "304_memory_recheck.sql",
+        "304_source_lifecycle.sql",
+        "305_memory_recheck.sql",
     ]
 
 

@@ -3493,6 +3493,11 @@ settings:
   # [live]
   # knowledge_search_rerank_timeout_s: 8.0
 
+  # The factor, 0 to 1, a search with `lifecycle: down_rank` multiplies an archived
+  # source's or namespace's hit score by; a namespace's archived_down_rank_factor
+  # overrides it for its hits. [live]
+  # search_archived_down_rank_factor: 0.5
+
   # Merges keep loom.chunks' two text indexes (true) or leave both out, so literal
   # filters scan merged parts (false). Applied by `loom migrate`; set it the same on
   # every process. [restart]

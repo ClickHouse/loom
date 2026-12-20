@@ -3199,6 +3199,7 @@ __all__ = [
     "SLACK_TURN_SHARE",
     "ParticipantsUnreadable",
     "lane_of",
+    "stored_of",
     "thread_behind",
     "thread_removed",
     "turn",

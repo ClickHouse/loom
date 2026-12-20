@@ -43,6 +43,7 @@ def _args(**kw: Any) -> SimpleNamespace:
     base |= {"retention_days": None, "retention_scope": None, "follow_store": False}
     base |= {"description": None, "tag": None, "add_tag": [], "remove_tag": []}
     base |= {"clear_tags": False, "item_description": [], "item_tag": [], "authority": None}
+    base |= {"archived_on": None, "preferred": None}
     base |= {"item": [], "remove_item": [], "kind_option": []}
     base |= {"example_json": [], "clear_examples": False}
     return SimpleNamespace(**(base | kw))
@@ -2220,6 +2221,28 @@ def test_the_card_fields_are_sent_alone_and_as_given(
         {"examples": []},
     ]
     assert all(s["op"] == "knowledge.source.update" for s in sent)
+
+
+def test_an_archive_date_is_printed_whether_it_holds_yet_or_not(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an update that sets a date still ahead prints nothing of it, so the
+    person cannot see the archive is stored, or when a cleared one does not say so."""
+    ahead = {"status": "current", "archived_on": "2031-03-01", "preferred": ["docs/wiki"]}
+    sent = _card_answers(monkeypatch, {"tags": []}, {"tags": [], "lifecycle": ahead})
+    assert _run([*UPDATE, "--archived-on", "2031-03-01", "--preferred", "wiki"]) == 0
+    assert _updates(sent) == [{"archived_on": "2031-03-01", "preferred_sources": ["wiki"]}]
+    err = capsys.readouterr().err.splitlines()
+    assert err[-1] == "handbook: archives on 2031-03-01; use docs/wiki"
+    held = {**ahead, "status": "archived", "archived_on": "2026-01-31"}
+    _card_answers(monkeypatch, {"tags": []}, {"tags": [], "lifecycle": held})
+    assert _run([*UPDATE, "--archived-on", "2026-01-31"]) == 0
+    assert capsys.readouterr().err.splitlines()[-1] == (
+        "handbook: archived on 2026-01-31; use docs/wiki"
+    )
+    _card_answers(monkeypatch, {"tags": []}, {"tags": [], "lifecycle": None})
+    assert _run([*UPDATE, "--archived-on", ""]) == 0
+    assert capsys.readouterr().err.splitlines()[-1] == "archived: no"
 
 
 def test_item_tags_replace_an_items_tags_and_print_them(

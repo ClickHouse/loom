@@ -19,13 +19,15 @@ with, `add --rule-json` the exclusion rules, and `--follow-store` makes a record
 source delete what Zoom deleted, read back with `knowledge.source.inspect` after the add;
 the SDK CLI's `loom sources retention` and `loom sources rules` change them later.
 `update --pause` and `--resume` pause and resume a worker source, and `update
---description`, `--tag`, `--item-description`, `--item-tag`, `--authority` and
-`--example-json` set a source's card, alone in their call. `sync-now` records a sync request and
-prints when its sync pass starts; `list` names on stderr each source whose sync pass held
-a retirement, which `sync-now --accept-absent` accepts, and for a Slack source how far it
-follows Slack's deletions and edits, until when Slack limited it, each channel it
-stopped reading with the command that reads it again or removes it, and a token refused
-as revoked with when its copies are deleted and the rotation that stops it. `assign` names the
+--description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
+`--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
+call. `sync-now` records a sync request and prints when its sync pass starts; `list` names
+on stderr each source archived, or to be archived, with its date and the replacements the
+caller reaches, each source whose sync pass held a retirement, which `sync-now
+--accept-absent` accepts, and for a Slack source how far it follows Slack's deletions and
+edits, until when Slack limited it, each channel it stopped reading with the command that
+reads it again or removes it, and a token refused as revoked with when its copies are
+deleted and the rotation that stops it. `assign` names the
 worker subject that syncs a source and takes no credential; with `--dry-run` it previews
 the assignment in words and writes nothing. `exclude` keeps documents out of a source by their
 addresses, and with `--remove` lets them back in. `remove` retires a source of any kind and sends
@@ -795,6 +797,23 @@ def _carding(p: argparse.ArgumentParser) -> None:
         "repeat for more, at most 5. The examples given replace the stored list",
     )
     p.add_argument("--clear-examples", action="store_true", help="Remove every example of the card")
+    p.add_argument(
+        "--archived-on",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="The date the source is archived from: searches label its hits archived and "
+        "name its replacements; sync continues. '' clears it",
+    )
+    p.add_argument(
+        "--preferred",
+        action="append",
+        default=None,
+        metavar="SOURCE",
+        help="A source that replaces this one, name or namespace/name; repeatable. A bare "
+        "name must be an active source of the namespace; a namespace/name entry is not "
+        "checked, and readers see only those they can reach. The sources given replace "
+        "the stored list; --preferred '' clears it",
+    )
 
 
 def _profile(p: argparse.ArgumentParser) -> None:
@@ -1433,10 +1452,27 @@ def _governance_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str
     return lines
 
 
+def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
+    """`<name>: archived on <date>; use <namespace/name>, ...` of each archived source, and
+    `archives on <date>` of one whose archive date is still ahead."""
+    lines = []
+    for source in sources:
+        held = (source.get("card") or {}).get("lifecycle") or {}
+        if not held.get("archived_on"):
+            continue
+        when = "archived on" if held.get("status") == "archived" else "archives on"
+        line = f"{source.get('name')}: {when} {held['archived_on']}"
+        if preferred := held.get("preferred"):
+            line += f"; use {', '.join(preferred)}"
+        lines.append(line)
+    return lines
+
+
 def _cmd_list(args: argparse.Namespace) -> int:
     def notes(out: dict[str, Any]) -> list[str]:
         return (
-            _held_lines(args, out)
+            _lifecycle_lines(out.get("sources") or [])
+            + _held_lines(args, out)
             + _suite_held_lines(args, out)
             + _slack_lines(args, out)
             + _revoked_lines(args, out)
@@ -1999,6 +2035,8 @@ _CARD_OPTIONS = (
     "authority",
     "example_json",
     "clear_examples",
+    "archived_on",
+    "preferred",
 )
 
 
@@ -2098,6 +2136,10 @@ def _card_body(
         body["authority"] = args.authority
     if examples or args.clear_examples:
         body["examples"] = examples
+    if args.archived_on is not None:
+        body["archived_on"] = args.archived_on
+    if args.preferred is not None:
+        body["preferred_sources"] = list(dict.fromkeys(p for p in args.preferred if p))
     return body
 
 
@@ -2116,6 +2158,10 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
     ]
     if "tags" in body:
         lines.append(f"tags now: {', '.join(card.get('tags') or []) or 'none'}")
+    if "archived_on" in body or "preferred_sources" in body:
+        lines += _lifecycle_lines([{"name": out.get("name") or body["name"], "card": card}])
+        if "lifecycle" in card and not card["lifecycle"]:
+            lines.append("archived: no")
     stored = card.get("item_tags") or {}
     for key in body.get("item_tags") or {}:
         lines.append(f"item tags now: {key}={','.join(stored.get(key) or []) or 'none'}")

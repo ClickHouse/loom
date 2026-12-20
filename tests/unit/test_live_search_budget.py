@@ -13,7 +13,6 @@ import httpx
 import pytest
 
 from server.clients import upstream_draw
-from server.clients._checked_access import CheckedAccess
 from server.core import gcra
 from server.core.upstream_budget import BudgetKey
 from server.knowledge.app import live_provider_search, live_search, source_draw
@@ -21,6 +20,7 @@ from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.live.app import broker
 from server.live.domain.model import LegResult
 from tests.fixtures.live.registrations import reach
+from tests.unit.connected_account_fake import Account, connect
 from tests.unit.upstream_budget_fake import FakeBudgets
 
 PAGE = "12345678-1234-1234-1234-123456789abc"
@@ -51,19 +51,6 @@ class Sent:
     principal: str
 
 
-class _Authority:
-    source = SOURCE
-
-    async def run(self, call: Any) -> Any:
-        async def validate() -> None:
-            return None
-
-        access = CheckedAccess(
-            "checked-token", kind="notion", deadline=time.monotonic() + 60, validate=validate
-        )
-        return await call(access)
-
-
 @pytest.fixture
 def drops() -> list[httpx.TransportError]:
     """What the provider's next requests fail with, in order, before it answers."""
@@ -86,11 +73,7 @@ def seen(monkeypatch: pytest.MonkeyPatch, drops: list[httpx.TransportError]) -> 
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
     monkeypatch.setattr(live_provider_search, "get_client", lambda: client)
-
-    async def resolve(*_a: Any, **_kw: Any) -> _Authority:
-        return _Authority()
-
-    monkeypatch.setattr(live_search.connected_accounts, "resolve", resolve)
+    connect(monkeypatch, SOURCE)
     return sent
 
 
@@ -156,7 +139,7 @@ async def test_the_renewal_of_a_hit_draws_on_its_legs_budget(seen: list[Sent]) -
     hit = live_provider_search.LiveProviderHit(
         PAGE, "Plan", "https://notion.example.com/plan", "notion"
     )
-    authority: Any = _Authority()
+    authority: Any = Account(SOURCE)
     part = live_search.Contribution(authority, (hit,), None, "live:ns/docs", principal="p-renewal")
     deadline = time.monotonic() + 30
     result = live_search.LiveResult((part,), deadline)

@@ -1548,7 +1548,9 @@ async def _add_shared(
         await _require_governance_fleet(controls, rules)
     card_sent = catalog_admin.card_fields_sent(input)
     card = (
-        await catalog_admin.check_add_card(kind, card_sent, dry_run=input.dry_run)
+        await catalog_admin.check_add_card(
+            input.org, input.namespace, name, kind, card_sent, dry_run=input.dry_run
+        )
         if card_sent
         else None
     )
@@ -1598,6 +1600,7 @@ async def _add_shared(
             await _require_source_namespace(input.org, input.namespace)
             await _require_no_erasure(input.org, input.namespace)
         await _require_free(input.org, input.namespace, name)
+        card_changes = await catalog_admin.add_card_changes(src, card_sent) if card_sent else {}
         # A new source starts with a full listing, never on the stamp an earlier
         # source of this name left; reset before the row goes active. A slack source's
         # starts with its channels' entries and the copy of its config.
@@ -1611,8 +1614,8 @@ async def _add_shared(
         )
         await _insert_add_controls(src, controls)
         await _insert_add_rules(src, rules)  # both before the row goes active
-        if card_sent:
-            await catalog_admin.insert_add_card(src, card_sent)
+        if card_changes:
+            await catalog_admin.insert_add_card(src, card_changes)
         await store.insert_source(src)
     return out
 
@@ -3493,6 +3496,10 @@ def _card_audit(input: KnowledgeSourceAddInput | KnowledgeSourceUpdateInput) -> 
     sent: dict[str, Any] = {"card": sorted(card)}
     if "authority" in card:
         sent["authority"] = card["authority"]
+    if "archived_on" in card:
+        sent["archived_on"] = str(card["archived_on"])  # '' clears it
+    if "preferred_sources" in card:
+        sent["preferred_sources"] = list(card["preferred_sources"])
     return sent
 
 

@@ -645,6 +645,10 @@
             "move": [
               "body",
               "options"
+            ],
+            "settings_set": [
+              "body",
+              "options"
             ]
           }
         },

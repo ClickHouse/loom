@@ -364,3 +364,67 @@ test("the rail's Document sources opens the Sources panel, whose tabs the arrow 
   await expect(sources).toHaveAttribute("aria-selected", "true");
   await expect(page).not.toHaveURL(/sources_tab=/);
 });
+
+// A namespace admin sets a source's archive date in its details; a passage of the source
+// found afterwards carries the Archived badge, and its name says the date.
+test("a source archived in its details labels its passages Archived", async ({ page }) => {
+  await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+  const [source] = knowledgeSourcesFixture();
+  const name = String(source.name);
+  const sent: Record<string, unknown>[] = [];
+  let archivedOn: string | null = null;
+  const lifecycle = () =>
+    archivedOn ? { status: "archived", archived_on: archivedOn, preferred: [] } : { status: "current" };
+  await page.route(/\/v1\/knowledge\.source\.(inspect|update)$/, async (route) => {
+    if (route.request().url().endsWith(".inspect")) {
+      return route.fulfill({ json: { ...source, documents: [], card: { lifecycle: null } } });
+    }
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    sent.push(body);
+    archivedOn = typeof body.archived_on === "string" && body.archived_on ? body.archived_on : null;
+    const card = { lifecycle: archivedOn ? lifecycle() : null };
+    return route.fulfill({ json: { name, card } });
+  });
+  await page.route("**/v1/knowledge.search", (route) =>
+    route.fulfill({
+      json: {
+        results: [
+          {
+            source_uri: "docs/design/overview.md",
+            chunk_idx: 0,
+            content: "The design overview the team kept in the old drive.",
+            score: 0.8,
+            tags: [`source:${name}`],
+            use_guidance: {
+              next_step: archivedOn ? "recheck_source" : "use",
+              reasons: archivedOn ? ["source_archived"] : [],
+              lifecycle: lifecycle(),
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto("/documents?sources=open");
+  await page.getByRole("list", { name: "Document sources" }).getByRole("button", { name, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name, exact: true });
+  await dialog.getByLabel("Archived on").fill("2026-01-31");
+  await dialog.getByRole("button", { name: "Save archive", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("Archive saved.");
+  expect(sent).toEqual([expect.objectContaining({ name, archived_on: "2026-01-31" })]);
+  expect(sent[0]).not.toHaveProperty("preferred_sources");
+  expect(await violations(page)).toEqual([]);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Find a passage" }).click();
+  const panel = page.getByRole("region", { name: "Find a passage" });
+  const field = panel.getByRole("textbox", { name: "Passage to find" });
+  await field.fill("design overview");
+  await field.press("Enter");
+  const hits = panel.getByRole("list", { name: "Passages found" }).getByRole("listitem");
+  await expect(hits).toHaveCount(1);
+  const hit = hits.first();
+  await expect(hit.getByText("Archived", { exact: true })).toBeVisible();
+  await expect(hit.getByRole("button", { name: /, Archived on 2026-01-31\.$/ })).toBeVisible();
+});

@@ -176,6 +176,7 @@ from server.knowledge.domain import (
     convert,
     hidden_text,
     kinds,
+    slack_follow,
     source_fields,
     transcripts,
 )
@@ -206,6 +207,7 @@ from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
     checks_held_in,
+    follow_item,
     governed,
     has_home,
     home,
@@ -2874,11 +2876,14 @@ async def _write_state(
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status and time: the rest is
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
-    A complete turn that served a request settles it (`_settle_request`)."""
+    A complete turn that served a request settles it (`_settle_request`). A source that
+    holds no follow item as registered now keeps its follow keys cleared, whatever the
+    turn resolved (`slack_follow.clear_follow_state`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
         with sequential_reads():
-            if await _registered(src) is None:
+            fresh = await _registered(src)
+            if fresh is None:
                 return
             states = await store.read_states(
                 src.org, src.namespace, {src.name: src.source_id}, maps=True
@@ -2895,6 +2900,8 @@ async def _write_state(
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
+        if follow_item(fresh.items) is None:
+            slack_follow.clear_follow_state(detail)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason

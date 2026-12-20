@@ -10,6 +10,7 @@ Postgres head (`server.core.pg_registry`), which answers for every write committ
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -85,6 +86,35 @@ async def classifications(
         params={"org": org, "ns": list(namespaces), "n": len(namespaces)},
     )
     return {str(r["namespace"]): str(r["classification"]) for r in rows}
+
+
+LIFECYCLE_COLUMNS = (
+    "namespace",
+    "archived_on",
+    "preferred_namespaces",
+    "archived_down_rank_factor",
+)
+
+
+async def lifecycle_rows(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, dict[str, Any]]:
+    """{namespace: its archive date, replacements and down-rank factor} of each of
+    `namespaces` that has a directory row."""
+    names = sorted(set(namespaces))
+    if not names:
+        return {}
+    if pg.enabled():
+        rows = await pg_registry.select(
+            LIFECYCLE_COLUMNS, "org = $1 AND namespace = ANY($2::text[])", org, names
+        )
+    else:
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT {', '.join(LIFECYCLE_COLUMNS)} FROM loom.namespaces FINAL "
+            "WHERE org = {org:String} AND namespace IN {ns:Array(String)} LIMIT {n:UInt32}",
+            params={"org": org, "ns": names, "n": len(names)},
+        )
+    return {str(r["namespace"]): dict(r) for r in rows}
 
 
 async def unclaimed_rows(
