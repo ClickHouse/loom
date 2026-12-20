@@ -11771,7 +11771,7 @@ in ClickHouse as before.
 
 561. **Knowledge reports are Postgres rows under the Postgres authority**
      (`loom.knowledge_reports`, Postgres migrations `131_knowledge_reports.sql` and
-     `132_knowledge_reports_by_target_changed.sql`): under that authority N reads and writes
+     `133_knowledge_reports_by_target_changed.sql`): under that authority N reads and writes
      each report as one Postgres row, its head, with no claim and no write fence: a filing
      is an insert, a change an update conditional on the version it read, each in a
      transaction that holds the org's report lock shared, which each page of the erasure
