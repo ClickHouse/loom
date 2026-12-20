@@ -11,6 +11,7 @@ import importlib.util
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -121,17 +122,18 @@ def _set_first(source: str) -> bool | None:
     return (bool(sets) and sets[0] < loads[0]) if loads else None
 
 
-def _loaders() -> dict[str, bool]:
-    """Each tracked Python file that loads a library, and whether it sets the switch
-    above its first load. A source archive has no list of what git tracks, so there no
-    dot directory is read: a virtualenv made in it holds the libraries themselves."""
+def _loaders(root: Path, names: Iterable[str]) -> dict[str, bool]:
+    """Each Python file of `names` under `root` that loads a library, and whether it
+    sets the switch above its first load. A source archive has no list of what git
+    tracks, so there no dot directory is read: a virtualenv made in it holds the
+    libraries themselves."""
     found = {}
-    listed = (_REPO / ".git").exists()
-    for name in tracked():
+    listed = (root / ".git").exists()
+    for name in names:
         hidden = not listed and any(part.startswith(".") for part in Path(name).parts)
-        if not name.endswith(".py") or hidden or not (_REPO / name).is_file():
+        if not name.endswith(".py") or hidden or not (root / name).is_file():
             continue
-        text = (_REPO / name).read_text(encoding="utf-8", errors="replace")
+        text = (root / name).read_text(encoding="utf-8", errors="replace")
         if not any(library in text for library in _LIBRARIES):
             continue
         set_first = _set_first(text)
@@ -143,7 +145,7 @@ def _loaders() -> dict[str, bool]:
 def test_every_file_that_loads_the_runtime_has_the_switch_set_by_then() -> None:
     """A module of either package included: run as a script, it imports its package
     only where it says so."""
-    loaders = _loaders()
+    loaders = _loaders(_REPO, tracked())
     stray = sorted(name for name, set_first in loaders.items() if not set_first)
     assert not stray, f"{stray} load the runtime before {_SWITCH} is set"
     # The scan sees each kind of loader there is: one in each package, a script that
@@ -156,18 +158,14 @@ def test_every_file_that_loads_the_runtime_has_the_switch_set_by_then() -> None:
     } <= set(loaders)
 
 
-def test_the_census_reads_a_dot_directory_only_where_git_lists_the_files(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_the_census_reads_a_dot_directory_only_where_git_lists_the_files(tmp_path: Path) -> None:
     names = [".venv/lib/onnxruntime/__init__.py", "tool.py"]
     for name in names:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("import onnxruntime\n")
-    monkeypatch.setattr(sys.modules[__name__], "_REPO", tmp_path)
-    monkeypatch.setattr(sys.modules[__name__], "tracked", lambda: names)
-    assert _loaders() == {"tool.py": False}  # a source archive
+    assert _loaders(tmp_path, names) == {"tool.py": False}  # a source archive
     (tmp_path / ".git").mkdir()
-    assert _loaders() == dict.fromkeys(names, False)
+    assert _loaders(tmp_path, names) == dict.fromkeys(names, False)
 
 
 def test_the_scan_sees_each_spelling() -> None:
