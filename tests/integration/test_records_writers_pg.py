@@ -431,13 +431,13 @@ async def test_a_kind_record_written_after_its_writers_row_went_keeps_no_head(
     stores: str, ch_client: Any
 ) -> None:
     """The kind ops' record write checks its writer's row in its own transaction
-    (`kind_row`): a writer whose row is gone gets no head and a retired record,
+    (`retire_unless_live`): a writer whose row is gone gets no head and a retired record,
     and the other writer's head of the key stays."""
     org = unique_org("recwriters")
     await _kind_schema(org, "hypothesis")
     await _live_row(org, HYP, "w1", "hypothesis")
-    kept = await h.write_record(_hypothesis(org, "w1", "one"), kind_row=True)
-    gone = await h.write_record(_hypothesis(org, "w2", "two"), kind_row=True)
+    kept = await h.write_record(_hypothesis(org, "w1", "one"), retire_unless_live=True)
+    gone = await h.write_record(_hypothesis(org, "w2", "two"), retire_unless_live=True)
     assert await _heads(org) == [(HYP, "w1", kept.record_id)]
     assert _states(ch_client, org) == {kept.record_id: "active", gone.record_id: "tombstoned"}
 
@@ -445,8 +445,9 @@ async def test_a_kind_record_written_after_its_writers_row_went_keeps_no_head(
 async def test_a_kind_rows_failed_send_answers_its_record_and_the_loop_lands_it(
     stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A decision's or kind op's record write (`kind_row`) answers the record it committed
-    when its send fails, so the op's steps after it still run; the publish loop lands it."""
+    """A decision's or kind op's record write (`raise_pending` False) answers the record it
+    committed when its send fails, so the op's steps after it still run; the publish loop
+    lands it."""
     org = unique_org("recwriters")
     await _kind_schema(org, "hypothesis")
     await _live_row(org, HYP, "w1", "hypothesis")
@@ -457,7 +458,9 @@ async def test_a_kind_rows_failed_send_answers_its_record_and_the_loop_lands_it(
     real = loop.insert
     monkeypatch.setattr(loop, "insert", down)
     monkeypatch.setattr(settings, "pg_delivery_interval_seconds", 0)
-    out = await h.write_record(_hypothesis(org, "w1", "one"), kind_row=True)
+    out = await h.write_record(
+        _hypothesis(org, "w1", "one"), retire_unless_live=True, raise_pending=False
+    )
     assert await _heads(org) == [(HYP, "w1", out.record_id)]
     monkeypatch.setattr(loop, "insert", real)
     assert (await _publish()).completed == 1

@@ -396,10 +396,13 @@ async def record_kind(
                     if name in record_fields or name not in STATED_FIELDS
                 },
             ),
-            kind_row=True,
+            # Under Postgres a failed send is the publish loop's: the edges and status still
+            # follow, and the kind's reads serve the head.
+            retire_unless_live=True,
+            raise_pending=False,
         )
     # Retire the record if the writer's row was deleted before the record landed; under
-    # Postgres the record write did (`kind_row`).
+    # Postgres the record write did (`retire_unless_live`).
     if not pg.enabled():
         try:
             await tombstone_kind_records(

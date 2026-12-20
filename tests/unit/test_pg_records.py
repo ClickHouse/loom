@@ -963,7 +963,7 @@ async def test_a_kind_rows_write_retires_a_record_its_writer_no_longer_holds(
 ) -> None:
     from server.memory.app import records as h
 
-    await h.write_record(_write_input(user_id="u1", session_id="s1"), kind_row=True)
+    await h.write_record(_write_input(user_id="u1", session_id="s1"), retire_unless_live=True)
     kw = record_write["write"]
     assert kw["writer"] == ("agent-1", "u1", "s1") and kw["retire_unless_live"] is True
 
@@ -982,7 +982,7 @@ async def test_a_failed_send_answers_the_op_pending_and_a_kind_op_its_record(
     monkeypatch.setattr(record_publish, "send_held", pending)
     with pytest.raises(pg_lease.PublicationPending):
         await h.handle_memory_record_write(_write_input())
-    out = await h.write_record(_write_input(), kind_row=True)
+    out = await h.write_record(_write_input(), raise_pending=False)
     assert out.record_id == record_write["written"].record["record_id"]
     assert out.superseded_record_id == PRIOR
 

@@ -203,9 +203,9 @@ def env(monkeypatch):
         calls["schema"].append(inp)
         return SimpleNamespace(schema_id="sid")
 
-    async def fake_record_write(inp, *, kind_row=False):
+    async def fake_record_write(inp, *, retire_unless_live=False, raise_pending=True):
         calls["record"].append(inp)
-        calls.setdefault("kind_row", []).append(kind_row)
+        calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
         if inp.valid_at is None:
             ch.valid_at.pop(inp.memory_key, None)
@@ -372,14 +372,14 @@ def test_record_writes_schema_once_record_memory_and_edges(env) -> None:
 @pytest.mark.parametrize("postgres", [False, True])
 def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, postgres) -> None:
     """The record write retires the record when the writer's row was deleted before it:
-    under Postgres in its own transaction (`kind_row`), with no ClickHouse
+    under Postgres in its own transaction (`retire_unless_live`), with no ClickHouse
     tombstone after it; in ClickHouse by the tombstone statement after the write."""
     from types import SimpleNamespace
 
     ch, calls, h = env
     monkeypatch.setattr(h, "pg", SimpleNamespace(enabled=lambda: postgres))
     asyncio.run(h.handle_decision_record(record_input()))
-    assert calls["kind_row"] == [True]
+    assert calls["flags"] == [(True, False)]
     assert len(calls.get("tombstone", [])) == (0 if postgres else 1)
 
 

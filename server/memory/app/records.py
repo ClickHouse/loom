@@ -592,17 +592,21 @@ async def handle_memory_record_write(
 
 
 async def write_record(
-    input: MemoryRecordWriteInput, *, kind_row: bool = False
+    input: MemoryRecordWriteInput,
+    *,
+    retire_unless_live: bool = False,
+    raise_pending: bool = True,
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
     record that names no stated field keeps its writer's stated status.
 
-    Under Postgres the write is one transaction on the key's head (`_write_in_postgres`).
-    `kind_row` is set by the decision and kind record ops, which write the record after
-    their row: the transaction retires the record when that writer's row is gone (under
-    ClickHouse alone the ops retire it after the write), and a failed send is left to the
-    publish loop rather than raised, since those ops read the head."""
+    Under Postgres the write is one transaction on the key's head (`_write_in_postgres`),
+    and both flags apply there alone. `retire_unless_live` retires the record in that
+    transaction when its writer has no live row of the kind at the key; the decision and
+    kind record ops set it, since they write the record after their row. A send that fails
+    after the commit raises PublicationPending, unless `raise_pending` is False: then the
+    write answers its record and the publish loop sends the job."""
     schema_id, field_defs, field_map = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -616,7 +620,8 @@ async def write_record(
             field_map=field_map,
             memory_key=memory_key,
             key_source=key_source,
-            kind_row=kind_row,
+            retire_unless_live=retire_unless_live,
+            raise_pending=raise_pending,
         )
 
     ch = get_client()
@@ -741,14 +746,17 @@ async def _write_in_postgres(
     field_map: dict[str, dict[str, Any]],
     memory_key: str,
     key_source: Literal["caller", "identity", "anonymous"],
-    kind_row: bool,
+    retire_unless_live: bool,
+    raise_pending: bool,
 ) -> MemoryRecordWriteOutput:
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
     requirement, hypothesis or experiment), what that head keeps (`_over_prior`) and the
     fold, in Python, then the head replaced; a record with no key commits its rows alone.
-    Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`), so
-    a successful answer means the next memory.record.query sees it."""
+    Then the writer sends what the commit owes ClickHouse (`record_publish.send_held`). Once
+    that send is in, the next memory.record.query sees the record; a write with
+    `raise_pending` False also answers when the send failed, and the query finds the record
+    once the publish loop has sent the job."""
     pg.refuse_unstorable(
         {
             "org": input.org,
@@ -808,7 +816,7 @@ async def _write_in_postgres(
             writer=(input.agent, input.user_id, input.session_id),
             close_at=input.valid_at or now,
             now=now,
-            retire_unless_live=kind_row,
+            retire_unless_live=retire_unless_live,
         )
     else:
         written = build(None, next_version())
@@ -816,10 +824,8 @@ async def _write_in_postgres(
     try:
         await record_publish.send_held(job, record_id=record_id)
     except pg_lease.PublicationPending:
-        if not kind_row:
+        if raise_pending:
             raise
-        # Committed, and the kind ops read the head: their steps after the write run, and
-        # the publish loop sends the job.
     return _write_output(
         written.made,
         record_id=record_id,

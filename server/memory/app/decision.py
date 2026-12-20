@@ -402,7 +402,8 @@ async def _write_decision(
             ),
             # Under Postgres the write retires the record when the writer's row was deleted
             # before it, and a failed send is the publish loop's: the edges still follow.
-            kind_row=True,
+            retire_unless_live=True,
+            raise_pending=False,
         )
     if pg.enabled():
         return WrittenDecision(str(rec_out.record_id), stored._row)
