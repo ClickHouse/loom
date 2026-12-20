@@ -1873,6 +1873,7 @@ Add items to a registered document source or remove them, change a gdrive source
 | `item_descriptions` | `dict[str, str] \| None` | `None` | Item descriptions by item key such as channel:<id>, each at most 300 characters; '' removes one and null keeps all. |
 | `item_tags` | `dict[str, list[str]] \| None` | `None` | An item's tags by item key such as channel:<id>, at most 8 each; [] removes an item's and null keeps all. |
 | `authority` | `Literal['primary', 'authoritative', 'corroborating', 'unrated'] \| None` | `None` | How far readers may rely on the source: primary, authoritative, corroborating or unrated (the default); null keeps it. |
+| `examples` | `list[CardExample] \| None` | `None` | Questions the source answers, at most 5, each run as a plain reader of the namespace on a change and daily; [] clears them and null keeps them. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

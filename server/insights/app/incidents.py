@@ -368,9 +368,10 @@ class _SourceReads(NamedTuple):
     contract: list[OpsIncident]
 
 
-# A contract reason's detail, from the bound it was judged against.
+# A contract reason's detail, from the bound it was judged against or the probe's line.
 _CONTRACT_DETAIL = {
     "deletion_lag": "no complete listing within twice its {} s deletion bound",
+    "card_probe_failing": "{}",
 }
 
 

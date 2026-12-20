@@ -430,8 +430,8 @@ For each source, under its turn lease:
 
 A source the pass cannot finish (its budget ran out) is first in the next pass. The
 pass's public counts are `removed`, `deferred`, `shortened`, `candidates_cancelled`,
-`sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending` and
-`cards_refreshed`;
+`sources` and `blocked`, with the catalogue leg's `tags_rewritten`, `tags_pending`,
+`cards_refreshed` and `cards_probed`;
 the counters `loom.knowledge.governance.removed` and `.deferred`
 carry the source kind, the cause and, for a removal a person asked for (a `document`
 rule's or a source's removal for good), its reason ([telemetry](../features/observability/telemetry.md)).
@@ -576,6 +576,19 @@ mirror, after its retag, its copies counted there under the same rule, so one mi
 source's write recounts that source alone. Nothing is written until every live replica
 runs the table's migration, so every build that erases a namespace deletes its rows; the
 pass counts the sources it refreshed as `cards_refreshed`.
+
+Beside the retags, a probe lane runs the examples of each active source's card
+([card examples](../features/knowledge.md#card-examples-and-field-checks)) when they
+changed since their last run or that run is a day old, and once more for a card that no
+longer has examples while its last probe still flags it, which clears it. Mirrored
+sources are included: the probe searches as a plain reader of the namespace, which a
+mirror's access list admits only where it admits anyone. One probe runs at a time, the
+oldest first, in no retag slot, so a probe waiting on the embedder holds no owner back;
+none starts past 95% of the pass's deadline, and one still running then is cut with
+nothing written and marks the pass behind. A retag that raises stops the lane too, so no
+probe outlives the pass. The pass counts the cards it probed as `cards_probed`, and the
+gauge `loom.catalog.cards_probe_failing` counts the active sources whose newest probe
+flags their card ([telemetry](../features/observability/telemetry.md)).
 
 ### Audit rows and pass ids
 

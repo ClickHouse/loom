@@ -25,6 +25,7 @@ STORED: dict[str, Any] = {
     "item_descriptions": {"channel:C1": "Handoffs"},
     "item_tags": {"channel:C1": ["team:oncall"]},
     "authority": "primary",
+    "examples": '[{"query":"open incidents"}]',
 }
 
 
