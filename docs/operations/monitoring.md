@@ -112,9 +112,12 @@ curl -s 'http://localhost:7777/v1/health?include=workers' | jq '.workers_leader'
 Other body fields: `providers` (per-provider call state: when each provider last answered
 and last failed, and a failure's error kind and HTTP status, calls made under [private
 work](../architecture/live-broker.md#private-work) or later in a [marked
-request](../architecture/live-broker.md#marked-requests) included), `fake_embedding`,
-`fake_llm`, `providers_degraded`, `embedding_dim_mismatch`, `adaptive_thresholds` (the similarity
-gates derived from the embedder, with `calibration_hash` — equal on every replica serving
+request](../architecture/live-broker.md#marked-requests) included, except work under
+[`private_sync.scope`](../architecture/live-broker.md#private-work), a mirror's sync turn
+and backfill, the retirement pass and `loom rechunk` over a mirror, which records none),
+`fake_embedding`, `fake_llm`, `providers_degraded`, `embedding_dim_mismatch`,
+`adaptive_thresholds` (the similarity gates derived from the embedder, with
+`calibration_hash` — equal on every replica serving
 the same gates — and `source`: `shared` or this replica's own `probe`), `ratelimit.backend` (`shared` or
 `per-process`), and `mode` (`ch`, plus `langfuse` and `clickstack` when
 configured). `?include=` accepts the subsystems [the HTTP

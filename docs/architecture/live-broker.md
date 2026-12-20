@@ -320,10 +320,9 @@ it: [the switch, the customer and the endpoint
 check](llm-architecture.md#the-customer-of-a-model-call) read the org the request was
 admitted for or, in a worker pass or `loom rechunk`, the org `customer.for_org` names.
 Provider health, the `providers` block of `/v1/health`, counts its outcome as any other
-call's, except in a mirror's sync turn and backfill (`private_sync.scope`), which record
-none: it keeps each provider's label, when it last answered and last failed, and a
-failure's error kind and HTTP status, never the text the call carried or the org it was
-for.
+call's, except for work under `private_sync.scope` (above), which records none: it keeps
+each provider's label, when it last answered and last failed, and a failure's error kind
+and HTTP status, never the text the call carried or the org it was for.
 
 ### Marked requests
 

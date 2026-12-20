@@ -364,7 +364,7 @@ async def test_a_rerank_carrying_a_mirrors_text_is_held_from_an_insecure_endpoin
     _admitted(ORG)
     mirrored = [knowledge_hit("team"), knowledge_hit("team", stored_in=MIRROR)]
     with _scope(private):
-        assert await _rerank("lab", "q", mirrored, 2) == (mirrored, False)
+        assert await _rerank("lab", "q", mirrored, 2) == (mirrored, 0)
     assert plain_http_wire == []
 
 
