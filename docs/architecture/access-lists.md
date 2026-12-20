@@ -132,7 +132,7 @@ a document gone or meets an erasure's keep-out retires the copies at the mirror,
 the turn's lease. The copy age scan reads the copies at the mirror, and the namespace's
 erasure erases the mirror with the namespace. Under the Postgres authority the walk of
 the assigned sources reads an index built for both accesses
-(`131_knowledge_sources_assigned_walk.sql`).
+(`132_knowledge_sources_assigned_walk.sql`).
 
 ## A person's erasure
 

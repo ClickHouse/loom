@@ -413,7 +413,7 @@ drop the list, so `knowledge.source.worker_assign` with `access: mirrored` answe
 release sends a list yet, so a mirrored source stores no copy: each upload of its turn
 is answered `access_missing`, and nothing is stored. A rollback keeps a mirrored source
 listed; the older build offers it no turn and serves its copies to nobody. Under the
-Postgres authority, Postgres migration 131 builds the index the walk of the assigned
+Postgres authority, Postgres migration 132 builds the index the walk of the assigned
 sources reads, concurrently; the index migration 102 built stays for the older build's
 walk.
 

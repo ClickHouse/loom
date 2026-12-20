@@ -68,7 +68,7 @@ _TEXT = tuple(c for c in COLUMNS if c not in _TYPED)
 _SELECT = ", ".join("source_id::text AS source_id" if c == "source_id" else c for c in COLUMNS)
 
 # The active sources assigned to a worker subject (`sources._ASSIGNED_WHERE`): the predicate
-# of the walk's index word for word (`131_knowledge_sources_assigned_walk.sql`).
+# of the walk's index word for word (`132_knowledge_sources_assigned_walk.sql`).
 ASSIGNED = (
     "active AND credential_mode = 'worker' "
     f"AND (access = '{NAMESPACE_ACCESS}' OR access = '{MIRRORED_ACCESS}') AND worker_subject <> ''"

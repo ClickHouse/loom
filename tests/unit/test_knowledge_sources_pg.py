@@ -210,7 +210,7 @@ def test_the_assigned_walk_reads_the_index_built_for_both_accesses() -> None:
     from server.core.schema import pg_online_index
 
     root = Path(__file__).resolve().parents[2]
-    migration = root / "schemas/pg_migrations/131_knowledge_sources_assigned_walk.sql"
+    migration = root / "schemas/pg_migrations/132_knowledge_sources_assigned_walk.sql"
     index = pg_online_index.parse(migration.read_text())
     assert index is not None and index.columns == ("org_cursor", "namespace", "name")
     assert index.predicate == pg_sources.ASSIGNED

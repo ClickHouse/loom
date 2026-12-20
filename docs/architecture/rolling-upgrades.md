@@ -11864,7 +11864,7 @@ in ClickHouse as before.
      put, a `bulk_add` entry and an assignment in `ignored_args`; N refuses a list on a
      `bulk_add` entry and on a namespace source's put, so a client sends one only while
      `ops.capabilities` answers `enforced`. Under the Postgres authority, Postgres
-     migration `131_knowledge_sources_assigned_walk.sql` builds, concurrently, the index
+     migration `132_knowledge_sources_assigned_walk.sql` builds, concurrently, the index
      N's walk of the assigned sources reads, whose predicate names both accesses; the
      index `102_knowledge_sources.sql` built, which names `namespace` alone, stays for
      N-1's walk, and the release after N, which no N-1 process runs beside, drops it. A
