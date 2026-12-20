@@ -580,8 +580,9 @@ async def _repair(
     the copy left out, then the ones that bind: the dependents step and the queue re-extract
     edges against the names the branch holds, so they wait until every file is in. The files
     the passes indexed are queued too, since a file bound before a later one was in. The
-    branch is ready when the queue and the owed record are empty; a call of the reconcile
-    that made neither smaller ends the call, and the next one goes on. A call takes on at
+    branch is ready when the owed record is empty, the queue left as main leaves it after a
+    first index; a call of the reconcile that made the record no smaller and did no work ends
+    the call, and the next one goes on. A call takes on at
     most `code_bootstrap_files_per_pass` files, as a slice of the first index.
 
     A file that cannot be indexed now does not hold the branch: a pass that gets nothing
@@ -597,7 +598,7 @@ async def _repair(
     room = max(1, int(settings.code_bootstrap_files_per_pass))
     refused = len(_reconcile_record(await repo.all_state(org, ns)).get("unindexable") or {})
     files_only = True
-    queued = 0  # the queue and the owed record, as the binding passes last left them
+    queued = 0  # the owed record, as the binding passes last left it
     while True:
         failed = len(result.errors)
         await _maybe_reconcile(
@@ -639,14 +640,14 @@ async def _repair(
                         head=head,
                         pending_max=int(settings.code_ingest_dependents_pending_max),
                     )
-                queued = len((await read_pending(repo, org, ns))[0]) + len(owed)
+                queued = len(owed)
                 left = queued + 1  # a pass that binds is owed
         else:
             pending, detail = await read_pending(repo, org, ns)
             dropped = int(detail.get("dropped_total") or 0)
-            left = len(pending) + len(owed)
-            stuck = left >= queued and not did
-            queued = left
+            left = len(owed) + (len(pending) if did or cut else 0)
+            stuck = len(owed) >= queued and not did
+            queued = len(owed)
         if dropped:
             # A dropped file keeps the edges it has; the full build loses none.
             await _give_up(repo, cfg, _QUEUE_FULL)

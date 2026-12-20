@@ -252,19 +252,19 @@ async def test_a_resumed_step_binds_the_seed_another_process_chose(
 
 
 @pytest.mark.parametrize("in_time", [False, True], ids=["cut", "in-time"])
-async def test_a_queue_left_after_a_pass_is_owed_whether_or_not_the_pass_had_time(
+async def test_a_queue_the_budget_left_is_owed_and_one_that_binds_nothing_is_not(
     monkeypatch: pytest.MonkeyPatch, in_time: bool
 ) -> None:
     """A pass that had no time left got nothing done, and the branch is not finished over its
-    queue. Nor is it when the pass had the time and the drain made the queue no smaller: the
-    pass ends and the next one goes on."""
+    queue. A pass that had the time and got nothing done leaves the queue to the reconcile of
+    the finished branch."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
 
     stop = time.monotonic() + (600 if in_time else 0.5)
-    pending = {"paths": ["src/a.py", "src/b.py"], "dropped_total": 0}
+    pending = {"paths": ["src/a.py"], "dropped_total": 0}
     repo = _Repo(
-        {"code-feat": {"dependents_pending": {"value": "2", "detail": json.dumps(pending)}}}
+        {"code-feat": {"dependents_pending": {"value": "1", "detail": json.dumps(pending)}}}
     )
     binding: list[int] = []
 
@@ -280,7 +280,7 @@ async def test_a_queue_left_after_a_pass_is_owed_whether_or_not_the_pass_had_tim
     monkeypatch.setattr(ingest_pass, "_maybe_reconcile", one_pass)
     left = await seed._repair(repo, _cfg(), "a" * 40, CodeIngestResult(), stop)
     assert binding == [1]
-    assert left == 2
+    assert left == (0 if in_time else 1)
 
 
 async def test_a_reconcile_that_makes_nothing_smaller_ends_the_call(

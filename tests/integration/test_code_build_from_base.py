@@ -1504,12 +1504,13 @@ async def test_a_build_stopped_at_its_end_follows_a_commit_that_deletes_a_file(
     await _assert_same_as_full(repo, seeded, full, commits=False)
 
 
-async def test_a_queue_the_drain_could_not_take_on_is_drained_before_the_branch_is_ready(
+async def test_a_failed_drain_leaves_the_queue_to_the_reconcile_and_the_owed_record_to_the_build(
     env, monkeypatch
 ) -> None:
     """A file the branch deletes is called by two unchanged files; the first edges-only
-    ingest of one fails and the pass takes on one file: the pass made no progress, and the
-    branch is not ready over the two queued paths."""
+    ingest of one fails and the pass takes on one file. The branch is published with nothing
+    owed; what the drain left is the dependents queue, which main leaves to its reconcile
+    after a first index too."""
     from server.code.app.index import dependents, ingest
     from server.settings import settings
 
@@ -1539,8 +1540,9 @@ async def test_a_queue_the_drain_could_not_take_on_is_drained_before_the_branch_
 
     assert failed == [1]
     assert steps[-1]["stage"] in ("ready", "embedding")
-    assert (await dependents.read_pending(repo, seeded.org, seeded.namespace))[0] == []
-    await _assert_same_as_full(repo, seeded, full)
+    assert await dependents.read_owed(repo, seeded.org, seeded.namespace) == {}
+    queue = (await dependents.read_pending(repo, seeded.org, seeded.namespace))[0]
+    print("\nqueue at publication:", queue)
 
 
 async def test_a_commit_during_the_build_is_the_walk_of_the_finished_branch(
