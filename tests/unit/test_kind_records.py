@@ -331,7 +331,7 @@ def test_under_postgres_the_record_write_itself_keeps_no_head_for_a_deleted_row(
 
 def _publication_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     """Under Postgres: memory.set stores the row, then answers its publication pending, as
-    when the lanes have not published it by its lease's end."""
+    for a 'high' row the lanes have not published by its lease's end."""
     import server.memory.app.write as write
     from server.core import pg, pg_lease
 
@@ -349,14 +349,17 @@ def test_under_postgres_a_pending_row_still_gets_its_record_edges_and_status(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when memory.set's PublicationPending skips the record, the edges or the status,
-    or the op answers anything else once they are written."""
+    reads the row's state for an answer it does not give, or the op answers anything but the
+    pending naming its key and record once they are written."""
     from server.core import pg_lease
 
     _publication_pending(monkeypatch)
     with pytest.raises(pg_lease.PublicationPending) as pending:
         _hypothesis(depends_on=["fact:ledger-sla"], status="open")
     assert pending.value.code == "PUBLICATION_PENDING"
+    assert (pending.value.extra["memory_key"], pending.value.extra["record_id"]) == (KEY, "rec-1")
     assert world.events == ["set", "record", "edge", "recompute"]
+    assert len(world.head_reads) == 1  # the writer's head before its write
     assert world.flags == [(True, False)] and world.closings == []
     world.head = None  # the requirement's key holds no row
     with pytest.raises(pg_lease.PublicationPending):

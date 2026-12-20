@@ -56,7 +56,7 @@ from server.core.naming import SENTINEL, named
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
-from server.memory.api.models_crud import MemorySetInput
+from server.memory.api.models_crud import MemorySetInput, MemorySetOutput
 from server.memory.api.models_kinds import (
     ExperimentRecordInput,
     ExperimentRecordOutput,
@@ -258,25 +258,40 @@ async def checked_text(
     return sensitivity, added
 
 
+async def set_kind_row(input: MemorySetInput) -> MemorySetOutput | None:
+    """memory.set of a decision's or kind's row; None when it answers PublicationPending.
+    Under Postgres it answers such a row at its commit unless the row is 'high' (declared,
+    or detected credentials or card numbers), which waits for its publication: one the lanes
+    did not publish by its lease's end is committed all the same, so its caller writes the
+    row's record and the rest of the call, then answers the pending."""
+    from server.memory.app.write import handle_memory_set
+
+    try:
+        return await handle_memory_set(input)
+    except pg_lease.PublicationPending:
+        return None
+
+
 class RecordedKind(NamedTuple):
     """What `record_kind` wrote, as a record op answers it."""
 
     memory_key: str
-    memory_id: str  # '' with `pending`, which the op answers instead
+    memory_id: str
     record_id: str
     superseded_prior: bool
     linked: list[str]
     check: upstream_settle.DependsOnCheck
     watches_upstream: bool
-    kind_state: KindState
+    kind_state: KindState | None  # read for the answer alone: None with `pending`
     status_set: list[StatusSet]
     # The fields of the record written, and of the writer's own record this call
     # superseded (None for none).
     record_fields: dict[str, Any]
     prior_fields: dict[str, Any] | None
-    # Under Postgres, memory.set's PublicationPending: the row is committed and its record,
-    # edges and status written, and the op raises it once its own writes are done.
-    pending: pg_lease.PublicationPending | None
+    # Under Postgres, a 'high' row memory.set committed but did not publish: the
+    # PUBLICATION_PENDING naming the key and the record, which the op raises in place of its
+    # answer once its own writes are done.
+    pending: pg_lease.PublicationPending | None = None
 
 
 def kind_key(spec: KindSpec, input: KindRecordInput) -> str:
@@ -310,11 +325,10 @@ async def record_kind(
     `edges` names by relation, then for a hypothesis its status (`status` is the one its
     writer states; None keeps the stated one). `status_tags` are the row's own status tags
     (an experiment's), which replace the head's. Nothing is written for a key the writer
-    holds a row of another type at. A row whose publication is pending gets its record,
-    edges and status all the same, and the answer carries the pending for the op to raise.
-    The caller has checked the kinds gate (`require_kinds_open`)."""
+    holds a row of another type at. A row whose publication is pending (`set_kind_row`) gets
+    its record, edges and status all the same, and `RecordedKind.pending` for the op to
+    raise. The caller has checked the kinds gate (`require_kinds_open`)."""
     from server.memory.app.records import write_record
-    from server.memory.app.write import handle_memory_set
 
     key = kind_key(spec, input)
     by_relation = {rel: edge_keys(keys, key, field=rel) for rel, keys in edges.items()}
@@ -361,29 +375,23 @@ async def record_kind(
         owned = (STATUS,) if status_tags else ()
     # This call sets its hypothesis's status below, after its record and edges; what the
     # liveness hook sets meanwhile (an experiment that starts counting) is `heard`.
-    memory_id = ""
-    pending: pg_lease.PublicationPending | None = None
     with state_writer(owned), kind_status.caller_sets_status() as heard:
-        try:
-            written = await handle_memory_set(
-                MemorySetInput(
-                    org=org,
-                    namespace=namespace,
-                    agent=identity[0],
-                    user_id=identity[1],
-                    session_id=identity[2],
-                    run_id=run_id or SENTINEL,
-                    memory_key=key,
-                    memory_type=spec.kind,
-                    value=text,
-                    tags=[*tags, *added, *status_tags],
-                    source_trace=f"run:{run_id}" if run_id else spec.kind,
-                    sensitivity=sensitivity,
-                )
+        written = await set_kind_row(
+            MemorySetInput(
+                org=org,
+                namespace=namespace,
+                agent=identity[0],
+                user_id=identity[1],
+                session_id=identity[2],
+                run_id=run_id or SENTINEL,
+                memory_key=key,
+                memory_type=spec.kind,
+                value=text,
+                tags=[*tags, *added, *status_tags],
+                source_trace=f"run:{run_id}" if run_id else spec.kind,
+                sensitivity=sensitivity,
             )
-            memory_id = written.memory_id
-        except pg_lease.PublicationPending as e:
-            pending = e  # committed: the record, edges and status are written all the same
+        )
     count_attribute_tags(added)
     with own_write_reads():
         record = await write_record(
@@ -455,9 +463,16 @@ async def record_kind(
             op=op,
             fields=" and ".join(failed),
         )
+    pending: pg_lease.PublicationPending | None = None
+    kind_state: KindState | None = None
+    if written is None:
+        # What the call made, as memory.record.write's pending names its record.
+        pending = pg_lease.PublicationPending(memory_key=key, record_id=record.record_id)
+    else:
+        kind_state = await _written_state(org, namespace, key, identity, spec.kind)
     return RecordedKind(
         memory_key=key,
-        memory_id=memory_id,
+        memory_id=written.memory_id if written else "",
         record_id=record.record_id,
         superseded_prior=bool(record.superseded_record_id),
         linked=list(dict.fromkeys(k for k, _ in wanted)),
@@ -467,7 +482,7 @@ async def record_kind(
             for rel, keys in by_relation.items()
             if keys
         ),
-        kind_state=await _written_state(org, namespace, key, identity, spec.kind),
+        kind_state=kind_state,
         status_set=kind_status.merged(heard, status_set),
         record_fields=record._fields,
         prior_fields=record._prior_fields,
@@ -498,10 +513,7 @@ async def _written_state(
 
 
 def _answer(done: RecordedKind) -> dict[str, Any]:
-    """The answer fields every record op shares, built once its writes are done: a row whose
-    publication is pending raises its PublicationPending instead."""
-    if done.pending is not None:
-        raise done.pending
+    """The answer fields every record op shares."""
     return {
         "memory_key": done.memory_key,
         "memory_id": done.memory_id,
@@ -534,6 +546,8 @@ async def handle_hypothesis_record(input: HypothesisRecordInput) -> HypothesisRe
         edges={"depends_on": input.depends_on},
         status=input.status,
     )
+    if done.pending is not None:
+        raise done.pending  # committed, with its record, edges and status
     return HypothesisRecordOutput(
         **_answer(done),
         next=(
@@ -561,6 +575,8 @@ async def handle_requirement_record(input: RequirementRecordInput) -> Requiremen
         op="requirement.record",
         edges={"depends_on": input.depends_on, "derived_from": input.derived_from},
     )
+    if done.pending is not None:
+        raise done.pending  # committed, with its record and edges
     return RequirementRecordOutput(
         **_answer(done),
         next=(
@@ -945,6 +961,27 @@ async def _restated(
     return {k for k, a in stated.items() if a is not None and known.get(a) != after}
 
 
+async def _held_evidence(
+    org: str, namespace: str, key: str
+) -> tuple[dict[str, dict[str, list[str]]], dict[tuple[str, str], list[str]]]:
+    """The experiment `key`'s live evidence edges by hypothesis and relation, with what each
+    asserts, and the authors of each, whose rows a changed outcome removes. Read
+    sequentially, as every read that decides a write: a lagging replica could miss the edge
+    a resend replaces."""
+    held: dict[str, dict[str, list[str]]] = {}
+    holders: dict[tuple[str, str], list[str]] = {}
+    with own_write_reads():
+        stored = await operator_edges.author_rows_out(
+            org, namespace, [key], relations=EVIDENCE_RELATIONS
+        )
+    standing = [r for r in stored if r["tombstoned_at"] is None]
+    for r in operator_edges.collapse(standing):
+        held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = list(r["evidence"])
+    for r in standing:
+        holders.setdefault((str(r["to_key"]), str(r["relation"])), []).append(r["author"])
+    return held, holders
+
+
 async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRecordOutput:
     """Record an experiment: its row with its status, its writer's record and its
     depends_on edges, then an evidence edge to each hypothesis it tests that the caller can
@@ -967,23 +1004,13 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
             keys=again,
         )
     org, namespace = input.org, input.namespace
-    # The experiment's live evidence edges by hypothesis and relation, with what each
-    # asserts, before anything is written: what the tests change, and for a planned record
-    # the outcomes that would stand. Read sequentially, as every read that decides a write:
-    # a lagging replica could miss the edge a resend replaces. A changed outcome removes
-    # every author's row of the one it replaces (`holders`).
-    held: dict[str, dict[str, list[str]]] = {}
-    holders: dict[tuple[str, str], list[str]] = {}
-    if input.tests or input.status == "planned":
-        with own_write_reads():
-            stored = await operator_edges.author_rows_out(
-                org, namespace, [key], relations=EVIDENCE_RELATIONS
-            )
-        standing = [r for r in stored if r["tombstoned_at"] is None]
-        for r in operator_edges.collapse(standing):
-            held.setdefault(str(r["to_key"]), {})[str(r["relation"])] = list(r["evidence"])
-        for r in standing:
-            holders.setdefault((str(r["to_key"]), str(r["relation"])), []).append(r["author"])
+    # Before anything is written: what the tests change, and for a planned record the
+    # outcomes that would stand.
+    held, holders = (
+        await _held_evidence(org, namespace, key)
+        if input.tests or input.status == "planned"
+        else ({}, {})
+    )
     if input.status == "planned" and any(
         rel in OUTCOME_RELATIONS for rels in held.values() for rel in rels
     ):
@@ -1058,6 +1085,8 @@ async def handle_experiment_record(input: ExperimentRecordInput) -> ExperimentRe
         if written or stale
         else []
     )
+    if done.pending is not None:
+        raise done.pending  # committed, with its record, edges and the statuses they set
     return ExperimentRecordOutput(
         # With what the liveness hook set during the row's write: an experiment that starts
         # counting again, as after a delete, sets the hypotheses its standing edges reach.

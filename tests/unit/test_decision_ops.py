@@ -385,8 +385,9 @@ def test_the_record_retires_where_the_writers_row_is_gone(env, monkeypatch, post
 
 def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
     """Under Postgres: memory.set stores the row, then answers its publication pending, as
-    when the lanes have not published it by its lease's end, and the head of a writer's key
-    reads `heads` (by key, its row as dumped). Returns the keys the head read asked."""
+    for a 'high' row the lanes have not published by its lease's end, and the head of a
+    writer's key reads `heads` (by key, its row as dumped). Returns the keys the head read
+    asked."""
     from server.core import pg_lease
     from server.memory.app import write as write_mod
 
@@ -414,8 +415,9 @@ def _publication_pending(monkeypatch, h, heads: dict[str, Any]) -> list[Any]:
 
 def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, monkeypatch) -> None:
     """Fails when memory.set's PublicationPending skips the record, the edges or the
-    supersede, or the call answers anything else once they are written: the row is
-    committed, and the supersede retires behind it as Postgres holds it."""
+    supersede, or the call answers anything but the pending naming its key and record once
+    they are written: the row is committed, and the supersede retires behind it as Postgres
+    holds it."""
     from server.core import pg_lease
     from server.memory.app.decision_supersede import SupersedeResult
 
@@ -435,6 +437,7 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
     with pytest.raises(pg_lease.PublicationPending) as pending:
         asyncio.run(h.handle_decision_record(record_input(supersedes=[old])))
     assert pending.value.code == "PUBLICATION_PENDING" and pending.value.extra["committed"]
+    assert (pending.value.extra["memory_key"], pending.value.extra["record_id"]) == (key, "rec-1")
     assert [r.memory_key for r in calls["record"]] == [key]
     assert calls["flags"] == [(True, False)] and "tombstone" not in calls
     assert [ln.relation for ln in calls["link"]] == ["caused", "influenced"]
@@ -445,13 +448,14 @@ def test_under_postgres_a_pending_row_is_recorded_linked_and_supersedes(env, mon
 
 def test_under_postgres_a_pending_row_deleted_since_answers_once_recorded(env, monkeypatch) -> None:
     """Fails when a pending row deleted before its head is read skips its record (which the
-    record write retires), or links and supersedes behind no row."""
+    record write retires), links and supersedes behind no row, or names the record."""
     from server.core import pg_lease
 
     ch, calls, h = env
     _publication_pending(monkeypatch, h, {})
-    with pytest.raises(pg_lease.PublicationPending):
+    with pytest.raises(pg_lease.PublicationPending) as pending:
         asyncio.run(h.handle_decision_record(record_input(supersedes=["decision:" + "a" * 32])))
+    assert "record_id" not in pending.value.extra
     assert len(calls["record"]) == 1 and calls["flags"] == [(True, False)]
     assert calls["link"] == []
 
@@ -475,8 +479,9 @@ def test_under_postgres_an_outcome_whose_row_is_pending_is_recorded_and_credited
         realized_outcome="rollback took 90s; no user impact",
         success=True,
     )
-    with pytest.raises(pg_lease.PublicationPending):
+    with pytest.raises(pg_lease.PublicationPending) as pending:
         asyncio.run(h.handle_decision_outcome(outcome))
+    assert pending.value.extra["memory_key"] == d.memory_key
     rec = calls["record"][-1]
     assert len(calls["record"]) == 2 and rec.fields["success"].value is True
     assert [c.memory_keys for c in calls["outcome_run"]] == [["ci:flaky-runner"]]

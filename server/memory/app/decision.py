@@ -65,7 +65,12 @@ from server.memory.app.kind_edges import (
     not_linked,
     write_status,
 )
-from server.memory.app.kind_records import checked_text, ensure_kind_schema, writer_heads
+from server.memory.app.kind_records import (
+    checked_text,
+    ensure_kind_schema,
+    set_kind_row,
+    writer_heads,
+)
 from server.memory.app.set_commit import count_attribute_tags
 from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_digest import NO_OUTCOME, claims_digest, outcome_digest
@@ -300,10 +305,12 @@ class WrittenDecision(NamedTuple):
 
     record_id: str
     # The memory row as stored, never empty: a decision never merges into a row under
-    # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it.
+    # another key (`KEY_IDENTIFIED_TYPES`), so memory.set always stores it. With `pending`,
+    # the row as Postgres holds it.
     row: Mapping[str, Any]
-    # Under Postgres, memory.set's PublicationPending: the row is committed and its record
-    # written, and the op raises it once its own writes are done.
+    # Under Postgres, a 'high' row memory.set committed but did not publish: the
+    # PUBLICATION_PENDING naming the key and the record, which the op raises once its own
+    # writes are done.
     pending: pg_lease.PublicationPending | None = None
 
 
@@ -333,16 +340,15 @@ async def _write_decision(
     otherwise); `pinned` keeps a pinned row's pin. `revises` is the record an outcome
     read: a re-record since then may leave the row's hash as it was, so the record is
     checked again before the row and before the record are written. A row whose publication
-    is pending gets its record all the same, and is returned as Postgres holds it with the
-    pending (`WrittenDecision.pending`); one deleted since raises the pending once its
-    record is written.
+    is pending (`set_kind_row`) gets its record all the same, and is returned as Postgres
+    holds it with `WrittenDecision.pending`; one deleted since answers PUBLICATION_PENDING
+    naming no record once its record is written and retired.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
     write, are sequential: the record write validates against the field rows a moment's
     evolution inserted, in this process or another."""
     from server.memory.app.records import write_record
-    from server.memory.app.write import handle_memory_set
 
     with own_write_reads():
         await ensure_kind_schema(org, namespace, KINDS[SCHEMA_NAME])
@@ -369,35 +375,29 @@ async def _write_decision(
 
     await check_revised()
     conf = payload.get("confidence")
-    pending: pg_lease.PublicationPending | None = None
-    row: Mapping[str, Any] = {}
-    try:
-        stored = await handle_memory_set(
-            MemorySetInput(
-                org=org,
-                namespace=namespace,
-                agent=agent,
-                user_id=user_id or "-",
-                session_id=session_id or "-",
-                run_id=run_id or "-",
-                memory_key=key,
-                memory_type="decision",
-                value=statement,
-                tags=[*tags, *added],
-                confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
-                source_trace=f"run:{run_id}" if named(run_id) else "decision",
-                valid_at=valid_at,
-                files=files,
-                source_class=source_class,
-                source_resource_id=source_resource_id,
-                sensitivity=sensitivity,
-                if_match_sha256=if_match_sha256,
-                pinned=pinned,
-            )
+    stored = await set_kind_row(
+        MemorySetInput(
+            org=org,
+            namespace=namespace,
+            agent=agent,
+            user_id=user_id or "-",
+            session_id=session_id or "-",
+            run_id=run_id or "-",
+            memory_key=key,
+            memory_type="decision",
+            value=statement,
+            tags=[*tags, *added],
+            confidence=float(conf) if isinstance(conf, (int, float)) and conf > 0 else 1.0,
+            source_trace=f"run:{run_id}" if named(run_id) else "decision",
+            valid_at=valid_at,
+            files=files,
+            source_class=source_class,
+            source_resource_id=source_resource_id,
+            sensitivity=sensitivity,
+            if_match_sha256=if_match_sha256,
+            pinned=pinned,
         )
-        row = stored._row
-    except pg_lease.PublicationPending as e:
-        pending = e  # committed: the record is written all the same
+    )
     count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
@@ -418,15 +418,18 @@ async def _write_decision(
             retire_unless_live=True,
             raise_pending=False,
         )
+    record_id = str(rec_out.record_id)
     if pg.enabled():
-        if pending is not None:
-            # The row as Postgres holds it: ClickHouse does not yet.
-            ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
-            head = (await memory_rows_by_identity_keys([ident])).get(ident)
-            if head is None:  # deleted since: the record write retired its record
-                raise pending
-            row = head.model_dump()
-        return WrittenDecision(str(rec_out.record_id), row, pending)
+        if stored is not None:
+            return WrittenDecision(record_id, stored._row)
+        # The row as Postgres holds it: ClickHouse does not yet.
+        ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
+        head = (await memory_rows_by_identity_keys([ident])).get(ident)
+        if head is None:  # deleted since: the record write retired its record
+            raise pg_lease.PublicationPending()
+        # What the call made, as memory.record.write's pending names its record.
+        pending = pg_lease.PublicationPending(memory_key=key, record_id=record_id)
+        return WrittenDecision(record_id, head.model_dump(), pending)
     # Retire the record if the writer's row was deleted before the record landed.
     try:
         await tombstone_kind_records(
@@ -434,7 +437,8 @@ async def _write_decision(
         )
     except Exception as e:  # noqa: BLE001 — the decision is written
         log.warning("decision: closing record check failed for %s: %s", key, e)
-    return WrittenDecision(str(rec_out.record_id), row)
+    assert stored is not None  # only the Postgres authority answers PublicationPending
+    return WrittenDecision(record_id, stored._row)
 
 
 def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:

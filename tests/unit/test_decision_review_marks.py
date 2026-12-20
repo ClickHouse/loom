@@ -189,11 +189,19 @@ async def test_a_correction_writes_the_reviewers_version_and_confirms_it(m: _Mar
     assert out.confirmation.state == "corrected" and out.content_sha256 == record.sha256_after
 
 
-async def test_a_correction_whose_row_is_pending_records_it_and_answers_pending(
-    m: _Marks,
+async def test_a_correction_whose_row_is_pending_converges_and_answers_pending(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a correction whose row's publication is pending answers before its
-    `correct` record is in, or answers anything else: the review leg converges the rest."""
+    `correct` record is in and its new head converged, or answers anything else."""
+    converged: list[tuple[int, list[str]]] = []
+    converge = dr.converge
+
+    async def recorded(head: MemoryRow, records: Any, edges: Any, **kw: Any) -> Any:
+        converged.append((int(head.version), [r.action for r in records]))
+        return await converge(head, records, edges, **kw)
+
+    monkeypatch.setattr(dr, "converge", recorded)
     m.pending = PublicationPending()
     with pytest.raises(PublicationPending):
         await _correct(outcome="Keep the in-process cache at 80 MB")
@@ -201,6 +209,7 @@ async def test_a_correction_whose_row_is_pending_records_it_and_answers_pending(
     (record,) = m.op.world.records
     assert record.action == "correct"
     assert record.sha256_after == served_content_sha256(m.op.head.value) != SHA
+    assert converged == [(int(m.op.head.version), ["correct"])]
 
 
 async def test_a_correction_keeps_the_key_and_changes_something(m: _Marks) -> None:

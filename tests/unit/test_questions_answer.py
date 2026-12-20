@@ -1,7 +1,7 @@
 """question.answer over an in-memory task store: who may answer, the questions it refuses,
-how a choice resolves, the decision it records before the question closes, what the
-question's outcome keeps (no answer text, no answerer), the decision version a served
-answer reads, and how the answer came (`answer_via`)."""
+how a choice resolves, the decision it records before the question closes (a pending one
+too), what the question's outcome keeps (no answer text, no answerer), the decision version
+a served answer reads, and how the answer came (`answer_via`)."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from server.core.errors import (
     QuestionDismissedError,
     ValidationError,
 )
+from server.core.pg_lease import PublicationPending
 from server.memory.app import answer_provenance
 from server.memory.app.answer_provenance import answer_via
 from server.observability import consumer as consumer_ctx
@@ -212,6 +213,49 @@ async def test_a_blacklisted_answer_leaves_the_question_open(
     with pytest.raises(HTTPException) as blocked:
         await answer(asked.question_id, "other", text="the forbidden plan")
     assert blocked.value.detail["code"] == "BLACKLISTED"
+    assert world.fake.tasks[asked.question_id]["status"] == "blocked"
+
+
+async def test_a_decision_whose_publication_is_pending_closes_the_question_then_answers_it(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a decision committed with its record, whose row's publication is pending
+    under Postgres, leaves the question open or its asker unanswered, or the call answers
+    anything but the pending: a caller told not to repeat the write would leave it open."""
+    asked = await ask()
+    record = questions.handle_decision_record
+
+    async def pending(input: Any, *, provenance: Any) -> Any:
+        out = await record(input, provenance=provenance)
+        raise PublicationPending(memory_key=out.memory_key, record_id=out.record_id)
+
+    monkeypatch.setattr(questions, "handle_decision_record", pending)
+    with pytest.raises(PublicationPending) as answered:
+        await answer(asked.question_id, "b", note="the mirror is slow")
+    row = world.fake.tasks[asked.question_id]
+    assert row["status"] == "done" and world.events[-1] == "answered"
+    outcome = json.loads(row["outcome"])
+    assert outcome["decision_record_id"] == answered.value.extra["record_id"]
+    assert outcome["decision_key"] == answered.value.extra["memory_key"]
+    polled = await ask(question_id=asked.question_id, to=asked.inbox)
+    assert (polled.answer.label, polled.answer.note) == ("Float on latest", "the mirror is slow")
+
+
+async def test_a_pending_decision_deleted_since_leaves_the_question_open(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pending decision whose row was deleted before its record, which names no
+    record, closes the question on it."""
+    asked = await ask()
+
+    async def deleted(input: Any, *, provenance: Any) -> Any:
+        raise PublicationPending()
+
+    monkeypatch.setattr(questions, "handle_decision_record", deleted)
+    with pytest.raises(PublicationPending):
+        await answer(asked.question_id, "a")
     assert world.fake.tasks[asked.question_id]["status"] == "blocked"
 
 
