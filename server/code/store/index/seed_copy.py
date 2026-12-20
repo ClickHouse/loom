@@ -198,13 +198,14 @@ class SeedCopyMixin(CodeRepoBase):
         something wrote to the namespace: a commit, a heal, a re-chunk, a dependents
         drain, a summary."""
         out: list[int] = []
-        for t in seed_tables():
-            row = await self._ch.query_one(
-                f"SELECT max(version) AS v FROM {t.table}"
-                " WHERE org = {org:String} AND namespace = {ns:String}",
-                {"org": org, "ns": ns},
-            )
-            out.append(int(row["v"] or 0) if row else 0)
+        with sequential_reads():
+            for t in seed_tables():
+                row = await self._ch.query_one(
+                    f"SELECT max(version) AS v FROM {t.table}"
+                    " WHERE org = {org:String} AND namespace = {ns:String}",
+                    {"org": org, "ns": ns},
+                )
+                out.append(int(row["v"] or 0) if row else 0)
         return tuple(out)
 
     async def seed_discard(self, org: str, ns: str) -> int:
@@ -212,36 +213,38 @@ class SeedCopyMixin(CodeRepoBase):
         a copy that did not hold is discarded before the next one, so no row the base
         dropped in between stays live. Returns the rows tombstoned."""
         total = 0
-        for t in seed_tables():
-            params: dict[str, object] = {"org": org, "ns": ns, "v": version_now()}
-            inner = (
-                f"SELECT * FROM {t.table} FINAL WHERE org = {{org:String}}"
-                " AND namespace = {ns:String} AND tombstoned_at IS NULL"
-            )
-            row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
-            n = int(row["n"]) if row else 0
-            if n:
-                with _fenced():
-                    await self._ch.execute(
-                        f"INSERT INTO {t.table} SELECT * REPLACE "
-                        "(now() AS tombstoned_at, {v:UInt64} AS version) "
-                        f"FROM ({inner})",
-                        params,
-                    )
-            total += n
+        with sequential_reads():
+            for t in seed_tables():
+                params: dict[str, object] = {"org": org, "ns": ns, "v": version_now()}
+                inner = (
+                    f"SELECT * FROM {t.table} FINAL WHERE org = {{org:String}}"
+                    " AND namespace = {ns:String} AND tombstoned_at IS NULL"
+                )
+                row = await self._ch.query_one(f"SELECT count() AS n FROM ({inner})", params)
+                n = int(row["n"]) if row else 0
+                if n:
+                    with _fenced():
+                        await self._ch.execute(
+                            f"INSERT INTO {t.table} SELECT * REPLACE "
+                            "(now() AS tombstoned_at, {v:UInt64} AS version) "
+                            f"FROM ({inner})",
+                            params,
+                        )
+                total += n
         return total
 
     async def seed_target_rows(self, org: str, ns: str) -> int:
         """Live content and graph rows `ns` holds (the manifest, the served chunk table,
         the fast-tier symbols): a build from a base starts only on an empty target."""
         n = 0
-        for table in ("loom.code_files", "loom.code_chunks", "loom.code_symbols"):
-            row = await self._ch.query_one(
-                f"SELECT count() AS n FROM {table} FINAL WHERE org = {{org:String}}"
-                " AND namespace = {ns:String} AND tombstoned_at IS NULL",
-                {"org": org, "ns": ns},
-            )
-            n += int(row["n"]) if row else 0
+        with sequential_reads():
+            for table in ("loom.code_files", "loom.code_chunks", "loom.code_symbols"):
+                row = await self._ch.query_one(
+                    f"SELECT count() AS n FROM {table} FINAL WHERE org = {{org:String}}"
+                    " AND namespace = {ns:String} AND tombstoned_at IS NULL",
+                    {"org": org, "ns": ns},
+                )
+                n += int(row["n"]) if row else 0
         return n
 
 
