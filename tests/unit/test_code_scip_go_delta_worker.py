@@ -143,29 +143,40 @@ def test_a_changed_workspace_file_selects_every_module_in_its_directory_or_below
     assert w.modules_for_window(["docs/go.work", "svc/notgo.work"], mods) == []
 
 
-def test_a_module_file_change_in_a_workspace_selects_every_module_below_the_workspace(
+@pytest.mark.asyncio
+async def test_a_module_file_change_in_a_workspace_selects_every_module_below_the_workspace(
     tmp_path: Path,
 ) -> None:
     """In workspace mode the go command runs MVS over the requirements of every module the
     `go.work` uses and applies their `replace` directives workspace-wide, so a change to
-    `a/go.mod` or `a/go.sum` alone can move the edges of `b`. The workspaces such a change
-    is in are the directories of the `go.work` files at or above it that the checkout holds
-    at the target or the window changed (`_sibling_workspaces`), and it selects every
-    module in each or below it, over the modules the `go.work` uses: a module outside the
-    directory reads no `go.work` there. Without one it selects its own module alone."""
+    `a/go.mod` or `a/go.sum` alone can move the edges of `b`. A `go.work` can use a module
+    outside its directory (`use ../a`), and none is read, so the workspaces such a change
+    can be in are the directories of every `go.work` the checkout tracks at the target or
+    the window changed (`_sibling_workspaces`), and it selects every module in each or
+    below it, over the modules the `go.work` uses: a module outside the directory reads no
+    `go.work` there. Without one it selects its own module alone."""
     mods = ["a", "b", "lib", "tools/gen", "tools/x"]
     assert w.modules_for_window(["a/go.mod"], mods) == ["a"]
     assert w.modules_for_window(["a/go.mod"], mods, {""}) == mods
     assert w.modules_for_window(["tools/gen/go.sum"], mods, {"tools"}) == ["tools/gen", "tools/x"]
+    assert w.modules_for_window(["a/go.mod"], mods, {"tools"}) == ["a", "tools/gen", "tools/x"]
     assert w._module_file_changed("b", {"a/go.mod"}, {""})
     assert not w._module_file_changed("b", {"a/go.mod"}, set())
     assert not w._module_file_changed("lib", {"tools/gen/go.mod"}, {"tools"})
     co = tmp_path / "co"
     (co / "tools").mkdir(parents=True)
-    (co / "tools" / "go.work").write_text("go 1.22\n\nuse ./gen\n")
-    assert w._sibling_workspaces(co, {"tools/gen/go.mod", "a/x.go"}) == {"tools"}
-    assert w._sibling_workspaces(co, {"a/go.mod"}) == set()
-    assert w._sibling_workspaces(co, {"a/go.mod", "go.work"}) == {""}  # deleted at the target
+    (co / "tools" / "go.work").write_text("go 1.22\n\nuse ./gen\nuse ../a\n")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(co), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "tools/go.work")
+    assert await w._sibling_workspaces(co, {"tools/gen/go.mod", "a/x.go"}) == {"tools"}
+    assert await w._sibling_workspaces(co, {"a/go.sum"}) == {"tools"}  # `use ../a`
+    # one the window deleted, which the target lacks
+    assert await w._sibling_workspaces(co, {"a/go.mod", "go.work"}) == {"", "tools"}
+    assert await w._sibling_workspaces(co, {"a/x.go", "go.work"}) == set()
 
 
 def test_module_files_names_the_go_files_of_the_modules_asked_for() -> None:
@@ -1311,7 +1322,8 @@ async def _retiring_pass(
     `gone_at_target` (in a bare clone that holds the target unless `clone_holds_target`
     is false) and the tier holding compiler rows for `rows`, of them edges alone for
     `edges_only` (which the symbols' own read, `live_scip_paths`, lacks), its marks in
-    `state`, the checkout holding the files `at_target` names.
+    `state`, the checkout holding the files `at_target` names, and tracking its `go.work`
+    files among them (`_workspace_dirs`).
     The harness writes each module's output as `outputs` names it, under (base, module)
     for a run from that base ("--full" for a full run) or else under the module: a delta (`files`,
     `skipped`, `deleted`; an unnamed module's holds nothing), `"skip"` for nothing to
@@ -1408,6 +1420,10 @@ async def _retiring_pass(
     monkeypatch.setattr(gitrepo, "blob_paths_at", blobs)
     monkeypatch.setattr(gitrepo, "has_commit", holds)
     monkeypatch.setattr(w, "_module_dirs", AsyncMock(return_value=dirs))
+    works = sorted(
+        {d for d, _, name in (p.rpartition("/") for p in at_target) if name == "go.work"}
+    )
+    monkeypatch.setattr(w, "_workspace_dirs", AsyncMock(return_value=works))
 
     async def window(repo_dir, base, head, *, deleted_only=False):
         return (changed_from or {}).get(base, changed)

@@ -867,11 +867,12 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     base, or one of them is no full commit id. A file the batch's own window changes is its
     build's, or that of another batch of the same build, as each Go module's is, and is not
     marked. Where the window between changes a file the tier's build reads beside its
-    sources (`build_input`), or for the TypeScript tier adds or deletes an index file, each
-    file of the tier holding compiler rows that the batch does not list and that the change
-    can reach (`_reach`) is one too, as the change can move its rows and leave its bytes:
-    after a late move back, for a file the late batch wrote at the watermark's commit a
-    change since that commit, and for any other a change since the kept one. Where the kept
+    sources (`build_input`), or for the TypeScript tier adds or deletes a file of the tier,
+    which a package's export can resolve to, each file of the tier holding compiler rows
+    that the batch does not list and that the change can reach (`_reach`) is one too, as
+    the change can move its rows and leave its bytes: after a late move back, for a file
+    the late batch wrote at the watermark's commit a change since that commit, and for any
+    other a change since the kept one. Where the kept
     commit's build ran from the watermark's commit (`moved_bases_of`), the rows the late
     batch wrote hold at both commits, so such a file is one only where a change since each
     of them reaches it. Their marks hold `WINDOW_MARK` and the window no build covered for
@@ -923,7 +924,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
             since_kept = set(await gitrepo.diff_name_only(git_dir, kept, base, limit=sys.maxsize))
         # an `include` gives a project another file of a name only where one is added or
         # deleted beside it, as the harness's `same-name` reads a window, and a package's
-        # export another source where an index file is (`_reach`)
+        # export another source where one is (`_reach`)
         moved_held: set[str] = set()
         moved_kept: set[str] = set()
         if tier == "typescript" and (changed or since_kept):
@@ -1038,7 +1039,7 @@ async def _late_unbuilt(
     have moved them. Of those holding compiler rows, the files whose bytes that window
     changed, and for the TypeScript tier each file of a name a file it added or deleted has
     beside it (`_with_same_names`), are marked at `commit`; each other one that a build
-    input the window changed, or for the TypeScript tier an index file it added or
+    input the window changed, or for the TypeScript tier a file of the tier it added or
     deleted, can reach (`_reach`, with the Go module layout where a workspace file changed,
     `_workspace_layout`) is marked with `WINDOW_MARK` and that window, the mark
     the next batch from `later` gives a file the late batch wrote at the watermark's commit
@@ -1139,19 +1140,22 @@ def _reach(
     command reads the first `go.work` it finds from a module's directory up: a file below
     the workspace's directory of a module above it is not reached, and without `modules`,
     as when their read stopped at its cap (`go_named_dirs`), the workspace's own. A
-    `go.mod` or `go.sum` in one of `workspaces` (the directories of the namespace's
-    `go.work` files) or below it reaches the workspace as its `go.work` does: the go
-    command runs MVS over the requirements of every module the `go.work` uses and applies
-    their `replace` directives workspace-wide, and the modules in its directory or below
-    stand for those it uses. Without `workspaces` it reaches its own module alone. ''
-    (every file) for any other, as a TypeScript manifest's `exports` or a tsconfig another
-    project extends can retarget an import anywhere, and a cmake file can move any
-    translation unit's flags. For the TypeScript tier an index file the window added or
-    deleted (`moved`, `_ts_index`) reaches every file too: a package's export resolves to
-    the first file of the forms its target can have, `src/index.ts` before
-    `src/index/index.ts`, so adding or deleting one can move the import of each member that
-    names the package. This over-approximates the harness, which rebuilds every member only
-    where its paths rewrite runs and the file moves an alias that rewrite writes
+    `go.mod` or `go.sum` reaches each of `workspaces` (the directories of the namespace's
+    `go.work` files) as its `go.work` does: the go command runs MVS over the requirements
+    of every module the `go.work` uses and applies their `replace` directives
+    workspace-wide, and a `go.work` can use a module outside its directory (`use ../b`),
+    which the server, reading no `go.work`, cannot tell from one it does not use. The
+    modules in the workspace's directory or below stand for those that read it. Without
+    `workspaces` it reaches its own module alone. '' (every file) for any other, as a
+    TypeScript manifest's `exports` or a tsconfig another project extends can retarget an
+    import anywhere, and a cmake file can move any translation unit's flags. For the
+    TypeScript tier a file of the tier the window added or deleted (`moved`) reaches every
+    file too: a package's export resolves to the first file of the forms its target can
+    have, `src/index.ts` before `src/index/index.ts` for `./dist/index.js` and `src/api.ts`
+    before `api.ts` for `./dist/api.js`, and a pattern export to each entry of its source
+    root, so adding or deleting one can move the import of each member that names the
+    package. This over-approximates the harness, which rebuilds every member only where its
+    paths rewrite runs and the file moves an alias that rewrite writes
     (`scip_ts_projects.sources_moved`): the server reads no manifest, so it counts each
     such file a window adds or deletes. An edit of one moves no export."""
     out: set[str] = set()
@@ -1164,11 +1168,10 @@ def _reach(
         elif tier == "go" and name in ("go.mod", "go.sum"):
             out.add(directory)
             for w in workspaces or ():
-                if w == directory or _under(directory, {w}):
-                    out |= _in_workspace(w, modules)
+                out |= _in_workspace(w, modules)
         else:
             out.add("")
-    if tier == "typescript" and any(_ts_index(p) for p in moved):
+    if tier == "typescript" and any(owns_path(tier, p) for p in moved):
         out.add("")
     return out
 
@@ -1179,13 +1182,6 @@ def _in_workspace(directory: str, modules: Collection[str] | None) -> set[str]:
     if modules is None:
         return {directory}
     return {m for m in modules if m == directory or _under(m, {directory})}
-
-
-def _ts_index(path: str) -> bool:
-    """Whether `path` is a TypeScript or JavaScript file named `index`, whatever its ending
-    (`_TS_NAME`)."""
-    name = path.rpartition("/")[2]
-    return name != "index" and _TS_NAME.sub("", name) == "index"
 
 
 def _under(path: str, directories: set[str]) -> bool:

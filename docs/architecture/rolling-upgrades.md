@@ -11088,6 +11088,7 @@ in ClickHouse as before.
      `tests/unit/test_analysis_boundary.py`, `tests/unit/test_sql_surface.py`,
      `tests/unit/test_live_checklist_unit.py` and `tests/integration/test_analyst_profile.py`
      check N's side; the mixed-version gate does not check this rule.
+
 537. **Decision people tags carry through every write** (migration
      `298_decision_lineage.sql`, `DECISION_LINEAGE_MIGRATION` in
      `server/memory/domain/decision_schema.py`): the migration adds the
@@ -11132,7 +11133,7 @@ in ClickHouse as before.
      compiler rows that an uploaded Go batch does not hold, before the batch moves
      `scip_commit_go`, and each file the batch does not hold, changed or not, of a module
      whose `go.mod` changed, or in the directory of a `go.work` that did or below it, or in
-     that of one of the namespace's `go.work` files with a changed `go.mod` below it (a
+     that of one of the namespace's `go.work` files where any `go.mod` changed (a
      manifest row the fast tier wrote past the watermark's time, or one the window from the
      watermark's commit to the batch's changes in the entry's mirror; with more `go.mod`
      files than the 4,000 the read of the layout takes, every file below the `go.work`),

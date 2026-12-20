@@ -970,7 +970,8 @@ async def _mark_unbuilt_modules(
     """Mark stale, at the batch's commit, each Go file with compiler rows that the batch
     does not list (`listed`), of a module whose `go.mod` changed, or in the directory of a
     `go.work` that did or below it, or in a workspace, the directory of a `go.work` of the
-    namespace or below it, where a `go.mod` there changed (`_GO_MANIFESTS`, `_reaching`):
+    namespace or below it, where any `go.mod` changed, as a `go.work` can use a module
+    outside its directory (`_GO_MANIFESTS`, `_reaching`):
     the change can move a callee every file of the module resolves in a dependency, their
     bytes kept, and this batch, another module's, did not build them, as with a module the
     producer could not build. The changed manifests are those the fast tier wrote again past
@@ -1079,10 +1080,10 @@ def _reaching(
     `go.work` in the module's directory or above it, as the go command reads the first
     `go.work` it finds from a module's directory up; and, below a workspace, one of
     `workspaces` (the directories of the namespace's `go.work` files) or of a changed
-    `go.work`, a `go.mod` in the workspace's directory or below it, as the go command
-    runs MVS over the requirements of every module the `go.work` uses and applies their
-    `replace` directives workspace-wide, and the modules in its directory or below stand
-    for those it uses. Where `cut`, the read of `modules` stopped at its cap
+    `go.work`, any `go.mod`, as the go command runs MVS over the requirements of every
+    module the `go.work` uses and applies their `replace` directives workspace-wide, and a
+    `go.work` can use a module outside its directory (`use ../b`), which no `go.work` read
+    here tells from one it does not use. Where `cut`, the read of `modules` stopped at its cap
     (`go_named_dirs`), and for a file no module holds, which module holds a file is not
     known, and the file's own directories stand for its module's. A file costs its depth,
     whatever the number of manifests: a caller with a namespace's files calls it in a
@@ -1093,13 +1094,7 @@ def _reaching(
     changed = set(manifests)
     named = [p.rpartition("/") for p in changed]
     works = {*workspaces, *(d for d, _, name in named if name == "go.work")}
-    # each workspace's directory -> the changed `go.mod` files in it or below it
-    below: dict[str, set[str]] = {}
-    for d, _, name in named:
-        if name == "go.mod":
-            for w in _dirs_up(d):
-                if w in works:
-                    below.setdefault(w, set()).add(posixpath.join(d, name))
+    used = {p for p in changed if p.rpartition("/")[2] == "go.mod"}
     out: dict[str, set[str]] = {}
     for path in paths:
         if not owns_path("go", path):
@@ -1113,7 +1108,8 @@ def _reaching(
         for d in ups:
             if (work := posixpath.join(d, "go.work")) in changed:
                 hits.add(work)
-            hits |= below.get(d, set())
+            if d in works:
+                hits |= used
         if hits:
             out[path] = hits
     return out

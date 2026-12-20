@@ -541,6 +541,22 @@ def test_a_module_file_change_in_a_workspace_reaches_every_module_below_the_work
     )
 
 
+def test_a_module_file_change_outside_a_workspace_reaches_every_module_of_it() -> None:
+    """A `go.work` can use a module outside its directory: `w/go.work` uses `./a` and
+    `../b`, so a change to the `replace` in `b/go.mod` alone moves the dependency `w/a`
+    builds against. Neither reach reads a `go.work`, so a `go.mod` or `go.sum` anywhere
+    reaches the files of every module in each of the namespace's workspaces, beside its
+    own module's, and not `lib/l.go`, of a module no `go.work` is above."""
+    modules = {"w/a", "b", "lib"}
+    files = {"w/a/x.go", "b/y.go", "lib/l.go"}
+    reached = {"w/a/x.go", "b/y.go"}
+    for manifest in ("b/go.mod", "b/go.sum"):
+        reach = scip_delta._reach("go", [manifest], modules=modules, workspaces={"w"})
+        assert {p for p in files if scip_delta._under(p, reach)} == reached
+    assert scip_apply._reached_by(files, ["b/go.mod"], modules, workspaces={"w"}) == reached
+    assert scip_apply._reached_by(files, ["b/go.mod"], modules) == {"b/y.go"}
+
+
 @pytest.mark.asyncio
 async def test_a_go_batch_marks_the_files_of_a_workspace_sibling_whose_go_mod_changed(
     monkeypatch: pytest.MonkeyPatch,
@@ -559,6 +575,23 @@ async def test_a_go_batch_marks_the_files_of_a_workspace_sibling_whose_go_mod_ch
     marks = {f"scip_stale:go:{p}": C for p in ("ws/a/x.go", "ws/b/y.go")}
     assert repo.writes == [("marks", marks), ("scip_commit_go", C)]
     assert sorted(set(repo.layout_reads)) == ["go.mod", "go.work"]
+
+
+@pytest.mark.asyncio
+async def test_a_go_batch_marks_the_files_of_a_workspace_that_uses_a_module_outside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`w/go.work` uses `./a` and `../b`, and the fast tier wrote `b/go.mod` again: the
+    workspace's MVS reads the `replace` directives of `b/go.mod`, so `b`'s batch marks
+    `w/a/x.go`, which it does not list, and leaves `lib/l.go`, of a module no `go.work`
+    is above."""
+    rows = {"w/a/x.go", "lib/l.go", "b/y.go"}
+    repo = _Uploads([_module_b()], rows=rows, written=["b/y.go"])
+    repo.manifests = ["b/go.mod"]
+    repo.modules = ["b/go.mod", "lib/go.mod", "w/a/go.mod"]
+    repo.workspaces = ["w/go.work"]
+    assert not (await _run(monkeypatch, repo)).errors
+    assert repo.writes == [("marks", {"scip_stale:go:w/a/x.go": C}), ("scip_commit_go", C)]
 
 
 @pytest.mark.asyncio

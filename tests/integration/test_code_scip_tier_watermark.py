@@ -2773,7 +2773,9 @@ async def test_a_late_batch_applies_the_files_no_later_build_wrote(
     so `a`'s batch applies `web/app.ts`, which `a` changed, and `web/new.ts`, which it
     added, and `web/b.ts`, which it does not list, keeps the rows `b`'s build wrote for its
     bytes. Its move takes the watermark back to `a`, and `web/late.ts`, absent at `a`,
-    keeps the mark `b`'s build left."""
+    keeps the mark `b`'s build left. A package's export can resolve to the file `b` added,
+    and `b`'s build, which skipped a file, records no base, so the window from `a` to `b`
+    is read: the files `a`'s batch wrote are marked with it."""
     other, added, skipped = "web/b.ts", "web/new.ts", "web/late.ts"
     root = tmp_path / "mirror"
     root.mkdir()
@@ -2812,8 +2814,10 @@ async def test_a_late_batch_applies_the_files_no_later_build_wrote(
     assert (await repo.get_scip_batch(org, ns, batch) or {}).get("status") == "applied"
     names = {p: await _names(repo, org, ns, p) for p in paths}
     assert names == {TS: {"app.a"}, other: {"b.b"}, added: {"new.a"}, skipped: set()}
-    assert await repo.scip_stale_paths(org, ns, paths) == {skipped}
-    assert await repo.scip_stale_marks(org, ns, "typescript") == {skipped}
+    assert await repo.scip_stale_paths(org, ns, paths) == {TS, added, skipped}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=c["b"]) == {skipped}
+    window = f"window:{c['a']}..{c['b']}"
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {TS, added}
 
 
 def _commits(root: Path, steps: list[tuple[str, Mapping[str, str | None]]]) -> dict[str, str]:
@@ -3749,27 +3753,37 @@ async def test_a_batch_past_a_window_that_added_a_file_beside_one_of_its_name_ma
     assert await repo.scip_stale_marks(org, ns, "typescript") == {ts}
 
 
-_LIB_INDEX, _LIB_NESTED = "packages/lib/src/index.ts", "packages/lib/src/index/index.ts"
 _APP, _APP_OTHER = "packages/app/src/a.ts", "packages/app/src/z.ts"
+# a file of `packages/lib` and the one a window moves it to, where the package's `exports`
+# can resolve in place of the first: `./dist/index.js` to `src/index.ts` before
+# `src/index/index.ts`, and `./dist/api.js` to `src/api.ts` before `api.ts`
+# (`scip_ts_paths._source_for`)
+_LIB_SOURCES = {
+    "index": ("packages/lib/src/index.ts", "packages/lib/src/index/index.ts"),
+    "other": ("packages/lib/src/api.ts", "packages/lib/api.ts"),
+}
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", sorted(_LIB_SOURCES))
 @pytest.mark.parametrize("window", ["held", "kept", "edited"])
-async def test_a_batch_past_a_window_that_moved_an_index_file_marks_every_file(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str
+async def test_a_batch_past_a_window_that_moved_an_export_source_marks_every_file(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, window: str, source: str
 ) -> None:
-    """`x` moves `packages/lib/src/index.ts` to `src/index/index.ts`, where the package's
-    `exports` can resolve in place of the first, and `y` changes `packages/app/src/z.ts`.
-    The watermark is at `b`, and the batch of `y`, built from `x`, applies before `x`'s:
-    the window between added and deleted an index file, which can move the rows of an
-    importer in any member, so the batch marks `packages/app/src/a.ts`, which it does not
-    list, with that window. After a late move back to `a`, keeping `b`, the window from the
-    kept commit is read the same way for a file no late batch wrote. A window that only
-    edits the index file marks that file, whose bytes it changed, and not its importers."""
+    """`x` moves `packages/lib/src/index.ts` to `src/index/index.ts`, or
+    `packages/lib/src/api.ts` to `api.ts`, where the package's `exports` can resolve in
+    place of the first, and `y` changes `packages/app/src/z.ts`. The watermark is at `b`,
+    and the batch of `y`, built from `x`, applies before `x`'s: the window between added
+    and deleted a file an export can resolve to, which can move the rows of an importer in
+    any member, so the batch marks `packages/app/src/a.ts`, which it does not list, with
+    that window. After a late move back to `a`, keeping `b`, the window from the kept
+    commit is read the same way for a file no late batch wrote. A window that only edits
+    the file marks that file, whose bytes it changed, and not its importers."""
+    lib, moved_to = _LIB_SOURCES[source]
     if window == "edited":
-        move: dict[str, str | None] = {_LIB_INDEX: "export const b = 2\n"}
+        move: dict[str, str | None] = {lib: "export const b = 2\n"}
     else:
-        move = {_LIB_INDEX: None, _LIB_NESTED: "export const b = 1\n"}
+        move = {lib: None, moved_to: "export const b = 1\n"}
     root = tmp_path / "mirror"
     c = _commits(
         root,
@@ -3777,7 +3791,7 @@ async def test_a_batch_past_a_window_that_moved_an_index_file_marks_every_file(
             (
                 "base",
                 {
-                    _LIB_INDEX: "export const b = 1\n",
+                    lib: "export const b = 1\n",
                     _APP: "import { b } from 'lib'\n",
                     _APP_OTHER: "// base\n",
                 },
@@ -3788,12 +3802,12 @@ async def test_a_batch_past_a_window_that_moved_an_index_file_marks_every_file(
             ("y", {_APP_OTHER: "// y\n"}),
         ],
     )
-    org, ns = unique_org("scip-ts-index-moved"), "code-ts-index-moved"
+    org, ns = unique_org("scip-ts-source-moved"), "code-ts-source-moved"
     _entry(monkeypatch, org, ns, str(root / ".git"))
     repo = await _repo()
     blobs = {p: _git(root, "rev-parse", f"{c['y']}:{p}") for p in (_APP, _APP_OTHER)}
     _fast_tier_writes(ch_client, org, ns, [_APP, _APP_OTHER], _ago(180), c["y"], blobs)
-    paths = [_APP, _APP_OTHER, _LIB_INDEX]
+    paths = [_APP, _APP_OTHER, lib]
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
     await _stage_and_apply(
@@ -3809,19 +3823,22 @@ async def test_a_batch_past_a_window_that_moved_an_index_file_marks_every_file(
     marked = await repo.scip_stale_marks(org, ns, "typescript", value=f"window:{c['b']}..{c['x']}")
     assert marked == (set() if window == "edited" else {_APP})
     stale = await repo.scip_stale_paths(org, ns, paths)
-    assert stale == ({_LIB_INDEX} if window == "edited" else {_APP, _LIB_INDEX})
+    assert stale == ({lib} if window == "edited" else {_APP, lib})
 
 
 @pytest.mark.asyncio
-async def test_a_late_batch_marks_a_file_it_built_past_an_index_file_its_later_commit_moved(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("source", sorted(_LIB_SOURCES))
+async def test_a_late_batch_marks_a_file_it_built_past_an_export_source_its_later_commit_moved(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: str
 ) -> None:
-    """`a` moves `packages/lib/src/index.ts` to `src/index/index.ts`, and `b` moves it back
-    and changes `packages/app/src/z.ts`. The batch of `b`, built from `base`, applies first
-    and omits `packages/app/src/a.ts`, whose rows its build found unchanged; the late
-    batch of `a` then writes the file's import of the moved index. The window from `a` to
-    `b` added and deleted an index file, which a package's `exports` can resolve to in
-    place of another, so the batch marks the file with that window, its bytes unchanged."""
+    """`a` moves `packages/lib/src/index.ts` to `src/index/index.ts`, or
+    `packages/lib/src/api.ts` to `api.ts`, and `b` moves it back and changes
+    `packages/app/src/z.ts`. The batch of `b`, built from `base`, applies first and omits
+    `packages/app/src/a.ts`, whose rows its build found unchanged; the late batch of `a`
+    then writes the file's import of the moved file. The window from `a` to `b` added and
+    deleted a file a package's `exports` can resolve to in place of another, so the batch
+    marks the file with that window, its bytes unchanged."""
+    lib, moved_to = _LIB_SOURCES[source]
     root = tmp_path / "mirror"
     c = _commits(
         root,
@@ -3829,26 +3846,27 @@ async def test_a_late_batch_marks_a_file_it_built_past_an_index_file_its_later_c
             (
                 "base",
                 {
-                    _LIB_INDEX: "export const b = 1\n",
+                    lib: "export const b = 1\n",
                     _APP: "import { b } from 'lib'\n",
                     _APP_OTHER: "// base\n",
                 },
             ),
-            ("a", {_LIB_INDEX: None, _LIB_NESTED: "export const b = 1\n"}),
-            ("b", {_LIB_NESTED: None, _LIB_INDEX: "export const b = 1\n", _APP_OTHER: "// b\n"}),
+            ("a", {lib: None, moved_to: "export const b = 1\n"}),
+            ("b", {moved_to: None, lib: "export const b = 1\n", _APP_OTHER: "// b\n"}),
         ],
     )
-    org, ns = unique_org("scip-ts-late-index"), "code-ts-late-index"
+    org, ns = unique_org("scip-ts-late-source"), "code-ts-late-source"
     _entry(monkeypatch, org, ns, str(root / ".git"))
     repo = await _repo()
-    paths = [_APP, _APP_OTHER, _LIB_INDEX]
+    paths = [_APP, _APP_OTHER, lib]
     blobs = {p: _git(root, "rev-parse", f"{c['b']}:{p}") for p in paths}
     _fast_tier_writes(ch_client, org, ns, paths, _ago(180), c["b"], blobs)
     seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in paths])
     await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
     later = ScipDelta(commit=c["b"], base=c["base"], files=[_symbol_file(_APP_OTHER, "z.b")])
     await _stage_and_apply(repo, org, ns, monkeypatch, later, 150)
-    call = ScipEdge(from_qualified_name=_APP, to_qualified_name="packages.lib.src.index.index::b")
+    target = moved_to.removesuffix(".ts").replace("/", ".")
+    call = ScipEdge(from_qualified_name=_APP, to_qualified_name=f"{target}::b")
     importer = ScipFile(path=_APP, symbols=_symbol_file(_APP, _APP).symbols, edges=[call])
     built = ScipDelta(commit=c["a"], base=c["base"], files=[importer])
     await _stage_and_apply(repo, org, ns, monkeypatch, built, 120)

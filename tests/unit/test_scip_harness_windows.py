@@ -852,6 +852,32 @@ def test_a_go_window_that_changes_a_module_file_in_a_workspace_builds_each_modul
         assert [f["path"] for f in delta["files"]] == [w.path("a"), w.path("b")]
 
 
+@pytest.mark.parametrize("name", ["go.mod", "go.sum"])
+def test_a_go_window_that_changes_a_module_file_a_workspace_uses_from_outside_builds_it(
+    tmp_path: Path, name: str
+) -> None:
+    """`w/go.work` uses `./a` and `../b`, a module outside its directory, and the window
+    changes only the `replace` in `b/go.mod`, or `b/go.sum`: the workspace's MVS reads
+    them for `w/a` too, which builds whole, its delta holding every document, as no
+    `go.work` is read for the modules it uses. The root module, above no `go.work`, has no
+    change of its own and writes no delta."""
+    w = _Window(tmp_path, "go")
+    for module, path in (("w/a", "example.com/a"), ("b", "example.com/b")):
+        (w.repo / module).mkdir(parents=True)
+        (w.repo / module / "go.mod").write_text(f"module {path}\n")
+        (w.repo / module / "x.go").write_text("package x\n")
+    (w.repo / "w" / "go.work").write_text("go 1.22\n\nuse (\n\t./a\n\t../b\n)\n")
+    w.base = _commit(w.repo, "add a workspace that uses a module outside it")
+    (w.repo / "b" / name).write_text("module example.com/b\n\nreplace example.com/dep => ../v2\n")
+    head = _commit(w.repo, f"change b/{name}")
+    w.run(head, ["x.go"])
+    out = tmp_path / "out"
+    assert (out / "b.json").exists(), w.output
+    assert not (out / ".json").exists(), w.output
+    delta = json.loads((out / "w%2Fa.json").read_text())
+    assert [f["path"] for f in delta["files"]] == ["w/a/x.go"], w.output
+
+
 def test_a_go_window_that_cannot_be_diffed_fails_the_run(tmp_path: Path) -> None:
     """A git failure reading the module's window fails the run: read as no change, the
     module would be skipped and the worker would move its watermark past the window."""
