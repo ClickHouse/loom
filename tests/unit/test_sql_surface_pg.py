@@ -43,7 +43,7 @@ GOOD_ROLE = {
     "made": [],
     "admin_option": True,
 }
-# What role_problem says the role holds its privileges beyond.
+# The end of role_problem's `it holds ...`: what the role should hold.
 _BEYOND = "beyond USAGE on schema loom and SELECT on the three views"
 # SELECT on the scope view with the grant option, which lets the role grant the view on.
 _SCOPE_OPTION = "loom.sql_surface_scope SELECT WITH GRANT OPTION"
@@ -986,6 +986,16 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         (
             _state(made=(_MADE, "loom.sql_surface_scope.org SELECT to g")),
             f"it granted {_MADE}, loom.sql_surface_scope.org SELECT to g; {_OWNERS_STEP}",
+        ),
+        # A column grant the role made to itself, as the store reads it: the store leaves
+        # the role's own grants out of granted_by_others, so the owner's step, which takes
+        # this one, is named.
+        (
+            _state(
+                privileges=(*GOOD_ROLE["privileges"], "loom.sql_surface_scope.user_name SELECT"),
+                made=(f"loom.sql_surface_scope.user_name SELECT to {ROLE}",),
+            ),
+            f"it granted loom.sql_surface_scope.user_name SELECT to {ROLE}; {_OWNERS_STEP}",
         ),
         # What `loom migrate` cannot reset comes before what it can.
         (_state(limit=40, member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),

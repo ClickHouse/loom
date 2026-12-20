@@ -19,8 +19,9 @@ _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
 # The role's privileges on every relation, column and schema of the database and on every
 # database, a plain CONNECT on this one aside (`held`), and every other object of the
 # cluster it owns or whose ACL names it, from pg_shdepend (`other_objects`), spelled as
-# `RoleState.privileges` says; then the grantor of each privilege in `held` the object's
-# owner did not grant, and each grant the role made on a column (`RoleState.made`).
+# `RoleState.privileges` says; then the grantor of each privilege in `held` that neither the
+# object's owner nor the role itself granted, and each grant the role made on a column
+# (`RoleState.made`).
 _ROLE = """
 WITH objects AS (
   SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname) AS object,
@@ -64,7 +65,8 @@ SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
         UNION ALL SELECT o.privilege FROM other_objects o WHERE o.holder = r.oid
         ORDER BY 1) AS privileges,
   ARRAY(SELECT ARRAY[h.privilege, pg_get_userbyid(h.grantor)::text] FROM held h
-        WHERE h.grantee = r.oid AND h.grantor <> h.owner ORDER BY 1) AS granted_by_others,
+        WHERE h.grantee = r.oid AND h.grantor NOT IN (h.owner, r.oid)
+        ORDER BY 1) AS granted_by_others,
   ARRAY(SELECT h.privilege || ' to '
           || CASE h.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(h.grantee)::text END
         FROM held h WHERE h.grantor = r.oid AND h.col ORDER BY 1) AS made,

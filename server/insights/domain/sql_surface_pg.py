@@ -55,7 +55,7 @@ PG_VIEWS = tuple(sorted(view for view, _ in TABLES.values()))
 # What the role holds, spelled as `RoleState.privileges` spells it: USAGE on schema loom
 # and SELECT on the three views.
 _WANTED = frozenset({"loom USAGE", *(f"loom.{view} SELECT" for view in PG_VIEWS)})
-# What role_problem says the role holds its other privileges beyond.
+# The end of role_problem's `it holds ...`: what the role should hold.
 _BEYOND = "beyond USAGE on schema loom and SELECT on the three views"
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -194,8 +194,9 @@ class RoleState:
     # The roles it is a member of, and its attributes beyond LOGIN.
     member_of: tuple[str, ...] = ()
     attributes: tuple[str, ...] = ()
-    # `(privilege, grantor)` for each of `privileges` that a role other than the owner of
-    # its relation, schema or database granted.
+    # `(privilege, grantor)` for each of `privileges` that neither the role itself nor the
+    # owner of its relation, schema or database granted. A revoke with CASCADE of the option
+    # the role used takes a grant it made to itself, which `made` lists when on a column.
     granted_by_others: tuple[tuple[str, str], ...] = ()
     # `<column privilege> to <grantee or PUBLIC>`, the privilege spelled as in `privileges`,
     # for each grant it made on a column.
@@ -268,8 +269,8 @@ def holds_beyond_setup(state: RoleState) -> bool:
     """Whether the role has what `role_spec_sql` cannot reset, which the setup refuses before
     it alters the role: a membership, an attribute, a privilege outside schema loom, an
     object it owns; a privilege in schema loom, beyond its USAGE and the three SELECTs, that
-    a role other than the owner granted; or a grant it made on a column, which the revoke of
-    an option on the table does not reach."""
+    a role other than the owner and itself granted; or a grant it made on a column, which
+    the revoke of an option on the table does not reach."""
     outside = any(not p.startswith(("loom.", "loom ")) for p in state.privileges)
     others = any(p not in _WANTED for p, _ in state.granted_by_others)
     return bool(state.member_of or state.attributes or state.made or outside or others)

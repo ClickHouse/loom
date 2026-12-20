@@ -449,17 +449,18 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   resets its limit, its bounds and the privileges in schema `loom` that the owner of the
   schema or of a relation granted it, with any grant the role made on the schema or a
   relation through such a grant option. Postgres keeps a grant to the role that another role
-  made, and the setup names that role first; that role revokes the grant, with `CASCADE` if
-  the surface's role granted the privilege on. A revoke of a grant option on a table does
-  not reach a column grant the role made through it, so the setup refuses a role that made
-  any grant on a column. Once the role holds the grant option on that column from no other
-  role, the owner of the table clears such a grant alone by granting the role that privilege
-  on the column `WITH GRANT OPTION`, then revoking it from the role with `CASCADE`. The
-  setup refuses any other difference, or an admin's role that differs, and closes the
-  surface, leaving a role Loom owns unaltered when it holds what the setup cannot reset or
-  made a grant on a column. The doctor names `loom migrate` only when that run would open
-  the surface; otherwise it asks an admin to fix the role first, and it does so for a sound
-  role too once Loom's own role may no longer set it up.
+  made, and the setup names that role before any column grant the surface's role made; that
+  role revokes the grant, with `CASCADE` if the surface's role granted the privilege on. A
+  revoke of a grant option on a table does not reach a column grant the role made through
+  it, so the setup refuses a role that made any grant on a column. Once the role holds the
+  grant option on that column from no other role, the owner of the table clears such a grant
+  alone by granting the role that privilege on the column `WITH GRANT OPTION`, then revoking
+  it from the role with `CASCADE`. The setup refuses any other difference, or an admin's
+  role that differs, and closes the surface, leaving a role Loom owns unaltered when it
+  holds what the setup cannot reset or made a grant on a column. The doctor names
+  `loom migrate` only when that run would open the surface; otherwise it asks an admin to
+  fix the role first, and it does so for a sound role too once Loom's own role may no longer
+  set it up.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper
