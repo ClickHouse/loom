@@ -172,9 +172,8 @@ class LocalEmbedder:
                     self.dim,
                     threads,
                 )
-                # fastembed makes its cache directory even for a model it only reads, and
-                # left to choose makes `fastembed_cache` under the temporary directory,
-                # which nothing removes: the model's own directory is named instead.
+                # fastembed makes a cache directory even for a model it only reads, under the
+                # temporary directory (`fastembed_cache`) unless one is named: the model's own is.
                 embedder: _TextEmbedding = TextEmbedding(
                     model_name=self.hf_model_id,
                     specific_model_path=str(path),

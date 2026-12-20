@@ -446,7 +446,7 @@ jobs:
 
   local-model:
     needs: validate-ref
-    name: document windows under the local models' tokenizers
+    name: local models (document windows under their tokenizers, no cache directory)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The local_model cases skip where the local embedder's libraries or a local model's

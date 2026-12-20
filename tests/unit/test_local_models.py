@@ -6,7 +6,6 @@ from __future__ import annotations
 import dataclasses
 import email.message
 import hashlib
-import importlib.util
 import io
 import json
 import os
@@ -27,7 +26,11 @@ from server.embedding.local_models import (
     PinnedModel,
 )
 from server.settings import settings
-from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS
+from server.settings.catalog import (
+    LOCAL_EMBEDDING_MODELS,
+    LOCAL_RERANK_MODELS,
+    fastembed_installed,
+)
 from tests.unit.clock_fake import ManualClock
 
 _BODY = {"model.onnx": b"weights", "tokenizer.json": b"{}"}
@@ -360,7 +363,7 @@ async def test_a_model_built_from_its_directory_leaves_no_cache_directory(
 ) -> None:
     """With the library itself, which settles its cache directory before it looks for the
     model's files: none is here, so each of the three loads fails after that."""
-    if importlib.util.find_spec("fastembed") is None:
+    if not fastembed_installed():
         why = "the local embedder's libraries are not installed (the local-embedder extra)"
         if os.environ.get("LOOM_TEST_REQUIRE_LOCAL_MODEL") == "1":
             pytest.fail(why)
