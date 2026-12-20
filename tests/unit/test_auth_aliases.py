@@ -74,7 +74,7 @@ async def test_under_postgres_spellings_read_on_the_caller_s_connection(monkeypa
         raise AssertionError("a second pooled connection")
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch_rows", pooled)
+    monkeypatch.setattr(pg, "fetch", pooled)
     conn = Conn()
     assert await al.spellings("acme", "jdoe", conn=conn) == ["jdoe", "Avery@Example.com"]
     assert await al.spellings("acme", "jd\x00oe", conn=conn) == ["jd\x00oe"]
@@ -246,7 +246,7 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
 
     asked: list[tuple[str, tuple[Any, ...]]] = []
 
-    async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         asked.append((" ".join(sql.split()), args))
         return [{"owner_email": "jdoe", "contact_email": "Avery@Example.com"}]
 
@@ -255,7 +255,7 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
 
     ch = _ch([])
     monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(pg, "fetch_rows", fetch_rows)
+    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     assert await al.spellings("acme", "Avery@example.com") == [
         "Avery@example.com",
@@ -264,7 +264,7 @@ async def test_under_postgres_the_spellings_a_revocation_reaches_are_one_head_st
         "Avery@Example.com",
     ]
     assert asked == [(_UNVERIFIED_TIES, ("acme", "Avery@example.com"))]
-    monkeypatch.setattr(pg, "fetch_rows", down)
+    monkeypatch.setattr(pg, "fetch", down)
     with pytest.raises(ConnectionError):
         await al.spellings("acme", "jdoe")
     ch.query_all.assert_not_awaited()

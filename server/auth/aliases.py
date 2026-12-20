@@ -145,11 +145,10 @@ async def _rows_in_postgres(
         f" AND ({equals(folded('n.owner_email'), folded('$2::text'))}"
         f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT 8"
     )
-    if conn is None:
-        return await pg.fetch_rows(sql, org, subject)
-    if pg.unstorable((org, subject)):  # as fetch_rows: no row holds it
+    if pg.unstorable((org, subject)):
         return []
-    return [dict(r) for r in await conn.fetch(sql, org, subject)]
+    fetch = conn.fetch if conn is not None else pg.fetch
+    return [dict(r) for r in await fetch(sql, org, subject)]
 
 
 async def read_aliases(org: str, subject: str, ch: object | None) -> list[str]:

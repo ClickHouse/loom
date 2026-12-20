@@ -156,11 +156,13 @@ class _Postgres:
         # The directory's reads of the registry head.
         self.directory_reads = 0
 
-    async def fetch(self, sql: str, steps: list[str]) -> list[dict[str, str]]:
-        assert sql == mode_steps._PASSED
-        return [{"step": s} for s in steps if s in self.passed]
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+        if sql == mode_steps._PASSED:
+            (steps,) = args
+            return [{"step": s} for s in steps if s in self.passed]
+        return self.directory(sql, *args)
 
-    async def fetch_rows(self, sql: str, org: str, subject: str) -> list[dict[str, str]]:
+    def directory(self, sql: str, org: str, subject: str) -> list[dict[str, str]]:
         """The directory's read of the registry head (`aliases._rows_in_postgres`)."""
         assert "FROM loom.namespaces" in sql
         self.directory_reads += 1
@@ -284,7 +286,6 @@ def db(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "migration_session", db.session)
     monkeypatch.setattr(pg, "fetch", db.fetch)
-    monkeypatch.setattr(pg, "fetch_rows", db.fetch_rows)
 
     async def raise_seq(floor: int) -> None:
         db.seq_floor.append(floor)
