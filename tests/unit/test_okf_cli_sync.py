@@ -88,6 +88,8 @@ class _FakeLoom:
         self.chunks: list[dict[str, Any]] = []
         self.digests: list[dict[str, Any]] = []
         self.more_digests = False
+        # The actor memory.set stamps: none on a server without sign-in.
+        self.actor = _ACTOR
 
     def put(self, agent: str, key: str, session_id: str = "-", **row: Any) -> None:
         self.version += 1
@@ -171,7 +173,7 @@ class _FakeLoom:
                 valid_at=body.get("valid_at"),
                 valid_to=body.get("valid_to"),
                 tags=[*body["tags"], *labels],
-                actor=_ACTOR,
+                actor=self.actor,
                 entities=canonical_entities(body.get("entities") or []),
                 content_sha256=sha256_value(body["value"]),
                 # The target labels a value it reads as a secret high, as memory.set does.
@@ -318,7 +320,7 @@ def _export(
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["export", "--token", token, "--org", "acme"]
+        ["export", *(["--token", token] if token else []), "--org", "acme"]
         + (["--namespace", namespace] if namespace else [])
         + ["--out", str(out), "--no-links", *flags]
         + ([] if evidence else ["--no-evidence"])
@@ -333,11 +335,13 @@ def _run(
     agent: str | None = "okf-sync",
     namespace: str | None = "dst",
     org: str | None = "acme",
+    token: str = _TOKEN,
 ) -> int:
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["import", str(root), "--token", _TOKEN]
+        ["import", str(root)]
+        + (["--token", token] if token else [])
         + (["--namespace", namespace] if namespace is not None else [])
         + (["--org", org] if org is not None else [])
         + (["--agent", agent] if agent is not None else [])
@@ -733,6 +737,42 @@ def test_prune_keeps_a_row_another_token_wrote_under_the_same_agent(
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune") == 0
     assert "memory.delete_version" not in loom.writes()
     assert ("okf-sync", "-", "theirs") in loom.rows
+
+
+def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run with no token (Loom Lite, whose server has no sign-in) is
+    refused, sends an org other than the blank one the server fills, or prunes none of
+    the rows it wrote, which such a server stamps with no actor."""
+    monkeypatch.delenv("LOOM_API_KEY", raising=False)
+    loom.actor = ""
+    assert (
+        _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")]), org=None, token="") == 0
+    )
+    assert {body["org"] for _, body in loom.calls} == {""}
+    _export(tmp_path / "out", token="")
+    assert (tmp_path / "out" / "index.md").is_file()
+    loom.calls.clear()
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune", org=None, token="") == 0
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["gone"]
+
+
+def test_an_export_ends_with_a_check_command_that_runs(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the export's last line names a command the CLI does not have, or one
+    that does not pass on the folder just written."""
+    loom.put("okf-sync", "a", source_trace="", tags=[], value="v", memory_type="fact")
+    capsys.readouterr()
+    _export(tmp_path / "out")
+    last = capsys.readouterr().out.splitlines()[-1]
+    words = last.removeprefix("  check with: loom ").split()
+    assert words == ["lint", str(tmp_path / "out")]
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(words)
+    assert args.func(args) == 0
 
 
 def test_a_concept_merged_into_another_key_is_counted_apart(

@@ -3,8 +3,9 @@ scheduled private → public copy runs it, with a viewer token on the source and
 token on the target (a second import of the same bundle writes no version and no audit row,
 a `high` row stays home, and `--prune` removes a copy whose source was deleted while rows
 other writers put in the target, under another agent or under the import's own agent name,
-stay); every namespace into one folder and back under each row's writer; and a bundle
-coming home to the namespace it was exported from."""
+stay); every namespace into one folder and back under each row's writer; a bundle
+coming home to the namespace it was exported from; and the commands with no token on a
+server without sign-in, as Loom Lite runs."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from tests.integration._resources import unique_org
 
@@ -25,17 +27,24 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def _op(url: str, token: str, org: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
-    r = httpx.post(
-        f"{url}/v1/{op}", json={"org": org, **body}, headers={"Authorization": f"Bearer {token}"}
-    )
+    """The op's answer; with token '' the call goes without one."""
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    r = httpx.post(f"{url}/v1/{op}", json={"org": org, **body}, headers=headers)
     assert r.status_code == 200, r.text
     return dict(r.json())
 
 
-def _loom(url: str, token: str, *argv: str, rc: int = 0) -> str:
+def _loom(url: str, token: str, *argv: str, rc: int = 0, home: Path | None = None) -> str:
+    """The command's output; with token '' it runs with no token, from `home`, which
+    holds no saved one."""
     env = {**os.environ, "LOOM_ENV_FILE": ""}
+    if not token:
+        for name in ("LOOM_API_KEY", "LOOM_CONFIG_FILE", "LOOM_PROFILE"):
+            env.pop(name, None)
+        env["HOME"] = str(home)
     p = subprocess.run(
-        [sys.executable, "-m", "server.cli", *argv, "--server-url", url, "--token", token],
+        [sys.executable, "-m", "server.cli", *argv, "--server-url", url]
+        + (["--token", token] if token else []),
         cwd=ROOT,
         env=env,
         capture_output=True,
@@ -317,3 +326,32 @@ def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
     assert written == ("edited holds twice", "claude", "alice", "-")
     assert (got["source_class"], got["source_trace"]) == ("imported", "okf:semantic/edited.md")
     assert versions("kept") == before["kept"]
+
+
+def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(
+    control_plane_url: str, tmp_path: Path
+) -> None:
+    """With no token, as on Loom Lite: `loom export` and `loom import` run in the org the
+    server acts in, and `--prune` removes the copy whose source was deleted, which the
+    server stamped with no actor."""
+    url = control_plane_url
+    probe = httpx.post(f"{url}/v1/namespace.list_mine", json={"org": ""})
+    if probe.status_code == 401:
+        pytest.skip("the server requires sign-in")
+    src, dst = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("tlsrc", "tldst"))
+    home = tmp_path / "home"
+    home.mkdir()
+    for key in ("keep", "gone"):
+        body = {"namespace": src, "agent": "claude", "memory_key": key, "value": f"Row {key}."}
+        _op(url, "", "", "memory.set", {**body, "memory_type": "semantic"})
+
+    def export_and_import(out: Path, *flags: str) -> str:
+        _loom(url, "", "export", "--namespace", src, "--out", str(out), home=home)
+        imp = ["import", str(out), "--namespace", dst, "--agent", "okf-sync", *flags]
+        return _loom(url, "", *imp, home=home)
+
+    assert "2 written" in export_and_import(tmp_path / "b1")
+    _op(url, "", "", "memory.delete", {"namespace": src, "agent": "claude", "memory_key": "gone"})
+    assert "1 pruned" in export_and_import(tmp_path / "b2", "--prune")
+    listed = _op(url, "", "", "memory.list", {"namespace": dst})["entries"]
+    assert sorted(e["memory_key"] for e in listed) == ["keep"]

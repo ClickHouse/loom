@@ -53897,7 +53897,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Org (default: the token's `org` claim)",
+       "help": "Org (default: the token's `org` claim; without a token, the server's)",
        "metavar": null
       },
       {
@@ -54169,7 +54169,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Org (default: the token's `org` claim)",
+       "help": "Org (default: the token's `org` claim; without a token, the server's)",
        "metavar": null
       },
       {

@@ -30,7 +30,8 @@ loom import ./memory                                  # each folder back into it
 token's `org` claim). The server and the token come from the flags, the environment, the
 session `loom login` stored or a saved token, in the
 [client commands' order](../../reference/cli.md#where-it-runs); `loom lint` needs none of
-them. Every flag is in the [CLI reference](../../reference/cli.md).
+them. A server without sign-in, as Loom Lite runs by default, takes both commands without
+a token, in the org it acts in. Every flag is in the [CLI reference](../../reference/cli.md).
 
 ## Export
 
@@ -140,7 +141,7 @@ unless `--force-import` (`--no-lint` skips the gate). It then writes each concep
 (`loom.agent`, `loom.user_id`, `loom.session_id`; `okf-import` for a concept that names
 no agent). With `--agent`, every row is written under that agent, and under `--user-id`
 and `--session-id`, or each concept's own session with `--keep-sessions`; those three
-flags need `--agent`. The actor is always the token's subject. Afterwards it re-creates
+flags need `--agent`. The actor is always the token's subject (none without a token). Afterwards it re-creates
 `relates_to` edges with `memory.link` (`--no-links` skips this).
 
 A folder whose own `index.md`, if any, declares no `okf_version`, but whose folders have
@@ -214,8 +215,8 @@ vector and is not searchable
 | `--prune`         | delete the rows an earlier import with this `--agent` and token wrote (an `okf:` `source_trace`) whose key is no longer in the bundle, through `memory.delete_version`; needs `--agent` |
 
 Each bundle imported into a namespace with `--prune` needs an `--agent` of its own: prune
-deletes the rows of that agent with an `okf:` trace, written by its token, that the bundle
-lacks. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder
+deletes the rows of that agent with an `okf:` trace, written by its token (or without one), that
+the bundle lacks. `--prune` refuses a bundle with no concepts (unless it is a namespace's folder
 imported through the folder that holds it) and one whose concept files do not hash
 to the root index's `loom.corpus_digest`, so a hand-edited bundle never drives deletes. A
 bundle whose root index does not carry `loom.complete: true` is written but not pruned.
@@ -284,12 +285,25 @@ $ loom export --namespace local --out memory-bundle
 A concept file has YAML frontmatter (`type`, `loom.memory_key`) and the fact as the
 body. Edit or delete files in the branch, then import. A dry run writes nothing.
 `--no-evidence` skips raw chunks and session digests. With one file of such a bundle
-edited, the import writes that row back under its writer and leaves the rest:
+edited, the import lints the bundle first (the edit and the digest it changed are
+warnings), lists the row it would write, and writes that row back under its writer:
 
 ```console
 $ loom import memory-bundle --namespace local --dry-run --no-evidence
+lint — root=memory-bundle concepts=8 evidence=0
+WARNINGS (2):
+  [edited_since_export] fact/deploy-rule-3.md: body hashes to neither loom.content_sha256 nor loom.body_sha256 (edited after export)
+  [drift] index.md: loom.corpus_digest 46521923250a… ≠ tree 43d5771e7f51… (8 concept files, root index says 8)
+INFO (1):
+  [orphans] : 8 concept(s) link to nothing and are linked from nothing: fact/deploy-rule-1.md, fact/deploy-rule-2.md, fact/deploy-rule-3.md, fact/deploy-rule-4.md, fact/deploy-rule-5.md …
+ok — warnings only
+  fact/deploy-rule-3.md → fact:deploy-rule-3 tags=['okf:type:Fact', 'okf:status:draft']
 dry run: 1 of 8 rows (7 unchanged), 0 raw chunks and 0 session digests would be written to namespace local, 0 typed edges would be linked (0 unchanged)
-$ loom import memory-bundle --namespace local --no-evidence
+```
+
+The import without `--dry-run` prints the same lint report, then:
+
+```text
 8 rows from the bundle into namespace local: 1 written, 7 unchanged, 0 failed (0 flagged conflicted, 0 awaiting a conflict verdict, 0 re-attested as caller), 0 typed edges linked (0 unchanged)
 ```
 
@@ -338,7 +352,8 @@ git -C ~/loom-memory add -A
 git -C ~/loom-memory commit -m "Export memory" && git -C ~/loom-memory push
 ```
 
-On a new machine, with Loom running and signed in, clone the repository and import it.
+On a new machine, with Loom running (and signed in, if it asks for sign-in), clone the
+repository and import it.
 Each namespace folder lands in the namespace it is named for, and each row under the
 agent, user and session it was exported with:
 

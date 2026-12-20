@@ -119,21 +119,20 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
-    """The token `connect` resolved, with `args.server_url` set to its server; exit 2
-    without one, and exit 1 for a server `address_refusal` refuses, before a session's
-    token is read."""
+    """The token `connect` resolved, '' for none (a server without sign-in, as Loom Lite
+    runs by default, takes calls without one), with `args.server_url` set to its server;
+    exit 1 for a server `address_refusal` refuses, before a session's token is read."""
     token, source = connect(args, own_client=True)
     if refused_for_agent(source):
-        sys.exit(2)
-    if not token:
-        print(f"{not_signed_in(args)}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
         sys.exit(2)
     return token
 
 
 def _resolve_org(args: argparse.Namespace, token: str) -> str:
+    """`--org`, else the token's; '' without a token, which the server fills with the
+    org the call acts in."""
     org = args.org or str(jwt_claims(token).get("org") or "")
-    if not org:
+    if not org and token:
         print("Could not infer org from the token; pass --org.", file=sys.stderr)
         sys.exit(2)
     return org
@@ -170,16 +169,21 @@ def _suite_refusal(e: RuntimeError) -> str:
 
 
 class _Client:
-    def __init__(self, base_url: str, token: str) -> None:
+    def __init__(self, args: argparse.Namespace, token: str) -> None:
         import httpx
 
         # Kept beside the client: `renewed` is asked with the token a call was sent with
         # and the URL as it was given, which httpx rewrites (host case, a default port).
-        self._base, self._token = base_url.rstrip("/"), token
+        self._base, self._token = args.server_url.rstrip("/"), token
+        # What a 401 to a call sent without a token adds to its line.
+        self._signed_out = "" if token else not_signed_in(args)
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         self._c = httpx.AsyncClient(
             base_url=self._base,
             timeout=60.0,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+            headers=headers,
             event_hooks={"response": [drop_location]},
         )
 
@@ -210,6 +214,8 @@ class _Client:
             raise RuntimeError(f"{op} → no answer ({type(e).__name__}: {e})") from e
         if r.status_code != 200:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
+            if r.status_code == 401 and self._signed_out:
+                line += f"; {self._signed_out}"
             raise _OpRefused(line, r.content)
         try:
             data = r.json()
@@ -714,7 +720,7 @@ async def _export_namespace(
     edges: list[dict[str, Any]] = []
     held_evidence = 0
     all_digests = True
-    async with _Client(args.server_url, token) as client:
+    async with _Client(args, token) as client:
         entries, unreadable, why, capped = await _fetch_namespace(
             client,
             org,
@@ -814,11 +820,11 @@ async def _export_namespace(
     if orphans:
         print(
             f"  {len(orphans)} concept(s) carry no edge and share no entity with any "
-            f"other (`okf validate --strict` will list them as orphans): "
+            f"other (`loom lint` lists them as orphans): "
             + ", ".join(orphans[:5])
             + (" …" if len(orphans) > 5 else "")
         )
-    print("  validate with: okf validate", out_dir, "--drift")
+    print("  check with: loom lint", out_dir)
     return 0
 
 
@@ -826,7 +832,7 @@ async def _memory_namespaces(args: argparse.Namespace, token: str, org: str) -> 
     """The memory namespaces the token reads, in name order: the org's every one for an
     org admin (namespace.list), else the caller's own (namespace.list_mine)."""
     names: set[str] = set()
-    async with _Client(args.server_url, token) as client:
+    async with _Client(args, token) as client:
         try:
             cursor = None
             while True:
@@ -1749,7 +1755,7 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
         links, unresolved = okf.resolve_relates_to(concepts)
         n: Counter[str] = Counter()
         waiting: list[str] = []
-        async with _Client(args.server_url, token) as client:
+        async with _Client(args, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
                 live = await _live_rows(client, org, args, keep)
@@ -1764,7 +1770,8 @@ def _import_bundle(args: argparse.Namespace, root: Path, *, in_folder: bool) -> 
                 # its stale row, which prune then deletes.
                 claims = jwt_claims(token)
                 # The writer the server stamped on our rows; the agent name is the client's.
-                actor = actor_for(
+                # A server without sign-in stamps none on a call sent without a token.
+                actor = token and actor_for(
                     str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
                 )
                 n.update(await _prune(client, org, args, live, keep, actor))
@@ -1832,7 +1839,11 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
 
 def _common(p: argparse.ArgumentParser) -> None:
     add_client_options(p)
-    p.add_argument("--org", default=None, help="Org (default: the token's `org` claim)")
+    p.add_argument(
+        "--org",
+        default=None,
+        help="Org (default: the token's `org` claim; without a token, the server's)",
+    )
     p.add_argument(
         "--namespace",
         default=None,
