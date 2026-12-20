@@ -32,19 +32,22 @@ them. Every flag is in the [CLI reference](../../reference/cli.md).
 
 ## Export
 
-`loom export` is read-only. It pages every live row of the namespace (all agents)
-through `memory.list`, fetches full values with `memory.bulk_get`, and writes the planned
-files under `--out`, overwriting a file whose text changed. An export that read every row
-(one the root index marks `loom.complete: true`) also removes the files an earlier export
-wrote there for rows that have left: concept files that carry `loom.memory_key`, and raw
-chunks and session digests when it carries evidence, with the index of a directory that
-leaves empty. So a directory exported into again, such as a git checkout, holds the
-namespace and nothing it no longer holds. Only files at the paths an export writes are
-candidates: a file without Loom's frontmatter, a file in a deeper subfolder, and the
-concept file of another namespace stay, and `--dry-run` lists what it would remove. When
-a namespace holds more than the 2,000 session digests the server serves, the export says
-so and removes no session digest file.
-The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested); `server/cli/okf.py` is the transport and the file system.
+`loom export` writes nothing to Loom. It pages every live row of the namespace (all
+agents) through `memory.list`, fetches full values with `memory.bulk_get`, and writes the
+planned files under `--out`, overwriting a file whose text changed. An export that read
+every row (one the root index marks `loom.complete: true`) also removes the files an
+earlier export wrote there that this one no longer writes, such as the file of a deleted
+row: concept files, and raw chunks and session digests when it carries evidence, with the
+index of a type directory that leaves empty. So a directory exported into again, such as
+a git checkout, holds the namespace and nothing it no longer holds. A concept file counts
+as an earlier export's only when its `loom:` block names this namespace and a memory type
+whose directory holds it, so a file you add by hand, a file in another folder or a deeper
+subfolder, and a file without Loom's frontmatter stay. `--dry-run` lists what it would
+remove. When a namespace holds more than the 2,000 session digests the server serves, the
+export says so and removes no session digest file.
+
+The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit tested);
+`server/cli/okf.py` is the transport and the file system.
 
 | Memory                             | Concept                                                                                                                                                                                                                                                                                                                                                        |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

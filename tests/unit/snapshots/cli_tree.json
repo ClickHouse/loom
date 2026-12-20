@@ -53892,7 +53892,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there for rows that have left",
+       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there that this one no longer writes",
        "metavar": null
       },
       {
