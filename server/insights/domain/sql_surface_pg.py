@@ -239,9 +239,9 @@ def _granted(state: RoleState, privilege: str) -> str:
     """`privilege` with each role other than the relation's owner that granted it: the
     owner's revoke leaves that grant."""
     grantors = sorted(g for p, g in state.granted_by_others if p == privilege)
-    return ", ".join(
-        [f"{privilege} (granted by {g}, who revokes it)" for g in grantors] or [privilege]
-    )
+    if not grantors:
+        return privilege
+    return ", ".join(f"{privilege} (granted by {g}, who revokes it)" for g in grantors)
 
 
 def holds_beyond_setup(state: RoleState) -> bool:
@@ -262,10 +262,13 @@ def setup_problem(state: RoleState, *, superuser: bool, createrole: bool) -> str
     if not createrole:
         return "Loom's Postgres role cannot create roles"
     if state.exists and not state.admin_option:
-        return (
-            "Loom's Postgres role may not alter the surface's role without the ADMIN option on it"
-        )
+        return "Loom's Postgres role lacks the ADMIN option on the surface's role"
     return ""
+
+
+def admin_option_sql(role: str, member: str) -> str:
+    """What an admin runs so that `member`, holding CREATEROLE, may alter the role."""
+    return f"GRANT {role} TO {member} WITH ADMIN OPTION"
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,10 @@ SELECT r.rolconnlimit AS conn_limit, coalesce(r.rolconfig, '{}') AS config,
   pg_has_role(current_user, r.oid, 'USAGE WITH ADMIN OPTION') AS admin_option
 FROM pg_roles r WHERE r.rolname = $1
 """
-_LOOM_ROLE = "SELECT rolsuper, rolcreaterole FROM pg_roles WHERE rolname = current_user"
+_LOOM_ROLE = (
+    "SELECT quote_ident(current_user) AS name, rolsuper, rolcreaterole FROM pg_roles "
+    "WHERE rolname = current_user"
+)
 
 
 def _db() -> str:
@@ -189,10 +192,11 @@ async def locked(*, wait: bool) -> AsyncIterator[Any | None]:
         yield conn
 
 
-async def loom_role(conn: Any) -> tuple[bool, bool]:
-    """Whether Loom's own Postgres role is a superuser, and whether it holds CREATEROLE."""
+async def loom_role(conn: Any) -> tuple[str, bool, bool]:
+    """Loom's own Postgres role: its name as SQL spells it, whether it is a superuser, and
+    whether it holds CREATEROLE."""
     row = await conn.fetchrow(_LOOM_ROLE)
-    return bool(row["rolsuper"]), bool(row["rolcreaterole"])
+    return str(row["name"]), bool(row["rolsuper"]), bool(row["rolcreaterole"])
 
 
 async def version_num(conn: Any) -> int:

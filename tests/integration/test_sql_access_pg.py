@@ -336,10 +336,21 @@ async def test_a_grant_another_role_made_is_left_to_an_admin(ch: Any) -> None:
     assert "the Postgres role" not in text
 
 
+async def _setup_problem_as(conn: Any, as_role: str, name: str) -> tuple[str, str]:
+    """`_setup_problem` for the role `name`, with Loom's session set to `as_role`."""
+    async with conn.transaction():
+        await conn.execute(f"SET LOCAL ROLE {as_role}")
+        state = await store.role_state(conn, name)
+        version = await store.version_num(conn)
+        limit = settings.sql_surface_pg_connections
+        return await sql_surface_pg._setup_problem(conn, name, state, limit, version)
+
+
 async def test_loom_sets_the_role_up_as_postgres_lets_it(ch: Any) -> None:
     """Set to each of two roles in turn, Loom's session finds what Postgres allows: with
-    CREATEROLE it may create a role but alter one only with the ADMIN option on it, and as a
-    superuser it may do both without CREATEROLE."""
+    CREATEROLE it may create a role but alter one only with the ADMIN option on it, which
+    the grant in the admin's steps gives, and as a superuser it may do both without
+    CREATEROLE."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role = surface_pg.role_name(await pg_profile.deployment_id())
     suffix = uuid.uuid4().hex[:12]
@@ -350,22 +361,15 @@ async def test_loom_sets_the_role_up_as_postgres_lets_it(ch: Any) -> None:
         await conn.execute(f"CREATE ROLE {root} NOLOGIN SUPERUSER NOCREATEROLE")
     try:
         async with pg.dedicated() as conn:
-
-            async def problem(as_role: str, name: str) -> str:
-                async with conn.transaction():
-                    await conn.execute(f"SET LOCAL ROLE {as_role}")
-                    state = await store.role_state(conn, name)
-                    return await sql_surface_pg._setup_problem(conn, state)
-
-            assert await problem(creator, missing) == ""
-            assert await problem(creator, role) == (
-                "Loom's Postgres role may not alter the surface's role without the ADMIN "
-                "option on it"
-            )
-            assert await problem(root, role) == ""
-            assert await problem(root, missing) == ""
-            await conn.execute(f"GRANT {role} TO {creator} WITH ADMIN OPTION")
-            assert await problem(creator, role) == ""
+            assert await _setup_problem_as(conn, creator, missing) == ("", "")
+            why, steps = await _setup_problem_as(conn, creator, role)
+            assert why == "Loom's Postgres role lacks the ADMIN option on the surface's role"
+            grant = surface_pg.admin_option_sql(role, creator)
+            assert steps.startswith(f"an admin runs {grant}, then run `loom migrate`; or ")
+            assert await _setup_problem_as(conn, root, role) == ("", "")
+            assert await _setup_problem_as(conn, root, missing) == ("", "")
+            await conn.execute(grant)
+            assert await _setup_problem_as(conn, creator, role) == ("", "")
     finally:
         async with pg.dedicated() as conn:
             await conn.execute(f"DROP ROLE {creator}")
