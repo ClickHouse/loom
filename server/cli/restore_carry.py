@@ -743,17 +743,22 @@ def _add_restore_carry_parser(sub: Any) -> None:
     a.set_defaults(func=_cmd_apply)
 
 
-def _refused_under_postgres() -> bool:
+_UNDER_POSTGRES = (
+    "under the Postgres authority `loom reconcile` runs the removals again after a restore"
+)
+
+
+def _under_postgres() -> str:
+    """Why restore-carry refuses under the Postgres authority, or '' under ClickHouse-only."""
     from server.core import pg
 
-    if not pg.enabled():
-        return False
-    print(
-        "loom restore-carry: refused: under the Postgres authority `loom reconcile` runs "
-        "the removals again after a restore",
-        file=sys.stderr,
-    )
-    return True
+    return _UNDER_POSTGRES if pg.enabled() else ""
+
+
+def _refused_under_postgres() -> bool:
+    if why := _under_postgres():
+        print(f"loom restore-carry: refused: {why}", file=sys.stderr)
+    return bool(why)
 
 
 def _cmd_export(args: argparse.Namespace) -> int:
@@ -1681,8 +1686,14 @@ async def export(
         return orgs is None or org in orgs
 
     with sequential_reads(), decision_reads():
-        # A removal made between the export and the stop would be lost with the restore.
-        if why := await _workers_ran(ch) or await _commands_unnamed(ch, commands_stopped):
+        # Postgres's own reconcile carries the removals (for a caller past the command's
+        # refusal); a removal made between the export and the stop would be lost with the
+        # restore.
+        if why := (
+            _under_postgres()
+            or await _workers_ran(ch)
+            or await _commands_unnamed(ch, commands_stopped)
+        ):
             print(f"loom restore-carry: refused: {why}", file=sys.stderr)
             return 2
         ledger = f"{_ERASURES}{LIVE_LEDGER} ORDER BY requested_at"
@@ -1946,6 +1957,8 @@ async def apply_record(
     from server.core.ch import decision_reads, sequential_reads
     from server.erasure.store.ledger import APPLY_ACTOR_PREFIX
 
+    if _refused_under_postgres():  # a caller past the command's own refusal
+        return 2
     try:
         header = _checked(path)
     except (OSError, ValueError) as e:
@@ -3438,8 +3451,11 @@ async def _rerun(input_obj: Any, row: Any, done: set[str]) -> Any:
 
 async def _grant_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     """The copy's grant head of each entry's (org, namespace, subject), or None."""
+    from server.core import pg
     from server.core.ch_params import chunks
 
+    if pg.enabled():  # Postgres holds the grants' head: the ClickHouse rows are frozen
+        raise RuntimeError(f"loom restore-carry: {_UNDER_POSTGRES}")
     keys = [tuple(str(e[c]) for c in _GRANTEE) for e in entries]
     heads: dict[tuple[str, ...], Any] = {}
     for part in chunks(sorted(set(keys))):

@@ -398,6 +398,27 @@ def test_both_commands_refuse_under_the_postgres_authority(
     assert not (tmp_path / "x").exists()
 
 
+def test_the_export_and_the_apply_refuse_under_the_postgres_authority_before_any_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Under the Postgres authority the grants' head is a Postgres row: a caller past the
+    commands' own refusal reads and writes nothing, and the apply's read of the ClickHouse
+    grants, a step the apply runs, refuses too."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    out = tmp_path / "carry.jsonl"
+    assert asyncio.run(restore_carry.export(object(), out)) == 2
+    assert not out.exists()
+    applied = restore_carry.apply_record(out, POINT, apply=True, ch=object(), backup_end=POINT)
+    assert asyncio.run(applied) == 2
+    assert capsys.readouterr().err.count("loom reconcile") == 2
+    run = restore_carry._Apply(object(), False, POINT, "x", "t", NOW, POINT, POINT)
+    grantee = {"org": "o", "namespace": "n", "subject": "s"}
+    with pytest.raises(RuntimeError, match="loom reconcile"):
+        asyncio.run(restore_carry._grant_heads(run, [grantee]))
+
+
 def test_the_export_takes_when_an_older_builds_last_command_stopped(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
