@@ -21,18 +21,21 @@ _REPO = Path(__file__).resolve().parents[2]
 _SWITCH = "ORT_DISABLE_TELEMETRY"
 # Each package that sets the switch, and the directory of the modules it covers.
 _PACKAGES = {"server": "server/", "loom_extractor.stt": "extractor/loom_extractor/stt/"}
-# The library, and the packages that load it as they are imported.
+# ONNX Runtime, and the packages that load it, or a copy of it they bundle, as they
+# are imported.
 _LIBRARIES = {"onnxruntime", "fastembed", "onnx_asr", "sherpa_onnx"}
 # Calls that load a module by its name.
 _BY_NAME = {"importorskip", "import_module", "__import__"}
 
 
-def _child(code: str, scratch: Path) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def _child(
+    code: str, scratch: Path, preset: str | None = None
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run `code` in a new interpreter under a home and a temporary directory of its
-    own; the process, and what it left in the two. Of this process's variables the
-    interpreter gets `PATH` alone: the library also stays quiet where it sees a CI
-    system's variable, and keeps its files elsewhere under a cache directory setting,
-    and either would hide a missing switch."""
+    own, the switch unset or `preset`; the process, and what it left in the two. Of
+    this process's variables the interpreter gets `PATH` alone: the library also stays
+    quiet where it sees a CI system's variable, and keeps its files elsewhere under a
+    cache directory setting, and either would hide a missing switch."""
     home, tmp = scratch / "home", scratch / "tmp"
     home.mkdir()
     tmp.mkdir()
@@ -44,6 +47,8 @@ def _child(code: str, scratch: Path) -> tuple[subprocess.CompletedProcess[str], 
     }
     if sys.platform == "win32":
         env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]  # Python does not start without it
+    if preset is not None:
+        env[_SWITCH] = preset
     done = subprocess.run(
         [sys.executable, "-c", code],
         env=env,
@@ -57,8 +62,14 @@ def _child(code: str, scratch: Path) -> tuple[subprocess.CompletedProcess[str], 
 
 
 @pytest.mark.parametrize("package", _PACKAGES)
-def test_importing_the_package_sets_the_runtimes_switch(package: str, tmp_path: Path) -> None:
-    done, _ = _child(f"import os, {package}; print(os.environ.get('{_SWITCH}'))", tmp_path)
+@pytest.mark.parametrize("preset", [None, "0", ""], ids=["unset", "0", "empty"])
+def test_importing_the_package_sets_the_runtimes_switch(
+    package: str, preset: str | None, tmp_path: Path
+) -> None:
+    """Over a value the process started with too: the library reads `0` and an empty
+    value as on."""
+    code = f"import os, {package}; print(os.environ.get('{_SWITCH}'))"
+    done, _ = _child(code, tmp_path, preset)
     assert (done.returncode, done.stdout.strip()) == (0, "1"), done.stderr
 
 
@@ -72,50 +83,62 @@ def test_the_runtime_loaded_after_the_package_leaves_no_file(package: str, tmp_p
 
 
 def _lines(tree: ast.Module) -> tuple[list[int], list[int]]:
-    """The lines of `tree` that load a library, by an import statement or by a literal
-    name, and the lines that set the switch: an import of a package that sets it, or
-    the assignment itself."""
+    """The lines of `tree` that load a library, anywhere in it, by an import statement
+    or by a literal name, and the lines that set the switch as the module is imported:
+    a statement of the module itself that imports a package that sets it, or assigns
+    `"1"` to it in `os.environ`."""
     loads, sets = [], []
     for node in ast.walk(tree):
-        modules: list[str] = []
-        if isinstance(node, ast.Import):
-            modules = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            module = node.module or ""
-            modules = [module, *(f"{module}.{alias.name}" for alias in node.names)]
-        elif isinstance(node, ast.Call):
+        modules = _imported(node)
+        if isinstance(node, ast.Call):
             func, first = node.func, node.args[0] if node.args else None
             called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
             if called in _BY_NAME and isinstance(first, ast.Constant):
                 modules = [str(first.value)]
-        elif isinstance(node, ast.Assign):
-            keys = [t.slice for t in node.targets if isinstance(t, ast.Subscript)]
-            if any(isinstance(key, ast.Constant) and key.value == _SWITCH for key in keys):
-                sets.append(node.lineno)
         if any(module.split(".")[0] in _LIBRARIES for module in modules):
             loads.append(node.lineno)
-        if any(m == p or m.startswith(f"{p}.") for m in modules for p in _PACKAGES):
+    for node in tree.body:
+        imports = any(m == p or m.startswith(f"{p}.") for m in _imported(node) for p in _PACKAGES)
+        if imports or ast.unparse(node) == f"os.environ['{_SWITCH}'] = '1'":
             sets.append(node.lineno)
     return sorted(loads), sorted(sets)
 
 
+def _imported(node: ast.AST) -> list[str]:
+    """The modules an import statement names: `from a import b` names `a` and `a.b`."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom) and not node.level:
+        module = node.module or ""
+        return [module, *(f"{module}.{alias.name}" for alias in node.names)]
+    return []
+
+
+def _set_first(source: str) -> bool | None:
+    """Whether `source` sets the switch above its first load of a library; None when it
+    loads none."""
+    loads, sets = _lines(ast.parse(source))
+    return (bool(sets) and sets[0] < loads[0]) if loads else None
+
+
 def _loaders() -> dict[str, bool]:
     """Each tracked Python file that loads a library, and whether the switch is set by
-    then: the file is in a package that sets it, or sets it above its first load. No
-    file in a dot directory: a source archive has no list of what git tracks, and a
+    then: the file is in a package that sets it, or sets it above its first load. A
+    source archive has no list of what git tracks, so there no dot directory is read: a
     virtualenv made in it holds the libraries themselves."""
     found = {}
     covered = tuple(_PACKAGES.values())
+    listed = (_REPO / ".git").exists()
     for name in tracked():
-        hidden = any(part.startswith(".") for part in Path(name).parts)
+        hidden = not listed and any(part.startswith(".") for part in Path(name).parts)
         if not name.endswith(".py") or hidden or not (_REPO / name).is_file():
             continue
         text = (_REPO / name).read_text(encoding="utf-8", errors="replace")
         if not any(library in text for library in _LIBRARIES):
             continue
-        loads, sets = _lines(ast.parse(text))
-        if loads:
-            found[name] = name.startswith(covered) or (bool(sets) and sets[0] < loads[0])
+        set_first = _set_first(text)
+        if set_first is not None:
+            found[name] = name.startswith(covered) or set_first
     return found
 
 
@@ -140,10 +163,43 @@ import onnxruntime as ort
 from fastembed.text import TextEmbedding
 pytest.importorskip("onnx_asr")
 importlib.import_module("sherpa_onnx.audio")
+runtime = __import__("onnxruntime")
 from server.embedding import local
 from loom_extractor import stt
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 import loom_extractor
 from . import onnxruntime
 """
-    assert _lines(ast.parse(source)) == ([2, 3, 4, 5], [6, 7, 8])
+    assert _lines(ast.parse(source)) == ([2, 3, 4, 5, 6], [7, 8, 9])
+
+
+_ASSIGNED = f'os.environ["{_SWITCH}"] = "1"'
+
+
+@pytest.mark.parametrize(
+    ("source", "set_first"),
+    [
+        ("import server\nimport fastembed\n", True),
+        ("import fastembed\nimport server\n", False),
+        (f"import os\n{_ASSIGNED}\ndef load():\n    import sherpa_onnx\n", True),
+        (f'import os\nos.environ["{_SWITCH}"] = "0"\nimport onnxruntime\n', False),
+        (f'child = {{}}\nchild["{_SWITCH}"] = "1"\nimport onnxruntime\n', False),
+        ("if TYPE_CHECKING:\n    from server.core import ch\nimport fastembed\n", False),
+        (f"def later():\n    {_ASSIGNED}\nimport fastembed\n", False),
+        ("import json\n", None),
+    ],
+    ids=[
+        "an import of the package above the load",
+        "the load above it",
+        "the assignment above a load inside a function",
+        "another value",
+        "another mapping",
+        "an import for type checking only",
+        "an assignment inside a function",
+        "no load",
+    ],
+)
+def test_a_file_passes_only_with_the_switch_set_above_its_first_load(
+    source: str, set_first: bool | None
+) -> None:
+    assert _set_first(source) is set_first

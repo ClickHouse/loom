@@ -22,8 +22,9 @@ from typing import Any
 import av
 import numpy as np
 
-# ONNX Runtime reports usage to its vendor unless this is set before it loads, and
-# this script imports no Loom package that sets it.
+# The speech library bundles its own ONNX Runtime, which has no usage reporter at the
+# locked release. One that has reads this as it loads, and this script imports no
+# Loom package that sets it.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 HERE = Path(__file__).resolve().parent

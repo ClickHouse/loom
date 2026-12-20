@@ -3442,8 +3442,8 @@ in a Loom process the library starts no uploader, keeps no device identifier and
 nothing under the home or the temporary directory;
 `tests/unit/test_runtime_telemetry_off.py` checks the files and where the library is
 loaded. The library's Windows build does not read the variable and carries no uploader:
-it emits operating-system trace events, which Windows collects and may send to the
-vendor under the user's diagnostic data setting.
+it emits operating-system trace events, which Windows records while a trace session
+collects them and, based on user consent, may send to the vendor.
 
 `outbound_hosts_mode` decides what a call to an unlisted host does:
 
