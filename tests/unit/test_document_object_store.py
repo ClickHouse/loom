@@ -1612,6 +1612,25 @@ def test_a_server_with_a_bucket_and_no_boto3_refuses_to_start(
     object_store.require_client()  # no bucket: the CLI and the ClickHouse store need none
 
 
+def test_only_the_import_of_the_bucket_client_reads_as_a_missing_client() -> None:
+    """`client_missing` is true of a failed import of boto3 or botocore, a module below
+    one of them included, and of no other error: another module's failed import, a name
+    one of the two does not hold, or an error whose text names them."""
+    missing = [
+        ModuleNotFoundError("No module named 'boto3'", name="boto3"),
+        ModuleNotFoundError("No module named 'botocore'", name="botocore"),
+        ModuleNotFoundError("No module named 'botocore.exceptions'", name="botocore.exceptions"),
+    ]
+    others = [
+        ModuleNotFoundError("No module named 'boto3x'", name="boto3x"),
+        ModuleNotFoundError("No module named 'boto3'"),
+        ImportError("cannot import name 'Config' from 'botocore.config'", name="botocore.config"),
+        RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 (the `aws` extra)"),
+    ]
+    assert [object_store.client_missing(e) for e in missing] == [True] * 3
+    assert [object_store.client_missing(e) for e in others] == [False] * 4
+
+
 def test_a_server_with_a_bucket_and_an_old_boto3_refuses_to_start(
     monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:

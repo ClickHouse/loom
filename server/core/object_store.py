@@ -471,6 +471,15 @@ def require_client() -> None:
         raise RuntimeError("LOOM_DOCUMENT_S3_BUCKET needs boto3 1.36 or later") from e
 
 
+def client_missing(e: BaseException) -> bool:
+    """Whether `e` is a bucket call failing on the import of its client: boto3, or
+    botocore, which comes with it, is not installed. A process that is no server may
+    run without them (`require_client`)."""
+    if not isinstance(e, ModuleNotFoundError):
+        return False
+    return (e.name or "").partition(".")[0] in ("boto3", "botocore")
+
+
 @asynccontextmanager
 async def transfer() -> AsyncIterator[Lease]:
     """One of the loop's transfer slots, held for the block and for the bucket

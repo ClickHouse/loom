@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import sys
 from collections.abc import AsyncIterator, Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -27,6 +28,7 @@ from server.core import object_store as objects
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
+    EgressRefused,
     OverloadedError,
     ValidationError,
 )
@@ -44,6 +46,7 @@ from server.knowledge.workers import blob_gc
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.no_egress import no_sockets
 
 ORG, NS = "acme", "team"
 SHA = "a" * 64
@@ -2007,9 +2010,12 @@ def test_the_census_counts_what_the_walk_finds_gone_a_page_at_a_time(
 class _Census:
     """A census of a namespace scope with one held namespace, whose reads of the stores
     but the walk answer one fixed count each, and which records what the walk's counts
-    were when the Postgres residue was read."""
+    were when the Postgres residue was read. `no_walk`: what the Postgres residue counts
+    of the catalog and of the upload records by its own statements, with no walk."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, walk: Any) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, walk: Any, no_walk: tuple[int, int] = (0, 0)
+    ) -> None:
         from server.erasure.store import census
 
         self.census = census
@@ -2024,8 +2030,8 @@ class _Census:
         async def residue(*_: Any, gone: steps_pg.GoneRows, **__: Any) -> dict[str, int]:
             self.handed.append(gone)
             return {
-                "pg:loom.document_catalog": gone.catalog,
-                "pg:loom.document_uploaders": gone.uploaders,
+                "pg:loom.document_catalog": no_walk[0] + gone.catalog,
+                "pg:loom.document_uploaders": no_walk[1] + gone.uploaders,
                 "pg:loom.knowledge_heads": 4,
             }
 
@@ -2072,24 +2078,24 @@ def test_both_censuses_count_what_the_walk_of_a_held_namespace_finds(
     ("failure", "store"),
     [
         (objects.ObjectStoreError("refused", operation="list"), "bucket"),
+        (EgressRefused("the bucket's host is not on the outbound host allowlist"), "bucket"),
         (OperationalError("no replica answered"), "clickhouse"),
         (BackendUnavailableError("ClickHouse did not answer"), "clickhouse"),
         (BackendTimeoutError("a read past its deadline", statement_class="read"), "clickhouse"),
         (OverloadedError("every ClickHouse connection is busy"), "clickhouse"),
         (pg.PostgresUnavailableError("Postgres did not answer"), "postgres"),
         (pg.PgPoolBusyError("every pooled Postgres connection is in use"), "postgres"),
-        (pg.PgSessionBusyError("every long Postgres session is open"), "postgres"),
         (RuntimeError("a statement Postgres refused"), "postgres"),
     ],
     ids=[
         "a listing",
+        "a listing to a host that is not listed",
         "a ClickHouse read",
         "a ClickHouse reconnect",
         "a ClickHouse read past its deadline",
         "a busy ClickHouse pool",
         "a page read",
         "a busy Postgres pool",
-        "a busy class of Postgres sessions",
         "a count of records",
     ],
 )
@@ -2097,9 +2103,9 @@ def test_an_evidence_census_whose_walk_fails_leaves_out_the_walks_counts_and_nam
     monkeypatch: pytest.MonkeyPatch, failure: Exception, store: str
 ) -> None:
     """A read of the walk fails: the evidence census files the error under the store that
-    failed and leaves out the counts of the two tables the walk adds to, which would be
-    short without it, so a resume reads the ledger's counts of them. Every other count of
-    Postgres is answered. The census that decides an erasure raises."""
+    failed and leaves out the counts of the two tables the walk adds to, zero here with
+    no walk, so a resume reads the ledger's counts of them. Every other count of Postgres
+    is answered. The census that decides an erasure raises."""
 
     async def failing(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
         raise failure
@@ -2117,6 +2123,73 @@ def test_an_evidence_census_whose_walk_fails_leaves_out_the_walks_counts_and_nam
     assert "pg_document_catalog.delete" in reopened
     with pytest.raises(type(failure)):
         asyncio.run(world.census.residue_census("o", "namespace", ["held"]))
+
+
+@pytest.mark.parametrize(
+    ("no_walk", "answered"),
+    [
+        ((0, 2), {"pg:loom.document_uploaders": 2}),
+        ((1, 0), {"pg:loom.document_catalog": 1}),
+        ((1, 2), {"pg:loom.document_catalog": 1, "pg:loom.document_uploaders": 2}),
+    ],
+    ids=["upload records", "catalog rows", "both"],
+)
+def test_an_evidence_census_whose_walk_fails_answers_a_count_that_needed_no_walk(
+    monkeypatch: pytest.MonkeyPatch, no_walk: tuple[int, int], answered: dict[str, int]
+) -> None:
+    """The Postgres residue counts part of the two tables by its own statements: the rows
+    outside the held namespaces, and the old upload records with no catalog row. With a
+    failed walk such a count above zero is a lower bound and is answered, so a resume
+    reopens the step on it with no count in the ledger. A count of zero is left out."""
+    failure = pg.PostgresUnavailableError("Postgres did not answer")
+
+    async def failing(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
+        raise failure
+        yield  # an async generator, as the walk is
+
+    world = _Census(monkeypatch, failing, no_walk)
+
+    counts, errors = asyncio.run(world.census.evidence_census("o", "namespace", ["held", "open"]))
+    others = {"loom.documents": 1, "pg:loom.knowledge_heads": 4}
+    assert counts == {**others, **answered}
+    assert errors == {"postgres": failure}
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert "pg_document_catalog.delete" in world.census.steps_to_reopen(counts, "namespace")
+    assert "pg_document_catalog.delete" not in world.census.steps_to_reopen(others, "namespace")
+
+
+@pytest.mark.parametrize(
+    ("hidden", "named"),
+    [
+        (("boto3", "botocore", "botocore.exceptions"), "botocore.exceptions"),
+        (("boto3",), "boto3"),
+    ],
+    ids=["boto3 and botocore", "boto3 alone"],
+)
+def test_a_walk_whose_listing_finds_no_bucket_client_names_the_bucket(
+    monkeypatch: pytest.MonkeyPatch, hidden: tuple[str, ...], named: str
+) -> None:
+    """A process with no bucket client installed, as one that runs a read-only
+    `loom erasure-re-verify` may be: the walk's listing fails on the import, and the
+    evidence census files it under the bucket, the store the listing reads. `named`: the
+    module the error names with `hidden` out of reach: the listing's own import of
+    botocore's errors, or boto3 where botocore alone is installed."""
+    for name in hidden:
+        monkeypatch.setitem(sys.modules, name, None)
+    objects._client_for.cache_clear()
+
+    async def listing(org: str, namespaces: list[str], *, ch: Any) -> AsyncIterator[Any]:
+        await objects.keys_between(BUCKET, "o/held/", "o/held/a", "o/held/b")
+        yield  # an async generator, as the walk is
+
+    world = _Census(monkeypatch, listing)
+
+    with no_sockets():
+        counts, errors = asyncio.run(world.census.evidence_census("o", "namespace", ["held"]))
+    assert list(errors) == ["bucket"]
+    error = errors["bucket"]
+    assert isinstance(error, ModuleNotFoundError) and error.name == named
+    assert counts == {"loom.documents": 1, "pg:loom.knowledge_heads": 4}
 
 
 def test_a_namespaces_catalog_step_walks_the_held_namespaces_before_its_postgres_deletes(

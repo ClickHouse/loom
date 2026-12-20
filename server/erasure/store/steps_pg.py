@@ -3740,10 +3740,10 @@ _SHARED_WRITTEN_AFTER = {
 _PG_HELD_TABLES = frozenset({*_PG_DOCUMENT_TABLES, "loom.knowledge_datasets"})
 # The tables of originals, which a held namespace keeps but for the erasable originals
 # (`_pg_blob_filter`): of their rows in a held namespace a namespace scope counts those
-# of an original whose bytes are gone and the upload records with no catalog row older
-# than the sweep's minimum age (`_lone_records`), which its step deletes there. A user's
-# upload records are counted there too, but those of an original a held document names
-# (`_held_namespace_originals`).
+# of an original whose bytes are gone and the upload records older than the sweep's
+# minimum age whose original has no catalog row (`_lone_records`), which its step deletes
+# there. A user's upload records are counted there too, but those of an original a held
+# document names (`_held_namespace_originals`).
 _PG_HELD_BLOB_TABLES = frozenset({_CATALOG, _UPLOADERS})
 
 
@@ -3826,9 +3826,9 @@ class GoneRows(NamedTuple):
 
 
 _NONE_GONE = GoneRows()
-# The census keys `GoneRows` adds to: a count of either with no walk is short of the rows
-# the walk counts.
-GONE_ROWS_KEYS = frozenset({f"pg:{_CATALOG}", f"pg:{_UPLOADERS}"})
+# The census keys `GoneRows` adds to, those of the tables of originals: a count of one
+# with no walk is short of the rows the walk counts.
+GONE_ROWS_KEYS = frozenset(f"pg:{table}" for table in _PG_HELD_BLOB_TABLES)
 
 
 async def _held_namespace_originals(
@@ -3846,8 +3846,8 @@ async def _held_namespace_originals(
     user's upload records but those of `held_originals`, as the user's step leaves them
     (`_pg_upload_filter`); a namespace scope's, the rows outside `held_namespaces` and,
     inside them, what the namespace's step deletes there: the rows `gone` counted as the
-    walk went, and the upload records whose original has no catalog row
-    (`_lone_records`)."""
+    walk went, and the upload records older than the sweep's minimum age whose original
+    has no catalog row (`_lone_records`)."""
     held_args: list[Any]
     if table == _UPLOADERS and scope_type != "namespace":
         where, held_args, walked = _not_held_originals(3), _storable_pairs(held_originals), 0

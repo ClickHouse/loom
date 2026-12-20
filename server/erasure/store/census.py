@@ -24,7 +24,7 @@ from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core import authority_copy, ch_params, object_store, pg
 from server.core.ch import class_timeout_s, decision_reads, sequential_reads, statement_timeout
-from server.core.errors import BACKEND_NOT_NOW
+from server.core.errors import BACKEND_NOT_NOW, EgressRefused
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.domain.scopes import SESSION_TABLES, parse_session_scope
 from server.erasure.store import steps_held
@@ -1768,14 +1768,19 @@ async def _gone_rows(
 
 
 def _unread_store(e: Exception) -> str:
-    """The store a walk of the held namespaces failed to read: the bucket for a listing,
-    ClickHouse for an error of its driver or of its client, a statement past its deadline
-    and a busy pool among them (`BACKEND_NOT_NOW`), and Postgres otherwise, which holds
-    the pages the walk reads and the upload records it counts. A busy Postgres pool or
-    session class is an `OverloadedError` of its own class, and Postgres's."""
-    if isinstance(e, object_store.ObjectStoreError):
+    """The store a walk of the held namespaces failed to read. The bucket for a listing:
+    one the store failed or refused, one the outbound host allowlist refused, since the
+    listing is the walk's only send that check sees, and one with no bucket client
+    installed. ClickHouse for an error of its driver or of its client, a statement past
+    its deadline and a busy pool among them (`BACKEND_NOT_NOW`). Postgres otherwise,
+    which holds the pages the walk reads and the upload records it counts. Both reads
+    are pooled, and a busy Postgres pool is checked before ClickHouse's errors, since
+    `BACKEND_NOT_NOW` holds its base class."""
+    if isinstance(e, (object_store.ObjectStoreError, EgressRefused)):
         return "bucket"
-    if isinstance(e, (pg.PgPoolBusyError, pg.PgSessionBusyError)):
+    if object_store.client_missing(e):
+        return "bucket"
+    if isinstance(e, pg.PgPoolBusyError):
         return "postgres"
     return "clickhouse" if isinstance(e, (ClickHouseError, *BACKEND_NOT_NOW)) else "postgres"
 
@@ -1984,9 +1989,11 @@ async def evidence_census(
 ) -> tuple[dict[str, int], dict[str, Exception]]:
     """`residue_census` for evidence, not a verdict: ClickHouse's tables, then Postgres
     and the bucket each on its own, so a store that cannot be read (often why a step
-    failed) costs only its own counts. A walk of the held namespaces that fails costs the
-    counts of the tables it adds to (`GONE_ROWS_KEYS`), which are short without it: they
-    are left out, as an unread store's are, so a resume reads the ledger's counts of them.
+    failed) costs only its own counts. A walk of the held namespaces that fails costs what
+    it adds to the counts of its tables (`GONE_ROWS_KEYS`), which are short without it. A
+    short count above zero is answered: it is a lower bound, as `object_residue`'s is,
+    and reopens the table's step. A short count of zero is left out, as an unread
+    store's counts are, so a resume reads the ledger's count of that table.
     Returns the counts and each such store's error."""
     out = await table_residue(org, scope_type, scope_value, ch=ch, spellings=spellings)
     errors: dict[str, Exception] = {}
@@ -2006,7 +2013,7 @@ async def evidence_census(
             gone=GoneRows() if gone is None else gone,
         )
         if gone is None:
-            counts = {t: n for t, n in counts.items() if t not in GONE_ROWS_KEYS}
+            counts = {t: n for t, n in counts.items() if n or t not in GONE_ROWS_KEYS}
         out.update(counts)
         if scope_type != "session":  # a pre-copy holds nothing of a session
             out.update(await authority_copy.residue(org, scope_type, scope_value, ch=ch))
