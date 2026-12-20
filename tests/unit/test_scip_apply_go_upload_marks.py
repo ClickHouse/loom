@@ -541,6 +541,16 @@ def test_a_module_file_change_in_a_workspace_reaches_every_module_below_the_work
     )
 
 
+def test_a_path_is_under_a_directory_its_own_directories_name() -> None:
+    """`_under` walks a path's directories up against the set, so a namespace of 100,000
+    files costs their depth however many module directories a workspace reaches: `a/b`
+    holds `a/b/c.go` and not `a/bc/x.go` or itself, and the root holds every path."""
+    under = scip_delta._under
+    assert under("a/b/c.go", {"a/b"}) and under("a/b/c.go", {"a"}) and under("x.go", {""})
+    assert not under("a/bc/x.go", {"a/b"}) and not under("a/b", {"a/b"})
+    assert not under("x.go", {"x"}) and not under("a/b/c.go", set())
+
+
 def test_a_module_file_change_outside_a_workspace_reaches_every_module_of_it() -> None:
     """A `go.work` can use a module outside its directory: `w/go.work` uses `./a` and
     `../b`, so a change to the `replace` in `b/go.mod` alone moves the dependency `w/a`

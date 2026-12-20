@@ -19,8 +19,8 @@
 #                  deleted below it, or every document of a module whose own
 #                  go.mod or go.sum it changed, or a go.work or go.work.sum in
 #                  the module's directory or above it, or, for a module below
-#                  such a go.work, any go.mod or go.sum of the checkout; a module
-#                  with none is skipped)
+#                  a go.work the checkout holds, any go.mod or go.sum of the
+#                  checkout; a module with none is skipped)
 #
 # Env: LOOM_API_KEY (writer; upload mode), SCIP_GO, PYTHON, GOFLAGS, MODULES_FILE
 # (a NUL-separated list of module dirs to run instead of every go.mod; e.g. the ones

@@ -3897,6 +3897,116 @@ async def test_a_late_batch_marks_a_file_it_built_past_an_export_source_its_late
     assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == {_APP}
 
 
+_LIB_API, _LIB_SRC_API = "packages/lib/api.ts", "packages/lib/src/api.ts"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["source", "manifest"])
+async def test_a_batch_marks_the_importer_a_window_moved_whose_cause_its_own_window_changes(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cause: str
+) -> None:
+    """`x` adds `packages/lib/src/api.ts`, which `./dist/api.js` takes in place of
+    `api.ts`, or retargets that export in `packages/lib/package.json`, and `y` edits that
+    file again, beside `packages/app/src/z.ts` (for the manifest, its `version` alone).
+    The batch of `y`, built from `x`, applies with the watermark at `b`: its build covered
+    its own window, not the window `b..x`, whose change of that file can move the import
+    in `packages/app/src/a.ts`, so the batch marks the importer, and each other file with
+    rows it does not list, with that window."""
+    manifest = '{"name": "lib", "exports": {"./api": "./dist/api.js"}}\n'
+    moved = '{"name": "lib", "exports": {"./api": "./dist/api2.js"}}\n'
+    if cause == "source":
+        x: dict[str, str | None] = {_LIB_SRC_API: "export const b = 2\n"}
+        y: dict[str, str | None] = {_LIB_SRC_API: "export const b = 3\n", _APP_OTHER: "// y\n"}
+    else:
+        x = {_LIB_MANIFEST[0]: moved}
+        y = {_LIB_MANIFEST[0]: moved.replace('"lib",', '"lib", "version": "2",')}
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    _LIB_API: "export const b = 1\n",
+                    "packages/lib/api2.ts": "export const b = 9\n",
+                    _APP: "import { b } from 'lib/api'\n",
+                    _APP_OTHER: "// base\n",
+                    _LIB_MANIFEST[0]: manifest,
+                },
+            ),
+            ("a", {}),
+            ("b", {}),
+            ("x", x),
+            ("y", y),
+        ],
+    )
+    org, ns = unique_org("scip-ts-own-again"), "code-ts-own-again"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['y']}:{p}") for p in (_APP, _APP_OTHER)}
+    _fast_tier_writes(ch_client, org, ns, [_APP, _APP_OTHER], _ago(180), c["y"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in (_APP, _LIB_API)])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    await _stage_and_apply(
+        repo, org, ns, monkeypatch, ScipDelta(commit=c["b"], base=c["base"]), 160
+    )
+    if cause == "source":
+        files = [_symbol_file(_APP_OTHER, "z.y"), _symbol_file(_LIB_SRC_API, "src.api.y")]
+    else:  # the harness converts the member whose manifest changed whole
+        files = [_symbol_file(_LIB_API, "api.y"), _symbol_file("packages/lib/api2.ts", "api2.y")]
+    past = ScipDelta(commit=c["y"], base=c["x"], files=files)
+    await _stage_and_apply(repo, org, ns, monkeypatch, past, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["y"]
+    window = f"window:{c['b']}..{c['x']}"
+    unlisted = {_APP} if cause == "manifest" else {_APP, _LIB_API}
+    assert await repo.scip_stale_marks(org, ns, "typescript", value=window) == unlisted
+    assert await repo.scip_stale_paths(org, ns, [_APP]) == {_APP}
+
+
+@pytest.mark.asyncio
+async def test_a_batch_past_a_window_that_moved_a_file_where_no_package_is_marks_no_importer(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`x` moves `packages/lib/src/api.ts` to `api.ts` in a tree that holds no
+    `package.json`, so no package's export resolves to either, and `y` changes
+    `packages/app/src/z.ts`. The batch of `y`, built from `x`, applies with the watermark
+    at `b` and leaves `packages/app/src/a.ts` unmarked, as the moved path reaches nothing
+    there (`_holds_package`)."""
+    root = tmp_path / "mirror"
+    c = _commits(
+        root,
+        [
+            (
+                "base",
+                {
+                    _LIB_SRC_API: "export const b = 1\n",
+                    _APP: "import { b } from '../../lib/src/api'\n",
+                    _APP_OTHER: "// base\n",
+                },
+            ),
+            ("a", {}),
+            ("b", {}),
+            ("x", {_LIB_SRC_API: None, _LIB_API: "export const b = 1\n"}),
+            ("y", {_APP_OTHER: "// y\n"}),
+        ],
+    )
+    org, ns = unique_org("scip-ts-no-package"), "code-ts-no-package"
+    _entry(monkeypatch, org, ns, str(root / ".git"))
+    repo = await _repo()
+    blobs = {p: _git(root, "rev-parse", f"{c['y']}:{p}") for p in (_APP, _APP_OTHER)}
+    _fast_tier_writes(ch_client, org, ns, [_APP, _APP_OTHER], _ago(180), c["y"], blobs)
+    seeded = ScipDelta(commit=c["base"], files=[_symbol_file(p, p) for p in (_APP, _APP_OTHER)])
+    await _stage_and_apply(repo, org, ns, monkeypatch, seeded, 170)
+    await _stage_and_apply(
+        repo, org, ns, monkeypatch, ScipDelta(commit=c["b"], base=c["base"]), 160
+    )
+    past = ScipDelta(commit=c["y"], base=c["x"], files=[_symbol_file(_APP_OTHER, "z.y")])
+    await _stage_and_apply(repo, org, ns, monkeypatch, past, 120)
+    assert await repo.get_state(org, ns, "scip_commit_ts") == c["y"]
+    assert await repo.scip_stale_marks(org, ns, "typescript") == set()
+    assert await repo.scip_stale_paths(org, ns, [_APP, _APP_OTHER]) == set()
+
+
 @pytest.mark.asyncio
 async def test_a_late_batch_leaves_a_file_a_later_batch_dropped_with_no_rows_to_retire(
     ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

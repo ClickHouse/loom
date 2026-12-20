@@ -11688,8 +11688,9 @@ in ClickHouse as before.
 
 558. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
-     every such file of it when the window changed its own `go.mod` or `go.sum`, or a
-     `go.work` or `go.work.sum` in its directory or above it (`scip_stale:go:<path>`,
+     every such file of it when the window changed its own `go.mod` or `go.sum`, a
+     `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
+     checkout holds there, any `go.mod` or `go.sum` (`scip_stale:go:<path>`,
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
@@ -11746,7 +11747,8 @@ in ClickHouse as before.
      they do on N-1 alone. N's pass also marks a
      changed Go file with compiler rows that its module's build leaves out of the index,
      any such file of a module whose own `go.mod` or `go.sum`, or a workspace file above
-     it, the window changed, and in a full run each Go file with rows that a module it
+     it, or below a `go.work` above it any `go.mod` or `go.sum`, the window changed, and
+     in a full run each Go file with rows that a module it
      builds does not index, as its delta's skipped document (`scip_stale:go:<path>`,
      value the target commit), keeping the rows, or retires them when the branch head no
      longer holds the file; it tombstones, as a deletion does, the compiler rows of each
@@ -11918,7 +11920,8 @@ in ClickHouse as before.
      late. Of the files such an N batch writes that no later build wrote, it marks stale at
      its commit each one whose bytes the window from its commit to the later one changed,
      and with `window:` and that window each other one a change of a `build_input` file in
-     it, or for TypeScript an `index` file it added or deleted, can reach, where N-1 marks
+     it, or for TypeScript any path it added or deleted where the later commit holds a
+     `package.json`, can reach, where N-1 marks
      none. N records in the move's detail the base the batch's build ran from (`base`),
      but for a build that skipped a file or a Go batch, and, on a late move, the base the replaced detail recorded for the later commit's
      build (`past_base`); N-1 reads neither key and writes neither, nor does an N native
@@ -11937,7 +11940,8 @@ in ClickHouse as before.
      differ between the two and that it does not list, and for TypeScript each file of a
      name an added or deleted one of them has beside it; where that window changes a file
      the tier's build reads beside its sources (`build_input`), or for TypeScript adds or
-     deletes an `index` file, it marks each file of its tier it does not list that the
+     deletes any path where the base holds a `package.json`, it marks each file of its tier
+     it does not list that the
      change can reach with `window:` and the window, and the
      batch of exactly that window ends each such mark of a file it does not name (a window
      two batches built, and a Go window, whose batches are one per module, leave their marks

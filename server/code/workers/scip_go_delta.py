@@ -1151,8 +1151,9 @@ async def _apply_run(
     `selected` modules over the checkout's `dirs`) and return the modules they are of.
     Each also answers for the files of its module that the run answers for
     (`_answers_of`, read once a pass, and every tracked Go file of a module whose own
-    `go.mod` or `go.sum`, or a workspace file above it, the window changed, which the
-    harness builds whole, `_module_file_changed`) and that it
+    `go.mod` or `go.sum`, or a workspace file above it, or below a `go.work` above it any
+    `go.mod` or `go.sum`, the window changed, which the harness builds whole,
+    `_module_file_changed`) and that it
     holds no document, skip or deletion for, those with compiler rows (`_left_out`): it
     deletes the ones git deleted at `target`, and lists the others as skipped documents,
     so their rows stay, marked at `target` until a delta applies the file. Their rows
@@ -1172,8 +1173,9 @@ async def _apply_run(
     asked = {m: answered.get(m, set()) for m in selected}
     siblings = await _sibling_workspaces(checkout, reached) if base else set()
     if base and (whole := {m for m in selected if _module_file_changed(m, reached, siblings)}):
-        # a window that changed the module's own go.mod or go.sum, or a go.work or
-        # go.work.sum above it, built it whole
+        # a window that changed the module's own go.mod or go.sum, a go.work or
+        # go.work.sum above it, or below a go.work above it any go.mod or go.sum, built
+        # it whole
         tracked = await _tracked_files(checkout, whole)
         for m, files in (await asyncio.to_thread(_by_module, tracked, dirs)).items():
             if m in whole:
@@ -1214,7 +1216,8 @@ async def _mark_unbuilt(
     `dirs`), which the run from `base` did not build, that the tier holds rows for and the
     run answers for (`reached`, `_answered`: the files it changed or a module it removed
     handed on; in a full run, or for a module whose own `go.mod` or `go.sum`, or a
-    workspace file above it, it changed, every one, `_module_file_changed`). The
+    workspace file above it, or below a `go.work` above it any `go.mod` or `go.sum`, it
+    changed, every one, `_module_file_changed`). The
     watermark moves to the target past those changes while the rows still describe the
     module's last build, or the removed module's. A delta of the module
     that applies a file empties its mark (`apply_delta`), and so does a later run from

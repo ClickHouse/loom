@@ -864,13 +864,16 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     hold the batch's commit. Empty for a tier dated by indexed_at, a batch with no base or a
     full one, one built from the commit its rows stand for, while the watermark is unset,
     and, logged, where no mirror here holds the batch's commit, the watermark's and the
-    base, or one of them is no full commit id. A file the batch's own window changes is its
-    build's, or that of another batch of the same build, as each Go module's is, and is not
-    marked. Where the window between changes a file the tier's build reads beside its
-    sources (`build_input`), or for the TypeScript tier adds or deletes a path, which can
-    move a package's export where the base names a package, each file of the tier holding
-    compiler rows that the batch does not list and that the change can reach (`_reach`) is
-    one too, as the change can move its rows and leave its bytes: after a late move back,
+    base, or one of them is no full commit id. Where the base does not descend from the
+    watermark's commit, as after another batch of the same build, as each Go module's is,
+    moved it to the batch's commit, a file the batch's own window changes is that build's
+    and is not marked; from a commit before the base, the window's change of such a file,
+    which no build of the batch's commit built, counts as any other. Where the window
+    between changes a file the tier's build reads beside its sources (`build_input`), or
+    for the TypeScript tier adds or deletes a path, which can move a package's export where
+    the base holds a `package.json`, each file of the tier holding compiler rows that
+    the batch does not list and that the change can reach (`_reach`) is one too, as the
+    change can move its rows and leave its bytes: after a late move back,
     for a file the late batch wrote at the watermark's commit a change since that commit,
     and for any other a change since the kept one. Where the kept commit's build ran from
     the watermark's commit (`moved_bases_of`), the rows the late batch wrote hold at both
@@ -943,9 +946,7 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         moved = moved_held | moved_kept
         if moved and not await _holds_package(git_dir, base):
             moved_held, moved_kept = set(), set()  # no export to move: `_reach`
-        # its own window's files are its build's, or a batch of the same build's (one Go
-        # module's), which a watermark that batch moved to this commit reads as the window
-        own = set(await gitrepo.diff_name_only(git_dir, base, delta.commit, limit=sys.maxsize))
+        own_held, own_kept = await _own_window(git_dir, (held, kept, base), delta.commit)
     except _unread_mirror() as e:
         raise OrderUnread(
             f"no read of the window {held[:12]}..{base[:12]}: {caller_text(e)}"
@@ -954,7 +955,8 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
     beside = _with_same_names(tier, moved) - moved
     changed |= beside & _with_same_names(tier, changed & moved)
     since_kept |= beside & _with_same_names(tier, since_kept & moved)
-    asked = sorted(p for p in (changed | since_kept) - own - listed if owns_path(tier, p))
+    unbuilt = (changed - own_held) | (since_kept - own_kept)
+    asked = sorted(p for p in unbuilt - listed if owns_path(tier, p))
     if kept and asked:
         with own_write_reads():
             at = await repo.scip_row_commits(org, ns, asked)
@@ -965,13 +967,32 @@ async def window_unbuilt(repo: CodeRepo, org: str, ns: str, tier: str, delta: Sc
         ns,
         tier,
         (held, kept, base),
-        changed - own,
-        since_kept - own,
+        changed - own_held,
+        since_kept - own_kept,
         listed | set(asked),
         covered=bool(kept) and moved_bases_of(entry.get("detail"))[1] == held,
-        moved=(moved_held - own, moved_kept - own),
+        moved=(moved_held - own_held, moved_kept - own_kept),
     )
     return Unbuilt(tuple(asked), delta.commit, reached)
+
+
+async def _own_window(
+    git_dir: str, commits: tuple[str, str, str], commit: str
+) -> tuple[set[str], set[str]]:
+    """The files a batch's own window, from its base to `commit`, changes, to leave out of
+    the window from the watermark's commit and of the one from the kept commit
+    (`commits`: the watermark's, the kept and the base), each empty where the base
+    descends from that window's commit: they are the build's, or a batch of the same
+    build's (one Go module's), which a watermark that batch moved to `commit` reads as
+    the window, but no build of `commit` built an earlier window's change of them. A
+    failed ancestry read leaves them in that window."""
+    from server.code.app.index import gitrepo
+
+    held, kept, base = commits
+    own = set(await gitrepo.diff_name_only(git_dir, base, commit, limit=sys.maxsize))
+    held_own = own if await gitrepo.is_ancestor(git_dir, held, base) is False else set()
+    kept_own = own if kept and await gitrepo.is_ancestor(git_dir, kept, base) is False else set()
+    return held_own, kept_own
 
 
 async def _window_reached(
@@ -1042,7 +1063,7 @@ async def _late_unbuilt(
     changed, and for the TypeScript tier each file of a name a file it added or deleted has
     beside it (`_with_same_names`), are marked at `commit`; each other one that a build
     input the window changed, or for the TypeScript tier a path it added or deleted where
-    `later` names a package, can reach (`_reach`, with the Go module layout where a
+    `later` holds a `package.json`, can reach (`_reach`, with the Go module layout where a
     workspace file changed, `_workspace_layout`) is marked with `WINDOW_MARK` and that
     window, the mark the next batch from `later` gives a file the late batch wrote at the
     watermark's commit (`_window_reached`), so that batch keeps it, and the batch of
@@ -1155,7 +1176,7 @@ def _reach(
     TypeScript manifest's `exports` or a tsconfig another project extends can retarget an
     import anywhere, and a cmake file can move any translation unit's flags. For the
     TypeScript tier a path the window added or deleted (`moved`, which a caller leaves
-    empty where the tree names no package, `_holds_package`) reaches every file too: a
+    empty where the tree holds no `package.json`, `_holds_package`) reaches every file too: a
     package's export resolves to the first file of the forms its target can have,
     `src/index.ts` before `src/index/index.ts` for `./dist/index.js` and `src/api.ts` before
     `api.ts` for `./dist/api.js`, through a link on the way to it, and a pattern export to
@@ -1183,17 +1204,26 @@ def _reach(
     return out
 
 
+# git's empty tree, which every repository reads: a diff from it lists a commit's tree
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
 async def _holds_package(git_dir: str, commit: str) -> bool:
-    """Whether the tree at `commit` holds a `package.json` that can name a package (one
-    holding `"name"`), as the harness's paths rewrite reads only a named one
-    (`scip_ts_paths.workspace_packages`): without one, no file a window adds or deletes
+    """Whether the tree at `commit` holds a `package.json`, a link named so included, as
+    the harness's paths rewrite reads a package's manifest through a link
+    (`scip_ts_paths.workspace_packages`): without one, no path a window adds or deletes
     moves an export (`_reach`). A window that adds, changes or deletes one changes a build
     input (`build_input`), which reaches every file whatever this answers, so the tree at
-    the window's head stands for both its ends."""
+    the window's head stands for both its ends. The listing stops at its first path."""
     from server.code.app.index import gitrepo
 
-    pathspecs = ("package.json", "*/package.json")
-    return bool(await gitrepo.grep_paths(git_dir, commit, '"name"', pathspecs, limit=1))
+    out, _cut = await gitrepo.run_bounded(
+        git_dir,
+        *("diff", "--name-only", "-z", "--no-renames", "--end-of-options", _EMPTY_TREE, commit),
+        *("--", "package.json", "*/package.json"),
+        max_bytes=1,
+    )
+    return bool(out)
 
 
 def _in_workspace(directory: str, modules: Collection[str] | None) -> set[str]:
@@ -1205,7 +1235,15 @@ def _in_workspace(directory: str, modules: Collection[str] | None) -> set[str]:
 
 
 def _under(path: str, directories: set[str]) -> bool:
-    return any(not d or path.startswith(f"{d}/") for d in directories)
+    """Whether `path` lies below one of `directories` ('' for the root): its directories
+    walked up against the set, so a path costs its depth, not the number of directories."""
+    if "" in directories:
+        return True
+    d = path
+    while d := d.rpartition("/")[0]:
+        if d in directories:
+            return True
+    return False
 
 
 async def mark_window_unbuilt(
