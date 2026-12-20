@@ -266,14 +266,15 @@ async def delete_proposals_by_user(org: str, user_id: str, *, ch: _CHClient | No
     mined text, and its reviewer's act lives in the reviews. The proposals are read, then
     deleted by sort key, a slice at a time: keys and not the user's document addresses,
     since one read covers both arms of the match and only a proposal that exists costs a
-    statement. Answers the versions deleted, each counted once: a key is in one slice."""
+    statement. Answers the versions deleted, each counted once: a key is in one slice.
+    A slice's count reads as the key read does, so it finds the proposals that read found."""
     client = ch or _default_client()
+    deleted = 0
     with own_write_reads():
         rows = await client.query_all(_USER_PROPOSALS, {"org": org, "uid": user_id})
-    keys = [tuple(str(r[c]) for c in _PROPOSAL_KEY) for r in rows]
-    deleted = 0
-    for part in ch_params.chunks(keys):
-        deleted += await delete_scoped(
-            PROPOSALS, org=org, scope_where=_PROPOSAL_KEYS_IN, params={"keys": part}, ch=client
-        )
+        keys = [tuple(str(r[c]) for c in _PROPOSAL_KEY) for r in rows]
+        for part in ch_params.chunks(keys):
+            deleted += await delete_scoped(
+                PROPOSALS, org=org, scope_where=_PROPOSAL_KEYS_IN, params={"keys": part}, ch=client
+            )
     return deleted

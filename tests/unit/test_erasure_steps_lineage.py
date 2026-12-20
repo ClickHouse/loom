@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.core import ch_params
+from server.core.ch import sequential_reads_active
 from server.erasure.store import steps_lineage
 from server.erasure.store.predicates import EDGE_NS_EQ, USER_DOC_EDGES
 from server.memory.domain.lineage import LineageEdge, Quote
@@ -388,3 +389,23 @@ async def test_a_user_delete_that_reads_no_proposal_sends_no_other_statement() -
     ch = RecordingCH().on("FROM loom.decision_proposals", [])
     assert await steps_lineage.delete_proposals_by_user("o", "u", ch=ch) == 0
     assert [(s.kind, s.sql.split()[0]) for s in ch.calls] == [("query_all", "SELECT")]
+
+
+async def test_a_user_delete_counts_a_slice_as_its_key_read_reads() -> None:
+    """The count that decides whether a slice's delete is sent reads with sequential
+    consistency, as the key read does, so it finds the proposals that read found."""
+    sequential: list[tuple[str, bool]] = []
+
+    class _Scoped(RecordingCH):
+        def _read(self, kind: str, sql: str, *args: Any, **kwargs: Any) -> Any:
+            if "FROM loom.decision_proposals" in sql:
+                sequential.append((kind, sequential_reads_active()))
+            return super()._read(kind, sql, *args, **kwargs)
+
+    key = dict(zip(steps_lineage._PROPOSAL_KEY, ("trunk", AGENT, "-", "-", "k", "p"), strict=True))
+    ch = _Scoped().on("SELECT DISTINCT", [key]).on("count()", [{"n": 2}])
+    ch.on("system.mutations", [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0}])
+    assert await steps_lineage.delete_proposals_by_user("o", "u", ch=ch) == 2
+    assert sequential == [("query_all", True), ("query_one", True)]
+    (delete,) = ch.statements(kind="execute")
+    assert delete.params["keys"] == [("trunk", AGENT, "-", "-", "k", "p")]
