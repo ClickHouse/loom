@@ -153,7 +153,7 @@ def test_census_covers_every_substrate_and_counts_every_row() -> None:
         assert "superseded_at IS NULL" not in sql, sql
     for sql, params in ch.query_one_calls:
         # counted org-wide: a stored answer names a namespace only in what it records for
-        # its replay, and an instance transfer names none
+        # its replay, and `loom.instance_transfer_orgs` has no namespace column
         if "FROM loom.idempotency" in sql or "FROM loom.instance_transfer_orgs" in sql:
             assert "namespace" not in sql
             continue
