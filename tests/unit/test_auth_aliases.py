@@ -56,6 +56,32 @@ async def test_a_failed_read_leaves_the_subject_alone_and_is_not_cached() -> Non
 
 
 @pytest.mark.asyncio
+async def test_under_postgres_spellings_read_on_the_caller_s_connection(monkeypatch) -> None:
+    """A caller inside a transaction passes its connection: the read takes no second
+    pooled connection, and a subject no row can hold sends nothing."""
+    from server.core import pg
+
+    class Conn:
+        def __init__(self) -> None:
+            self.sent: list[tuple[Any, ...]] = []
+
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
+            assert "FROM loom.namespaces" in sql
+            self.sent.append(args)
+            return [{"owner_email": "jdoe", "contact_email": "Avery@Example.com"}]
+
+    async def pooled(*_: Any) -> list[Any]:
+        raise AssertionError("a second pooled connection")
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch_rows", pooled)
+    conn = Conn()
+    assert await al.spellings("acme", "jdoe", conn=conn) == ["jdoe", "Avery@Example.com"]
+    assert await al.spellings("acme", "jd\x00oe", conn=conn) == ["jd\x00oe"]
+    assert conn.sent == [("acme", "jdoe")]
+
+
+@pytest.mark.asyncio
 async def test_aliases_of_raises_on_a_failed_read_and_caches_a_good_one() -> None:
     """A caller that matches a person by their verified emails is told the read failed,
     never handed the subject alone as if nothing were tied to it."""
