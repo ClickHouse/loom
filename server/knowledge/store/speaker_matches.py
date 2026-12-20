@@ -426,7 +426,8 @@ async def titles_naming_org(
 # the Postgres authority a head ClickHouse is still owed matches no `d` row: the caller adds
 # it from `owed_heads`. (revision, version): a map rewritten at the same revision leaves two
 # unmerged rows of one revision until the merge; the later version is the map, as FINAL
-# would read it. Read by address after `after`, a page at a time.
+# would read it. Read by address after `after`, a page at a time; a `kind` other than ''
+# keeps the heads whose map at that revision is of that kind.
 MATCHING_BY_HASH = """SELECT t.source_uri AS source_uri, t.revision AS revision,
        arrayExists((k, h) -> startsWith(k, 'email:') AND has({emails:Array(String)}, h),
                    t.keys, t.hashes) AS by_email,
@@ -439,11 +440,13 @@ FROM (
            arrayMap(k -> lower(hex(SHA256(concat({p:String}, k)))), keys) AS hashes
     FROM (
         SELECT source_uri, max(revision) AS head_revision,
-               argMax(speaker_keys, (revision, version)) AS keys
+               argMax(speaker_keys, (revision, version)) AS keys,
+               argMax(kind, (revision, version)) AS map_kind
         FROM loom.discussion_turns
         WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}
         GROUP BY source_uri
     )
+    WHERE {kind:String} = '' OR map_kind = {kind:String}
 ) AS t
 INNER JOIN (
     SELECT source_uri, revision FROM loom.documents FINAL
@@ -466,11 +469,12 @@ async def matching_by_hash(
     deleted: bool,
     limit: int,
     after: str = "",
+    kind: str = "",
     ch: _CHClient | None = None,
 ) -> list[tuple[str, int]]:
     """S6: (source_uri, revision) of the heads whose map names the person by email or
-    Slack id, or (`name_only`) by a name alone, by address after `after`. `prefix` is
-    `person_hash.key_prefix`."""
+    Slack id, or (`name_only`) by a name alone, by address after `after`; with `kind`,
+    only maps of that kind. `prefix` is `person_hash.key_prefix`."""
     if not (emails or slack_ids or names):
         return []
     params = {
@@ -484,8 +488,71 @@ async def matching_by_hash(
         "deleted": deleted,
         "limit": limit,
         "after": after,
+        "kind": kind,
     }
     rows = await _client(ch).query_all(MATCHING_BY_HASH, params)
+    return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
+
+
+# S6v: live heads whose meeting map names none of a person's hashed email and name keys
+# while a version below the head still does: what an attribution opt-out purges once the
+# person left the head, by its rewrite, by a meeting write that read the list, or by a
+# publication ClickHouse holds since. Each revision's map is its latest version, as FINAL
+# would read it; the head is the revision the versions below are purged under. Read by
+# address after `after`, a page at a time.
+VERSIONS_NAMING = """SELECT v.source_uri AS source_uri, v.head AS revision
+FROM (
+    SELECT source_uri, max(revision) AS head, argMax(named, revision) AS head_named,
+           max(named) AS any_named
+    FROM (
+        SELECT source_uri, revision,
+               argMax(kind, version) = 'meeting' AND arrayExists(
+                   k -> (startsWith(k, 'email:') AND has({emails:Array(String)},
+                                                         lower(hex(SHA256(concat({p:String}, k))))))
+                     OR (startsWith(k, 'name:') AND has({names:Array(String)},
+                                                        lower(hex(SHA256(concat({p:String}, k)))))),
+                   argMax(speaker_keys, version)) AS named
+        FROM loom.discussion_turns
+        WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}
+        GROUP BY source_uri, revision
+    )
+    GROUP BY source_uri
+    HAVING any_named AND NOT head_named
+) AS v
+INNER JOIN (
+    SELECT source_uri, revision FROM loom.documents FINAL
+    WHERE org = {org:String} AND namespace = {ns:String} AND source_uri > {after:String}
+      AND superseded_at IS NULL
+) AS d ON d.source_uri = v.source_uri AND d.revision = v.head
+ORDER BY v.source_uri LIMIT {limit:UInt32}"""
+
+
+async def versions_naming(
+    org: str,
+    ns: str,
+    *,
+    prefix: str,
+    emails: Collection[str],
+    names: Collection[str],
+    limit: int,
+    after: str = "",
+    ch: _CHClient | None = None,
+) -> list[tuple[str, int]]:
+    """S6v: (source_uri, head revision) of the live heads whose meeting map names the
+    person in a version below the head and not at it, by address after `after`. `prefix`
+    is `person_hash.key_prefix`."""
+    if not (emails or names):
+        return []
+    params = {
+        "org": org,
+        "ns": ns,
+        "p": prefix,
+        "emails": sorted(emails),
+        "names": sorted(names),
+        "limit": limit,
+        "after": after,
+    }
+    rows = await _client(ch).query_all(VERSIONS_NAMING, params)
     return [(str(r["source_uri"]), int(r["revision"])) for r in rows]
 
 
@@ -518,6 +585,7 @@ __all__ = [
     "TITLES_NAMING_ORG",
     "TOP_LABELS",
     "UNCHECKED_COUNTS",
+    "VERSIONS_NAMING",
     "LabelCount",
     "Pending",
     "TitleHit",
@@ -536,4 +604,5 @@ __all__ = [
     "titles_naming_org",
     "top_labels",
     "unchecked_counts",
+    "versions_naming",
 ]

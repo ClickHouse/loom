@@ -470,12 +470,13 @@ async def test_a_source_whose_only_waiting_channel_the_app_left_is_no_longer_nam
         listings: list[list[slack_follow.Candidate]], at: str = "2026-02-27T00:00:00+00:00"
     ) -> str:
         entries: dict[str, Any] = {}
+        follow = slack_follow.FollowItem(("eng-*",))
         for listed in listings:
             entries = dict(
                 slack_follow.resolve(
                     listed,
                     entries,
-                    follow=slack_follow.FollowItem(("eng-*",)),
+                    follow=follow,
                     explicit=frozenset(),
                     claimed=frozenset(),
                     cap=500,
@@ -486,7 +487,7 @@ async def test_a_source_whose_only_waiting_channel_the_app_left_is_no_longer_nam
                     now=at,
                 ).entries
             )
-        count, oldest = slack_follow.pending_summary(entries, {}, notice)
+        count, oldest = slack_follow.pending_summary(entries, {}, follow, notice)
         detail = {"slack_channels": entries, "follow_pending_count": count}
         return json.dumps(detail | {"follow_pending_oldest": oldest})
 

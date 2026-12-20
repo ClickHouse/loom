@@ -8443,7 +8443,14 @@ in ClickHouse as before.
      so `code.repos`, the repository documents pass, the anchor pass and the run links
      name it alike on both and no pass sees an id change; a repository whose remote
      has no identity is named by its `repo:<id>`, its code namespace or its
-     `owner/name`. A repository the code registry holds, and the caller reads, is
+     `owner/name`. N keys an entry of the code registry and a candidate of
+     `code.repos` by the last two parts of the reduction of each, reading a value with
+     no `:` before its first `/` as a path that holds no login; a replica of N-1 keys
+     both by its own rule, so while both builds serve, the two can answer one
+     `code.repos` request differently for a repository whose `repo` is a URL with a
+     port or a login and a path of one part. N answers a stored `document_repo_ref`
+     whose key differs from the key of its repository, and that is no other name of
+     it, as `""`. A repository the code registry holds, and the caller reads, is
      stored under the registry's name on both builds, a name that holds an `@`
      included. N answers a stored `repo_name` that holds an `@`, a `?` or a `#` as
      `""` (`repo` of `run.get` and `run.active`, and in `repos_read` the name of a
@@ -8828,24 +8835,25 @@ in ClickHouse as before.
      rule's namespace holds a marked call in the leaf's window, among its operations
      where it names any, under the label the judged call's exposure rows carry or under
      the label the call's ledger row is filed under, and for a call judged in its
-     handler under the label its ledger row is filed under and, for a leaf keyed by user
-     or session, that label without the white space around it (`-` when nothing is
-     left); where the two are equal the leaf reads one label. An enforcing rule then
-     refuses the call, a read included, with 403 `POLICY_FORBIDDEN` and the reason
-     `protected history unavailable`, and a shadow rule records the reason. For a leaf
-     keyed by user or session the label the exposure rows carry is the one without the
-     white space around it, `-` when nothing is left: N counts the exposure rows and
-     reads the marked calls under it, for a call judged in its handler too, and N-1 does
-     both under the label as sent, so the two builds bind another label only for one
-     sent with white space around it, one of white space alone or, for a call judged in
-     its handler, an empty one. A call is judged by the build of the replica it reaches,
-     so this holds for every call once every replica runs N, and while two builds serve
-     one call can be refused by one replica and served by another. A `lead` answer of
-     `code.symbol` and `code.grep` is judged by the build its call reaches too: on N
-     under the agent, user and session the call's ledger row is filed under, which its
-     decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored in a new
-     shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py` checks N's
-     side; the mixed-version gate does not check this rule.
+     handler under the label its ledger row is filed under and the label the leaf counts
+     under: that label, without the white space around it for a leaf keyed by user or
+     session, and `-` where it is empty or nothing is left; where the two are equal the
+     leaf reads one label. An enforcing rule then refuses the call, a read included, with
+     403 `POLICY_FORBIDDEN` and the reason `protected history unavailable`, and a shadow
+     rule records the reason. For a leaf keyed by user or session the label the exposure
+     rows carry is the one without the white space around it, `-` when nothing is left:
+     N counts the exposure rows and reads the marked calls under it, for a call judged in
+     its handler too, and N-1 does both under the label as sent. So the two builds bind
+     another label only for a user or session sent with white space around it or of
+     white space alone, and, for a call judged in its handler, for an empty agent, user
+     or session, which N binds to `-`. A call is judged by the build of the replica it
+     reaches, so this holds for every call once every replica runs N, and while two
+     builds serve one call can be refused by one replica and served by another. A `lead`
+     answer of `code.symbol` and `code.grep` is judged by the build its call reaches
+     too: on N under the agent, user and session the call's ledger row is filed under,
+     which its decision row carries (`tests/unit/test_code_lead.py`). Nothing is stored
+     in a new shape, and a rollback needs no step. `tests/unit/test_policy_breadth.py`
+     checks N's side; the mixed-version gate does not check this rule.
 
 434. **The Documents page is at `/documents`** (no migration): N's server serves the
      dashboard at `/documents` and at `/library`, and N's dashboard moves a `/library`
@@ -8942,7 +8950,9 @@ in ClickHouse as before.
      `POST /v1/admin/bots.create` with `platform_admin`; no migration): N
      writes a subject's own revocation and its operator cutoff, which hold in every
      org, only for a caller every org admits, and with auth off. Any other token
-     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject, and nothing
+     caller answers 403 `AUTH_INSUFFICIENT`, the same for every subject and
+     `issued_before` that are valid (422 otherwise), in a body whose org is active here
+     and admits the caller, and nothing
      is written; the orgs or a decision that cannot be read answer 503. An end user's
      key, `<org>/user:<id>`, is decided in the org it names and, on N, revoked alone;
      N-1 also revokes the spellings the directory of that org pairs with it. An
@@ -9488,6 +9498,7 @@ in ClickHouse as before.
      `tests/unit/test_policy_row_namespace.py`,
      `tests/unit/test_ledger_row_admitted_tenant.py` and
      `tests/unit/test_mcp_assistant_toolset.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 457. **`knowledge.get` is listed as `loom_fetch`** (no migration): N lists the op as
      `loom_fetch` on every toolset that carries it, where N-1 lists
@@ -10076,6 +10087,7 @@ in ClickHouse as before.
      it is removed. No server path sends media to a transcriber, so leaving the keys unset
      while both builds serve loses nothing.
      `tests/unit/test_knowledge_extractors.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
 486. **A write, a registration or a saved default that names the namespace `*` answers
      422** (no migration, no stored form; wire change): a call that files something new
@@ -11384,7 +11396,160 @@ in ClickHouse as before.
      `tests/unit/test_repo_documents.py` the digest at defaults; the mixed-version gate
      does not check this rule.
 
-546. **The `Server-Timing` header of a request that reads below the whole namespace has
+546. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+     N sets a slice cursor before the first row and clears it after `git_head` moves.
+     N-1 may omit that cursor for a one-round commit and clear it before publishing the
+     head. The reader repeats the file and definition reads to detect changes during the call.
+     For a deletion already in progress, a live file row that records chunks and has
+     only tombstones under the served model shows a retirement. This check is scoped
+     to the paths whose definitions were read and, for an overlap sibling, every path
+     the diff names, because a sibling's file row can still match `against` while its
+     chunks are retired. It counts all live chunks, including
+     untagged chunks such as those of a file reduced to a constant. It uses no writer
+     clock or commit ancestry. The git legs check recorded commits against the pinned
+     head's history and compare live and deleted file rows against its tree.
+     `heads_stable=true` reports agreement of the available checks. An older write
+     without a cursor or observable evidence can escape the fence. N-1 records no
+     repair evidence. N records the identity and version of each tombstone a completed
+     repair wrote in `loom.code_repair_done` (migration `249_code_repair_done.sql`).
+     The reader matches this evidence to the tombstone and the published head.
+     Tombstones from an interrupted repair or a different writer remain counted.
+     An already retired row from an interrupted repair can keep the answer unstable
+     until a new head publishes. N-1 never reads the evidence table.
+     Examples include
+     a partial replacement before either read, a legacy file row without a chunk
+     count and, without a usable mirror, a deletion that has already retired the
+     file row. `tests/integration/test_code_branch_diff.py` pauses a slower writer
+     before its symbols and file row with and without a mirror. The mixed-version
+     gate does not run this scenario.
+
+547. **Archived sources and namespaces** (`304_source_lifecycle.sql`, and the
+     namespace registry's `128_namespace_lifecycle.sql` under the Postgres authority;
+     `namespace_lifecycle.LIFECYCLE_MIGRATION`): a source card gains `archived_on` and
+     `preferred_sources`, and a namespace `archived_on`, `preferred_namespaces` and
+     `archived_down_rank_factor`. The card table is carried by `rmt_carry`, so N-1's card
+     write keeps the two card columns, and N's starts from the stored row. Under the
+     ClickHouse authority N-1's `namespace.register` builds the namespace row field by
+     field and writes it without the three namespace columns, which resets them; N-1's
+     other namespace writes, `collection.budget_set` among them, start from the stored row
+     (`SELECT *`) and carry them. So N writes a namespace lifecycle field, through
+     `namespace.register` or `collection.settings_set`, only once `machines.fleet_at` says
+     every live replica runs the migration: until then the call answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) and writes nothing, and no value
+     exists for N-1 to reset. Under the Postgres authority the registry head is new in the
+     first release after 1.4 (rule 445), whose upgrade is a full stop, so no N-1 process
+     reads it beside N. N reads a head row it edits by its own columns
+     (`pg_registry.COLUMNS`), and its upsert sets only those, so it serves on a later
+     build's head and keeps the columns that build adds. Reads need only N's schema. N-1
+     serves a search without lifecycle labels and names `lifecycle` in `ignored_args`, as
+     it names `archived_on` and `preferred_sources` on a source write; N's labels are
+     additive, and `use_guidance.lifecycle` leaves `archived_on` and `preferred` off the
+     wire when null, so a reader of N-1's shape sees the same keys. `source_archived` is a
+     new reason value, which every client reads as a string. A rollback leaves the
+     columns, which N-1 does not serve. A card write by N-1 carries the card columns, so a
+     source's archive applies again once N serves. After a rollback under the ClickHouse
+     authority an N-1 `namespace.register` resets the namespace's three columns, so a
+     namespace or collection archive set while N served must be set again once N serves.
+     `tests/unit/test_namespace_lifecycle.py` checks the gate,
+     `tests/unit/test_collection_settings_set.py` that N's `collection.budget_set` keeps
+     the namespace columns, and `tests/unit/test_pg_registry.py` that an edit serves on a
+     head with a column the build does not know; the mixed-version gate checks the refusal
+     and `ignored_args` on a search and a source write under the ClickHouse authority.
+
+548. **A source's declared rate and the rate surfaces** (`rate_budget` on
+     `knowledge.source.add`, `.update` and `.inspect`; `rate` on `knowledge.source.list`,
+     `.inspect` and `knowledge.catalog`; the live status `rate_limited`; the setting
+     `knowledge_source_age_objective_factor`; no migration): N stores `"rate_budget"` in
+     the `options_json` of a source Loom reads with its own client only when one is set,
+     as rule 110 stores `mine_decisions`, and in the sync detail of a source assigned to
+     a worker, never in its assignment, whose strict decoder N-1 would refuse. N-1 does
+     not know the field: on add and update it names it in `ignored_args` and applies the
+     rest of the call, so an update that names only `rate_budget` is refused as one that
+     changes nothing (`BAD_CONFIG`), and on a source assigned to a worker as any update
+     but `paused` (`SOURCE_WORKER_OWNED`). It lists and inspects without it. A row N-1
+     writes again (an items update, a rotation) loses the key, which reads as no
+     declared rate, so an admin who set one during a rollout reads `rate_budget` from
+     `knowledge.source.inspect` after it and sets it again where it is missing; an N-1
+     worker commit keeps the sync detail's key (`after = dict(detail)`). N-1's draws
+     carry the documented rates alone, so a declared rate binds only N's draws until the
+     rollout ends, and the budget's stored `declared_rps` follows the build that drew
+     last. `rate`, the inspected `rate_budget` and a named live source's `rate_limited`
+     come from N alone; N-1 answers such a source `unavailable`. A source's `behind`
+     bound moves from twice the sync interval to the interval times the factor (3 by
+     default): coverage answered by N-1 and N may differ on `behind` while both serve,
+     and the catalogue's content clock, which N-1 writes at three intervals, follows an
+     admin's change of the factor once N alone refreshes it. A rollback leaves keys N-1
+     carries forward unread and drops them on the rows it writes again. No store is
+     added: the value holds numbers, and the metrics carry no tenant value.
+     `tests/unit/test_source_rate_budget.py` checks N's side; the mixed-version gate does
+     not check this rule.
+
+549. **A namespace's attribution opt-out list** (`305_attribution_opt_out.sql`, and the
+     namespace registry's `129_attribution_opt_out.sql` under the Postgres authority;
+     `attribution_optout.ATTRIBUTION_OPT_OUT_MIGRATION`): a namespace gains
+     `attribution_opt_out`, a JSON list of hashed entries. Under the ClickHouse authority
+     N-1's `namespace.register` writes the row without the column, which resets the list,
+     and N-1 applies no list to a meeting write. So N changes the list, through
+     `namespace.register` or `collection.settings_set`, its dry run included, only once
+     `machines.fleet_at` says every live replica runs the migration: until then the call
+     answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`, `retry_after_s` 30) and
+     writes nothing. N reads a row N-1 wrote, which holds the column's default, as an empty
+     list, and N's `registry_row` carries the stored list on every other write. N-1 ignores
+     the new fields and `dry_run` and names them in `ignored_args`, so `loom namespace set`
+     sends a dry run with the previewed fields alone and the stored owner and tags, which
+     N-1 writes back unchanged. The new sync block reason `optout_unreadable` is dropped
+     from N-1's stored `blocked` list by `merge_blocked`, which keeps the reasons it knows.
+     `MATCHING_BY_HASH`'s new `kind` parameter defaults to every kind. A rollback leaves
+     the column, which N-1 does not serve; after it, an N-1 `namespace.register` resets a
+     list set while N served, which is set again once N serves, and the rewrite of the
+     stored maps stays done. `tests/unit/test_attribution_optout_change.py` checks the gate
+     and `tests/unit/test_namespace_register_preserve.py` that a register carries the list.
+
+550. **The agent of the exposure row of a read that names none** (no migration, no
+     stored form): N files the agent `-` in the exposure row of a read that names no
+     agent or whose op takes none (`memory.keys`, `memory.inspect`, `skill.check`,
+     `memory.changes` sent with none, and a read other than a search or an ask sent with
+     an empty agent), and N-1 files an empty agent; a search or an ask that names no
+     agent files `*`, and a `memory.get` that names none `-`, on both. A `breadth_within`
+     leaf keyed by agent is bound to `-` for such a call on both builds, so it counts
+     those rows N filed and none of those N-1 filed, which leave its window as time
+     passes (at most `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops).
+     For a call judged in its handler whose ledger row is filed under an empty agent, N
+     binds `-` and reads the marked calls under `-` and the empty label (rule 433), and
+     N-1 binds the empty label: N counts the rows N filed and N-1 the rows N-1 filed, and
+     a call is judged by the build of the replica it reaches. `memory.exposure_summary`
+     and `memory.owner_report` list the two labels as two agents while their window
+     holds rows of both builds. Nothing is stored in a new shape (the column already
+     holds `-`, the default agent of `memory.get`), and a rollback needs no step.
+     `tests/unit/test_exposure_ledger.py`, `tests/unit/test_policy_breadth.py` and
+     `tests/unit/test_policy_row_namespace.py` check N's side; the mixed-version gate
+     does not check this rule.
+
+551. **The exposure rows of a call carry the agent of the call** (no migration, no
+     stored form): N files the exposure rows of a call under the agent of the call's
+     validated input, whatever agent its handler hands the read it makes, and N-1 under
+     the agent of that read: `*` for `context.pack`, `search.query`, a search or an ask
+     sent an empty agent and the memory rows of a `code.ask`. A `breadth_within` leaf
+     keyed by agent is bound to the agent of the call's validated input on both builds.
+     Bound to an agent other than `*`, it counts the rows N filed under it for such a
+     call and none of those N-1 filed, which leave its window as time passes (at most
+     `LOOM_POLICY_MAX_WINDOW_SECONDS` after the last N-1 replica stops). Bound to `*`
+     (such as a `memory.search` or a `memory.ask` that names no agent, or a call that
+     names `*`), it counts the `*` rows N-1 filed for those calls until they leave its
+     window, and of the rows N files for them only those of a call whose own agent is
+     `*`. For a call of a token pinned to a user on an op that takes no user (such as
+     `search.query`, the one of them that files exposure rows), N binds a leaf keyed by
+     user to the pin and N-1 to `-`; the rows carry the pin on both builds, and a call
+     is judged by the build of the replica it reaches. For that call N reads the marked
+     calls recorded under the pin (rule 433), and N-1 those recorded under `-` and the
+     pin. `memory.exposure_summary` and `memory.owner_report` list a call such as a
+     `context.pack` or a `search.query` under two agents while their window holds rows
+     of both builds. Nothing is stored in a new shape (the column already holds agent
+     names and `-`), and a rollback needs no step. `tests/unit/test_exposure_ledger.py`,
+     `tests/unit/test_policy_breadth.py` and `tests/unit/test_policy_row_namespace.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+552. **The `Server-Timing` header of a request that reads below the whole namespace has
      no `ch` and no `pg` part** (no migration, no stored form, no wire field): N leaves
      the two parts out for a request whose token is pinned to a user, whose read scope is
      `own_user` or `own_session` by its token or its body, or whose scope does not
@@ -11643,30 +11808,3 @@ behind does not check:
 - Build N-1 compares no hash on a rejection, accepts one without it, and rejects the
   newest row of the key, whichever pending proposal the reviewer read. While both builds
   serve, decide a key that several pending proposals hold only once every server is on N.
-
-306. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
-     N sets a slice cursor before the first row and clears it after `git_head` moves.
-     N-1 may omit that cursor for a one-round commit and clear it before publishing the
-     head. The reader repeats the file and definition reads to detect changes during the call.
-     For a deletion already in progress, a live file row that records chunks and has
-     only tombstones under the served model shows a retirement. This check is scoped
-     to the paths whose definitions were read and, for an overlap sibling, every path
-     the diff names, because a sibling's file row can still match `against` while its
-     chunks are retired. It counts all live chunks, including
-     untagged chunks such as those of a file reduced to a constant. It uses no writer
-     clock or commit ancestry. The git legs check recorded commits against the pinned
-     head's history and compare live and deleted file rows against its tree.
-     `heads_stable=true` reports agreement of the available checks. An older write
-     without a cursor or observable evidence can escape the fence. N-1 records no
-     repair evidence. N records the identity and version of each tombstone a completed
-     repair wrote in `loom.code_repair_done` (migration `249_code_repair_done.sql`).
-     The reader matches this evidence to the tombstone and the published head.
-     Tombstones from an interrupted repair or a different writer remain counted.
-     An already retired row from an interrupted repair can keep the answer unstable
-     until a new head publishes. N-1 never reads the evidence table.
-     Examples include
-     a partial replacement before either read, a legacy file row without a chunk
-     count and, without a usable mirror, a deletion that has already retired the
-     file row. `tests/integration/test_code_branch_diff.py` pauses a slower writer
-     before its symbols and file row with and without a mirror. The mixed-version
-     gate does not run this scenario.

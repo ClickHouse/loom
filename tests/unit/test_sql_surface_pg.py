@@ -39,6 +39,8 @@ GOOD_ROLE = {
     "privileges": [*_VIEWS, "loom.sql_surface_scope SELECT"],
     "member_of": [],
     "attributes": [],
+    "granted_by_others": [],
+    "admin_option": True,
 }
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
@@ -48,7 +50,9 @@ ON_CLICKHOUSE = {
 }
 
 
-def _pointed() -> list[dict[str, Any]]:
+def _pointed(split: tuple[int, int] = (1, 32)) -> list[dict[str, Any]]:
+    """The catalog's rows once the views read Postgres, the tables' pools made for `split`
+    (replicas, limit)."""
     rows = [
         {"name": surface_pg.SCOPE, "engine_full": "", "as_select": surface_pg.scope_sql("loom")},
         {
@@ -58,7 +62,12 @@ def _pointed() -> list[dict[str, Any]]:
         },
     ]
     rows += [
-        {"name": t, "engine_full": surface_pg.engine_full(NAME, t), "as_select": ""}
+        {
+            "name": t,
+            "engine_full": surface_pg.engine_full(NAME, t),
+            "as_select": "",
+            "comment": surface_pg.split_comment(surface_pg.Split(*split)),
+        }
         for t in surface_pg.TABLES
     ]
     return rows
@@ -104,21 +113,28 @@ class _Conn:
     sent, in order."""
 
     def __init__(
-        self, *, deployment: str | None = DEPLOYMENT, createrole: bool = True, roles: Any = None
+        self,
+        *,
+        deployment: str | None = DEPLOYMENT,
+        superuser: bool = False,
+        createrole: bool = True,
+        roles: Any = None,
     ) -> None:
         self.deployment = deployment
+        # Loom's own role.
+        self.superuser = superuser
         self.createrole = createrole
         # role_state's answers, one per read: the role before the run, then after.
         self.roles = list(roles) if roles is not None else [None, GOOD_ROLE]
         self.sent: list[str] = []
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
-        if "rolcreaterole" in sql:
-            return self.createrole
         assert "server_version_num" in sql, sql
         return 170000
 
     async def fetchrow(self, sql: str, *args: Any) -> Any:
+        if sql == store._LOOM_ROLE:
+            return {"name": "loom", "rolsuper": self.superuser, "rolcreaterole": self.createrole}
         assert sql == store._ROLE and args == (ROLE,), sql
         return self.roles.pop(0) if len(self.roles) > 1 else self.roles[0]
 
@@ -349,12 +365,15 @@ async def test_provisioning_makes_the_role_then_the_collection_tables_and_views(
     assert f"password = '{PASSWORD}'" in executed[0] and f"user = '{ROLE}'" in executed[0]
     assert "host = 'pg.internal'" in executed[0] and "port = 5433" in executed[0]
     assert "database = 'loomdb'" in executed[0]
-    assert "postgresql_connection_pool_size = 16" in executed[0]
+    assert "postgresql_connection_pool_size = 10" in executed[0]
     assert executed[1].startswith(f"ALTER NAMED COLLECTION `{NAME}` SET host = ")
     assert "database = 'loomdb'" in executed[1] and f"user = '{ROLE}'" in executed[1]
     assert [s.split(" (")[0] for s in executed[2:5]] == [
         f"CREATE OR REPLACE TABLE loom.{t}" for t in surface_pg.TABLES
     ]
+    assert all(
+        s.endswith(" COMMENT 'pools split for replicas: 1 under limit: 32'") for s in executed[2:5]
+    )
     assert executed[5] == surface_pg.restricted_sql("loom")
     assert executed[6] == surface_pg.scope_sql("loom")
     probe = surface_pg.probe_user(DEPLOYMENT)
@@ -380,7 +399,7 @@ async def test_without_createrole_or_a_password_the_views_close_and_name_the_adm
     postgres["conn"] = _Conn(createrole=False)
     ch = _fresh()
     reason = (await app.point(ch, rotate=True)).closed
-    admin = surface_pg.admin_role_sql(ROLE, 32, 170000)
+    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, exists=False)
     assert admin[0] == (
         f"CREATE ROLE {ROLE} LOGIN NOINHERIT CONNECTION LIMIT 32 PASSWORD '<password>'"
     )
@@ -390,6 +409,50 @@ async def test_without_createrole_or_a_password_the_views_close_and_name_the_adm
     assert "LOOM_SQL_SURFACE_PG_PASSWORD" in reason
     assert ch.executed() == surface_pg.closed_sql("loom")
     assert postgres["conn"].sent == [] and app.closed() == reason
+
+
+_CANNOT_CREATE = "Loom's Postgres role cannot create roles"
+_NO_ADMIN = "Loom's Postgres role lacks the ADMIN option on the surface's role"
+# The grant that lets Loom's role, holding CREATEROLE, alter the role, and the step that
+# leads the admin's steps when the ADMIN option is all it lacks.
+_GRANT = f"GRANT {ROLE} TO loom WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"
+_LEAD = f"an admin runs {_GRANT}, then run `loom migrate`; or "
+
+
+@pytest.mark.parametrize(
+    ("createrole", "admin_option", "why", "lead"),
+    [
+        (False, True, _CANNOT_CREATE, ""),
+        # Postgres 16 and newer: CREATEROLE alters another role only with the ADMIN option,
+        # which the admin may grant instead, so that the role stays Loom's.
+        (True, False, _NO_ADMIN, _LEAD),
+    ],
+)
+async def test_when_loom_may_not_alter_the_role_the_setup_names_the_admins_steps(
+    postgres: dict[str, Any], createrole: bool, admin_option: bool, why: str, lead: str
+) -> None:
+    """A role that exists is not made again: the admin's steps give it a password and set it
+    as `loom migrate` would, led by the grant that keeps the role Loom's when the ADMIN
+    option is all Loom's role lacks."""
+    role = {**GOOD_ROLE, "admin_option": admin_option}
+    postgres["conn"] = _Conn(createrole=createrole, roles=[role])
+    reason = (await app.point(_fresh(), rotate=True)).closed
+    assert reason.startswith(
+        f"LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}: {lead}an admin runs ALTER ROLE "
+    )
+    admin = surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True)
+    assert admin == [
+        f"ALTER ROLE {ROLE} PASSWORD '<password>'",
+        *surface_pg.role_spec_sql(ROLE, 32, 170000),
+    ]
+    assert "; ".join(admin) in reason and "CREATE ROLE" not in reason
+    assert postgres["conn"].sent == []
+
+
+async def test_a_superuser_sets_the_role_up_without_createrole(postgres: dict[str, Any]) -> None:
+    postgres["conn"] = _Conn(superuser=True, createrole=False)
+    assert await app.point(_fresh(), rotate=True) == OPEN
+    assert postgres["conn"].sent[0].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT")
 
 
 async def test_an_admins_role_is_checked_and_never_altered(
@@ -425,8 +488,27 @@ async def test_a_replicated_clickhouse_shares_the_pool_across_its_replicas(
     storage = [{"host": f"ch{i}", "storage": "keeper"} for i in range(4)]
     ch = _fresh(engine="Replicated", storage=storage)
     assert await app.point(ch, rotate=True) == OPEN
-    assert "postgresql_connection_pool_size = 4" in ch.executed()[0]
+    assert "postgresql_connection_pool_size = 2" in ch.executed()[0]
     assert all("clusterAllReplicas" in s.sql for s in ch.statements(NO_ROW))
+    made = [s for s in ch.executed() if s.startswith("CREATE OR REPLACE TABLE")]
+    assert all(s.endswith(" COMMENT 'pools split for replicas: 4 under limit: 32'") for s in made)
+
+
+async def test_a_limit_that_leaves_a_pool_no_connection_closes_the_surface_unwritten(
+    postgres: dict[str, Any],
+) -> None:
+    """11 replicas build 33 pools, past the limit of 32: the setup names the limit to set
+    before it writes the role, the collection or a table."""
+    storage = [{"host": f"ch{i}", "storage": "keeper"} for i in range(11)]
+    ch = _fresh(engine="Replicated", storage=storage)
+    reason = (await app.point(ch, rotate=True)).closed
+    assert reason == (
+        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32 cannot give a connection to each of the 33 pools "
+        "of 11 ClickHouse replica(s), one per table: raise it to at least 33 and run "
+        "`loom migrate`"
+    )
+    assert ch.executed() == surface_pg.closed_sql("loom")
+    assert postgres["conn"].sent == []
 
 
 def _waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
@@ -556,7 +638,7 @@ async def test_the_analyst_compute_shares_the_pool_and_is_read_and_probed(
     analyst = _analyst_compute(monkeypatch)
     ch = _fresh(engine="Replicated", storage=_REPLICAS)
     assert await app.point(ch, rotate=True) == OPEN
-    assert "postgresql_connection_pool_size = 4" in ch.executed()[0]
+    assert "postgresql_connection_pool_size = 2" in ch.executed()[0]
     reads = analyst.statements("FROM clusterAllReplicas('default', loom.sql_surface_")
     assert len(reads) == len(surface_pg.TABLES)
     assert analyst.executed() == []  # every write goes to the serving compute
@@ -744,6 +826,17 @@ def _state(**changes: Any) -> surface_pg.RoleState:
         ),
         (_state(member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
         (_state(attributes=("CREATEROLE",)), "it holds CREATEROLE"),
+        # A grant the tables' owner did not make names its grantor, who revokes it.
+        (
+            _state(
+                privileges=(*GOOD_ROLE["privileges"], "loom.sql_access SELECT"),
+                granted_by_others=(("loom.sql_access SELECT", "g"),),
+            ),
+            "it holds loom.sql_access SELECT (granted by g, who revokes it), beyond SELECT on "
+            "the three views",
+        ),
+        # What `loom migrate` cannot reset comes before what it can.
+        (_state(limit=40, member_of=("pg_read_all_data",)), "it is a member of pg_read_all_data"),
     ],
 )
 def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
@@ -751,6 +844,51 @@ def test_the_role_holds_its_limit_bounds_and_three_selects_alone(
 ) -> None:
     found = surface_pg.role_problem(state, 32, 170000)
     assert (problem in found) if problem else found == ""
+
+
+_WIDE = (*GOOD_ROLE["privileges"], "loom.sql_access SELECT")
+
+
+@pytest.mark.parametrize(
+    ("state", "left"),
+    [
+        (_state(), False),
+        (_state(limit=40, privileges=_WIDE), False),
+        (_state(member_of=("pg_read_all_data",)), True),
+        (_state(attributes=("CREATEDB",)), True),
+        (_state(privileges=(*GOOD_ROLE["privileges"], "public.other SELECT")), True),
+        # The owner's revoke leaves a grant another role made.
+        (_state(privileges=_WIDE, granted_by_others=(("loom.sql_access SELECT", "g"),)), True),
+        # Another role's SELECT on one of the three views is what the role holds anyway.
+        (_state(limit=40, granted_by_others=(("loom.sql_surface_scope SELECT", "g"),)), False),
+    ],
+)
+def test_what_migrate_leaves_in_a_role_loom_owns(state: surface_pg.RoleState, left: bool) -> None:
+    assert surface_pg.holds_beyond_setup(state) is left
+
+
+@pytest.mark.parametrize(
+    ("superuser", "createrole", "state", "why", "grant"),
+    [
+        # A superuser holds CREATEROLE's powers without the attribute.
+        (True, False, surface_pg.RoleState(False), "", ""),
+        (True, False, _state(), "", ""),
+        (False, True, surface_pg.RoleState(False), "", ""),
+        (False, True, _state(admin_option=True), "", ""),
+        # Postgres 16 and newer: CREATEROLE alters another role only with the ADMIN option,
+        # which the grant gives.
+        (False, True, _state(), _NO_ADMIN, _GRANT),
+        (False, False, surface_pg.RoleState(False), _CANNOT_CREATE, ""),
+        (False, False, _state(admin_option=True), _CANNOT_CREATE, ""),
+    ],
+)
+def test_loom_sets_the_role_up_as_postgres_lets_it(
+    superuser: bool, createrole: bool, state: surface_pg.RoleState, why: str, grant: str
+) -> None:
+    found = surface_pg.setup_problem(
+        ROLE, state, member="loom", superuser=superuser, createrole=createrole
+    )
+    assert found == (why, grant)
 
 
 @pytest.mark.parametrize(
@@ -794,11 +932,97 @@ def test_the_collection_quotes_every_value_and_an_alter_sets_them_all_again() ->
     assert "database = 'lo\\'om'" in alter and f"user = '{ROLE}'" in alter
 
 
-@pytest.mark.parametrize("limit, replicas, size", [(32, 1, 16), (32, 3, 5), (2, 1, 1), (4, 10, 1)])
-def test_every_replicas_pools_fit_under_the_roles_limit(
+@pytest.mark.parametrize(
+    "limit, replicas, size", [(32, 1, 10), (32, 3, 3), (32, 4, 2), (3, 1, 1), (32, 10, 1)]
+)
+def test_every_replicas_three_pools_fit_under_the_roles_limit(
     limit: int, replicas: int, size: int
 ) -> None:
+    """The link table's pool counts beside the scope and restricted ones."""
     assert surface_pg.pool_size(limit, replicas) == size
+    assert len(surface_pg.TABLES) * replicas * size <= limit
+    assert surface_pg.split_problem(limit, replicas) == ""
+
+
+@pytest.mark.parametrize("limit, replicas, pools", [(32, 20, 60), (32, 11, 33), (2, 1, 3)])
+def test_a_limit_under_one_connection_per_pool_is_refused(
+    limit: int, replicas: int, pools: int
+) -> None:
+    assert surface_pg.pool_size(limit, replicas) == 0
+    problem = surface_pg.split_problem(limit, replicas)
+    assert problem.startswith(f"LOOM_SQL_SURFACE_PG_CONNECTIONS {limit} cannot give")
+    assert f"raise it to at least {pools} and run `loom migrate`" in problem
+
+
+def test_the_tables_record_the_replica_count_and_the_limit_their_pools_were_split_for() -> None:
+    split = surface_pg.Split(replicas=6, limit=64)
+    made = surface_pg.table_sql("loom", surface_pg.SCOPE_TABLE, NAME, replace=True, split=split)
+    assert made.endswith(
+        "ENGINE = PostgreSQL(`loom_sql_surface`, table = 'sql_surface_scope', schema = 'loom') "
+        "COMMENT 'pools split for replicas: 6 under limit: 64'"
+    )
+    assert surface_pg.split_for(surface_pg.split_comment(split)) == split
+    for unrecorded in ("", "hand made", "pools split for replicas: 6"):
+        assert surface_pg.split_for(unrecorded) == (0, 0)
+    tables = {t: surface_pg.engine_full(NAME, t) for t in surface_pg.TABLES}
+    comments = dict.fromkeys(surface_pg.TABLES, surface_pg.split_comment(split))
+    assert surface_pg.Surface("", "", tables, comments).split() == split
+    # None while one table records another split, or none.
+    differing = (surface_pg.Split(2, 64), surface_pg.Split(6, 32))
+    for other in ["", *map(surface_pg.split_comment, differing)]:
+        mixed = {**comments, surface_pg.LINK_TABLE: other}
+        assert surface_pg.Surface("", "", tables, mixed).split() == (0, 0)
+    assert surface_pg.Surface("", "", tables, {}).split() == (0, 0)
+
+
+@pytest.mark.parametrize(
+    "setting, split, replicas, overrun",
+    [
+        (32, (2, 32), 2, False),
+        (32, (6, 32), 6, False),
+        (32, (6, 32), 2, False),
+        (32, (4, 32), 5, False),  # pools of 2: 30 sessions
+        (32, (2, 32), 3, True),
+        (32, (2, 32), 6, True),
+        (64, (4, 64), 4, False),
+        (64, (4, 64), 5, True),  # pools of 5: 75 sessions
+    ],
+)
+def test_more_replicas_than_the_split_was_made_for_can_overrun_the_limit(
+    setting: int, split: tuple[int, int], replicas: int, overrun: bool
+) -> None:
+    problem = surface_pg.overrun_problem(setting, surface_pg.Split(*split), replicas)
+    assert bool(problem) is overrun
+    assert not problem or f"and the {replicas} that read them could open " in problem
+    assert not problem or problem.endswith("run `loom migrate`")
+
+
+@pytest.mark.parametrize(
+    "setting, split, replicas",
+    [(32, (4, 64), 4), (32, (4, 64), 5), (64, (4, 32), 5), (8, (4, 32), 2)],
+)
+def test_a_setting_that_differs_from_the_recorded_limit_asks_for_migrate(
+    setting: int, split: tuple[int, int], replicas: int
+) -> None:
+    """The setting was lowered or raised since the split: the role and the pools keep the
+    recorded limit until `loom migrate` applies the new one, whatever the replica count."""
+    problem = surface_pg.overrun_problem(setting, surface_pg.Split(*split), replicas)
+    assert problem.endswith(
+        f"split under a limit of {split[1]}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {setting}: "
+        "run `loom migrate`"
+    )
+
+
+@pytest.mark.parametrize(
+    "setting, split, replicas", [(32, (4, 32), 11), (8, (4, 32), 100), (8, (0, 0), 3)]
+)
+def test_a_limit_the_replicas_cannot_be_split_over_comes_before_the_overrun(
+    setting: int, split: tuple[int, int], replicas: int
+) -> None:
+    """A `loom migrate` would refuse these replicas at this setting, so the limit to set is
+    what to fix, whatever the tables record."""
+    problem = surface_pg.overrun_problem(setting, surface_pg.Split(*split), replicas)
+    assert problem == surface_pg.split_problem(setting, replicas) != ""
 
 
 @pytest.mark.parametrize(
@@ -822,7 +1046,10 @@ def test_the_surface_reads_postgres_only_when_both_views_and_all_three_tables_do
         found = {r["name"]: r for r in rows}
         tables = {t: found[t]["engine_full"] for t in surface_pg.TABLES if t in found}
         return surface_pg.Surface(
-            found[surface_pg.SCOPE]["as_select"], found[surface_pg.RESTRICTED]["as_select"], tables
+            found[surface_pg.SCOPE]["as_select"],
+            found[surface_pg.RESTRICTED]["as_select"],
+            tables,
+            {},
         )
 
     assert surface(_pointed()).pointed(NAME)
@@ -831,7 +1058,7 @@ def test_the_surface_reads_postgres_only_when_both_views_and_all_three_tables_do
     assert clickhouse.made and clickhouse.on_clickhouse() and not clickhouse.closed()
     closed = surface(_views({**ON_CLICKHOUSE, surface_pg.SCOPE: surface_pg.CLOSED_SCOPE}))
     assert closed.closed() and not closed.on_clickhouse() and not closed.pointed(NAME)
-    assert not surface_pg.Surface("", "", {}).made
+    assert not surface_pg.Surface("", "", {}, {}).made
 
 
 # -- loom doctor ---------------------------------------------------------------------------
@@ -882,21 +1109,167 @@ async def test_the_doctor_reports_a_closed_scope_as_the_problem(postgres: dict[s
     assert "sql_surface_unprovisioned" in text and "admits no row" in text
 
 
-def _doctored(*, granted: int = 1, sources: Any = None) -> _CH:
-    """A ClickHouse whose views read Postgres, as `loom doctor` finds it; `sources` answers
+def _doctored(
+    *,
+    granted: int = 1,
+    sources: Any = None,
+    split: tuple[int, int] = (1, 32),
+    replicas: int = 1,
+) -> _CH:
+    """A ClickHouse whose views read Postgres, as `loom doctor` finds it, with `replicas`
+    replicas and the tables' pools made for `split` (replicas, limit); `sources` answers
     the reads of the two source views."""
-    ch = _CH().on("FROM system.tables", _pointed())
+    ch = _CH().on("FROM system.tables", _pointed(split))
     ch.on("CHECK GRANT", [{"": granted}])
-    ch.on("FROM system.databases", [{"engine": "Atomic"}])
-    ch.on("named_collections_storage.type", [{"host": "ch1", "storage": "local"}])
-    ch.on("count() AS n FROM loom.sql_surface_", sources or [{"view": "v", "host": "ch1", "n": 0}])
+    ch.on("FROM system.databases", [{"engine": "Replicated" if replicas > 1 else "Atomic"}])
+    storage = "keeper" if replicas > 1 else "local"
+    hosts = [{"host": f"ch{i + 1}", "storage": storage} for i in range(replicas)]
+    ch.on("named_collections_storage.type", hosts)
+    ch.on("AS host, count() AS n FROM ", sources or [{"view": "v", "host": "ch1", "n": 0}])
     ch.on("FROM loom.sql_surface_link_pg", [_link()])
     ch.on("FROM system.users", [{"n": 0}])
     return ch
 
 
+@pytest.fixture
+def doctor(postgres: dict[str, Any]) -> dict[str, Any]:
+    """The Postgres mode with the surface's role as `loom migrate` set it."""
+    postgres["conn"] = _Conn(roles=[GOOD_ROLE])
+    return postgres
+
+
+_ADMIN_FIX = (
+    "an admin fixes it before the next `loom migrate`, which refuses the role as it is and "
+    "closes the surface"
+)
+
+
+@pytest.mark.parametrize(
+    ("password", "fix"), [("", "run `loom migrate`"), ("the admin's", _ADMIN_FIX)]
+)
+async def test_the_doctor_reads_the_role_as_postgres_holds_it(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch, password: str, fix: str
+) -> None:
+    """A connection limit changed in Postgres after `loom migrate` fails the doctor, and so
+    does a grant in schema loom beyond the three views. `loom migrate` resets both in a role
+    Loom owns, but refuses an admin's role (LOOM_SQL_SURFACE_PG_PASSWORD) that differs and
+    closes the surface, so an admin fixes that one first. The doctor only reads the role."""
+    monkeypatch.setattr(settings, "sql_surface_pg_password", password)
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "conn_limit": 40}])
+    name, grade, text = (await app.doctor_checks(_doctored()))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        f"the Postgres role {ROLE}: its connection limit is 40, not "
+        f"LOOM_SQL_SURFACE_PG_CONNECTIONS 32: {fix}"
+    )
+    assert doctor["conn"].sent == []
+    # A role holding more than SELECT on the three views.
+    wide = [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"]
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "privileges": wide}])
+    text = (await app.doctor_checks(_doctored()))[0][2]
+    assert text == (
+        f"the Postgres role {ROLE}: it holds loom.sql_access SELECT, beyond SELECT on the "
+        f"three views: {fix}"
+    )
+    assert doctor["conn"].sent == []
+
+
+@pytest.mark.parametrize(
+    ("change", "problem"),
+    [
+        ({"member_of": ["pg_read_all_data"]}, "it is a member of pg_read_all_data"),
+        ({"attributes": ["CREATEDB"]}, "it holds CREATEDB"),
+        (
+            {"privileges": [*GOOD_ROLE["privileges"], "public.other SELECT"]},
+            "it holds public.other SELECT, beyond SELECT on the three views",
+        ),
+        # A grant in schema loom another role made, which `loom migrate`'s revoke leaves.
+        (
+            {
+                "privileges": [*GOOD_ROLE["privileges"], "loom.sql_access SELECT"],
+                "granted_by_others": [["loom.sql_access SELECT", "loom_grantor"]],
+            },
+            "it holds loom.sql_access SELECT (granted by loom_grantor, who revokes it), beyond "
+            "SELECT on the three views",
+        ),
+        # The limit `loom migrate` resets is not what the doctor names here.
+        (
+            {"conn_limit": 40, "member_of": ["pg_read_all_data"]},
+            "it is a member of pg_read_all_data",
+        ),
+    ],
+)
+async def test_the_doctor_sends_an_admin_to_what_migrate_leaves_in_a_role_loom_owns(
+    doctor: dict[str, Any], change: dict[str, Any], problem: str
+) -> None:
+    """`loom migrate` resets a role Loom owns only in its limit, bounds and grants in schema
+    loom, then refuses anything else and closes the surface."""
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, **change}])
+    text = (await app.doctor_checks(_doctored()))[0][2]
+    assert text == f"the Postgres role {ROLE}: {problem}: {_ADMIN_FIX}"
+    assert doctor["conn"].sent == []
+
+
+@pytest.mark.parametrize(
+    ("createrole", "why", "lead"),
+    [(False, _CANNOT_CREATE, ""), (True, _NO_ADMIN, _LEAD)],
+)
+@pytest.mark.parametrize(
+    ("change", "found"),
+    [
+        ({}, ""),
+        (
+            {"conn_limit": 40},
+            f"the Postgres role {ROLE}: its connection limit is 40, not "
+            "LOOM_SQL_SURFACE_PG_CONNECTIONS 32; ",
+        ),
+        # The admin's steps leave a membership in place, as `loom migrate` would.
+        (
+            {"member_of": ["pg_read_all_data"]},
+            f"the Postgres role {ROLE}: it is a member of pg_read_all_data: an admin fixes it; ",
+        ),
+    ],
+)
+async def test_when_loom_may_not_set_the_role_up_the_doctor_names_the_admins_steps(
+    doctor: dict[str, Any],
+    createrole: bool,
+    why: str,
+    lead: str,
+    change: dict[str, Any],
+    found: str,
+) -> None:
+    """Loom's Postgres role cannot create roles, or lacks the ADMIN option on the role that
+    exists: the next `loom migrate` refuses a role Loom owns before it reads it and closes
+    the surface, so the doctor fails a sound role too and gives the admin's steps in place
+    of `loom migrate`, led by the grant of the ADMIN option when that is all it lacks."""
+    role = {**GOOD_ROLE, "admin_option": False, **change}
+    doctor["conn"] = _Conn(createrole=createrole, roles=[role])
+    name, grade, text = (await app.doctor_checks(_doctored()))[0]
+    steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        f"{found}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}, so the next `loom migrate` "
+        f"refuses and closes the surface: {lead}an admin runs {steps}; then set "
+        "LOOM_SQL_SURFACE_PG_PASSWORD to that password and run `loom migrate`"
+    )
+    assert doctor["conn"].sent == []
+
+
+async def test_the_doctor_passes_a_superuser_without_createrole(doctor: dict[str, Any]) -> None:
+    doctor["conn"] = _Conn(superuser=True, createrole=False, roles=[GOOD_ROLE])
+    assert (await app.doctor_checks(_doctored()))[0] == ("sql_surface", "PASS", "reads Postgres")
+
+
+async def test_an_admins_role_needs_no_createrole(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "sql_surface_pg_password", "the admin's")
+    doctor["conn"] = _Conn(createrole=False, roles=[GOOD_ROLE])
+    assert (await app.doctor_checks(_doctored()))[0] == ("sql_surface", "PASS", "reads Postgres")
+
+
 async def test_the_doctor_names_a_missing_grant_and_a_source_that_fails(
-    postgres: dict[str, Any],
+    doctor: dict[str, Any],
 ) -> None:
     def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise server_error("Connection to Postgres refused", code=614)
@@ -912,7 +1285,83 @@ async def test_the_doctor_names_a_missing_grant_and_a_source_that_fails(
     assert (await app.doctor_checks(_doctored()))[0] == ("sql_surface", "PASS", "reads Postgres")
 
 
-async def test_the_doctor_warns_of_a_probe_that_did_not_run(postgres: dict[str, Any]) -> None:
+async def test_the_doctor_fails_when_more_replicas_read_the_tables_than_their_split_counts(
+    doctor: dict[str, Any],
+) -> None:
+    """Pools split for 2 replicas hold 5 connections each: 6 replicas could open 90 sessions
+    under a limit of 32. A `loom migrate` that splits for 6 clears it."""
+    checks = await app.doctor_checks(_doctored(split=(2, 32), replicas=6))
+    [(name, grade, text), _link_check] = checks
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        "the source tables' pools were split for 2 replica(s) under the role's limit of 32, "
+        "and the 6 that read them could open 90 sessions, past it: run `loom migrate`"
+    )
+    checks = await app.doctor_checks(_doctored(split=(6, 32), replicas=6))
+    assert checks[0] == ("sql_surface", "PASS", "reads Postgres")
+    # Fewer replicas than the split was made for open fewer sessions.
+    checks = await app.doctor_checks(_doctored(split=(6, 32), replicas=2))
+    assert checks[0] == ("sql_surface", "PASS", "reads Postgres")
+
+
+async def test_the_doctor_counts_the_analyst_computes_replicas_against_the_split(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Analyst replicas added since the split was made build pools of their own."""
+    analyst = _CH()
+    analyst.on("FROM system.databases", [{"engine": "Replicated"}])
+    replicas = [{"host": f"an{i}", "storage": "keeper"} for i in range(2)]
+    analyst.on("named_collections_storage.type", replicas)
+    analyst.on("AS host, count() AS n FROM ", [{"view": "v", "host": "an0", "n": 0}])
+    analyst.on("FROM loom.sql_surface_link_pg", [_link(host="an0")])
+    _analyst_compute(monkeypatch, analyst)
+    name, grade, text = (await app.doctor_checks(_doctored(split=(2, 32), replicas=2)))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        "the source tables' pools were split for 2 replica(s) under the role's limit of 32, "
+        "and the 4 that read them could open 60 sessions, past it: run `loom migrate`"
+    )
+
+
+async def test_the_doctor_checks_the_limit_the_split_was_made_under(
+    doctor: dict[str, Any],
+) -> None:
+    """LOOM_SQL_SURFACE_PG_CONNECTIONS lowered to 32 since a split for 4 replicas under 64:
+    the pools hold 5 connections each and the role keeps 64 until `loom migrate`, so the 4
+    replicas could open 60 sessions where the connection budget counts 32."""
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "conn_limit": 64}])
+    name, grade, text = (await app.doctor_checks(_doctored(split=(4, 64), replicas=4)))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        "the source tables' pools were split under a limit of 64, not "
+        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32: run `loom migrate`; the Postgres role "
+        f"{ROLE}: its connection limit is 64, not LOOM_SQL_SURFACE_PG_CONNECTIONS 32: run "
+        "`loom migrate`"
+    )
+
+
+async def test_the_doctor_names_the_limit_to_set_when_a_migrate_would_refuse_the_replicas(
+    doctor: dict[str, Any],
+) -> None:
+    """Pools split for 4 replicas hold 2 connections each, so 11 replicas could open 66
+    sessions under a limit of 32. A `loom migrate` would refuse 11 replicas at 32, so the
+    doctor names the limit to set."""
+    name, grade, text = (await app.doctor_checks(_doctored(split=(4, 32), replicas=11)))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == (
+        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32 cannot give a connection to each of the 33 pools "
+        "of 11 ClickHouse replica(s), one per table: raise it to at least 33 and run "
+        "`loom migrate`"
+    )
+
+
+async def test_the_doctor_fails_tables_that_record_no_split(doctor: dict[str, Any]) -> None:
+    name, grade, text = (await app.doctor_checks(_doctored(split=(0, 0))))[0]
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert text == "the source tables record no split, or differing ones: run `loom migrate`"
+
+
+async def test_the_doctor_warns_of_a_probe_that_did_not_run(doctor: dict[str, Any]) -> None:
     ch = _doctored()
     ch.denied = ("CREATE SETTINGS PROFILE",)
     name, grade, text = (await app.doctor_checks(ch))[0]
@@ -921,7 +1370,7 @@ async def test_the_doctor_warns_of_a_probe_that_did_not_run(postgres: dict[str, 
 
 
 async def test_the_doctor_reads_the_analyst_compute_too(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def unreachable(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         raise server_error("Connection to `pg.internal:5433` failed", code=614)
@@ -936,11 +1385,11 @@ async def test_the_doctor_reads_the_analyst_compute_too(
     assert checks[0][:2] == ("sql_surface", "FAIL")
     assert "a source view failed: " in checks[0][2] and "pg.internal:5433" in checks[0][2]
     assert checks[1][:2] == ("sql_surface_link", "FAIL") and "an0: not TLS" in checks[1][2]
-    assert sorted(postgres["hosts"]) == ["", "analyst.internal"] and analyst.disconnected
+    assert sorted(doctor["hosts"]) == ["", "analyst.internal"] and analyst.disconnected
 
 
 async def test_the_doctor_checks_the_serving_compute_alone_past_an_analyst_it_cannot_reach(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An analyst compute that cannot be connected is a problem of its own, and the serving
     compute's checks, its link line and its probe still run."""
@@ -953,11 +1402,11 @@ async def test_the_doctor_checks_the_serving_compute_alone_past_an_analyst_it_ca
     assert "loom migrate" not in text  # the surface is open: the host is what to fix
     assert link == ("sql_surface_link", "FAIL", "LOOM_PG_DSN's sslmode is unset, not verify-full")
     assert ch.statements("count() AS n FROM loom.sql_surface_")
-    assert postgres["hosts"] == [""]
+    assert doctor["hosts"] == [""]
 
 
 async def test_the_doctor_checks_the_serving_compute_alone_past_analyst_replicas_it_cannot_read(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An analyst compute that connects but whose replicas cannot be read is left out of
     the source, link and probe checks."""
@@ -974,12 +1423,12 @@ async def test_the_doctor_checks_the_serving_compute_alone_past_analyst_replicas
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text.startswith("LOOM_CH_ANALYST_HOST's replicas were not read: ")
     assert "All connection tries failed" in text and "an0" not in link[2]
-    assert not analyst.statements("count() AS n") and postgres["hosts"] == [""]
+    assert not analyst.statements("count() AS n") and doctor["hosts"] == [""]
     assert analyst.disconnected
 
 
 async def test_the_doctor_lists_a_replica_both_computes_reach_once(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """LOOM_CH_ANALYST_HOST may name a replica of the serving compute."""
     monkeypatch.setattr(settings, "pg_dsn", f"{settings.pg_dsn}?sslmode=verify-full")
@@ -997,7 +1446,7 @@ async def test_the_doctor_lists_a_replica_both_computes_reach_once(
 
 
 async def test_the_doctor_names_a_missing_operator_profile(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "ch_profile_analyst", "analyst_work")
     ch = _doctored()
@@ -1008,8 +1457,8 @@ async def test_the_doctor_names_a_missing_operator_profile(
     assert text == f"reads Postgres; the probe did not run: {app.NO_OPERATOR_PROFILE}"
 
 
-async def test_the_doctor_skips_its_probe_while_a_run_holds_the_lock(
-    postgres: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+async def test_the_doctor_skips_the_role_and_the_probe_while_a_run_holds_the_lock(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     @asynccontextmanager
     async def held(*, wait: bool) -> AsyncIterator[Any]:
@@ -1022,7 +1471,7 @@ async def test_the_doctor_skips_its_probe_while_a_run_holds_the_lock(
     assert checks[0] == (
         "sql_surface",
         "FAIL",
-        "the probe did not run: a provisioning run holds the lock",
+        "the role and the probe were not checked: a provisioning run holds the lock",
     )
     assert checks[1][:2] == ("sql_surface_link", "FAIL")  # the DSN names no sslmode
     assert not ch.statements("system.users")

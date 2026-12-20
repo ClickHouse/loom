@@ -21,6 +21,7 @@ import re
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from server.core.sql_literal import sql_string
@@ -51,6 +52,8 @@ RESTRICTED_TABLE = "sql_surface_restricted_pg"
 LINK_TABLE = "sql_surface_link_pg"
 # The Postgres views the role reads, and nothing else.
 PG_VIEWS = tuple(sorted(view for view, _ in TABLES.values()))
+# The three SELECTs the role holds, spelled as `RoleState.privileges` spells them.
+_WANTED = frozenset(f"loom.{view} SELECT" for view in PG_VIEWS)
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
 CLOSED_SCOPE = "SELECT '' AS user_name, '' AS org, '' AS namespace WHERE 0"
@@ -124,13 +127,17 @@ def transaction_bound(version_num: int) -> tuple[str, int]:
 
 
 def role_access_sql(role: str, version_num: int) -> list[str]:
-    """The role's bounds and its SELECT on the three views alone."""
+    """The role's bounds and its SELECT on the three views. The revoke takes back only the
+    privileges on relations in schema loom that their owner granted: Postgres runs a revoke
+    by the owner, a member of it or a superuser as the owner's, and leaves every other
+    grantor's grant. The setup refuses a role left holding one."""
     bound, bound_s = transaction_bound(version_num)
     views = ", ".join(f"loom.{view}" for view in PG_VIEWS)
     return [
         f"ALTER ROLE {role} SET statement_timeout = '{STATEMENT_TIMEOUT_S}s'",
         f"ALTER ROLE {role} SET {bound} = '{bound_s}s'",
         f"REVOKE ALL ON ALL TABLES IN SCHEMA loom FROM {role}",
+        f"REVOKE ALL ON ALL SEQUENCES IN SCHEMA loom FROM {role}",
         f"GRANT USAGE ON SCHEMA loom TO {role}",
         f"GRANT SELECT ON {views} TO {role}",
     ]
@@ -142,8 +149,11 @@ def role_spec_sql(role: str, limit: int, version_num: int) -> list[str]:
     return [f"ALTER ROLE {role} CONNECTION LIMIT {limit}", *role_access_sql(role, version_num)]
 
 
-def admin_role_sql(role: str, limit: int, version_num: int) -> list[str]:
-    """What an admin runs to make the role when Loom's own cannot."""
+def admin_role_sql(role: str, limit: int, version_num: int, *, exists: bool) -> list[str]:
+    """What an admin runs when Loom's own role may not set the role up: make it, or give
+    the one that `exists` a password and set it as `role_spec_sql` does."""
+    if exists:
+        return [password_role_sql(role, "<password>"), *role_spec_sql(role, limit, version_num)]
     return [create_role_sql(role, "<password>", limit), *role_access_sql(role, version_num)]
 
 
@@ -170,6 +180,12 @@ class RoleState:
     # The roles it is a member of, and its attributes beyond LOGIN.
     member_of: tuple[str, ...] = ()
     attributes: tuple[str, ...] = ()
+    # `(privilege, grantor)` for each of `privileges` that a role other than the relation's
+    # owner granted.
+    granted_by_others: tuple[tuple[str, str], ...] = ()
+    # Whether Loom's Postgres role holds the ADMIN option on it, as altering it takes (a
+    # superuser holds it on every role).
+    admin_option: bool = False
 
 
 def seconds(value: str) -> float | None:
@@ -195,9 +211,19 @@ def bounds_problem(statement_timeout: str, transaction_bound: str) -> str:
 
 
 def role_problem(state: RoleState, limit: int, version_num: int) -> str:
-    """What the role holds or lacks that the surface refuses, or ''."""
+    """What the role holds or lacks that the surface refuses, or ''. What `loom migrate`
+    leaves in place is named first, so the doctor names the problem that needs an admin."""
     if not state.exists:
         return "it does not exist"
+    if state.member_of:
+        return f"it is a member of {', '.join(state.member_of)}"
+    if state.attributes:
+        return f"it holds {', '.join(state.attributes)}"
+    if extra := sorted(set(state.privileges) - _WANTED):
+        held = ", ".join(_granted(state, privilege) for privilege in extra)
+        return f"it holds {held}, beyond SELECT on the three views"
+    if missing := sorted(_WANTED - set(state.privileges)):
+        return f"it lacks {', '.join(missing)}"
     if state.limit != limit:
         return f"its connection limit is {state.limit}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}"
     config = dict(item.split("=", 1) for item in state.config if "=" in item)
@@ -206,16 +232,49 @@ def role_problem(state: RoleState, limit: int, version_num: int) -> str:
         found = seconds(config.get(name, "0"))
         if not found or found > most:
             return f"it sets {name} to {config.get(name, 'nothing')}, not at most {most}s"
-    wanted = {f"loom.{view} SELECT" for view in PG_VIEWS}
-    if extra := sorted(set(state.privileges) - wanted):
-        return f"it holds {', '.join(extra)}, beyond SELECT on the three views"
-    if missing := sorted(wanted - set(state.privileges)):
-        return f"it lacks {', '.join(missing)}"
-    if state.member_of:
-        return f"it is a member of {', '.join(state.member_of)}"
-    if state.attributes:
-        return f"it holds {', '.join(state.attributes)}"
     return ""
+
+
+def _granted(state: RoleState, privilege: str) -> str:
+    """`privilege` with each role other than the relation's owner that granted it: the
+    owner's revoke leaves that grant."""
+    grantors = sorted(g for p, g in state.granted_by_others if p == privilege)
+    if not grantors:
+        return privilege
+    return ", ".join(f"{privilege} (granted by {g}, who revokes it)" for g in grantors)
+
+
+def holds_beyond_setup(state: RoleState) -> bool:
+    """Whether the role holds what `role_spec_sql` leaves in place: a membership, an
+    attribute, a privilege on a relation outside schema loom, or one in schema loom beyond
+    the three SELECTs that a role other than the owner granted."""
+    outside = any(not p.startswith("loom.") for p in state.privileges)
+    others = any(p not in _WANTED for p, _ in state.granted_by_others)
+    return bool(state.member_of or state.attributes or outside or others)
+
+
+def setup_problem(
+    role: str, state: RoleState, *, member: str, superuser: bool, createrole: bool
+) -> tuple[str, str]:
+    """Why Loom's Postgres role `member` may not set the role up as `loom migrate` does, and
+    the grant an admin runs so that it may, or '' for each. A superuser may. A role with
+    CREATEROLE may create the role, and alter it only with the ADMIN option on it, which
+    Postgres gives such a role on the roles it creates."""
+    if superuser:
+        return "", ""
+    if not createrole:
+        return "Loom's Postgres role cannot create roles", ""
+    if state.exists and not state.admin_option:
+        why = "Loom's Postgres role lacks the ADMIN option on the surface's role"
+        return why, admin_option_sql(role, member)
+    return "", ""
+
+
+def admin_option_sql(role: str, member: str) -> str:
+    """The grant that lets `member`, holding CREATEROLE, alter the role: the ADMIN option
+    alone, as Postgres grants it to the role that creates one, so `member` neither inherits
+    the role's privileges nor may SET ROLE to it."""
+    return f"GRANT {role} TO {member} WITH ADMIN OPTION, INHERIT FALSE, SET FALSE"
 
 
 @dataclass(frozen=True)
@@ -293,13 +352,68 @@ def alter_collection_sql(name: str, keys: Sequence[str]) -> str:
 
 
 def pool_size(limit: int, replicas: int) -> int:
-    """Each replica's pool per source table, so that every replica's scope and restricted
-    pools together fit under the role's limit: a burst waits in ClickHouse's pool rather
-    than past the limit, where Postgres refuses it."""
-    return max(1, limit // (2 * max(1, replicas)))
+    """Each pool's share of the role's limit. Every replica builds a pool per table from the
+    collection, and all of them together fit under the limit: a burst waits in ClickHouse's
+    pool rather than past the limit, where Postgres refuses it. 0 when the limit cannot give
+    each pool a connection."""
+    return limit // (len(TABLES) * max(1, replicas))
 
 
-def table_sql(db: str, table: str, name: str, *, replace: bool) -> str:
+def split_problem(limit: int, replicas: int) -> str:
+    """Why the role's limit cannot give each pool of `replicas` replicas a connection, or
+    ''."""
+    if pool_size(limit, replicas):
+        return ""
+    pools = len(TABLES) * max(1, replicas)
+    return (
+        f"LOOM_SQL_SURFACE_PG_CONNECTIONS {limit} cannot give a connection to each of the "
+        f"{pools} pools of {replicas} ClickHouse replica(s), one per table: raise it to at "
+        f"least {pools} and run `loom migrate`"
+    )
+
+
+class Split(NamedTuple):
+    """The replica count and the role's limit the tables' pools were split for."""
+
+    replicas: int
+    limit: int
+
+
+def split_comment(split: Split) -> str:
+    """The tables' COMMENT, which records `split` for `loom doctor` to check."""
+    return f"pools split for replicas: {split.replicas} under limit: {split.limit}"
+
+
+def split_for(comment: str) -> Split:
+    """The split a table's COMMENT records, (0, 0) when it records none."""
+    m = re.fullmatch(r"pools split for replicas: (\d+) under limit: (\d+)", comment)
+    return Split(int(m.group(1)), int(m.group(2))) if m else Split(0, 0)
+
+
+def overrun_problem(setting: int, split: Split, replicas: int) -> str:
+    """Why the `replicas` that read the tables now could open more sessions than the limit
+    their pools were split under, or ''. A `setting` that `loom migrate` would refuse comes
+    first, then one that differs from the limit of the split."""
+    if problem := split_problem(setting, replicas):
+        return problem
+    if not split.replicas:
+        return "the source tables record no split, or differing ones: run `loom migrate`"
+    if split.limit != setting:
+        return (
+            f"the source tables' pools were split under a limit of {split.limit}, not "
+            f"LOOM_SQL_SURFACE_PG_CONNECTIONS {setting}: run `loom migrate`"
+        )
+    sessions = len(TABLES) * replicas * pool_size(setting, split.replicas)
+    if sessions <= setting:
+        return ""
+    return (
+        f"the source tables' pools were split for {split.replicas} replica(s) under the "
+        f"role's limit of {setting}, and the {replicas} that read them could open {sessions} "
+        "sessions, past it: run `loom migrate`"
+    )
+
+
+def table_sql(db: str, table: str, name: str, *, replace: bool, split: Split) -> str:
     """A PostgreSQL-engine table over its Postgres view. A table builds its connection pool
     from the collection when it is created, so a changed password needs it made again."""
     view, columns = TABLES[table]
@@ -307,7 +421,8 @@ def table_sql(db: str, table: str, name: str, *, replace: bool) -> str:
     cols = ", ".join(f"{c} String" for c in columns)
     return (
         f"{verb} {db}.{table} ({cols}) "
-        f"ENGINE = PostgreSQL(`{name}`, table = '{view}', schema = 'loom')"
+        f"ENGINE = PostgreSQL(`{name}`, table = '{view}', schema = 'loom') "
+        f"COMMENT {sql_string(split_comment(split))}"
     )
 
 
@@ -358,11 +473,12 @@ def closed_sql(db: str) -> list[str]:
 @dataclass(frozen=True)
 class Surface:
     """The two source views and the three tables as system.tables shows them: each view's
-    `as_select` ('' when absent) and each table's `engine_full`."""
+    `as_select` ('' when absent), and each table's `engine_full` and `comment`."""
 
     scope: str
     restricted: str
     tables: Mapping[str, str]
+    comments: Mapping[str, str]
 
     @property
     def made(self) -> bool:
@@ -375,6 +491,12 @@ class Surface:
 
     def closed(self) -> bool:
         return self.made and SCOPE_TABLE not in self.scope and not self.on_clickhouse()
+
+    def split(self) -> Split:
+        """The split the tables' pools were made for: (0, 0) unless all three record the
+        same."""
+        found = {split_for(self.comments.get(t, "")) for t in TABLES}
+        return found.pop() if len(found) == 1 else Split(0, 0)
 
     def pointed(self, name: str) -> bool:
         """Both views read their tables, each of the three over this deployment's

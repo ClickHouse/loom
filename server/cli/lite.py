@@ -8,12 +8,16 @@ this start, restarted if it exits. It holds `LOCK_FILE` for its life, so one sta
 a time runs on a data directory. Before the server starts, the data directory gets
 its secret (`SECRET_FILE`) and the local embedding model is fetched once. While the
 server serves, `RUNNING_FILE` names it, so a second `loom lite` or `loom.lite.start()`
-on the same directory finds it.
+on the same directory finds it. `--ready-file` names a second copy of it, for a start
+whose directory the caller does not know: `--ephemeral` serves a new temporary
+directory, on a free port unless one is named, and removes it on the way out.
+`--stop-on-stdin-close` ties a start to the caller that holds a pipe to it.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import secrets
@@ -42,6 +46,7 @@ LOCK_FILE = "lite.lock"
 # The data directory's settings, read in place of a `.env` in the start directory.
 SETTINGS_FILE = "loom.env"
 LAUNCH_AGENT_LABEL = "com.clickhouse.loom-lite"
+DEFAULT_PORT = 7777
 _WINDOWS = sys.platform == "win32"
 _TERMINATION: tuple[signal.Signals, ...] = (signal.SIGTERM,)
 if sys.platform != "win32":
@@ -55,6 +60,8 @@ _RESTART_MAX_S = 60.0  # not a setting: the ceiling of this command's restart pa
 _EXTRACTOR_REFUSED = 78  # loom_extractor.__main__.EXIT_REFUSED_TO_START
 # How long a start waits for another start on the same directory to serve it.
 _OTHER_START_S = 600.0  # not a setting: a wait of one command-line run, not of serving
+# How many free ports a `--port 0` start tries, each lost to another process in turn.
+_PORT_PICKS = 3  # not a setting: a bound on this command's own retry
 
 
 def _running(url: str) -> dict[str, Any] | None:
@@ -158,6 +165,37 @@ def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+def _server_port(extractor: _Extractor | None) -> int:
+    """A free port for the server: not the extractor's, which is picked and not bound yet."""
+    while (port := _free_port()) == (extractor.port if extractor else 0):
+        pass
+    return port
+
+
+def _port_error(port: int) -> OSError | None:
+    """Why a server cannot listen on loopback `port` now (another process holds it),
+    or None when it can."""
+    with socket.socket() as probe:
+        # As the server binds: connections a server closed before it exited hold
+        # nothing. On Windows SO_REUSEADDR can take over another listener's port.
+        if not _WINDOWS:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+            probe.listen()
+        except OSError as exc:
+            return exc
+    return None
+
+
+def port_of(args: argparse.Namespace) -> int:
+    """The port a start asks for: `--port`, else a free one (0) for an ephemeral start
+    and `DEFAULT_PORT` for any other."""
+    if args.port is not None:
+        return int(args.port)
+    return 0 if getattr(args, "ephemeral", False) else DEFAULT_PORT
 
 
 def _local_alias(settings: Any) -> str | None:
@@ -319,7 +357,7 @@ def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
         signal.signal(signum, escalate)
     live = [p for p in children if p.poll() is None]
     if live:
-        print("\nStopping Loom Lite…", flush=True)
+        _say("\nStopping Loom Lite…")
     for p in live:
         if _WINDOWS and p.stdin is not None:
             p.stdin.close()
@@ -334,7 +372,26 @@ def _stop(procs: list[subprocess.Popen[bytes] | None]) -> None:
             p.wait()
 
 
+def _say(notice: str) -> None:
+    """Print a notice on the way out. Standard output can be a pipe the caller closed,
+    or that closed with the caller: a notice that cannot be written must not keep the
+    stop from reaching the children."""
+    try:
+        print(notice, flush=True)
+    except OSError:
+        # Python flushes what is buffered once more as it exits: point that nowhere.
+        with contextlib.suppress(OSError, ValueError), open(os.devnull, "w") as null:
+            os.dup2(null.fileno(), sys.stdout.fileno())
+
+
+# The termination signals that came. Python drops an exception raised where none can
+# propagate (a destructor, a garbage collection), so `_check_stop` looks here too.
+# A list, not an event: a handler can run inside another, where a lock is not free.
+_TERMINATED: list[int] = []
+
+
 def _interrupted(signum: int, frame: object) -> None:
+    _TERMINATED.append(signum)
     raise KeyboardInterrupt
 
 
@@ -389,7 +446,7 @@ def _already_running(data: Path) -> str | None:
 
 
 def _held_by_another_start(
-    data: Path, service_stop: Path | None = None
+    data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
 ) -> tuple[int | None, str | None]:
     """This directory's lock, or, while another `loom lite` holds it, the URL it
     serves once it does (None when it has not within `_OTHER_START_S`)."""
@@ -402,6 +459,7 @@ def _held_by_another_start(
     while time.monotonic() < deadline:
         if service_stop and service_stop.is_file():
             raise KeyboardInterrupt
+        _check_stdin(stop_on_stdin_close)
         if known := _already_running(data):
             return None, known
         if (fd := _lock(data)) is not None:  # that start ended without serving
@@ -410,16 +468,25 @@ def _held_by_another_start(
     return None, None
 
 
-def _server_env(settings: Any, data: Path, port: int) -> dict[str, str]:
+def _server_env(settings: Any, data: Path, *, ephemeral: bool = False) -> dict[str, str]:
+    """What every child on `data` runs under. The instance label is added where the port
+    is known (`_labelled`): a free port is picked as the server starts."""
     env = {**os.environ, "LOOM_STORAGE": "chdb", "LOOM_CHDB_PATH": str(data)}
     if _WINDOWS:
         # The server and the restore commands must read identical UTF-8 migration bytes.
         env.update(PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     env.setdefault("LOOM_ENV_FILE", str(data / SETTINGS_FILE))
-    env.setdefault("LOOM_INSTANCE_LABEL", f"lite:{port}")
     if settings.jwt_secret_is_dev_default():
         env["LOOM_JWT_SECRET"] = secret(data)
+    if ephemeral and "adoption_telemetry_enabled" not in settings.model_fields_set:
+        # Each new directory is a new installation to the adoption collector, and a
+        # test run is none: no report unless the environment or its settings file asks.
+        env["LOOM_ADOPTION_TELEMETRY_ENABLED"] = "false"
     return env
+
+
+def _labelled(env: dict[str, str], port: int) -> dict[str, str]:
+    return {"LOOM_INSTANCE_LABEL": f"lite:{port}", **env}
 
 
 def restore_cleanup(args: argparse.Namespace) -> int:
@@ -450,7 +517,7 @@ def restore_cleanup(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 2
-        env = _server_env(settings, data, args.port)
+        env = _labelled(_server_env(settings, data), port_of(args))
         cleanup = ["restore-cleanup", "--apply" if args.apply else "--dry-run"]
         for step in (["migrate"], cleanup):
             done = subprocess.run([sys.executable, "-m", "server.cli", *step], env=env, check=False)
@@ -497,15 +564,62 @@ def _configure_output() -> None:
 
 def run(args: argparse.Namespace) -> int:
     _configure_output()
+    if not getattr(args, "ephemeral", False):
+        return _start(args)
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, *_TERMINATION)}
+    scratch: tempfile.TemporaryDirectory[str] | None = None
+    try:
+        # A termination signal stops an ephemeral start while it fetches the model or
+        # waits for the server too, so its directory goes with it.
+        for signum in _TERMINATION:
+            signal.signal(signum, _interrupted)
+        scratch = tempfile.TemporaryDirectory(prefix="loom-lite-")  # 0700
+        return _start(argparse.Namespace(**{**vars(args), "path": scratch.name}))
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        _ignore_stop_signals()
+        if scratch is not None:
+            _remove(scratch)
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+        _TERMINATED.clear()
+
+
+def _ignore_stop_signals() -> None:
+    """Ignore Ctrl-C and the termination signals from here on, so a repeated stop
+    request leaves no half of an ephemeral directory behind. One that arrives while
+    they are being ignored raises here and is dropped; the instant on either side of
+    that stays open."""
+    while True:
+        try:
+            for signum in (signal.SIGINT, *_TERMINATION):
+                signal.signal(signum, signal.SIG_IGN)
+            return
+        except KeyboardInterrupt:
+            continue
+
+
+def _remove(scratch: tempfile.TemporaryDirectory[str]) -> None:
+    try:
+        # Read-only entries go too: a clone's pack files, which Windows does not
+        # unlink as they are, and the directories of a Go module cache.
+        scratch.cleanup()
+    except OSError as e:
+        print(f"! could not remove {scratch.name}: {e}", file=sys.stderr)
+
+
+def _start(args: argparse.Namespace) -> int:
     settings = _settings(args)
     if settings is None:
         return 2
-    url = f"http://127.0.0.1:{args.port}"
+    port = port_of(args)
     data = Path(settings.chdb_path).expanduser().resolve()
     _prepare_data(data)
     service_stop = getattr(args, "service_stop", None)
+    stop_on_stdin_close = getattr(args, "stop_on_stdin_close", False)
     try:
-        lock, known = _held_by_another_start(data, service_stop)
+        lock, known = _held_by_another_start(data, service_stop, stop_on_stdin_close)
     except KeyboardInterrupt:  # Ctrl-C while another start held the directory
         return 130
     if lock is None:
@@ -520,27 +634,28 @@ def run(args: argparse.Namespace) -> int:
         if known := _already_running(data):
             print(f"Loom Lite on {data} is already running at {known}")
             return 0
-        if _running(url) is not None:
+        if port and _running(f"http://127.0.0.1:{port}") is not None:
             print(
-                f"✗ port {args.port} is held by another Loom, not Loom Lite on {data}: pass --port",
+                f"✗ port {port} is held by another Loom, not Loom Lite on {data}: pass --port",
                 file=sys.stderr,
             )
             return 1
         if _WINDOWS:
             (data / "lite.stop").unlink(missing_ok=True)
-        env = _server_env(settings, data, args.port)
-        _check_stop(data, service_stop)
+        ready = _ready_file(args)
+        env = _server_env(settings, data, ephemeral=getattr(args, "ephemeral", False))
+        _check_stop(data, service_stop, stop_on_stdin_close)
         if not _fetch_model(settings, env, service_stop):
             print(
                 "✗ could not fetch the local embedding model; see the error above", file=sys.stderr
             )
             return 1
         extractor = _bundled_extractor(settings, data, env)
-        _check_stop(data, service_stop)
+        _check_stop(data, service_stop, stop_on_stdin_close)
         for signum in _TERMINATION:
             signal.signal(signum, _interrupted)
         try:
-            return _supervise(args, settings, data, env, extractor)
+            return _supervise(args, settings, data, env, extractor, port, ready)
         except KeyboardInterrupt:
             return 0
     except KeyboardInterrupt:  # Ctrl-C before a child started (the model fetch, say)
@@ -548,7 +663,40 @@ def run(args: argparse.Namespace) -> int:
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        _TERMINATED.clear()
         os.close(lock)
+
+
+def _ready_file(args: argparse.Namespace) -> Path | None:
+    """`--ready-file`, once the start holds its directory: the file an earlier start
+    left is removed, so from here on the file names this start or none. A file that
+    cannot be replaced, or a directory that takes no file, stops the start here
+    rather than once the server is up."""
+    named = getattr(args, "ready_file", None)
+    if not named:
+        return None
+    # Not resolved: a link at FILE is replaced, and what it points to is left alone.
+    ready = Path(named).expanduser().absolute()
+    try:
+        ready.unlink(missing_ok=True)
+        ready.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=ready.parent):
+            pass
+    except OSError as e:
+        raise SystemExit(f"✗ --ready-file {ready}: {e}") from None
+    return ready
+
+
+def _forget(ready: Path | None) -> None:
+    """Remove the ready file while it names this start: another start given the same
+    file has replaced it with its own."""
+    if ready is None:
+        return
+    try:
+        if json.loads(ready.read_text()).get("pid") == os.getpid():
+            ready.unlink()
+    except (OSError, ValueError, AttributeError):
+        pass  # gone, or another's
 
 
 def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
@@ -561,20 +709,72 @@ def _server_pid(server: subprocess.Popen[bytes], data: Path) -> int:
     return server.pid
 
 
-def _check_stop(data: Path, service_stop: Path | None = None) -> None:
+def _check_stop(
+    data: Path, service_stop: Path | None = None, stop_on_stdin_close: bool = False
+) -> None:
+    if _TERMINATED:  # a termination signal whose exception Python dropped
+        raise KeyboardInterrupt
     if _WINDOWS and ((data / "lite.stop").is_file() or (service_stop and service_stop.is_file())):
         raise KeyboardInterrupt  # Same shutdown path as a foreground Ctrl-C.
+    _check_stdin(stop_on_stdin_close)
+
+
+def _check_stdin(stop_on_stdin_close: bool) -> None:
+    """`--stop-on-stdin-close`: standard input at its end stops Lite as a foreground
+    Ctrl-C does. It is looked at where a start waits, never while it stops, so a pipe
+    closed after another stop request does not cut the drain short."""
+    if stop_on_stdin_close and _stdin_closed():
+        _say("Standard input closed (--stop-on-stdin-close).")
+        raise KeyboardInterrupt
+
+
+def _stdin_closed() -> bool:
+    """Whether standard input is at its end: the caller that held a pipe to it closed
+    the pipe or exited. A null device or a closed descriptor is at its end from the
+    first look. A terminal is at its end on Ctrl-D, and on Windows, where a console is
+    no pipe, from the first look."""
+    if sys.platform == "win32":
+        import win32api
+        import win32file
+        import win32pipe
+
+        try:
+            pipe = win32api.GetStdHandle(-10)  # STD_INPUT_HANDLE
+            # Peeked first: a read that waits can stall a child that inherits the handle.
+            written = win32pipe.PeekNamedPipe(pipe, 0)[1]
+            if written:
+                win32file.ReadFile(pipe, written)  # dropped, so the end shows behind it
+        except win32api.error:
+            return True
+        return False
+    import select
+
+    try:
+        # What a caller writes is read and dropped; an empty read is the end. One look
+        # reads up to 1 MiB, 16 times a pipe's usual size, so the end shows behind it.
+        for _ in range(16):
+            if not select.select([0], [], [], 0)[0]:
+                return False
+            if not os.read(0, 65536):
+                return True
+        return False
+    except OSError:
+        return True
 
 
 def _wait_until_serving(
-    server: subprocess.Popen[bytes], url: str, data: Path, service_stop: Path | None = None
+    server: subprocess.Popen[bytes],
+    url: str,
+    data: Path,
+    service_stop: Path | None = None,
+    stop_on_stdin_close: bool = False,
 ) -> dict[str, Any] | None:
     """The health body of `server` once it serves at `url`, or None when it exits
     first. Every `_PROGRESS_S` it says which required checks still fail."""
     started = said = time.monotonic()
     failing: list[str] = []
     while server.poll() is None:
-        _check_stop(data, service_stop)
+        _check_stop(data, service_stop, stop_on_stdin_close)
         body = _running(url)
         if body is not None and _is_process(body, _server_pid(server, data)):
             ready, failing = _readiness(url)
@@ -594,58 +794,88 @@ def _supervise(
     data: Path,
     env: dict[str, str],
     extractor: _Extractor | None,
+    named: int,
+    ready: Path | None,
 ) -> int:
-    """Run the children until the server exits, then stop them; the running file
-    names the server while it serves."""
-    url = f"http://127.0.0.1:{args.port}"
+    """Run the children until the server exits, then stop them; the running file, and
+    `ready` (the `--ready-file` copy of it, which also names the directory), name the
+    server while it serves. `named` is the port to serve; 0 takes a free one, picked
+    here, after the extractor's."""
     running = data / RUNNING_FILE
     # A fresh process: the settings this one loaded name no chDB.
-    serve = ["serve", "--host", "127.0.0.1", "--port", str(args.port)]
+    serve = ["serve", "--host", "127.0.0.1", "--port"]
     server: subprocess.Popen[bytes] | None = None
     wrote = False
     try:
         if extractor is not None:
             extractor.start()
         service_stop = getattr(args, "service_stop", None)
-        if _WINDOWS:
-            (data / "lite.pid").unlink(missing_ok=True)
-            if service_stop is not None:
-                serve[:0] = ["--service-dir", str(service_stop.parent)]
-        server = _child("server.cli", serve, env)
-        body = _wait_until_serving(server, url, data, service_stop)
+        stop_on_stdin_close = getattr(args, "stop_on_stdin_close", False)
+        if _WINDOWS and service_stop is not None:
+            serve[:0] = ["--service-dir", str(service_stop.parent)]
+        picks = _PORT_PICKS
+        while True:
+            port = named or _server_port(extractor)
+            url = f"http://127.0.0.1:{port}"
+            if _WINDOWS:
+                (data / "lite.pid").unlink(missing_ok=True)
+            server = _child("server.cli", [*serve, str(port)], _labelled(env, port))
+            body = _wait_until_serving(server, url, data, service_stop, stop_on_stdin_close)
+            # The server binds its port at the end of its boot, after the schema is
+            # applied: a picked port can go to another process first. Only the server
+            # starts again; the extractor has a port of its own.
+            if body is not None or named or _port_error(port) is None:
+                break
+            print(f"! port {port} went to another process as the server started", flush=True)
+            if not (picks := picks - 1):
+                break
         if body is None:
             return server.returncode or 1
         known = {
             "pid": os.getpid(),
             "server_pid": _server_pid(server, data),
-            "port": args.port,
+            "port": port,
             "url": url,
         }
         write_private(running, json.dumps(known))
         wrote = True
-        _banner(settings, url, body)
+        if ready is not None:
+            write_private(ready, json.dumps({**known, "path": str(data)}))
+        _banner(settings, url, body, ephemeral=getattr(args, "ephemeral", False))
         if args.open:
             import webbrowser
 
             webbrowser.open(f"{url}/")
-        while server.poll() is None:
-            _check_stop(data, service_stop)
-            if extractor is not None:
-                extractor.keep_up()
-            time.sleep(1.0)
-        return server.returncode
+        return _until_exit(server, extractor, data, service_stop, stop_on_stdin_close)
     finally:
         try:
             _stop([server, extractor.proc if extractor else None])
         finally:
             if wrote:
                 running.unlink(missing_ok=True)
+                _forget(ready)
             if _WINDOWS:
                 (data / "lite.pid").unlink(missing_ok=True)
                 (data / "lite.stop").unlink(missing_ok=True)
 
 
-def _banner(settings: Any, url: str, health: dict[str, Any]) -> None:
+def _until_exit(
+    server: subprocess.Popen[bytes],
+    extractor: _Extractor | None,
+    data: Path,
+    service_stop: Path | None,
+    stop_on_stdin_close: bool,
+) -> int:
+    """The exit code of `server`, once it exits; the extractor is kept up until then."""
+    while server.poll() is None:
+        _check_stop(data, service_stop, stop_on_stdin_close)
+        if extractor is not None:
+            extractor.keep_up()
+        time.sleep(1.0)
+    return server.returncode
+
+
+def _banner(settings: Any, url: str, health: dict[str, Any], *, ephemeral: bool = False) -> None:
     build_commit = str(health.get("build_commit") or "unknown")
     if not settings.auth_actually_required():
         print_connect(
@@ -665,8 +895,12 @@ def _banner(settings: Any, url: str, health: dict[str, Any]) -> None:
     live = settings if settings.auth_actually_required() else _held_assistant(settings, url)
     if live.assistant_enabled and live.assistant_provider == "local":
         print(_ask_ai(live.local_llm_base_url, live.assistant_model))
-    named = _env_file(Path(settings.chdb_path))
+    data = Path(settings.chdb_path)
+    # A directory made for this start holds no settings file of its own.
+    named = (os.environ.get("LOOM_ENV_FILE") or None) if ephemeral else _env_file(data)
     print(f"\n  Settings:   {named or 'no settings file'} (read at start)")
+    if ephemeral:
+        print(f"  Data:       {data} (removed when Loom Lite stops)")
     print("\n  Press Ctrl-C to stop.", flush=True)
 
 

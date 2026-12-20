@@ -493,7 +493,7 @@ _HEADS_HELD = (
     " OR EXISTS (SELECT 1 FROM loom.namespaces WHERE org = $1"
     f" AND {pg_registry.equals(pg_registry.folded('owner_email'), '$2')})"
     " OR EXISTS (SELECT 1 FROM loom.service_accounts WHERE org = $1"
-    " AND lower(created_by) = $2 AND revoked_at IS NULL)"
+    f" AND {pg_registry.folded('created_by')} = $2 AND revoked_at IS NULL)"
     " OR EXISTS (SELECT 1 FROM loom.tasks WHERE org = $1 AND lower(from_subject) = $2)"
 )
 

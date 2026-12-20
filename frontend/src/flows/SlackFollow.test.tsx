@@ -152,7 +152,12 @@ describe("adding a slack source that follows channels by name", () => {
   it("sends the follow item and adds it with no statement, since nothing is read yet", async () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addAnswer(dryRun));
     fillFollow("eng-*\nops-?");
-    expect(screen.getByRole("textbox", { name: "Channels (optional)" })).toHaveValue("");
+    const channels = screen.getByRole("textbox", { name: "Channels (optional)" });
+    expect(channels).toHaveValue("");
+    // The follow item takes one of the 50 items, so the help names the 49 left.
+    expect(document.getElementById(channels.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Links or ids, one per line; up to 49 beside the follow item. Link a channel, not a message.",
+    );
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     const add = screen.getByRole("button", { name: "Add source" });
     await waitFor(() => expect(add).toBeEnabled());

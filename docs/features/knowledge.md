@@ -306,6 +306,9 @@ operation.
   `loom call knowledge.catalog`; over MCP, through `loom_op`. Not in the dashboard yet.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
+- `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
+  `loom call collection.settings_set`; over MCP, through `loom_op`. Not in the dashboard
+  yet. It sets a collection's archive ([archived sources](#archived-sources)).
 - `knowledge.source.add` ([reference](../reference/operations/knowledge.md#knowledgesourceadd)):
   in the dashboard, Add a source; `loom knowledge source add`; `loom call knowledge.source.add`.
   Not served over MCP: its input carries a credential.
@@ -314,6 +317,13 @@ operation.
   window; `loom knowledge source update`; `loom call knowledge.source.update`. Over MCP an
   update that sends `confirm_channels`, `members_notified` or a new `optout_reaction` is
   refused: only a person gives them.
+- A source's declared upstream rate (`rate_budget` on `knowledge.source.add` and
+  `update`): in the dashboard, a source's **Rate…** in its row menu, and the declared
+  rate field of **Edit assignment** for a source assigned to a worker;
+  `loom knowledge source add` or `update` with `--declared-rps`, `--burst`, `--class-rps`
+  and `--no-rate-budget`; `loom call knowledge.source.update`. Its `rate` shows in the
+  Library's Rate column, `loom knowledge source inspect` and `knowledge.catalog`
+  ([a source's upstream rate](#a-sources-upstream-rate)).
 - A Slack source's follow item: `loom knowledge source add --item-json` or
   `loom knowledge source update --item-json` with
   `{"type": "follow", "include": [...], "exclude": [...]}`, which takes no attestation;
@@ -1681,6 +1691,78 @@ request checks the holds again. The design,
 including the preview hash and the pass, is in
 [source governance](../architecture/source-governance.md).
 
+### A source's upstream rate
+
+Every request a source's client sends draws from its credential's
+[upstream budget](../architecture/upstream-budgets.md): each kind of request runs at the
+upstream's documented rate, else at a rate learned from its answers. A namespace admin
+may declare the rate instead, when the upstream's real limit for this credential is lower
+than documented or the credential serves other callers too:
+
+```bash
+loom knowledge source update --namespace team-docs --name wiki --declared-rps 2
+loom knowledge source update --namespace team-chat --name chat \
+  --declared-rps 0.5 --class-rps conversations.history=0.8
+loom knowledge source update --namespace team-docs --name wiki --no-rate-budget
+```
+
+`rate_budget` holds `declared_rps`, the requests a second of every kind of request the
+source's client sends; `burst`, how many may go back to back; and `classes`, a rate per
+method class of the kind's client, which a chat source's client has one of per method. A
+class `classes` names runs at its own rate, and every other at `declared_rps`, else at
+its documented rate, for every request the source sends: its sync turns, the ops on it,
+its live search legs and the probes of the add that sets it. Each rate is 0.01 to
+10,000 requests a second. A request holds the budget back 1/rate seconds, so after a rate
+is raised or cleared, the requests sent at the lower one still delay the next by up to
+burst/rate seconds, 100 at most. A `burst` needs `declared_rps` or `classes` beside it,
+and is at most 100 times the lowest of those rates: 1 at 0.01 a second, 50 at 0.5 (both
+refused with `reason` `rate_budget`). An update sends it with
+no other change (`reason` `rate_alone`); `{}` clears it, and a value the source already
+holds writes nothing. Setting it needs admin on
+the namespace: a writer is refused 403 `AUTH_INSUFFICIENT` with "rate_budget is set by a
+namespace administrator". A connected source's rate paces its owner's account connection,
+which their sources in every namespace and their live searches share, so only its owner
+sets it; another admin is refused `CONNECTION_UNAVAILABLE`, as for the source's other
+owner-only changes. A crawl source takes none, since its fetches follow its crawl
+options. A source assigned to a worker subject takes it alone or beside `paused`, as
+`declared_rps` and `burst`, with `classes` naming only `default`; it is kept in the
+source's sync state, outside the assignment, and inspect shows it, but its worker sends
+its own requests, which draw on no budget of Loom's, so the stored rate paces none of
+them.
+
+The op stores `rate_budget` whole, so a call that sends `declared_rps` alone drops a stored
+`burst` and `classes`. `loom knowledge source update` reads the stored rate through
+inspect first and changes only what its flags name: `--declared-rps` and `--burst` replace
+their own value and keep the rest, and each `--class-rps` sets its class and keeps the
+other classes. `--no-rate-budget` clears the rate, its burst and every class rate; to drop
+one class rate or the burst, clear the rate, then declare again what stays. When inspect
+shows the caller no `rate_budget`, the command sends nothing.
+
+A namespace admin reads each source's budget as `rate` on `knowledge.source.list`,
+`knowledge.source.inspect` (with the stored `rate_budget`) and `knowledge.catalog`. A
+connected source's budget is its owner's account connection's, drawn by their sources in
+every namespace and by their live searches: only an admin who owns the source reads it
+and its `rate_budget`, on the list and inspect, and no card carries it. Another admin
+reads neither, and its Rate column reads "—":
+
+| Field              | Meaning                                                                                                     |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `state`            | `paused`, `throttled` (a rate limit in the last 24 hours), `ok`, or `unknown` before the first request      |
+| `declared_rps`     | the declared rate, an admin's or the upstream's documented one, the lowest over the source's method classes |
+| `learned_rps`      | the rate learned from the upstream's rate limits; null for none                                             |
+| `rate_rps`         | the rate the budget lets out now                                                                            |
+| `paused_until`     | when the budget lets the next request out, to the second; empty when not paused                             |
+| `rate_limited_24h` | rate-limit answers in the last 24 hours                                                                     |
+
+`paused_until` is the instant the source's sync status names for a turn that ended
+`rate_limited`, so the Library row, the card and the status read the same time. In the
+dashboard the Sources table shows a namespace admin a Rate column: "Paused until" with
+that time, "Throttled · 2 in 24 h", the learned or declared rate such as "0.83 req/s",
+or the current rate marked "(not declared)", with a tip that names the limit. Anyone
+else reads no `rate` and causes no budget read. When the budget store does not answer,
+`rate` is left out of a list entry and of inspect, a card's `rate` is null, and the
+answer notes `rate_unread`.
+
 ### Source cards
 
 A namespace admin describes a source for the people and agents who choose where to look:
@@ -1697,6 +1779,8 @@ questions the source answers, which Loom runs to check the card still holds
 | `item_tags`         | 8 tags each, by item key; only `channel:` items take tags | `[]` removes one item's  |
 | `authority`         | `primary`, `authoritative`, `corroborating` or `unrated`  | `unrated` is the default |
 | `examples`          | 5 examples, each a question with its tags and fields      | `[]` clears them         |
+| `archived_on`       | a date ([archived sources](#archived-sources))            | `''` clears it           |
+| `preferred_sources` | 8 sources, each `name` or `namespace/name`                | `[]` clears them         |
 
 A card holds at most 2,100 item descriptions and 2,100 tagged items. An item key is
 `<type>:<id>`: the type 1-31 of `a-z`, `0-9`, `_` and `-`, starting with a letter, and an
@@ -1901,17 +1985,19 @@ it is read and how current it is. An agent reads it to choose where to search.
 - `namespace`, and up to 20 more `namespaces`: one the caller cannot read is left out
   and named nowhere, as one that does not exist. `sources` and `kinds` keep only the
   sources named. `fields` fills only the optional parts it lists (`items`, `mode`,
-  `capabilities`, `clocks`, `data_sets`, `card_lint`, `probe`, and parts later releases
-  fill), and a part left out is not read. `include_items: false` lists no items. `lint`
-  adds the stored card's findings for a namespace admin; from anyone else it is named in
-  `ignored_args`.
+  `capabilities`, `clocks`, `data_sets`, `card_lint`, `probe`, `rate`, and parts later
+  releases fill), and a part left out is not read. `include_items: false` lists no items.
+  `lint` adds the stored card's findings for a namespace admin; from anyone else it is
+  named in `ignored_args`.
 - Each card names the source, its namespace and kind, its `engine` (`native` or
   `worker`), what kind of `owner` its copies have (`namespace`, `person` or `worker`,
   never who), its `state` as a read's coverage names it, the card's `description`,
   `tags` and `authority`, the copies the caller may read (`documents`), the tag prefixes
   its copies carry (`facet_prefixes`, which `tags` filters on), `mode` and
   `quality_tier`, each capability word's state, its data sets, its `clocks` and its
-  items. Nothing of a source's configuration or credential is in it.
+  items. Nothing of a source's configuration or credential is in it. A namespace admin's
+  card also holds the source's `rate`, its [upstream budget](#a-sources-upstream-rate)
+  as the Library row shows it, except a connected source's; anyone else's holds null.
 - Items come described first by name, then by documents, then by name. An item answers
   its key, name, follow state, confirmation, listing state, description and tags, its
   copies' count and date range, and `content_state` (`behind` past the content bound). A
@@ -1943,7 +2029,7 @@ every caller on a deployment that does not require sign-in.
 
 | Clock             | Its evidence                                                              | Past its bound                                                                                  |
 | ----------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `content`         | the last complete turn, else the last sync; a worker's last verified turn | `behind`, after three sync intervals                                                            |
+| `content`         | the last complete turn, else the last sync; a worker's last verified turn | `behind`, after `knowledge_source_age_objective_factor` sync intervals (3 by default)           |
 | `permissions`     | a mirrored source's last complete access listing                          | `withheld`, after `knowledge_source_acl_stale_seconds`: its copies are served to no one         |
 | `discoverability` | none yet                                                                  | `not_applicable`                                                                                |
 | `deletion`        | the last complete listing; a worker's last verified turn                  | `behind`, or `withheld` for mirrored and worker copies, which are held back by their own bounds |
@@ -1970,6 +2056,71 @@ sources' states or catalogue rows could not be read, `cards_unread` when their c
 not be read and the cards answer without a description or tags, and `hits` when the
 catalogue rows passed the bound one read returns and the sources it may have cut answer no
 item and no count.
+
+### Archived sources
+
+A namespace admin marks a source archived from a date when another source replaces it, and
+names the sources that replace it. Archiving stops no sync: the source's copies stay
+current and searchable, and each hit of one says the source is archived. An archive holds
+from its date (UTC) on, so a later date archives nothing until that day: until then the
+hits read `current`, and the card's `lifecycle` has the `status` `current` with the date.
+
+- `knowledge.source.update` (or `.add`) takes `archived_on`, a date (`''` clears it), and
+  `preferred_sources`, up to 8 entries, which replace the stored list (`[]` clears it). A
+  bare `name`, or the source's own `namespace/name`, must be an active source of the same
+  namespace and is stored as the bare name; an entry of another namespace is not checked,
+  since whether it exists depends on who reads it. A list that names the source itself is
+  refused. Both are card fields ([source cards](#source-cards)), and go in a call of their
+  own.
+- A whole namespace is archived through `namespace.register`, or for a collection through
+  `collection.settings_set`, with `archived_on`, `preferred_namespaces` (up to 8) and
+  `archived_down_rank_factor` (0 to 1; null uses the deployment's
+  `search_archived_down_rank_factor`, 0.5 by default). A field left out keeps what is
+  stored. An explicit null clears `archived_on` and `archived_down_rank_factor`, and
+  keeps the stored `preferred_namespaces`, which `[]` clears. These fields are written
+  once every replica runs the migration that adds them: until then the call answers
+  `503 OVERLOADED` with `reason` `rollout_incomplete` and a 30-second retry, and writes
+  nothing.
+
+A hit of an archived source, or of any source of an archived namespace, carries in
+`use_guidance.lifecycle` the `status` `archived`, the `archived_on` date and `preferred`,
+the replacements as `namespace/name` for a source and `namespace` for a namespace, with
+the reason `source_archived` and the next step `recheck_source`. When a source and its
+namespace are both archived, the hit names the earlier date and both lists. A document a
+newer document replaced reads `superseded`, and any other document `current`.
+`preferred` names only what the reader can read: a replacement in a namespace the reader
+does not reach is left out, checked on every call, so a reader who loses access stops
+seeing it at once. The catalogue card (`lifecycle`), the card of `knowledge.source.list`
+and `.inspect`, `namespace.get` and `collection.list` filter the stored list the same way.
+
+`knowledge.search` and `search.query` take `lifecycle`:
+
+| Value              | What the archived hits do                                                                                                                                                  |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `include`          | Keep their rank (the default).                                                                                                                                             |
+| `down_rank`        | Each archived hit's score is multiplied by its namespace's factor after any rerank, so a reranker cannot lift it again; `applied` names the factor and where it came from. |
+| `exclude_archived` | Left out before the rerank and counted, among the ranked hits rather than the page, in `coverage.trimmed.archived`; `coverage.complete` does not change.                   |
+
+Under `namespace_scope: "all_mine"`, `down_rank` and `exclude_archived` search every
+namespace in one pass rather than private first, so a close archived hit never leaves the
+public namespaces that replace it unread.
+A `down_rank` with `order: "recent"` is served as `include` and named in `applied`, as is
+any option other than `include` on a search for another time. When the archives cannot be
+read, the hits are served unlabelled, the option is served as `include` with the reason
+`lifecycle_unread` in `applied`, and the answer is never complete-and-excluded. The
+archives are read on every search, with no cache, so an admin's change shows on the next
+one. `lifecycle` is hidden from the `loom_search` MCP tool's schema and served when sent.
+In the dashboard, a Library search hit of an archived source shows an **Archived** badge
+whose tooltip names the date and the replacements, and the source's details hold an
+**Archive** section that sets both, sending only the field that changed. Its list shows
+only the replacements the admin can read, so saving a changed list drops a replacement
+in a namespace the admin cannot read; changing only the date keeps the stored list. A
+server a release behind that ignored the fields is shown as not applied.
+`loom knowledge source list` notes each archived source as
+`<name>: archived on <date>; use <namespace/name>, ...`, and one whose date is still
+ahead as `<name>: archives on <date>`. `loom knowledge source update --archived-on <date>
+--preferred <name>` sets them and prints the same line; `--archived-on ""` clears the
+date and prints `archived: no`, and `--preferred ""` clears the list.
 
 ### Excluding documents from a source
 
@@ -3347,6 +3498,7 @@ an exact-key leg, and fuses them by reciprocal rank:
 | `top_k`             | `5`         | 1–100.                                                                                                                                                                                                                                           |
 | `rerank`            | `""`        | Reranker for the fused head; `""` = the deployment default, `"none"` = off.                                                                                                                                                                      |
 | `brute_force`       | `false`     | Rank this request by brute force even where a namespace's vector index is on: slower, highest recall ([how the vector leg was ranked](#how-the-vector-leg-was-ranked)).                                                                          |
+| `lifecycle`         | `include`   | How hits of archived sources and namespaces rank: `include` keeps their rank, `down_rank` lowers it by a factor, `exclude_archived` leaves them out ([archived sources](#archived-sources)).                                                     |
 
 Each hit carries `source_uri`, `chunk_idx`, `content`, `section` (the breadcrumb as
 text) and `section_path`, `similarity`, `lexical_score`, `score` (the fused rank in
@@ -3459,10 +3611,13 @@ The answer gains a `live` section. Its `results` are the sources' hits (`id`, `t
 `url`, `provider`, an excerpt in `content` and the `source` the request named), and
 Loom stores none of them. Its `sources` hold one outcome per named source, in the
 request's order: `searched` with its count of `hits`, `skipped`, `cut_off`,
-`unavailable` or `not_found`, with a `reason` where one applies. A source that had
-nothing reads `searched` with `hits: 0`, one that ran out of time reads `cut_off` with
-`time`, and one that got no slot among the org's live legs in time reads `skipped` with
-`limit` ([live broker](../architecture/live-broker.md#in-flight-shares)). A source's
+`unavailable`, `rate_limited` or `not_found`, with a `reason` where one applies. A
+source that had nothing reads `searched` with `hits: 0`, one that ran out of time reads
+`cut_off` with `time`, and one that got no slot among the org's live legs in time reads
+`skipped` with `limit` ([live broker](../architecture/live-broker.md#in-flight-shares)).
+One whose [upstream budget](../architecture/upstream-budgets.md) refused the call, or
+whose upstream answered with a rate limit, reads `rate_limited`, never `searched` with
+no hits; the next search asks it again. A source's
 namespace must be one the request reads, so name it in `namespaces` when it is not the
 addressed one. The filters on stored chunks (`tags`,
 the date and time fields, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
@@ -3978,6 +4133,8 @@ tools), up to `LOOM_KNOWLEDGE_SEARCH_MAX_NAMESPACES` (default 10,000) besides th
 addressed one; the rest come back in `namespaces_skipped`. The addressed namespace and
 the private ones are searched first, whatever the addressed one's visibility; public team
 namespaces are searched only when no hit in that first pass reaches a similarity of 0.30.
+A search ordered by date, or with a `lifecycle` other than `include`
+([archived sources](#archived-sources)), reads every namespace in one pass.
 
 **A collection and the collections inside it.** Under `this`, a search addressed to a
 [collection](../architecture/sharing.md) also reads the collections inside it that the
@@ -5805,7 +5962,10 @@ runs takes the copy back before the delete and answers `erased`: an `erased` doc
 always still where it was. A meeting or chat moved into a namespace with speaker
 suppression entries gets the entries applied to its turn map; one whose text or title they
 would change answers `suppressed`, and one a legal hold there covers moves whole, with a
-wait row for the hold's release. The SDKs retry `knowledge.move` after a lost answer with the same
+wait row for the hold's release. A meeting moved into a namespace with an
+[attribution opt-out list](namespaces-and-sharing.md#attribution-opt-out) moves as it is
+and is rewritten right after the call, each listed person's turns read as `Participant`.
+The SDKs retry `knowledge.move` after a lost answer with the same
 Idempotency-Key, and the server replays the first answer; a retry without the key, or one
 the replay cache cannot answer under the ClickHouse authority, runs the move again, and a
 document that moved the first time answers `not_found`. Under the Postgres authority each of
