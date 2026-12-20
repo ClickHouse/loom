@@ -696,59 +696,70 @@ async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, 
 
 
 @pytest.mark.parametrize(
-    "option",
+    ("column", "owners", "passes", "more"),
     [
-        "on the table alone",
-        "on the column, through a role the cascade takes it from",
-        "on the table, through another role down the chain",
+        pytest.param(" (org)", [], [], [], id="on the table alone"),
+        pytest.param(
+            " (org)",
+            [
+                "GRANT SELECT (org) ON {table} TO {role} WITH GRANT OPTION",
+                "GRANT {via} TO {other}",
+            ],
+            ["GRANT SELECT (org) ON {table} TO {via} WITH GRANT OPTION"],
+            [
+                "table column {table}.org: SELECT WITH GRANT OPTION to {role} granted by {me}",
+                "table column {table}.org: SELECT WITH GRANT OPTION to {via} granted by {role}",
+            ],
+            id="on the column, through a role the cascade takes it from",
+        ),
+        pytest.param(
+            "",
+            ["GRANT {via} TO {other}"],
+            # Second in the table's ACL, so the cascade checks the other role while this
+            # grantee still holds the option, and leaves the other role's grant.
+            ["GRANT SELECT ON {table} TO {via} WITH GRANT OPTION"],
+            ["table {table}: SELECT WITH GRANT OPTION to {via} granted by {role}"],
+            id="on the table, through another role down the chain",
+        ),
     ],
 )
 async def test_a_grant_down_a_chain_the_role_started_is_left_to_an_admin(
-    ch: Any, option: str
+    ch: Any, column: str, owners: list[str], passes: list[str], more: list[str]
 ) -> None:
     """On any relation of schema loom, the setup's cascade takes the table grants of a role
     the surface's role passed its option to, and leaves that role's column grants, also when
     the role holds the column's option through a role whose option the cascade takes. When
-    the role holds the option through another role down the chain too, the order of the ACL
-    decides what the cascade leaves. The doctor names such a grant with its grantor before
-    `loom migrate` runs, and once the grantor revokes it the surface opens with no grant from
-    the chain left."""
+    the role has the privileges of another role down the chain that loses the option too,
+    the cascade may leave it the option. The doctor names such a grant with its grantor
+    before `loom migrate` runs, and once the grantor revokes it the surface opens with no
+    grant from the chain left."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role, me = await _names()
     suffix = uuid.uuid4().hex[:12]
     other, via = f"loom_test_grantee_{suffix}", f"loom_test_via_{suffix}"
     table = "loom.namespaces"
-    column = "" if option == "on the table, through another role down the chain" else " (org)"
+    names = {"table": table, "role": role, "me": me, "other": other, "via": via}
     on = f"table column {table}.org" if column else f"table {table}"
     public = f"{on}: SELECT to PUBLIC granted by {other}"
     lines = [
         f"table {table}: SELECT WITH GRANT OPTION to {role} granted by {me}",
         f"table {table}: SELECT WITH GRANT OPTION to {other} granted by {role}",
         public,
+        *(line.format(**names) for line in more),
     ]
-    if option == "on the column, through a role the cascade takes it from":
-        lines += [
-            f"table column {table}.org: SELECT WITH GRANT OPTION to {role} granted by {me}",
-            f"table column {table}.org: SELECT WITH GRANT OPTION to {via} granted by {role}",
-        ]
-    if option == "on the table, through another role down the chain":
-        lines.append(f"table {table}: SELECT WITH GRANT OPTION to {via} granted by {role}")
     found = _found(role, lines, [public])
     async with pg.dedicated() as conn:
         await conn.execute(f"CREATE ROLE {other} NOLOGIN")
         await conn.execute(f"CREATE ROLE {via} NOLOGIN")
         await conn.execute(f"GRANT USAGE ON SCHEMA loom TO {other}")
         await conn.execute(f"GRANT SELECT ON {table} TO {role} WITH GRANT OPTION")
-        if option == "on the column, through a role the cascade takes it from":
-            await conn.execute(f"GRANT SELECT (org) ON {table} TO {role} WITH GRANT OPTION")
+        for statement in owners:
+            await conn.execute(statement.format(**names))
         async with conn.transaction():
             await conn.execute(f"SET LOCAL ROLE {role}")
             await conn.execute(f"GRANT SELECT ON {table} TO {other} WITH GRANT OPTION")
-            if option != "on the table alone":
-                # Second in the ACL: the order in which the cascade leaves the other's grant.
-                await conn.execute(f"GRANT SELECT{column} ON {table} TO {via} WITH GRANT OPTION")
-        if option != "on the table alone":
-            await conn.execute(f"GRANT {via} TO {other}")
+            for statement in passes:
+                await conn.execute(statement.format(**names))
         async with conn.transaction():
             await conn.execute(f"SET LOCAL ROLE {other}")
             await conn.execute(f"GRANT SELECT{column} ON {table} TO PUBLIC")

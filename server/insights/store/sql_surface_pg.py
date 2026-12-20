@@ -28,12 +28,14 @@ FROM pg_roles WHERE rolname = $1
 # keeps it when it has the privileges of the owner, or of a role, itself included, that
 # holds the option from a grantor outside the chain or from a held role; the role $1 loses
 # its own option first, so it does not count. A lost role that has the privileges of
-# another lost role holding the option is `unsure`: the cascade leaves it the option or not
-# by the order of the ACL, so its grants are marked held, which leaves them to an admin. The
-# cascade runs in each ACL alone, so it leaves the column grants of a role that loses the
-# option on the table, unless the role has the privileges of a role that keeps the option
-# on the column. An object is named by pg_identify_object's identity, which qualifies a
-# name whatever the search_path.
+# another lost role holding the option is `unsure`: the other may still hold it when the
+# cascade checks the first, by the order of the ACL or because it holds the option from the
+# first, so the first's grants are marked held, which leaves them to an admin. `kept` is
+# each role but $1 holding an option the cascade leaves it. The cascade runs in each ACL
+# alone, so it leaves the column grants of a role that loses the option on the table and
+# holds none on the column. Such a grant is an entry unless the role has the privileges of
+# a role in `kept` on the column. An object is named by pg_identify_object's identity,
+# which qualifies a name whatever the search_path.
 _ENTRIES = """
 WITH RECURSIVE me AS (
   SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
@@ -84,6 +86,10 @@ WITH RECURSIVE me AS (
   SELECT p.* FROM lost p JOIN acl a USING (classid, objid, objsubid, privilege_type)
   WHERE a.is_grantable AND a.grantee <> p.grantee AND pg_has_role(p.grantee, a.grantee, 'USAGE')
     AND (classid, objid, objsubid, privilege_type, a.grantee) IN (SELECT * FROM lost)
+), kept AS (
+  SELECT classid, objid, objsubid, privilege_type, grantee FROM acl, me
+  WHERE is_grantable AND grantee <> me.oid
+  EXCEPT SELECT * FROM lost
 ), chosen AS (
   SELECT acl.* FROM acl, me, here
   WHERE (me.oid IN (grantee, grantor)
@@ -91,13 +97,10 @@ WITH RECURSIVE me AS (
          OR (classid, objid, objsubid, privilege_type, grantor) IN (SELECT * FROM lost)
          OR (objsubid > 0 AND (classid, objid, 0, privilege_type, grantor) IN (SELECT * FROM lost)
              AND NOT EXISTS (
-               SELECT FROM acl c
-               WHERE (c.classid, c.objid, c.objsubid, c.privilege_type)
+               SELECT FROM kept k
+               WHERE (k.classid, k.objid, k.objsubid, k.privilege_type)
                      = (acl.classid, acl.objid, acl.objsubid, acl.privilege_type)
-                 AND c.is_grantable AND c.grantee <> me.oid
-                 AND pg_has_role(acl.grantor, c.grantee, 'USAGE')
-                 AND (c.classid, c.objid, c.objsubid, c.privilege_type, c.grantee)
-                     NOT IN (SELECT * FROM lost))))
+                 AND pg_has_role(acl.grantor, k.grantee, 'USAGE'))))
     AND NOT (classid = 'pg_database'::regclass AND objid = here.oid
              AND grantee = me.oid AND privilege_type = 'CONNECT' AND NOT is_grantable)
 )

@@ -207,12 +207,13 @@ class Entry(NamedTuple):
     # A column grant whose grantor holds no grant option for it: Postgres refuses the
     # grantor's own revoke of it.
     orphan: bool = False
-    # The grantor is a chain grantee that keeps, or may keep, this privilege's option in this
-    # ACL through the setup's cascade. It keeps it when it has the privileges of the owner,
-    # or of a role, itself included, that holds the option from a grantor outside the chain
-    # or from a chain grantee that keeps it; the surface role loses its option first. It may
-    # keep it when it has the privileges of another chain grantee holding the option, as the
-    # ACL's order decides.
+    # The grantor is a chain grantee that keeps, or may keep, this privilege's option in
+    # this ACL through the setup's cascade. It keeps it when it has the privileges of the
+    # owner, or of a role, itself included, that holds the option from a grantor outside
+    # the chain or from a chain grantee that keeps it; the surface role loses its option
+    # first. Failing that, it may keep it when it has the privileges of another chain
+    # grantee that loses the option too, which may still hold it when the cascade checks
+    # the grantor.
     held: bool = False
 
     def line(self) -> str:

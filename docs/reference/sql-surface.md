@@ -462,19 +462,20 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   through such an option in the same ACL, down the chain. The cascade leaves a role the
   option when the role has the owner's privileges, or when it, or a role whose privileges it
   has, holds the option by grants that do not start at the surface's role, which loses its
-  own option first. When a role down the chain has the privileges of another role down the
-  chain that holds the option, the order of the ACL decides whether it keeps its option, so
-  its grants are left to an admin. A column grant made through an option on its table stays.
-  Postgres refuses these revokes on a relation of schema `loom` that Loom's role neither
-  owns nor holds a privilege on, so the setup names such a relation and the `GRANT SELECT`
-  that lets them run. The doctor names `loom migrate` only when those revokes take back
-  every entry and Loom's role may set the role up. Otherwise the setup refuses the role
-  before it alters it, so a superuser role is refused rather than failing on Postgres's
-  error, and both name the entries an admin removes first. A grant is revoked by its
-  grantor. A column grant whose grantor no longer holds its grant option, which a revoke of
-  the option on the table leaves, the table's owner takes by granting the grantor the
-  privilege on the column `WITH GRANT OPTION`, then revoking it from the grantor with
-  `CASCADE`. An admin fixes every difference in an admin's role, which Loom never alters.
+  own option first. When a role that loses the option by that rule has the privileges of
+  another role down the chain that loses it too, the other may still hold the option when
+  the cascade checks the first, which then keeps it, so the first role's grants are left to
+  an admin. A column grant made through an option on its table stays. Postgres refuses these
+  revokes on a relation of schema `loom` that Loom's role neither owns nor holds a privilege
+  on, so the setup names such a relation and the `GRANT SELECT` that lets them run. The
+  doctor names `loom migrate` only when those revokes take back every entry and Loom's role
+  may set the role up. Otherwise the setup refuses the role before it alters it, so a
+  superuser role is refused rather than failing on Postgres's error, and both name the
+  entries an admin removes first. A grant is revoked by its grantor. A column grant whose
+  grantor no longer holds its grant option, which a revoke of the option on the table
+  leaves, the table's owner takes by granting the grantor the privilege on the column
+  `WITH GRANT OPTION`, then revoking it from the grantor with `CASCADE`. An admin fixes
+  every difference in an admin's role, which Loom never alters.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper
