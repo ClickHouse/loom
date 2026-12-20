@@ -536,8 +536,9 @@ async def _carry(
     owe what the base's owe: the dependents queue, the record of the dependents steps owed,
     and the extractor stamps with the migration's cursor (the copied files up to `through`
     are at the running extractor, the rest are not). `left_out` joins that record and
-    `unbound` the queue, which keeps the files of `tree` only. A row a previous try carried and the base no longer holds is
-    cleared. Returns why the branch takes the full build when the queue has no room."""
+    `unbound` the queue, which keeps the files of `tree` only. A row a previous try carried
+    and the base no longer holds is cleared. Returns why the branch takes the full build
+    when the queue has no room."""
     from server.code.app.index.dependents import PENDING_KEY, owe, read_pending, write_pending
 
     org, ns = cfg.org, cfg.namespace
