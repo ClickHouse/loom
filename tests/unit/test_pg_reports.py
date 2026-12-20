@@ -148,8 +148,8 @@ def test_a_row_round_trips_as_clickhouse_answers_it() -> None:
         remove_what="my_words",
         resolution_action=action,
     )
-    values = pg_reports._values(row)
-    stored = dict(zip(pg_reports._STORED, values, strict=True))
+    values = pg_reports.HEADS.values(row)
+    stored = dict(zip(pg_reports.HEADS.stored, values, strict=True))
     # The words are JSON text; search and the action are stored as the writer gave them.
     assert stored["problem"] == json.dumps("nul \x00 here") and "\x00" not in stored["problem"]
     assert stored["suggested_correction"] == '""'
@@ -159,7 +159,7 @@ def test_a_row_round_trips_as_clickhouse_answers_it() -> None:
     # Cut to the millisecond, as DateTime64(3) holds it.
     assert stored["created_at"].microsecond == 678_000 and stored["created_at"].tzinfo
     # A read selects the ClickHouse columns, never the keys.
-    back = pg_reports._out({c: stored[c] for c in rules.COLUMNS})
+    back = pg_reports.HEADS.out({c: stored[c] for c in rules.COLUMNS})
     assert back == {**row, "created_at": NOW.replace(microsecond=678_000)} | {
         "updated_at": NOW.replace(microsecond=678_000)
     }
@@ -186,12 +186,12 @@ def test_words_postgres_cannot_store_as_text_are_written() -> None:
     row = _row(problem="\x00 é字", reason="\ud800 é")
     pg_reports.refuse_unstorable(row)
     assert pg_reports.copyable(row)
-    stored = dict(zip(pg_reports._STORED, pg_reports._values(row), strict=True))
+    stored = dict(zip(pg_reports.HEADS.stored, pg_reports.HEADS.values(row), strict=True))
     # A NUL is escaped and the rest kept in UTF-8. Words with a lone surrogate are stored
     # ASCII-escaped, as UTF-8 cannot encode it.
     assert stored["problem"] == '"\\u0000 é字"' and not pg.unstorable(stored["problem"])
     assert stored["reason"] == '"\\ud800 \\u00e9"' and not pg.unstorable(stored["reason"])
-    back = pg_reports._out(stored)
+    back = pg_reports.HEADS.out(stored)
     assert (back["problem"], back["reason"]) == ("\x00 é字", "\ud800 é")
 
 
@@ -199,9 +199,10 @@ def test_words_keep_their_utf8() -> None:
     """Text Postgres stores is not escaped, so it costs its UTF-8 bytes in a page and a
     TOAST value and reads as itself from psql."""
     words = "é 字 😀 \n"
-    stored = dict(zip(pg_reports._STORED, pg_reports._values(_row(problem=words)), strict=True))
+    values = pg_reports.HEADS.values(_row(problem=words))
+    stored = dict(zip(pg_reports.HEADS.stored, values, strict=True))
     assert stored["problem"] == '"é 字 😀 \\n"'
-    assert pg_reports._out(stored)["problem"] == words
+    assert pg_reports.HEADS.out(stored)["problem"] == words
 
 
 def test_a_count_past_bigint_is_refused_and_not_copied() -> None:
@@ -214,9 +215,9 @@ def test_a_count_past_bigint_is_refused_and_not_copied() -> None:
 
 
 def test_an_update_binds_every_column_and_matches_the_version_read() -> None:
-    sql = pg_reports._UPDATE_AT_VERSION
-    n = len(pg_reports._STORED)
-    for i, column in enumerate(pg_reports._STORED):
+    sql = pg_reports.HEADS.update_sql
+    n = len(pg_reports.HEADS.stored)
+    for i, column in enumerate(pg_reports.HEADS.stored):
         if column not in pg_reports.KEY:
             assert f"{column} = ${i + 1}," in sql or f"{column} = ${i + 1} WHERE" in sql
     assert sql.endswith(
@@ -547,8 +548,9 @@ def test_the_copy_pages_by_rows_and_bytes_and_leaves_what_postgres_cannot_hold(
         conn = _CopyConn()
         assert page.insert is not None and asyncio.run(page.insert(conn)) == 1
         [(sql, args)] = conn.sent
-        assert sql == pg_reports._COPY and args[pg_reports._STORED.index("report_id")] == ["r1"]
-        assert json.loads(args[pg_reports._STORED.index("problem")][0]) == "a\x00b"
+        stored = pg_reports.HEADS.stored
+        assert sql == pg_reports.HEADS.copy_sql and args[stored.index("report_id")] == ["r1"]
+        assert json.loads(args[stored.index("problem")][0]) == "a\x00b"
         end = asyncio.run(step.page(page.last))
         assert end == mode_steps.Page(None, None) and asked[-1] == ("keys", ("o", "ns", "r2"))
     assert [r.getMessage() for r in caplog.records] == [
