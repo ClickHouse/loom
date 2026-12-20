@@ -183,6 +183,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         (
             "knowledge.source.add",
             "knowledge.source.update",
+            "knowledge.source.set_retention",
             "knowledge.source.check",
             "knowledge.source.rotate",
             "knowledge.source.sync_now",
