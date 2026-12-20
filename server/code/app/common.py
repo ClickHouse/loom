@@ -5,11 +5,10 @@ code plane's span helpers live in `server.code.app.spans`."""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, TypedDict
@@ -234,8 +233,8 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
 
 
 async def seeding(org: str, ns: str) -> bool:
-    """Whether `ns` holds rows a build from a base has copied and not yet published:
-    its seed document is past `choose` (`seed_state.UNPUBLISHED`) and it has no `git_head`."""
+    """Whether `ns` is being built from a base: its seed document is at `choose` or past it
+    (`seed_state.CHOOSE`, `seed_state.UNPUBLISHED`) and the first index has not finished."""
     return await seeding_among([(org, ns)]) is not None
 
 
@@ -246,7 +245,7 @@ async def seeding_among(pairs: list[tuple[str, str]]) -> tuple[str, str] | None:
 
 
 async def require_published(org: str, namespaces: Sequence[str]) -> None:
-    """Refuse a read of rows a build from a base has copied and not yet published: raises
+    """Refuse a read of a namespace that is being built from a base: raises
     `seeding_refusal` for the first of `namespaces` that is `seeding`, one batched read
     for all of them. Every code read that does not pass the transport gate
     (`gates.refuse_unpublished`) calls this before it reads: a caller outside
@@ -268,34 +267,18 @@ def seeding_refusal(ns: str) -> Exception:
     )
 
 
-async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Every one of `pairs` (org, namespace) that is `seeding`, in order, read from the
-    store on every call, one statement for any number of them (`state_versions`). The as-of
-    cache is no answer here: it is per process and keyed by name, so a name removed and
-    added again within its TTL would read as published while it holds copied rows.
-
-    A namespace that reads as published is entered in the call's publication ledger, at the
-    generation it was read at, when a read is bound to publication (`bound_to_publication`)."""
-    held, generations = await _publication(pairs)
-    if (ledger := _LEDGER.get()) is not None:
-        for pair, generation in generations.items():
-            if pair not in held:
-                ledger.setdefault(pair, generation)
-    return held
-
-
 # The details a build's own publication writes on the `git_head` row (`head_is_publication`
 # says in which phase each counts): the finish's `seeded`/`bootstrap`
 # (`bootstrap.finish_first_index`), and the empty detail a head written before details were
-# recorded carries. A head under an open phase with any other detail was moved by a writer
-# that reconciled nothing — it is no publication.
+# recorded carries. A head under a phase past `choose` with any other detail was moved by a
+# writer that reconciled nothing: it is no publication.
 _BUILD_HEAD_DETAILS = frozenset({"seeded", "bootstrap", ""})
 
 
 def head_is_publication(phase: Any, detail: str) -> bool:
     """Whether a head row with `detail` is a build's publication under a seed document at
-    `phase` (an open one). A `bootstrap` head and a legacy empty one are a full build's
-    (a give-up's replacement) in any open phase. A `seeded` head is the seeded finish's,
+    `phase` (past `choose`). A `bootstrap` head and a legacy empty one are a full build's
+    (a give-up's replacement) in any such phase. A `seeded` head is the seeded finish's,
     written in `finish` before the document says `done`, and in no other phase: a rewind
     that advanced the document to `heal` and died before it cleared the head leaves the
     finish's `seeded` head under rows the heal is still rewriting, which is no
@@ -305,145 +288,42 @@ def head_is_publication(phase: Any, detail: str) -> bool:
     return detail in _BUILD_HEAD_DETAILS
 
 
-async def _publication(
-    pairs: list[tuple[str, str]],
-) -> tuple[list[tuple[str, str]], dict[tuple[str, str], tuple[str, int]]]:
-    """The `pairs` that are seeding, in order, and the publication generation of each of
-    `pairs`: `(epoch, rev)` of its seed document (`seed_state`), `("", 0)` for a namespace
-    no build from a base ever made one for. The document is written at every step of a
-    seed, so the generation moves when a seed starts, goes on and ends, and not when an
-    ingest pass moves the head. A namespace is seeding when its document holds copied rows
-    (`UNPUBLISHED`) and the namespace has no head. The heads of those pairs alone are read
-    in one statement."""
+async def seeding_each(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Every one of `pairs` (org, namespace) that is `seeding`, in order, read from the
+    store on every call, one statement for the heads of all of them. The as-of cache is no
+    answer here: it is per process and keyed by name.
+
+    A namespace is seeding from the add that offered it a base until its first index is
+    finished: its seed document is at `choose` and it has no `git_head`, or it is past
+    `choose` (`UNPUBLISHED`) and its head is no build's publication. A document at `choose`
+    with a head is served: those rows are an older release's or a backfill's full build,
+    nothing was copied. The head's value and its detail come from one row version. A head
+    under a phase past `choose` is a publication only when a build wrote it: every other
+    writer moves the watermark without reconciling the copied rows (`code.reindex (was
+    ...)`, `watermark reset`, `base <sha>`, `backfill`)."""
     from server.code.app.index import seed_state
     from server.code.store.index import CodeRepo
 
-    if not pairs:
-        return [], {}
     unique = list(dict.fromkeys(pairs))
-    docs = await seed_state.read_many(unique)
-    generations: dict[tuple[str, str], tuple[str, int]] = {}
-    open_: list[tuple[str, str]] = []
     phases: dict[tuple[str, str], Any] = {}
-    for pair, doc in zip(unique, docs, strict=True):
-        if doc is None:
-            generations[pair] = ("", 0)
-            continue
-        generations[pair] = seed_state.generation(doc)
-        if doc.body.get("phase") in seed_state.UNPUBLISHED:
-            open_.append(pair)
-            phases[pair] = doc.body.get("phase")
-    # The head's value and its detail come from one row version, in one statement: a
-    # writer that moves the head between two reads (the heal's stale-head repair clears
-    # both) must not leave a value of one version beside a detail of another, which reads
-    # as a legacy publication (the empty detail is in the allowlist below).
-    rows: dict[tuple[str, str], Any] = {}
-    if open_:
-        entries, _now = await CodeRepo().state_rows_for_keys(["git_head"], pairs=open_)
-        rows = entries["git_head"]
-    # A head row under an open phase is a publication only when a build published it:
-    # the allowlist below names every detail a build's own publication writes (plus the
-    # legacy empty detail). Every other writer moves the watermark without reconciling
-    # the copied rows — `code.reindex (was …)` (admin), `watermark reset` (ingest_pass's
-    # non-ancestor reset), `base <sha>` (pass_stream's advance), `backfill`
-    # (code_backfill) — and none of them may make the branch readable mid-seed.
+    for pair, doc in zip(unique, await seed_state.read_many(unique), strict=True):
+        phase = doc.body.get("phase") if doc else None
+        if phase == seed_state.CHOOSE or phase in seed_state.UNPUBLISHED:
+            phases[pair] = phase
+    if not phases:
+        return []
+    entries, _now = await CodeRepo().state_rows_for_keys(["git_head"], pairs=list(phases))
+    rows = entries["git_head"]
     held: set[tuple[str, str]] = set()
-    for pair in open_:
+    for pair, phase in phases.items():
         row = rows.get(pair)
-        if (
-            row is None
-            or not row.get("value")
-            or not head_is_publication(phases[pair], str(row.get("detail", "")))
+        if row is None or not row.get("value"):
+            held.add(pair)
+        elif phase != seed_state.CHOOSE and not head_is_publication(
+            phase, str(row.get("detail", ""))
         ):
             held.add(pair)
-    return [pair for pair in unique if pair in held], generations
-
-
-# The (org, namespace) pairs a read has found published, each with the generation it was
-# found at; None outside `bound_to_publication`.
-_LEDGER: ContextVar[dict[tuple[str, str], tuple[str, int]] | None] = ContextVar(
-    "code_publication_ledger", default=None
-)
-# Callbacks a read scheduled to run only once the final publication check passes; None
-# outside `bound_to_publication` (they run at once there).
-_PENDING: ContextVar[list[Callable[[], None]] | None] = ContextVar(
-    "code_publication_after", default=None
-)
-
-
-def generation_for(org: str, ns: str) -> tuple[str, int] | None:
-    """The generation of `(org, ns)` a read in flight was admitted at, None outside one."""
-    ledger = _LEDGER.get()
-    return None if ledger is None else ledger.get((org, ns))
-
-
-def after_publication(callback: Callable[[], None]) -> None:
-    """Run `callback` only after the transport's final publication check passed; a read
-    refused because publication moved runs none of its callbacks. Outside a bound read the
-    callback runs at once."""
-    pending = _PENDING.get()
-    if pending is None:
-        _run_after(callback)
-        return
-    pending.append(callback)
-
-
-def _run_after(callback: Callable[[], None]) -> None:
-    try:
-        callback()
-    except Exception as e:  # noqa: BLE001 — a memo write never sinks a served answer
-        logger.warning("code publication follow-up failed: %s", e)
-
-
-async def bound_to_publication[T](read: Callable[[], Awaitable[T]]) -> T:
-    """Run `read` and hand back its answer only if every namespace it found published still
-    is, at the generation it was found at. A callback scheduled with `after_publication`
-    runs only after that check passes. The gate's check and the handler's reads are
-    separate statements, so a seed can start between them (or run and end) and the handler
-    read rows the copy wrote before the heal reconciled them; a namespace the read checked
-    and that moved is refused as `seeding` (`seeding_refusal`, retryable) and the answer is
-    dropped. A call nested in another read is bound by the outer one.
-
-    Every check (`seeding_each`, so `require_published`, the transport gate and the
-    fan-out's choke points) enters its namespaces, so a namespace a handler reaches that the
-    input does not name is bound with the ones it names."""
-    if _LEDGER.get() is not None:
-        return await read()
-    ledger: dict[tuple[str, str], tuple[str, int]] = {}
-    pending: list[Callable[[], None]] = []
-    token = _LEDGER.set(ledger)
-    pending_token = _PENDING.set(pending)
-    try:
-        answer = await read()
-    finally:
-        _LEDGER.reset(token)
-        _PENDING.reset(pending_token)
-    if moved := await _moved(ledger):
-        raise seeding_refusal(moved[0][1])
-    for callback in pending:
-        _run_after(callback)
-    return answer
-
-
-async def _moved(
-    ledger: dict[tuple[str, str], tuple[str, int]],
-) -> list[tuple[str, str]]:
-    """The namespaces of `ledger` that a seed has taken or moved on since they were found
-    published, in the ledger's order."""
-    if not ledger:
-        return []
-    held, generations = await _publication(list(ledger))
-    return [pair for pair in ledger if pair in held or generations[pair] != ledger[pair]]
-
-
-async def publication_moved() -> bool:
-    """Whether a namespace the read in flight found published has moved since
-    (`bound_to_publication`; False outside one). The final check drops the answer and not
-    what the read stored on its way: a caller about to keep something the read learned (the
-    `code.ask` cache) asks first, and again after it has written, so an entry made of rows a
-    seed had not reconciled is never left to be served as the published namespace's."""
-    ledger = _LEDGER.get()
-    return bool(ledger and await _moved(ledger))
+    return [pair for pair in unique if pair in held]
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
@@ -960,6 +840,7 @@ def bounded_args_json(args: dict[str, Any] | None, *, redacted: bool = False) ->
     `"_trimmed": n`. Always valid JSON or ''; never raises."""
     if not args:
         return ""
+    import json
 
     try:
         body = dict(args)

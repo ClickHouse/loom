@@ -24,8 +24,7 @@ Every change is one compare-and-set on `rev` (`advance`, `note`, `settle`, `offe
 writes its intent, does the content work, which a repeat of the step can redo, and writes
 the completion. A step that finds the document in another phase than it began in (a clear,
 a give-up, another seeder) does not write and raises `SeedMoved`, so a stale seeder never
-moves a cursor past a clear. `(epoch, rev)` is the publication generation
-`common.bound_to_publication` binds a read to.
+moves a cursor past a clear.
 
 The document is also where a namespace's chunk-id seed lives for as long as the namespace
 does: published branches keep a `done` document with their seed. A namespace that is gone
@@ -37,7 +36,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import secrets
 import time
 from collections.abc import Iterator
 from typing import Any
@@ -65,7 +63,6 @@ RUNNING = (COPY, HEAL, EDGES, DEPENDENTS, FINISH)
 # under every head the branch moves to, so the verdict outlives the head it was decided
 # at; a settle drops it with the copy's mark, the rows it named gone with the build.
 _STABLE = (
-    "epoch",
     "base",
     "differing",
     "chunk_id_seed",
@@ -73,17 +70,6 @@ _STABLE = (
     "copy_mark",
     "payload_empty",
 )
-
-
-def _new_epoch() -> str:
-    return secrets.token_hex(8)
-
-
-def generation(doc: cs.Versioned | None) -> tuple[str, int]:
-    """The publication generation of a seed document: its incarnation `epoch` and `rev`."""
-    if doc is None:
-        return ("", 0)
-    return (str(doc.body.get("epoch") or ""), doc.rev)
 
 
 def _check_held() -> None:
@@ -144,13 +130,11 @@ async def offer(org: str, ns: str, candidates: list[str], *, named: bool = False
                 return cs.keep(None)
             if phase in UNPUBLISHED:
                 return cs.keep(None)
-        epoch = str(have.get("epoch") or "") or _new_epoch()
         return cs.write(
             {
                 "phase": CHOOSE,
                 "candidates": candidates,
                 **({"named": True} if named else {}),
-                "epoch": epoch,
                 "at": int(time.time()),
             },
             None,
@@ -222,10 +206,7 @@ async def note(org: str, ns: str, **fields: Any) -> None:
             return cs.keep(None)
         if have.get("phase") == DONE and ("phase" in fields or "carried_from" in fields):
             return cs.keep(None)
-        body = {**have, **fields, "at": int(time.time())}
-        if cur is None:
-            body["epoch"] = _new_epoch()
-        return cs.write(body, None)
+        return cs.write({**have, **fields, "at": int(time.time())}, None)
 
     with _fenced_writes():
         await cs.mutate(cs.control_state(), key_for(org, ns), decide, before_write=_check_held)
@@ -240,7 +221,7 @@ async def settle(org: str, ns: str, **fields: Any) -> None:
         if cur is None:
             return cs.keep(None)
         have = cur.body
-        kept: dict[str, Any] = {k: have[k] for k in ("epoch", "base", "differing") if k in have}
+        kept: dict[str, Any] = {k: have[k] for k in ("base", "differing") if k in have}
         ended: dict[str, Any] = {**kept, "phase": DONE, **fields}
         if all(have.get(k) == v for k, v in ended.items()) and not (
             have.get("chunk_id_seed") or have.get("carried_from") or have.get("copy_mark")
@@ -265,7 +246,7 @@ async def complete(org: str, ns: str, **fields: Any) -> None:
         if have.get("phase") not in RUNNING:
             return cs.keep(False)
         keep: dict[str, Any] = {
-            k: have[k] for k in ("epoch", "base", "differing", "chunk_id_seed") if k in have
+            k: have[k] for k in ("base", "differing", "chunk_id_seed") if k in have
         }
         return cs.write({**keep, "phase": DONE, **fields, "at": int(time.time())}, True)
 

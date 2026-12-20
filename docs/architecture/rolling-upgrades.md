@@ -193,9 +193,9 @@ in ClickHouse as before.
    earlier build beside it ([upgrades](../operations/upgrades.md#the-full-stop-from-14)),
    so the gate that guarded a reader beside an older build stays dropped, and no earlier
    upstream build wrote the seed rows the document replaces. A read of a namespace being
-   seeded is refused (`gates.refuse_unpublished`), and the answer of a read that a seed
-   started, went on or ended under is dropped (`gates.serve_published`, by the generation
-   of the seed document: its `(epoch, rev)`). A finish by a build that carries this rule
+   built from a base is refused (`gates.refuse_unpublished`), from the add that offered it
+   a base until its first index is finished (`git_head`); after that it is read as any
+   branch is. A finish by a build that carries this rule
    ends the seed state before it writes `git_head` (`bootstrap.finish_first_index`, by the
    `seeded` its caller states), so a crash cannot leave the watermark published with the
    seed still armed; a build that stopped between its own `git_head` and the document's

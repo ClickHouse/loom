@@ -114,31 +114,6 @@ async def test_complete_keeps_the_seed_and_releases_the_carried_state(seed_contr
     assert "carried_from" not in body
 
 
-async def test_the_publication_generation_differs_across_erase_and_recreate(
-    seed_control: Any,
-) -> None:
-    from server.code.app import common
-
-    pair = (ORG, NS)
-    await seed_state.offer(ORG, NS, ["code-main"])
-    epoch = _body(seed_control)["epoch"]
-    rev = seed_control.rev(ORG, NS)
-    assert epoch
-    _, first = await common._publication([pair])
-    assert first[pair] == (epoch, rev)
-    await seed_state.advance(
-        ORG, NS, seed_state.COPY, expect=(seed_state.CHOOSE,), base="code-main"
-    )
-    assert _body(seed_control)["epoch"] == epoch, "the epoch is kept across advances"
-    assert seed_state.generation(await seed_state.read(ORG, NS)) == (epoch, rev + 1)
-    await seed_state.forget(ORG, NS)
-    await seed_state.offer(ORG, NS, ["code-main"])
-    again = _body(seed_control)["epoch"]
-    assert again and again != epoch
-    _, second = await common._publication([pair])
-    assert second[pair][0] == again and second[pair] != first[pair]
-
-
 async def test_forget_retries_and_raises_when_the_delete_does_not_land(
     seed_control: Any,
 ) -> None:

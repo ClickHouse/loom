@@ -170,12 +170,6 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     # sample and thresholds that would then gate them (the read-only transport gate
     # skips this op because it also writes, so the refusal lives here).
     await require_published(org, [ns])
-    from server.code.app.index import seed_state
-
-    # The publication generation the probes are sampled at, read before them: a build
-    # that starts, runs and finishes during the probes moved the rows the probes read,
-    # and thresholds sampled off copied rows must not gate the finished build.
-    sampled_at = seed_state.generation(await seed_state.read(org, ns))
     # The chunk stamp the probes are drawn at, read before them: a chunk stage that
     # converges during the calibration leaves a fixed-corpus row owed another try.
     chunks_at = await repo.get_state(org, ns, "extractor_stamp_chunk")
@@ -198,19 +192,6 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
         probes, source = _fixture_probes(), "fixture"
         calibration = await _probe(probes)
 
-    # A rewind that started while the probes ran copied new rows under the same
-    # namespace: the row must not gate them before that build publishes either.
-    await require_published(org, [ns])
-    # The check above only proves the namespace is published NOW. A build that ran and
-    # finished during the probes left the same published answer with a moved generation:
-    # the transport drops the answer on that, and the worker would persist thresholds
-    # sampled off rows that no longer stand. The persist pins the generation the probes
-    # were sampled at.
-    from server.code.app.common import seeding_refusal
-    from server.code.app.index import seed_state as _ss
-
-    if _ss.generation(await _ss.read(org, ns)) != sampled_at:
-        raise seeding_refusal(ns)
     await persist_namespace_calibration(org, ns, calibration)
     # A namespace whose first index has written no chunk stamp yet records `unstamped`, so
     # the worker reads the row as fixed-corpus and tries it again once the index completes.

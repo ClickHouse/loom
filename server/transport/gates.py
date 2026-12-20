@@ -565,7 +565,7 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     leaves it out), and so is each caller in process outside `server/code/` and
     `server/transport/` (memory.ask's grounding, the decision extractor, the tracker's
     duplicate check and test signal); `tests/unit/test_code_read_guard.py` lists them.
-    The check is of the moment before the handler: `serve_published` binds the answer to it.
+    Both transports pass it once, before the handler (`handled`).
     Raises BackendUnavailableError, which names the retry."""
     if not op.name.startswith("code.") or op.name in SEED_VISIBLE_OPS or not op.read_only:
         return
@@ -607,24 +607,6 @@ async def refuse_unpublished(op: Operation, input_obj: Any) -> None:
     pairs = list(dict.fromkeys([*readable, *single]))
     if pairs:
         await require_published(pairs[0][0], [ns for _, ns in pairs])
-
-
-async def serve_published(op: Operation, input_obj: Any) -> Any:
-    """The handler's answer, for a call that passed `refuse_unpublished`, and only if the
-    namespaces it read are still published at the generation they were admitted at
-    (`common.bound_to_publication`): the gate's check and the handler's reads are separate
-    statements, and a build from a base that starts copying between them leaves rows in the
-    live tables that the heal has not reconciled. Raises BackendUnavailableError, which
-    names the retry, and drops the answer. Both transports run the handler through here;
-    callbacks the handler scheduled with `common.after_publication` (the search memo) run
-    only once this check passes."""
-    from server.code.app.common import bound_to_publication
-
-    async def read() -> Any:
-        await refuse_unpublished(op, input_obj)
-        return await op.handler(input_obj)
-
-    return await bound_to_publication(read)
 
 
 async def _readable(pairs: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -739,14 +721,17 @@ async def admitted(op: Operation, auth: AuthInfo | None, target: Target, *, tran
 async def handled(
     op: Operation, auth: AuthInfo | None, target: Target | None, input_obj: Any, *, transport: str
 ) -> Any:
-    """The handler's answer, through the publication gate for the namespaces it reads
-    (`serve_published`). Once the handler has answered or failed, the call leaves what
-    its handler's own admission leaves (`_row_admitted`). A call a history rule
+    """The handler's answer, once the namespaces it reads are not being built
+    (`refuse_unpublished`). Once the handler has answered or failed, the call leaves
+    what its handler's own admission leaves (`_row_admitted`). A call a history rule
     refuses in its handler, after the handler's check (`policy_gate.gate_row`), leaves it
     too, as a call `policy` refuses has left what `admitted` wrote."""
     try:
+        # A check that admits the caller on a namespace is kept only while the handler
+        # runs: the stored answer of the call records what its handler asked.
         with request_work.handler_checks_noted():
-            result = await serve_published(op, input_obj)
+            await refuse_unpublished(op, input_obj)
+            result = await op.handler(input_obj)
     except Exception:  # raised again: the row is written for a call that failed too
         await _row_admitted(op, auth, target, transport=transport)
         raise

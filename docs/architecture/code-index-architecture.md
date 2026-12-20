@@ -730,8 +730,9 @@ The build's control state is one document per namespace in the control-state sto
 (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`; Keeper on a ClickHouse authority,
 Postgres on a Postgres one): the phase, the base, the chunk-id seed, the carried-from marker
 and the copy's row mark, with where the heal and the edge pass stopped. The add creates it,
-and every step is a compare-and-set on its `rev`, which is also the generation a read is bound
-to (`common.bound_to_publication`). The content a step writes is idempotent, so a step that
+and every step is a compare-and-set on its `rev`. A read of the namespace is refused from the
+add until the first index is finished (`gates.refuse_unpublished`); it is served after that, with
+the freshness of any branch. The content a step writes is idempotent, so a step that
 died is repeated from the phase the document names. A namespace's erasure deletes it.
 
 The first-index leg runs the build a step at a time, resumed from that phase, under the

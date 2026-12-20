@@ -95,22 +95,37 @@ def _input(**kw: Any) -> Any:
     return SimpleNamespace(org="o", namespace="code-feat", namespaces=[], **kw)
 
 
-async def test_a_namespace_between_its_copy_and_its_head_is_seeding(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("phase", ["choose", "copy", "heal"])
+async def test_a_namespace_from_its_add_to_its_first_index_is_seeding(
+    monkeypatch: pytest.MonkeyPatch, phase: str
 ) -> None:
-    _world(monkeypatch, {"seed_doc": {"value": "heal"}})
+    _world(monkeypatch, {"seed_doc": {"value": phase}})
     assert await common.seeding("o", "code-feat")
+
+
+@pytest.mark.parametrize("detail", ["base abc123def456", "code.reindex (was b)", "watermark reset"])
+async def test_a_finished_branch_is_read_whatever_its_head_says(
+    monkeypatch: pytest.MonkeyPatch, detail: str
+) -> None:
+    """After its first index a branch is read as any is: a later commit moves the head and
+    the branch is served, with main's freshness."""
+    _world(
+        monkeypatch,
+        {"seed_doc": {"value": "done"}, "git_head": {"value": "b" * 40, "detail": detail}},
+    )
+    await gates.refuse_unpublished(_op(), _input())
 
 
 @pytest.mark.parametrize(
     "state",
     [
         {},
-        {"seed_doc": {"value": "choose"}},
+        {"seed_doc": {"value": "done"}},
+        {"seed_doc": {"value": "choose"}, "git_head": {"value": "a" * 40, "detail": "backfill"}},
         {"seed_doc": {"value": "heal"}, "git_head": {"value": "a" * 40}},
     ],
 )
-async def test_a_namespace_with_no_rows_to_hold_back_is_not_seeding(
+async def test_a_namespace_that_is_not_being_built_is_not_seeding(
     monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]
 ) -> None:
     _world(monkeypatch, state)
@@ -164,8 +179,11 @@ async def test_a_seeded_head_under_the_finish_is_the_publication(
     assert not await common.seeding("o", "code-feat")
 
 
-async def test_a_read_of_a_seeding_namespace_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    _world(monkeypatch, {"seed_doc": {"value": "copy"}})
+@pytest.mark.parametrize("phase", ["choose", "copy"])
+async def test_a_read_of_a_seeding_namespace_is_refused(
+    monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    _world(monkeypatch, {"seed_doc": {"value": phase}})
     with pytest.raises(BackendUnavailableError):
         await gates.refuse_unpublished(_op(), _input())
 
@@ -377,15 +395,13 @@ async def test_the_http_transport_refuses_a_seeding_namespace_before_the_handler
 async def test_the_mcp_transport_refuses_a_seeding_namespace_before_the_handler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """`mcp_call._handle` is the MCP call's one way to the handler: it passes the gate."""
-    from server.transport import mcp_call
-
+    """`gates.handled` is the MCP call's one way to the handler: it passes the gate."""
     _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     ran: list[Any] = []
     op = _recording_grep(ran)
     payload = op.input_model.model_construct(org="o", namespace="code-feat")
     with pytest.raises(BackendUnavailableError, match="code-feat"):
-        await mcp_call._handle(op, payload)
+        await gates.handled(op, None, None, payload, transport="mcp")
     assert ran == []
 
 
@@ -456,15 +472,13 @@ async def test_the_http_transport_authorizes_a_fan_out_before_it_checks_publicat
 async def test_the_mcp_transport_authorizes_a_fan_out_before_it_checks_publication(
     monkeypatch: pytest.MonkeyPatch, unreadable: set[str], refusal: type[Exception]
 ) -> None:
-    from server.transport import mcp_call
-
     _world(monkeypatch, by_ns=_BY_NS)
     _unreadable(monkeypatch, unreadable)
     ran: list[Any] = []
     op = _authorizing_search(ran)
     payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
     with pytest.raises(refusal):
-        await mcp_call._handle(op, payload)
+        await gates.handled(op, None, None, payload, transport="mcp")
     assert ran == []
 
 
@@ -517,14 +531,12 @@ async def test_the_http_transport_serves_a_fan_out_the_caller_reads_whole_and_pu
 async def test_the_mcp_transport_serves_a_fan_out_the_caller_reads_whole_and_published(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.transport import mcp_call
-
     _world(monkeypatch, by_ns=_PUBLISHED)
     _unreadable(monkeypatch, set())
     ran: list[Any] = []
     op = _authorizing_search(ran)
     payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
-    await mcp_call._handle(op, payload)
+    await gates.handled(op, None, None, payload, transport="mcp")
     assert len(ran) == 1
 
 
@@ -628,14 +640,12 @@ async def test_the_http_transport_refuses_a_group_with_a_seeding_member(
 async def test_the_mcp_transport_refuses_a_group_with_a_seeding_member(
     monkeypatch: pytest.MonkeyPatch, lead: str, unreadable: set[str], refusal: type[Exception]
 ) -> None:
-    from server.transport import mcp_call
-
     _world(monkeypatch, by_ns=_BY_NS)
     _group_world(monkeypatch, unreadable)
     ran: list[Any] = []
     op, payload = _group_search(ran, lead)
     with pytest.raises(refusal):
-        await mcp_call._handle(op, payload)
+        await gates.handled(op, None, None, payload, transport="mcp")
     assert ran == []
 
 
@@ -661,13 +671,11 @@ async def test_the_http_transport_serves_a_group_whose_members_are_all_published
 async def test_the_mcp_transport_serves_a_group_whose_members_are_all_published(
     monkeypatch: pytest.MonkeyPatch, lead: str, members: list[str]
 ) -> None:
-    from server.transport import mcp_call
-
     _world(monkeypatch, by_ns=_PUBLISHED)
     _group_world(monkeypatch, set())
     ran: list[Any] = []
     op, payload = _group_search(ran, lead)
-    await mcp_call._handle(op, payload)
+    await gates.handled(op, None, None, payload, transport="mcp")
     assert ran == [members]
 
 
@@ -745,14 +753,12 @@ async def test_the_http_transport_refuses_a_seeding_namespace_given_a_blank_repo
 async def test_the_mcp_transport_refuses_a_seeding_namespace_given_a_blank_repo_group(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from server.transport import mcp_call
-
     _world(monkeypatch, {"seed_doc": {"value": "copy"}})
     ran: list[Any] = []
     op = _recording_grep(ran)
     payload = op.input_model.model_construct(org="o", namespace="code-feat", repo_group="  ")
     with pytest.raises(BackendUnavailableError, match="code-feat"):
-        await mcp_call._handle(op, payload)
+        await gates.handled(op, None, None, payload, transport="mcp")
     assert ran == []
 
 
@@ -794,7 +800,7 @@ async def test_named_group_strips_and_blank_is_none(raw: Any, named: str) -> Non
     assert named_group(raw) == named
 
 
-# ---- a read is bound to the publication generation it was admitted at ------------------
+# ---- the status ops read no publication ---------------------------------------------------
 
 
 def _flipping_grep(ran: list[Any], flip: Any, *, name: str = "code.grep") -> Any:
@@ -817,10 +823,10 @@ async def _serve(monkeypatch: pytest.MonkeyPatch, transport: str, op: Any, paylo
     MCP transport raises, the HTTP one's 503 included."""
     from fastapi import HTTPException
 
-    from server.transport import http, mcp_call
+    from server.transport import http
 
     if transport == "mcp":
-        return await mcp_call._handle(op, payload)
+        return await gates.handled(op, None, None, payload, transport="mcp")
     monkeypatch.setattr(http, "_emit_event", lambda *a, **k: None)
     try:
         return await http._run_handler(op, payload, http._HttpCall(request_id="r"))
@@ -830,141 +836,6 @@ async def _serve(monkeypatch: pytest.MonkeyPatch, transport: str, op: Any, paylo
 
 
 _TRANSPORTS = ["http", "mcp"]
-
-
-@pytest.mark.parametrize("transport", _TRANSPORTS)
-async def test_a_read_that_crosses_the_transition_to_copying_is_refused(
-    monkeypatch: pytest.MonkeyPatch, transport: str
-) -> None:
-    """The gate saw a published namespace; the copy lands while the handler reads. The
-    answer may hold rows the copy wrote and the heal has not reconciled: it is discarded."""
-    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
-
-    def copy_starts() -> None:
-        repo.state.pop("git_head")
-        repo.state["seed_doc"] = {"value": "copy", "version": 5}
-
-    ran: list[Any] = []
-    op = _flipping_grep(ran, copy_starts)
-    payload = op.input_model.model_construct(org="o", namespace="code-feat")
-    with pytest.raises(BackendUnavailableError, match="code-feat"):
-        await _serve(monkeypatch, transport, op, payload)
-    assert len(ran) == 1  # the handler did run: the answer is what was dropped
-
-
-@pytest.mark.parametrize("transport", _TRANSPORTS)
-async def test_a_read_that_outlasts_a_whole_seed_is_refused(
-    monkeypatch: pytest.MonkeyPatch, transport: str
-) -> None:
-    """The seed started and published inside the read: the namespace is published at the
-    end and not at the generation the read was admitted at."""
-    repo = _world(monkeypatch, {"git_head": {"value": "a" * 40}})
-
-    def seed_ran_and_published() -> None:
-        repo.state["seed_doc"] = {"value": "", "version": 9}
-        repo.state["git_head"] = {"value": "b" * 40}
-
-    op = _flipping_grep([], seed_ran_and_published)
-    payload = op.input_model.model_construct(org="o", namespace="code-feat")
-    with pytest.raises(BackendUnavailableError, match="code-feat"):
-        await _serve(monkeypatch, transport, op, payload)
-
-
-@pytest.mark.parametrize("transport", _TRANSPORTS)
-async def test_a_read_over_an_unchanged_generation_is_served(
-    monkeypatch: pytest.MonkeyPatch, transport: str
-) -> None:
-    """The head moving under a read (an ingest pass publishing a commit) is no seed."""
-    repo = _world(
-        monkeypatch,
-        {"seed_doc": {"value": "", "version": 4}, "git_head": {"value": "a" * 40}},
-    )
-
-    def head_moves() -> None:
-        repo.state["git_head"] = {"value": "b" * 40, "version": 8}
-
-    ran: list[Any] = []
-    op = _flipping_grep(ran, head_moves)
-    payload = op.input_model.model_construct(org="o", namespace="code-feat")
-    await _serve(monkeypatch, transport, op, payload)
-    assert len(ran) == 1
-
-
-@pytest.mark.parametrize("transport", _TRANSPORTS)
-async def test_a_fan_out_member_that_starts_copying_mid_read_refuses_the_answer(
-    monkeypatch: pytest.MonkeyPatch, transport: str
-) -> None:
-    """A namespace the handler authorizes itself (`search_fanout.authorize`) is bound too."""
-    from server.code.app import search_fanout
-    from server.operations.registry import ALL_OPERATIONS
-
-    repo = _world(monkeypatch, by_ns=dict(_PUBLISHED))
-    _unreadable(monkeypatch, set())
-    op = next(o for o in ALL_OPERATIONS if o.name == "code.search")
-
-    async def handler(inp: Any) -> Any:
-        await search_fanout.authorize(inp.org, list(inp.namespaces), op=op.name)
-        repo.by_ns["code-feat"] = {"seed_doc": {"value": "copy", "version": 3}}
-        return op.output_model.model_construct()
-
-    op = dataclasses.replace(op, handler=handler)
-    payload = op.input_model.model_construct(org="o", namespaces=["code-main", "code-feat"])
-    with pytest.raises(BackendUnavailableError, match="code-feat"):
-        await _serve(monkeypatch, transport, op, payload)
-
-
-@pytest.mark.parametrize("transport", _TRANSPORTS)
-async def test_a_namespace_the_input_does_not_name_is_bound_where_the_handler_reaches_it(
-    monkeypatch: pytest.MonkeyPatch, transport: str
-) -> None:
-    """A trunk or release branch the handler adds (`readable_subset`) is bound like a named
-    one: it reads as published, then starts copying before the answer returns."""
-    from server.code.app import search_fanout
-
-    repo = _world(monkeypatch, by_ns=dict(_PUBLISHED))
-    _unreadable(monkeypatch, set())
-    ran: list[Any] = []
-
-    def trunk_starts_copying() -> None:
-        repo.by_ns["code-main"] = {"seed_doc": {"value": "copy", "version": 6}}
-
-    op = _flipping_grep(ran, trunk_starts_copying, name="code.grep")
-
-    async def handler(inp: Any) -> Any:
-        readable, skipped = await search_fanout.readable_subset("o", ["code-main"])
-        assert readable == ["code-main"] and not skipped
-        return await inner(inp)
-
-    inner = op.handler
-    op = dataclasses.replace(op, handler=handler)
-    payload = op.input_model.model_construct(org="o", namespace="code-feat")
-    with pytest.raises(BackendUnavailableError, match="code-main"):
-        await _serve(monkeypatch, transport, op, payload)
-
-
-@pytest.mark.parametrize("transport", _TRANSPORTS)
-async def test_a_caller_in_process_is_bound_by_the_request_it_runs_in(
-    monkeypatch: pytest.MonkeyPatch, transport: str
-) -> None:
-    """`require_published` from a handler of another plane (memory.ask's grounding, the
-    tracker's duplicate check) binds the answer of the op it runs in."""
-    repo = _world(monkeypatch, by_ns=dict(_PUBLISHED))
-    ran: list[Any] = []
-
-    def code_starts_copying() -> None:
-        repo.by_ns["code-feat"] = {"seed_doc": {"value": "heal", "version": 2}}
-
-    op = _flipping_grep(ran, code_starts_copying, name="memory.ask")
-
-    async def handler(inp: Any) -> Any:
-        await common.require_published("o", ["code-feat"])
-        return await inner(inp)
-
-    inner = op.handler
-    op = dataclasses.replace(op, handler=handler)
-    payload = op.input_model.model_construct(org="o")
-    with pytest.raises(BackendUnavailableError, match="code-feat"):
-        await _serve(monkeypatch, transport, op, payload)
 
 
 @pytest.mark.parametrize("transport", _TRANSPORTS)
@@ -1007,5 +878,5 @@ async def test_the_publication_read_asks_only_for_the_head(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = _world(monkeypatch, {"seed_doc": {"value": "heal"}})
-    await common._publication([("o", "code-feat")])
+    await common.seeding_each([("o", "code-feat")])
     assert repo.version_keys == [["git_head"]]
