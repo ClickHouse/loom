@@ -1090,12 +1090,19 @@ def select_projects_for_delta(
 def members_listing(
     tree: _Tree, checkout: Path, projects: list[str], changed_paths: list[str]
 ) -> list[str]:
-    """The members that own a changed source as the merge keeps its document
-    (`ownership_of`), wherever the file lies: `select_projects_for_delta` looks only at
-    directories, and a config may list a file from anywhere."""
+    """The members whose runs emit a changed source's document as the merge keeps it: the
+    document comes from the project `ownership_of` names, wherever the file lies, and the plan
+    says which members run that project (`ProjectRun.emitter`). `select_projects_for_delta`
+    looks only at directories, and a config may list a file from anywhere."""
     owner_of = ownership_of(tree, checkout, projects)
     owners = {owner_of.get(posix_path(path)) for path in changed_paths if is_typescript_path(path)}
-    return [project for project in projects if project_identity(project, checkout) in owners]
+    runs, merge = plan_project_runs(checkout, projects, tree=tree)
+    emitting = {
+        member
+        for index, member in merge
+        if project_identity(runs[index].emitter, checkout) in owners
+    }
+    return [project for project in projects if project in emitting]
 
 
 # ---------------------------------------------------------------------------

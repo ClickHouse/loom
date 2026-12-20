@@ -201,6 +201,120 @@ def test_a_delta_indexes_the_member_a_full_pass_keeps_a_file_from(tmp_path: Path
         assert "app" in _delta_members(repo, members, [changed], tmp_path / f"delta{n}")
 
 
+def _planned_merge(root: Path, targets: list[str], known: list[str], tmp: Path) -> dict[str, str]:
+    """What the merge keeps for the plan of `targets`: each run emits the files its project
+    lists (a residual run, its own), tagged with the project that emitted them."""
+    tmp.mkdir()
+    tree = _PROJECTS.load_tree(root)
+    runs, merge = _PROJECTS.plan_project_runs(root, targets, known, tree)
+    sys.path.insert(0, str(_VENDOR))
+    try:
+        import scip_pb2
+    finally:
+        sys.path.remove(str(_VENDOR))
+    parts = []
+    for run_index, _member in merge:
+        run = runs[run_index]
+        entry = tree.entry(_PROJECTS._checkout_rel(root, run.config))
+        index = scip_pb2.Index()
+        index.metadata.project_root = "file:///repo"
+        for name in run.residual_files if run.residual_files is not None else entry["fileNames"]:
+            doc = index.documents.add()
+            doc.relative_path = name
+            doc.text = run.emitter
+        part = tmp / f"{len(parts)}.scip"
+        part.write_bytes(index.SerializeToString())
+        parts.append(part)
+    out = tmp / "merged.scip"
+    _MERGE.merge_indexes(
+        parts,
+        out,
+        [member for _i, member in merge],
+        known,
+        [runs[i].emitter for i, _member in merge],
+        root,
+        tree,
+    )
+    return _documents(out)
+
+
+_X = "export const x = 1;\n"
+_KEPT_FILES = {
+    # a reference no member names, whose files only a member's closure reaches
+    "a reference of a member": {
+        "tsconfig.json": {"files": [], "references": [{"path": "app"}]},
+        "app/tsconfig.json": {"files": ["a.ts"], "references": [{"path": "../lib"}]},
+        "app/a.ts": _X,
+        "lib/tsconfig.json": {"files": ["b.ts"]},
+        "lib/b.ts": _X,
+    },
+    "a reference two levels deep": {
+        "tsconfig.json": {"files": [], "references": [{"path": "app"}]},
+        "app/tsconfig.json": {"files": ["a.ts"], "references": [{"path": "../mid"}]},
+        "app/a.ts": _X,
+        "mid/tsconfig.json": {"files": ["m.ts"], "references": [{"path": "../lib"}]},
+        "mid/m.ts": _X,
+        "lib/tsconfig.json": {"files": ["b.ts", "../shared/s.ts"]},
+        "lib/b.ts": _X,
+        "shared/s.ts": _X,
+    },
+    "one reference of two members": {
+        "tsconfig.json": {"files": [], "references": [{"path": "a"}, {"path": "b"}]},
+        "a/tsconfig.json": {"files": ["a.ts"], "references": [{"path": "../lib"}]},
+        "a/a.ts": _X,
+        "b/tsconfig.json": {"files": ["b.ts"], "references": [{"path": "../lib"}]},
+        "b/b.ts": _X,
+        "lib/tsconfig.json": {"files": ["l.ts"]},
+        "lib/l.ts": _X,
+    },
+    "a reference cycle": {
+        "tsconfig.json": {"files": [], "references": [{"path": "a"}]},
+        "a/tsconfig.json": {"files": ["a.ts"], "references": [{"path": "../b"}]},
+        "a/a.ts": _X,
+        "b/tsconfig.json": {"files": ["b.ts"], "references": [{"path": "../a"}]},
+        "b/b.ts": _X,
+    },
+    "a file two members list": {
+        "tsconfig.json": {"files": [], "references": [{"path": "a"}, {"path": "b"}]},
+        "a/tsconfig.json": {"files": ["a.ts", "../shared/s.ts"]},
+        "a/a.ts": _X,
+        "b/tsconfig.json": {"files": ["b.ts", "../shared/s.ts"]},
+        "b/b.ts": _X,
+        "shared/s.ts": _X,
+    },
+    "a file outside every directory": {
+        "tsconfig.json": {"files": [], "include": ["app/a.ts", "lib/b.ts"]},
+        "app/tsconfig.json": {"files": ["a.ts", "../shared/x.ts", "../lib/x.ts"]},
+        "app/a.ts": _X,
+        "lib/tsconfig.json": {"files": ["b.ts"]},
+        "lib/b.ts": _X,
+        "lib/x.ts": _X,
+        "shared/x.ts": _X,
+    },
+}
+
+
+@pytest.mark.usefixtures("ts_compiler")
+@pytest.mark.parametrize("shape", sorted(_KEPT_FILES))
+def test_a_delta_on_a_file_a_full_pass_keeps_indexes_the_member_it_is_kept_from(
+    tmp_path: Path, shape: str
+) -> None:
+    """For every file the merge of a full pass keeps, a delta over that file alone selects a
+    member whose runs emit it, and the merged result of the delta holds the document the
+    full pass holds."""
+    repo = tmp_path / "repo"
+    _repo(repo, _KEPT_FILES[shape])
+    members = _discover(repo)
+    full = _planned_merge(repo, members, members, tmp_path / "full")
+    sources = sorted(name for name in full if name.endswith(".ts"))
+    assert sources, full
+    for n, changed in enumerate(sources):
+        delta = _delta_members(repo, members, [changed], tmp_path / f"delta{n}")
+        assert delta, (changed, members)
+        merged = _planned_merge(repo, delta, members, tmp_path / f"merged{n}")
+        assert merged.get(changed) == full[changed], (changed, delta, merged, full)
+
+
 @pytest.mark.usefixtures("ts_compiler")
 def test_two_configs_of_one_directory_are_two_projects(tmp_path: Path) -> None:
     """A tracked `tsconfig.scip.json` beside a `tsconfig.json` keeps its own files."""
