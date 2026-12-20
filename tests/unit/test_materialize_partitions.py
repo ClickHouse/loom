@@ -194,9 +194,7 @@ def test_a_mutation_that_reports_a_failure_stops_the_run(capsys):
     # A rerun stops on it as well, issuing nothing.
     assert mp.main([*ARGS, "--yes"], ch=ch) == 8
     assert len(ch.alters) == 1
-    assert "check system.mutations for the table before a KILL MUTATION" in (
-        capsys.readouterr().out
-    )
+    assert "find the table's unfinished mutations with a fail reason" in capsys.readouterr().out
 
 
 # A replica of a replicated table can list a mutation late, drop it from a

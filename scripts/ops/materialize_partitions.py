@@ -19,9 +19,12 @@ in partition order (the oldest month first for a monthly key):
    issued meanwhile (an erasure purge) waits on one partition's build at most.
 2. Wait for it in system.mutations, which lists it as a MATERIALIZE COLUMN or
    INDEX that names the partition. A mutation that reports a failure stops the
-   run, and every rerun while it fails. The reason it reports can come from a
-   mutation queued before it on the same parts (a retention MATERIALIZE TTL,
-   an erasure DELETE), so check the table's mutations before a KILL MUTATION.
+   run, and every rerun while it fails. The reason it reports can come from
+   another mutation of the same parts that ClickHouse applies with it, queued
+   before or after it (a retention MATERIALIZE TTL, an erasure DELETE): find
+   the table's unfinished mutations with a fail reason and fix the cause, or
+   KILL MUTATION the one it comes from. A killed erasure mutation needs its
+   saga resumed (docs/features/memory/retention-and-erasure.md).
    On a replicated table the replica that answers a read may not list the
    mutation yet: the run waits up to `--settle-s` for it to be listed, then
    stops, and also stops when it goes unlisted that long (a KILL MUTATION).
@@ -160,8 +163,11 @@ class Build:
                 if why and not done:
                     return (
                         f"mutation {m} reports: {why}; a rerun stops on it while it fails. "
-                        "The reason can come from a mutation queued before it on the same "
-                        "parts, so check system.mutations for the table before a KILL MUTATION"
+                        "The reason can come from another mutation of the same parts that "
+                        "ClickHouse applies with it: find the table's unfinished mutations "
+                        "with a fail reason in system.mutations and fix the cause, or KILL "
+                        "MUTATION the one it comes from. A killed erasure mutation needs its "
+                        "saga resumed (docs/features/memory/retention-and-erasure.md)"
                     )
             if ours <= listed.keys():
                 if all(listed[m][0] for m in ours):
