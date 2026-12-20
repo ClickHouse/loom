@@ -21,6 +21,7 @@ import {
   nameSlug,
   namesRemote,
   ownIndexed,
+  ownRepository,
   remoteAt,
   repoLookupOutcome,
   resolveIndexedRepo,
@@ -727,6 +728,8 @@ test("a checkout whose origin names a host in brackets is matched to its index e
     const own = [{ slug: "acme/api", via: "origin", name: "acme/api", at: remoteAt(url) }];
     for (const row of [spelled, { ...spelled, repo_key: undefined }]) {
       assert.equal(candidateLookupOutcome({ repos: [row] }, own, "main").hit, row, url);
+      // One listed row is picked by its name: this compares its key, or with none its name, with the origin.
+      assert.equal(ownRepository(row, remoteAt(url)), true, url);
     }
   }
   assert.equal(remoteAt("https://[2001:db8:0:0:0:0:0:1]/acme/api.git"), "[2001:db8:0:0:0:0:0:1]/acme/api");
