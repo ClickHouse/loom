@@ -369,15 +369,20 @@ class _Stubborn(_Proc):
     def poll(self) -> int | None:
         self.calls += 1
         if self.ignores_term and self.calls == 20:
-            raise KeyboardInterrupt
+            self._signal(signal.SIGINT)
         return super().poll()
 
     def wait(self, timeout: float | None = None) -> int | None:
         if self.ignores_term and self.terminated and not self.killed:
-            handler = signal.getsignal(signal.SIGTERM)
-            assert callable(handler)
-            handler(signal.SIGTERM, None)
+            self._signal(signal.SIGTERM)
+            assert self.killed, "a signal while the children stop kills them at once"
         return super().wait(timeout)
+
+    @staticmethod
+    def _signal(signum: int) -> None:
+        handler = signal.getsignal(signum)
+        assert callable(handler)
+        handler(signum, None)
 
 
 def test_a_termination_signal_stops_lite_at_its_next_look(
@@ -470,8 +475,8 @@ def test_a_stop_signal_as_a_child_starts_stops_that_child_too(
 def test_a_stop_signal_that_comes_with_another_does_not_interrupt_the_stop(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, second: int
 ) -> None:
-    """Both are pending when the supervisor wakes: Python handles the second as the
-    stop of the children begins."""
+    """Both are pending when the supervisor wakes. After a first handler that raised,
+    Python would run the second as the stop of the children begins, and interrupt it."""
     data = tmp_path / "lite"
     real = lite._stop
 
@@ -561,10 +566,11 @@ def test_a_browser_that_stays_open_does_not_hold_the_serving_loop(
     closed: a stop signal meanwhile stops Lite."""
     data = tmp_path / "lite"
     closed, returned = threading.Event(), threading.Event()
-    opened: list[tuple[str, bool]] = []
+    opened: list[tuple[str, bool, bool]] = []
 
     def browse(url: str) -> bool:
-        opened.append((url, closed.wait(5)))
+        # On a daemon thread: one that is not would hold the process at its exit.
+        opened.append((url, threading.current_thread().daemon, closed.wait(5)))
         returned.set()
         return True
 
@@ -578,7 +584,7 @@ def test_a_browser_that_stays_open_does_not_hold_the_serving_loop(
         closed.set()
     assert code == 0 and sent == [signal.SIGTERM] and server.terminated
     # Closed once Lite had stopped: a start the browser held would have waited it out.
-    assert returned.wait(5) and opened == [("http://127.0.0.1:7781/", True)]
+    assert returned.wait(5) and opened == [("http://127.0.0.1:7781/", True, True)]
 
 
 def test_a_termination_stops_a_serving_lite_that_started_out_ignoring_it(
@@ -1607,7 +1613,7 @@ def test_a_stop_signal_as_an_ephemeral_directory_is_made_removes_it(
     def mkdtemp(*args: Any) -> str:
         made = make(*args)
         handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler), "the directory is made before the stop signals are taken"
+        assert handler is lite._record_stop, "the directory is made before the signals are taken"
         handler(signal.SIGTERM, None)  # the signal arrives
         return made
 

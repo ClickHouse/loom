@@ -336,9 +336,9 @@ to match `lite.json`, the server PID to match `/v1/health` and `/v1/health/ready
 to return 200. `service status` shows the manager state and server health.
 `service logs` prints recent output and `--follow` keeps it open.
 All three managers allow 35 seconds for the supervisor's 30-second shutdown.
-A stop that begins late, behind a request the supervisor was waiting on, and then
-waits a child's whole 30 seconds outlasts the 35, and the manager ends it as it
-ends a supervisor that hangs.
+A stop that begins more than 5 seconds late, behind requests the supervisor was
+waiting on, and then waits a child's whole 30 seconds outlasts the 35, and the
+manager ends it as it ends a supervisor that hangs.
 On Windows, if the supervisor hangs, the command checks its process creation time
 before ending it. The server and extractor drain when their pipes close.
 The server holds its own lock in the service directory until it exits. The

@@ -357,8 +357,8 @@ def test_a_stop_signal_as_the_server_starts_leaves_no_server(tmp_path: Path) -> 
 def test_two_stop_signals_at_once_still_stop_the_server(
     tmp_path: Path, together: tuple[str, str]
 ) -> None:
-    """Both are pending when the supervisor runs again: the second is handled as the
-    stop of the children begins."""
+    """Both are pending when the supervisor runs again. After a first handler that raised,
+    Python would run the second as the stop of the children begins, and interrupt it."""
     run = _Run(tmp_path)
     ready = tmp_path / "ready.json"
     lite = run.start(run.lite, "--ephemeral", "--ready-file", str(ready))
