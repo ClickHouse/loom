@@ -3507,7 +3507,12 @@ request](live-broker.md#marked-requests) counts, logs and writes nothing, since 
 the three may depend on what a mirror or a person's account holds, so Health does not
 list a host that only such calls reach. That holds for the document bucket's calls too,
 whose own threads run each one with its caller's context (`object_store._submit`), and
-for a Vertex AI credential refresh, which `asyncio.to_thread` runs the same way. The
+for a Vertex AI credential refresh, which `asyncio.to_thread` runs the same way. A
+`builtin:local` reranker's model download is the one checked send that runs outside its
+caller's context: its load is shared by every caller and owned by none
+(`local_rerank.LocalReranker`), so a download that a call under private work, or later in
+a marked request, starts still counts, logs and writes the row for the model's host, which
+the deployment configures and no mirror's content decides. The
 reads across orgs that count ledger rows (`fleet.cost`, the deploy delta, the analytics
 export's `usage`) leave kind `egress` out; an older release serving beside this one
 during a rolling upgrade counts them ([rolling upgrades](rolling-upgrades.md), rule

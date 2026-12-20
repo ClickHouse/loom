@@ -513,7 +513,6 @@ async def test_a_failed_freshness_read_where_diagnostics_are_not_public_keeps_no
 
     degradations.begin()
     cc.invalidate_index_as_of("o", "ns2")
-    cc._AS_OF_UNREAD_LOGGED.pop(("o", "ns2"))  # each case's ordinary read logs again
     caplog.handler.addFilter(public_log)  # as the server's logging config installs it
     lines = unfiltered_lines(monkeypatch, cc.logger)  # what caplog's filter would hide
     with caplog.at_level(logging.WARNING, logger=cc.logger.name):
