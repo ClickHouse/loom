@@ -72,7 +72,8 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server that counts answers the counts on the rows it may; `ignored_args` tells.
     "namespace.list_mine": {"include_review_counts": ""},
-    # A server that stores a source's card answers it in `card`.
+    # A server that stores a source's card answers it in `card`. A server a release behind
+    # stores no `discover_org_wide` and names it in `ignored_args`.
     "knowledge.source.add": {
         "repo": "",
         "members_notified": "",
@@ -86,6 +87,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "kind_options": "",
         "preferred_sources": "",
         "tags": "card",
+        "discover_org_wide": "",
     },
     # As the add; a server whose card holds no examples answers `card` too, so
     # `ignored_args` alone tells whether `examples` was applied.
@@ -106,6 +108,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "kind_options": "",
         "preferred_sources": "",
         "tags": "card",
+        "discover_org_wide": "",
     },
     # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
     # that reads `derived_from` answers `sources_linked`, one that reads `replaces`
@@ -178,9 +181,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "lifecycle": "",
     },
     # A server a release behind assigns a source every reader of the namespace reads, and
-    # names `access` and `permission_lag_bound_s` in `ignored_args`.
-    "knowledge.source.worker_assign": {"access": "", "permission_lag_bound_s": ""},
-    "knowledge.source.worker_assign_preview": {"access": "", "permission_lag_bound_s": ""},
+    # names `access` and `permission_lag_bound_s` in `ignored_args`; one before
+    # `discover_org_wide` stores none and names it there.
+    "knowledge.source.worker_assign": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
+    },
+    "knowledge.source.worker_assign_preview": {
+        "access": "",
+        "permission_lag_bound_s": "",
+        "discover_org_wide": "",
+    },
     "knowledge.synthesize": {"include_hidden": "", "include_turns": ""},
     # A server that confirms answers `confirm_results`; one that protects, `protected`.
     "knowledge.update_metadata": {

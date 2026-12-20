@@ -2399,6 +2399,39 @@ refusal a collection that does not exist gives, and a refused `add` answers no r
 whole, and `loom knowledge source inspect --namespace <ns> --name <source>` reads one
 source.
 
+### Org-wide and link-shared copies in search
+
+A mirrored copy shared with a whole domain or with anyone who holds its link is read by
+every reader its list admits, and found in search and listing only by a reader the list
+names: its owner, a verified email it lists or a member of a group it lists. A copy
+shared so anyone may find it is found by every reader the list admits. `knowledge.get`
+of the copy's address serves it either way, so a shared link keeps working. A source
+worker states how each document is shared in the upload's `access.discoverability`
+(`owner`, `named`, `group`, `org`, `link` or `public`); a list without it is classed by
+its widest entry, `anyone` reading as `link` on a source a worker uploads and as
+`public` on one Loom reads itself
+([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
+
+A namespace admin shows a source's org-wide and link-shared copies in search and
+listing to every reader their lists admit with `discover_org_wide`:
+
+```bash
+loom call knowledge.source.update --namespace team-docs name=drive discover_org_wide:=true
+```
+
+`knowledge.source.add` and `knowledge.source.worker_assign` take it too, and
+`worker_assign` keeps the held value when a call leaves it out. An update sends it with
+no other change (`reason` `discovery_alone`), and a value the source holds writes
+nothing. A writer is refused 403 `AUTH_INSUFFICIENT` with "discover_org_wide is set by a
+namespace administrator", a crawl source changes only for an admin who also holds
+`org_admin` or `platform_admin`, as every change of one does (`CREDENTIAL_REFUSED`), a
+source assigned to a worker changes only for the subject that assigned it
+(`SOURCE_MANAGED_BY_REGISTRANT`), and a source worker's own registration answers
+`SOURCE_WORKER_OWNED`. Turning it on answers 503 `OVERLOADED`
+(`rollout_incomplete`) until every live server reads it; turning it off does not wait.
+`knowledge.source.list` and `knowledge.source.inspect` answer each source's
+`discover_org_wide`. The dashboard has no control for it yet.
+
 ### Whether a source's permissions are current
 
 A `source_permission_checked` or `owner_only` source admits a reader only while the read

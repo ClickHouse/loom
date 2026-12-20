@@ -14917,3 +14917,34 @@ async def test_knowledge_access_explain_out_of_reach_answers_as_missing(
     assert own[0] == 200 and json.loads(own[1]) == {"reads": False, "codes": ["item_not_found"]}
     for trace in (copy.mirror, copy.source, copy.uri, f"private-{tag}", "private plan"):
         assert trace not in theirs[1] + own[1], trace
+
+
+def test_a_link_shared_mirrored_copy_is_discovered_by_no_reader_its_list_does_not_name(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+) -> None:
+    """A worker's copy shared by link, which every signed-in reader may read by its
+    address: no search, listing or count of a reader its list does not name, an
+    administrator of the namespace included, tells of it, as compared with an org whose
+    mirror holds nothing; fails when any does."""
+    from tests.integration.fixtures.access import (
+        Principal,
+        access,
+        assert_invisible,
+        leak_probe,
+    )
+
+    probe = leak_probe(
+        control_plane_url,
+        mint_test_token,
+        ch_client,
+        worker_source_org,
+        listed=access(anyone=True),
+    )
+    readers = [
+        Principal("ben", ("writer",)),
+        Principal("dee", ("admin",)),
+        Principal("eve", ("admin",), foreign=True),
+    ]
+    assert_invisible(probe, readers, by_address=False)
+    got = probe.read(readers[0], "knowledge.get", {"source_uri": probe.address}).json()
+    assert got["found"] and probe.word in got["content"], got

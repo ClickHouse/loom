@@ -643,6 +643,11 @@ _OPTOUT_REACTION = (
     "thread out of Loom; '' when none is set, for other kinds, and when the source's "
     "controls cannot be read."
 )
+_DISCOVER_ORG_WIDE = (
+    "Namespace admins only, and on a crawl source one who also holds org_admin or "
+    "platform_admin: true shows the source's org-wide and link-shared copies in search and "
+    "listing to every reader their access list admits"
+)
 
 
 class KnowledgeSourceProbe(BaseModel):
@@ -1244,6 +1249,10 @@ class KnowledgeSourceEntry(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # Whether search and listing show the source's org-wide and link-shared copies to
+    # every reader their access list admits (`discover_org_wide`); false while they show
+    # them only to a reader the list names.
+    discover_org_wide: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -1604,6 +1613,9 @@ class KnowledgeSourceAddInput(BaseModel):
         description="Namespace admins only: the source's declared upstream rate; refused for "
         "a crawl source. Default none: each request runs at its documented rate.",
     )
+    discover_org_wide: bool | None = Field(
+        None, description=_DISCOVER_ORG_WIDE + "; default false."
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -1845,6 +1857,9 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "RE2 patterns of identifiers that look like credentials and are not; a detected "
         "value a pattern matches whole is kept as written. [] clears them; null leaves them "
         "as stored.",
+    )
+    discover_org_wide: bool | None = Field(
+        None, description=_DISCOVER_ORG_WIDE + "; null leaves it as stored."
     )
 
 
@@ -2116,6 +2131,10 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # Whether search and listing show the source's org-wide and link-shared copies to
+    # every reader their access list admits (`discover_org_wide`); false while they show
+    # them only to a reader the list names.
+    discover_org_wide: bool = False
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
     kind_options: KnowledgeSourceKindOptions | None = Field(default=None, description=_KIND_OPTIONS)
@@ -2585,6 +2604,9 @@ class KnowledgeSourceWorkerAssignInput(BaseModel):
         "access=mirrored without it resets the bound to the deployment's default, "
         "LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS raised to twice the sync interval, and a "
         "call that leaves access out keeps the held source's bound.",
+    )
+    discover_org_wide: bool | None = Field(
+        None, description=_DISCOVER_ORG_WIDE + "; null: off for a new source, kept for a held one."
     )
 
 

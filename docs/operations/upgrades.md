@@ -442,6 +442,35 @@ before the turn that reads it again. `sources_capped` warns while the cap is bel
 floor. During the rollout a replica of the previous build reads its own default until it
 is replaced.
 
+## Org-wide and link-shared copies leave search
+
+From the release with migration 309, search and `knowledge.list` show a mirrored copy
+shared with a whole domain or by link only to a reader its access list names by owner,
+email or group ([who discovers a copy](../architecture/access-lists.md#who-discovers-a-copy)).
+This changes what existing sources show from the deploy on, without waiting for the
+rollout: a Drive source read with a connected account or a crawl keeps a domain share
+only when the file is discoverable in its domain, and such a copy is now left out of
+search and listing for a reader the domain alone admits. A link-shared copy a source
+worker uploads is left out the same way. `knowledge.get` of a copy's address is
+unchanged. An administrator of the namespace who wants a source's earlier behaviour
+turns it back on once every replica runs the release:
+
+```bash
+loom call knowledge.source.update --namespace <ns> name=<source> discover_org_wide:=true
+```
+
+Until every live replica runs migration 309 that call answers 503 `rollout_incomplete`
+with `retry_after_s: 30`, and a source worker's list is stored without its class, which
+the claim does not name in `server_features` until then. A replica of the previous build
+names the switch in `ignored_args` and finds no change in the call: it answers 422
+(`BAD_CONFIG` for most sources), or registers a crawl source again as it stands. Either
+way the switch stays off, so send the call again once every replica runs the release.
+
+Before a rollback below migration 309, turn the switch off on each crawl source that
+holds it, which `knowledge.source.list` answers as `discover_org_wide: true`: the older
+build reads that source's selectors as unavailable, and its crawl stops. A row the older
+build rewrites loses the switch, which hides the copies again.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the

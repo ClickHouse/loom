@@ -58,7 +58,8 @@ carried: a put without one stores nothing and answers `access_missing`, and the 
 put with one makes the mirror. A reader of the namespace reads such a copy only while
 its list admits the reader and is younger than the source's bound
 (docs/architecture/access-lists.md). Such a source is offered, and the claim answers
-`access_lists` among its `server_features`, only once every live process stores lists.
+`access_lists` among its `server_features`, only once every live process stores lists,
+and `discoverability`, a list's class, once every live process reads that too.
 
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
@@ -83,7 +84,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.auth import agents, authz
+from server.auth import agents, authz, machines
 from server.auth.context import current_auth, current_caller
 from server.core import leases, request_work, source_context
 from server.core.ch import own_write_reads, sequential_reads
@@ -199,6 +200,9 @@ _REPORTED = retirement_queue.REPORTED
 # The word a claim adds to `server_features` once every live process stores the access
 # list a mirrored source's upload carries.
 ACCESS_LISTS_FEATURE = "access_lists"
+# The word a claim adds beside it once every live process reads a list's
+# `discoverability`, which an older build's wire model refuses as an unknown key.
+DISCOVERABILITY_FEATURE = "discoverability"
 
 # A turn's secret policy, by source and holder: its puts read the source's controls and
 # compile its allow patterns once, and screen under a policy at most 30 s old.
@@ -368,7 +372,10 @@ async def handle_knowledge_source_worker_claim(
     lists_stored = await assigned_sources.access_lists_stored()
     answer = await _claim(input, lists_stored=lists_stored)
     # Every answer, `none` included: the list is how a worker learns that lists are stored.
-    answer.server_features = [*WORKER_FEATURES, *([ACCESS_LISTS_FEATURE] if lists_stored else [])]
+    features = [ACCESS_LISTS_FEATURE] if lists_stored else []
+    if features and await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION):
+        features.append(DISCOVERABILITY_FEATURE)
+    answer.server_features = [*WORKER_FEATURES, *features]
     return answer
 
 
@@ -1341,6 +1348,15 @@ async def _write_home(
         if input.access is not None
         else None
     )
+    if (
+        permissions is not None
+        and permissions.discoverability
+        and not await machines.fleet_at_cached(access_list.DISCOVERABILITY_MIGRATION)
+    ):
+        # A live older build reads a list with a key it does not know as unread, so the
+        # class is left out until every process reads it, and the list is derived from
+        # its entries meanwhile. The first upload after that stores it.
+        permissions = dataclasses.replace(permissions, discoverability="")
     if src.access == MIRRORED_ACCESS and permissions is not None and not turn.home:
         mirror = await mirrors.ensure_mirror(
             src.org, src.namespace, still_current=functools.partial(_still_current, turn)
@@ -1366,7 +1382,8 @@ async def _mirror_scope(src: KnowledgeSource, home: str) -> AsyncIterator[None]:
 
 
 def _entries(access: access_list.AccessList) -> access_list.AccessList:
-    """`access` without the time it was read, so two lists compare by who they admit."""
+    """`access` without the time it was read, so two lists compare by who they admit and
+    who finds the copy (`discoverability`)."""
     return dataclasses.replace(access, checked_at="")
 
 
