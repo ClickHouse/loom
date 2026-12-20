@@ -3434,15 +3434,16 @@ sandbox: the sandbox is what confines it. `tests/unit/test_outbound_clients.py` 
 a client built any other way.
 
 ONNX Runtime, which runs a local embedding model, a local reranker and the extractor's
-speech models, reports usage to its vendor over connections of its own unless
-`ORT_DISABLE_TELEMETRY=1` is set before it loads. The `server` package and the
-extractor's `loom_extractor.stt` package set it as they are imported, and every module
-that loads the library is inside one of the two. So in a Loom process the library
-starts no uploader, keeps no device identifier and writes nothing under the home or the
-temporary directory; `tests/unit/test_runtime_telemetry_off.py` checks the files and
-where the library is loaded. The library's Windows build does not read the variable and
-carries no uploader: it emits operating-system trace events, which are recorded only
-while a trace session collects them.
+speech models, reports usage to its vendor over connections of its own on Linux and
+macOS unless `ORT_DISABLE_TELEMETRY=1` is set before it loads. The `server` package and
+the extractor's `loom_extractor.stt` package set it as they are imported, and every
+file that loads the library is inside one of the two or has it set above the load. So
+in a Loom process the library starts no uploader, keeps no device identifier and writes
+nothing under the home or the temporary directory;
+`tests/unit/test_runtime_telemetry_off.py` checks the files and where the library is
+loaded. The library's Windows build does not read the variable and carries no uploader:
+it emits operating-system trace events, which Windows collects and may send to the
+vendor under the user's diagnostic data setting.
 
 `outbound_hosts_mode` decides what a call to an unlisted host does:
 

@@ -1,7 +1,8 @@
-"""ONNX Runtime's usage reporting is off in every Loom process: the `server` package and
-the extractor's `loom_extractor.stt` package set the library's switch as they are
-imported, every module that loads the library is inside one of the two, and loading it
-after either writes nothing under the home or the temporary directory."""
+"""ONNX Runtime's usage reporting is off in every Loom process on Linux and macOS: the
+`server` package and the extractor's `loom_extractor.stt` package set the library's
+switch as they are imported, every file that loads the library has the switch set by
+then, and loading it after either package writes nothing under the home or the
+temporary directory. The library's Windows build has no such reporter."""
 
 from __future__ import annotations
 
@@ -22,9 +23,8 @@ _SWITCH = "ORT_DISABLE_TELEMETRY"
 _PACKAGES = {"server": "server/", "loom_extractor.stt": "extractor/loom_extractor/stt/"}
 # The library, and the packages that load it as they are imported.
 _LIBRARIES = {"onnxruntime", "fastembed", "onnx_asr", "sherpa_onnx"}
-# Run by hand to make the media fixtures. It loads the diarizer's own bundled runtime,
-# an earlier release that has no reporter.
-_BY_HAND = {"tests/fixtures/media/make_clips.py"}
+# Calls that load a module by its name.
+_BY_NAME = {"importorskip", "import_module", "__import__"}
 
 
 def _child(code: str, scratch: Path) -> tuple[subprocess.CompletedProcess[str], list[str]]:
@@ -71,38 +71,79 @@ def test_the_runtime_loaded_after_the_package_leaves_no_file(package: str, tmp_p
     assert not left, f"the runtime left {left}"
 
 
-def _loaders() -> set[str]:
-    """The tracked Python files with an import statement for one of the libraries."""
-    found = set()
-    for name in tracked("*.py"):
-        path = _REPO / name
-        if not path.is_file():
+def _lines(tree: ast.Module) -> tuple[list[int], list[int]]:
+    """The lines of `tree` that load a library, by an import statement or by a literal
+    name, and the lines that set the switch: an import of a package that sets it, or
+    the assignment itself."""
+    loads, sets = [], []
+    for node in ast.walk(tree):
+        modules: list[str] = []
+        if isinstance(node, ast.Import):
+            modules = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            module = node.module or ""
+            modules = [module, *(f"{module}.{alias.name}" for alias in node.names)]
+        elif isinstance(node, ast.Call):
+            func, first = node.func, node.args[0] if node.args else None
+            called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if called in _BY_NAME and isinstance(first, ast.Constant):
+                modules = [str(first.value)]
+        elif isinstance(node, ast.Assign):
+            keys = [t.slice for t in node.targets if isinstance(t, ast.Subscript)]
+            if any(isinstance(key, ast.Constant) and key.value == _SWITCH for key in keys):
+                sets.append(node.lineno)
+        if any(module.split(".")[0] in _LIBRARIES for module in modules):
+            loads.append(node.lineno)
+        if any(m == p or m.startswith(f"{p}.") for m in modules for p in _PACKAGES):
+            sets.append(node.lineno)
+    return sorted(loads), sorted(sets)
+
+
+def _loaders() -> dict[str, bool]:
+    """Each tracked Python file that loads a library, and whether the switch is set by
+    then: the file is in a package that sets it, or sets it above its first load. No
+    file in a dot directory: a source archive has no list of what git tracks, and a
+    virtualenv made in it holds the libraries themselves."""
+    found = {}
+    covered = tuple(_PACKAGES.values())
+    for name in tracked():
+        hidden = any(part.startswith(".") for part in Path(name).parts)
+        if not name.endswith(".py") or hidden or not (_REPO / name).is_file():
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = (_REPO / name).read_text(encoding="utf-8", errors="replace")
         if not any(library in text for library in _LIBRARIES):
             continue
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:  # a fixture that is not Python: nothing can import it
-            continue
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                modules = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and not node.level:
-                modules = [node.module or ""]
-            else:
-                continue
-            if any(module.split(".")[0] in _LIBRARIES for module in modules):
-                found.add(name)
+        loads, sets = _lines(ast.parse(text))
+        if loads:
+            found[name] = name.startswith(covered) or (bool(sets) and sets[0] < loads[0])
     return found
 
 
-def test_only_a_module_under_a_package_that_sets_the_switch_loads_the_runtime() -> None:
+def test_every_file_that_loads_the_runtime_has_the_switch_set_by_then() -> None:
     """A loader anywhere else can run before either package is imported."""
     loaders = _loaders()
-    covered = tuple(_PACKAGES.values())
-    stray = sorted(name for name in loaders - _BY_HAND if not name.startswith(covered))
-    assert not stray, f"{stray} load the runtime outside {covered}"
-    # The scan sees the loaders there are, and the exception is still one.
-    assert {"server/embedding/local.py", "extractor/loom_extractor/stt/vad.py"} <= loaders
-    assert _BY_HAND <= loaders
+    stray = sorted(name for name, covered in loaders.items() if not covered)
+    assert not stray, f"{stray} load the runtime before {_SWITCH} is set"
+    # The scan sees each kind of loader there is: one in each package, a script that
+    # sets the switch itself, and a load by name below an import of `server`.
+    assert {
+        "server/embedding/local.py",
+        "extractor/loom_extractor/stt/vad.py",
+        "tests/fixtures/media/make_clips.py",
+        "tests/unit/test_local_models.py",
+    } <= set(loaders)
+
+
+def test_the_scan_sees_each_spelling() -> None:
+    source = """import os
+import onnxruntime as ort
+from fastembed.text import TextEmbedding
+pytest.importorskip("onnx_asr")
+importlib.import_module("sherpa_onnx.audio")
+from server.embedding import local
+from loom_extractor import stt
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+import loom_extractor
+from . import onnxruntime
+"""
+    assert _lines(ast.parse(source)) == ([2, 3, 4, 5], [6, 7, 8])
