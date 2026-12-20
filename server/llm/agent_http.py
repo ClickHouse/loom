@@ -6,8 +6,8 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncGenerator, Iterator
-from typing import Any, ClassVar
+from collections.abc import AsyncGenerator, Iterator, Sequence
+from typing import Any, ClassVar, Final
 
 import httpx
 
@@ -15,7 +15,16 @@ from server.clients._http import get_model_client
 from server.core.errors import AssistantUpstreamError
 from server.core.provider_keys import provider_key
 from server.llm import customer, gateway
-from server.llm.agent import ToolCall, Turn, Usage, count, model_stream, sse
+from server.llm.agent import (
+    CitationSpan,
+    SearchResult,
+    ToolCall,
+    Turn,
+    Usage,
+    count,
+    model_stream,
+    sse,
+)
 from server.observability.provider_health import recording
 from server.settings import settings
 
@@ -26,20 +35,37 @@ _ERROR_BODY_BYTES = 4096
 _ERROR_BODY_S = 5.0  # not a setting: the call's timeout bounds each read, not a trickled body
 
 
-def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def anthropic_messages(
+    messages: list[dict[str, Any]], results: list[SearchResult] | None = None
+) -> list[dict[str, Any]]:
+    """The conversation after the system message as Messages API turns. With `results`, a
+    tool message that carries `search_results` goes as search-result blocks with citations
+    enabled, followed by a text block holding its `details`, and `results` gains its
+    results in request order: the provider's `search_result_index` counts the search-result
+    blocks of the whole request in that order. Every other tool result goes as text."""
     out: list[dict[str, Any]] = []
     for message in messages:
         role = message["role"]
+        blocks: list[dict[str, Any]]
         if role == "system":
             continue
         if role == "tool":
-            blocks = [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": message["tool_call_id"],
-                    "content": message["content"],
-                }
-            ]
+            call_id = message["tool_call_id"]
+            sent = message.get("search_results")
+            if sent and results is not None:
+                results.extend(sent)
+                blocks = [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": call_id,
+                        "content": [_search_result(r) for r in sent],
+                    },
+                    {"type": "text", "text": f"Details of result {call_id}: {message['details']}"},
+                ]
+            else:
+                blocks = [
+                    {"type": "tool_result", "tool_use_id": call_id, "content": message["content"]}
+                ]
             role = "user"
         else:
             blocks = (
@@ -59,7 +85,22 @@ def anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
             out[-1]["content"].extend(blocks)
         else:
             out.append({"role": role, "content": blocks})
+    for turn in out:
+        if turn["role"] == "user":
+            # Tool results lead their user message, as the provider requires: the details
+            # follow every result of the message. The sort is stable.
+            turn["content"].sort(key=lambda block: block["type"] != "tool_result")
     return out
+
+
+def _search_result(result: SearchResult) -> dict[str, Any]:
+    return {
+        "type": "search_result",
+        "source": result.source,
+        "title": result.title,
+        "content": [{"type": "text", "text": block} for block in result.blocks],
+        "citations": {"enabled": True},
+    }
 
 
 def responses_input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -105,7 +146,9 @@ class HTTPAgentModel:
 
     async def _request(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int
-    ) -> tuple[str, dict[str, str], dict[str, Any]]:
+    ) -> tuple[str, dict[str, str], dict[str, Any], list[SearchResult]]:
+        """The request's URL, headers and body, and the search results its body sends, in
+        the order the provider counts them."""
         who = await customer.require()
         anthropic = self.provider == "anthropic"
         root = (
@@ -127,6 +170,7 @@ class HTTPAgentModel:
         if bearer:
             # A local server takes no key; an empty bearer is not a legal header value.
             headers["Authorization"] = f"Bearer {bearer}"
+        results: list[SearchResult] = []
         if anthropic:
             headers.update({"x-api-key": bearer, "anthropic-version": "2023-06-01"})
             body = {
@@ -134,7 +178,7 @@ class HTTPAgentModel:
                 "stream": True,
                 "max_tokens": max_tokens,
                 "system": messages[0]["content"],
-                "messages": anthropic_messages(messages),
+                "messages": anthropic_messages(messages, results),
                 "tools": [
                     {
                         "name": t["function"]["name"],
@@ -175,7 +219,7 @@ class HTTPAgentModel:
                 "stream_options": {"include_usage": True},
                 "max_tokens": max_tokens,
             }
-        return url, headers, body
+        return url, headers, body, results
 
     async def stream(
         self,
@@ -184,7 +228,7 @@ class HTTPAgentModel:
         max_tokens: int,
         turn: Turn,
     ) -> AsyncGenerator[str]:
-        url, headers, body = await self._request(messages, tools, max_tokens)
+        url, headers, body, results = await self._request(messages, tools, max_tokens)
         client = get_model_client()
         with recording(f"{self.provider}:assistant"), _local_server(self.provider, url):
             turn.sent = True
@@ -204,7 +248,7 @@ class HTTPAgentModel:
                     await _log_refusal(response, self.provider, self.model)
                 response.raise_for_status()
                 parser: AnthropicStream | ResponsesStream | ChatCompletionsStream = (
-                    AnthropicStream(turn)
+                    AnthropicStream(turn, results)
                     if self.provider == "anthropic"
                     else ResponsesStream(turn)
                     if self.provider == "openai"
@@ -495,12 +539,24 @@ def _bounded(call: ToolCall) -> None:
         )
 
 
+# Most citation spans one turn may carry; the parser bounds its content blocks at 64.
+MAX_SPANS: Final = 64  # not a setting: a bound on parser state, as the block bound
+_SPAN_INDEXES = ("search_result_index", "start_block_index", "end_block_index")
+
+
 class AnthropicStream:
-    def __init__(self, turn: Turn) -> None:
+    """A Messages API stream. A citation on a text block, which the provider sends only
+    for the request's search results (`results`, in request order), is kept as a span on
+    the turn; the block's end then writes the cited results' markers into the text."""
+
+    def __init__(self, turn: Turn, results: Sequence[SearchResult] = ()) -> None:
         self.turn = turn
+        self.results = results
         self.blocks: dict[int, ToolCall | None] = {}
         self.open: set[int] = set()
         self.started = self.done = False
+        # The markers of the results each open text block cites, in citation order.
+        self.cited: dict[int, list[str]] = {}
 
     def feed(self, frame: dict[str, Any] | None) -> str:
         if frame is None or self.done:
@@ -530,6 +586,9 @@ class AnthropicStream:
                     "the model closed an unopened block", reason="model_failed"
                 )
             self.open.remove(index)
+            markers = self.cited.pop(index, None)
+            if markers:
+                return " " + " ".join(dict.fromkeys(markers))
         elif kind == "message_delta":
             if self.turn.stop:
                 raise AssistantUpstreamError("the model repeated its stop", reason="model_failed")
@@ -552,7 +611,7 @@ class AnthropicStream:
             )
         block = frame["content_block"]
         kind = block.get("type")
-        if kind == "text" and not block.get("text"):
+        if kind == "text" and not block.get("text") and not block.get("citations"):
             self.blocks[index] = None
         elif kind == "tool_use" and not block.get("input"):
             self.blocks[index] = ToolCall(str(block["id"]), str(block["name"]), "")
@@ -573,6 +632,9 @@ class AnthropicStream:
             text = delta["text"]
             if isinstance(text, str):
                 return text
+        elif delta.get("type") == "citations_delta" and call is None:
+            self._span(index, delta.get("citation"))
+            return ""
         elif delta.get("type") == "input_json_delta" and call is not None:
             call.arguments += delta["partial_json"]
             if len(call.arguments) <= 20000:
@@ -580,6 +642,29 @@ class AnthropicStream:
         raise AssistantUpstreamError(
             "the model returned an invalid block delta", reason="model_failed"
         )
+
+    def _span(self, block: int, raw: Any) -> None:
+        """Keep one citation of text block `block`. A malformed one, one of another type
+        than a search result's, or one past MAX_SPANS fails the turn; a well-formed one
+        that points at the wrong place is kept, and fails the caller's check. Its cited
+        text is part of one tool result, which `assistant_max_tool_result_chars` bounds."""
+        if (
+            not isinstance(raw, dict)
+            or raw.get("type") != "search_result_location"
+            or not isinstance(cited := raw.get("cited_text"), str)
+            or len(cited) > settings.assistant_max_tool_result_chars
+            or not isinstance(source := raw.get("source"), str)
+            or not all(type(raw.get(k)) is int and raw[k] >= 0 for k in _SPAN_INDEXES)
+            or len(self.turn.citations) >= MAX_SPANS
+        ):
+            raise AssistantUpstreamError(
+                "the model returned an invalid citation", reason="model_failed"
+            )
+        index, start, end = (raw[k] for k in _SPAN_INDEXES)
+        result = self.results[index] if index < len(self.results) else None
+        self.turn.citations.append(CitationSpan(result, source, cited, start, end))
+        if result is not None:
+            self.cited.setdefault(block, []).append(result.marker)
 
     def _usage(self, raw: dict[str, Any], *, initial: bool) -> None:
         if initial:

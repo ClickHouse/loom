@@ -1,6 +1,6 @@
 """The document-set filter: the bounds of a literal matched as a whole identifier, the
-Python matcher, the terms a statement filters by, and what those terms keep when they
-run on clickhouse-local."""
+Python matcher, the terms a statement filters by, the literal leg's OR of such matches,
+and what those terms keep when they run on clickhouse-local."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from server.knowledge.domain.docset import (
     WHOLE_MATCH,
     DocSetFilter,
     docset_sql,
+    literal_any,
+    literal_tokens,
     whole_identifier_bounds,
     whole_identifier_regex,
 )
@@ -152,3 +154,67 @@ def test_clickhouse_keeps_what_the_python_matcher_keeps() -> None:
         kept = {row["content"] for row in rows}
         assert kept == {text for text in texts if _whole(needle, text)}, needle
         assert kept == {text for n, text, whole in CASES if n == needle and whole}, needle
+
+
+@pytest.mark.parametrize(
+    ("term", "tokens"),
+    [
+        (WHOLE_ID_NEEDLE, ["ab"]),  # an inner token: separators on both sides
+        ("parseconfig", ["parseconfig"]),  # no separator: the term is its own token
+        ("PROJ-1234", ["proj", "1234"]),  # no inner token: the two edge runs
+        ("file.py", ["file", "py"]),
+        ("_foo", ["foo"]),  # a separator at an edge leaves no run there
+        ("abc-abc", ["abc"]),
+        ("é", []),  # nothing ASCII: no token the index prunes by
+        ("a~b", []),  # `~` is no separator, so the one run is not alphanumeric
+    ],
+)
+def test_literal_tokens_are_the_inner_tokens_or_the_edge_runs(term: str, tokens: list[str]) -> None:
+    """Fails when a term's guard asks for a token a text holding the term whole may lack,
+    or when a term that has a whole token gets none."""
+    assert literal_tokens(term) == tokens
+
+
+def test_the_literal_or_binds_each_term_under_its_own_prefix() -> None:
+    """One arm per term, each the guard, the position term and the bounded match, the
+    arms joined by OR: fails when a term is spliced into the statement, two terms share a
+    parameter, or an arm drops the whole-identifier match."""
+    clause, params = literal_any([WHOLE_ID_NEEDLE, "parseconfig"])
+    assert clause.count(" OR ") == 1 and clause.startswith("((") and clause.endswith("))")
+    assert WHOLE_ID_NEEDLE not in clause and "parseconfig" not in clause
+    for i, term in enumerate([WHOLE_ID_NEEDLE, "parseconfig"]):
+        left, right = whole_identifier_bounds(term)
+        assert params[f"lit{i}_needle"] == term
+        assert params[f"lit{i}_inner"] == literal_tokens(term)
+        assert (params[f"lit{i}_whole_l"], params[f"lit{i}_whole_r"]) == (left, right)
+        assert f"{{lit{i}_needle:String}}" in clause and f"{{lit{i}_whole_r:String}}" in clause
+    assert set(params) == {
+        f"lit{i}_{name}" for i in (0, 1) for name in ("needle", "inner", "whole_l", "whole_r")
+    }
+
+
+@needs_clickhouse
+def test_clickhouse_keeps_a_chunk_holding_any_literal_whole() -> None:
+    """The literal OR on clickhouse-local keeps a text when the Python matcher finds one
+    of the terms whole in it, and no other: fails when an arm's guard leaves out a text
+    that holds its term whole, or an arm keeps a decoy."""
+    terms = [WHOLE_ID_NEEDLE, "parseconfig", "proj-1234"]
+    texts = [
+        *WHOLE_ID_MATCH,
+        *WHOLE_ID_DECOY,
+        "call parseConfig now",
+        "parseconfig_v2 is new",
+        "PROJ-1234 failed",
+        "xproj-1234 failed",
+        "nothing here",
+    ]
+    clause, params = literal_any(terms)
+    rows = clickhouse_local.run(
+        [],
+        "SELECT content FROM (SELECT text AS content, lowerUTF8(text) AS content_lc "
+        f"FROM (SELECT arrayJoin({{texts:Array(String)}}) AS text)) WHERE {clause}",
+        {**params, "texts": texts},
+    )
+    whole = {text for text in texts if any(_whole(term, text) for term in terms)}
+    assert {row["content"] for row in rows} == whole
+    assert "call parseConfig now" in whole and "xproj-1234 failed" not in whole

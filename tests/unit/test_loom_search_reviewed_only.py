@@ -24,7 +24,7 @@ from server.memory.app.loom_search import handler
 from server.memory.app.loom_search.sections import SearchPlan
 from server.memory.app.search_tag_filter import stamp_row_tags
 from server.settings import settings
-from tests.unit._search_plan import NO_DEADLINE, answered, search_plan
+from tests.unit._search_plan import NO_DEADLINE, answered, plan_of, search_plan
 
 SKIPPED = {"results": [], "skipped": "reviewed_only"}
 
@@ -267,7 +267,7 @@ def test_a_filtered_search_that_finds_nothing_records_no_gap(
 
     def record(**extra: Any) -> None:
         q = SearchInput(org="o", namespace="ns", query="what is arr", **extra)
-        handler._record_gap_miss(q, empty, Coverage(complete=True, summary=""), "")
+        handler._record_gap_miss(plan_of(q), empty, Coverage(complete=True, summary=""))
 
     record(reviewed_only=True)
     assert misses == []

@@ -480,7 +480,7 @@ async def test_a_write_replaces_the_head_under_its_lock_and_holds_its_job(
     conn = _WriteConn(written, head=_stored_head(), fields=[_stored_field()])
     _transaction(monkeypatch, conn)
     seen: list[Any] = []
-    job, made = await pg_records.write(
+    job, made, retired = await pg_records.write(
         _build(seen),
         org="acme",
         namespace="team",
@@ -518,7 +518,7 @@ async def test_a_write_replaces_the_head_under_its_lock_and_holds_its_job(
     held = written[8]
     assert "'running', 1, 1" in held[1]
     assert written[0][1].startswith("SET LOCAL lock_timeout")
-    assert made.record["record_id"] == UUID(NEW) and made.made == "made"
+    assert made.record["record_id"] == UUID(NEW) and made.made == "made" and not retired
     # A vendor key holds one head, whoever wrote it.
     assert written[3][2] == ("acme", "team", "vendor", "vendor:acme")
 
@@ -528,10 +528,10 @@ async def test_a_writer_with_no_live_row_leaves_no_head(
 ) -> None:
     """decision.record's write after its row's delete: the prior head goes, no new head is
     inserted, and the job carries the new record active and retired, as ClickHouse would
-    hold it after a write and the retirement."""
+    hold it after a write and the retirement. The write says it retired the record."""
     conn = _WriteConn(written, head=_stored_head(), live=False)
     _transaction(monkeypatch, conn)
-    job, _ = await pg_records.write(
+    job, _, retired = await pg_records.write(
         _build([]),
         org="acme",
         namespace="team",
@@ -551,7 +551,7 @@ async def test_a_writer_with_no_live_row_leaves_no_head(
         (NEW, "active"),
         (NEW, "tombstoned"),
     ]
-    assert records[2]["version"] > records[1]["version"]
+    assert records[2]["version"] > records[1]["version"] and retired
 
 
 async def test_a_first_write_of_a_key_has_nothing_to_supersede(
@@ -560,7 +560,7 @@ async def test_a_first_write_of_a_key_has_nothing_to_supersede(
     conn = _WriteConn(written)
     _transaction(monkeypatch, conn)
     seen: list[Any] = []
-    job, _ = await pg_records.write(
+    job, _, retired = await pg_records.write(
         _build(seen),
         org="acme",
         namespace="team",
@@ -572,7 +572,7 @@ async def test_a_first_write_of_a_key_has_nothing_to_supersede(
     )
     assert seen == [(None, 10)]
     # No live-row check unless the caller asks for one.
-    assert not any(s[0] == "fetchval" for s in _statements(written))
+    assert not any(s[0] == "fetchval" for s in _statements(written)) and not retired
     assert not any(s[1].startswith("DELETE") for s in _statements(written))
     records, _, _ = pg_records.decode_payload(_jsonb(job.payload))
     assert [r["record_id"] for r in records] == [NEW]
@@ -900,7 +900,7 @@ def record_write(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             [{**_field(PRIOR, field_type="string"), "value_string": "4"}],
         )
         seen["written"] = build(prior, 10)
-        return "job", seen["written"]
+        return "job", seen["written"], seen.get("retired", False)
 
     async def write_anonymous(written: pg_records.Written) -> str:
         seen["written"] = written
@@ -954,7 +954,7 @@ async def test_a_keyed_write_folds_onto_the_head_and_the_writer_sends_its_job(
     assert json.loads(written.record["record_json"]) == {"name": "Acme", "rating": "4"}
     assert {f["field_name"]: f["value_string"] for f in written.fields}["rating"] == "4"
     assert written.record["version"] == 10 and written.record["record_id"] == out.record_id
-    assert out.superseded_record_id == PRIOR
+    assert out.superseded_record_id == PRIOR and not out._retired
     assert record_write["sent"] == [("job", {"record_id": out.record_id})]
 
 
@@ -963,9 +963,11 @@ async def test_a_kind_rows_write_retires_a_record_its_writer_no_longer_holds(
 ) -> None:
     from server.memory.app import records as h
 
-    await h.write_record(_write_input(user_id="u1", session_id="s1"), retire_unless_live=True)
+    record_write["retired"] = True
+    out = await h.write_record(_write_input(user_id="u1", session_id="s1"), retire_unless_live=True)
     kw = record_write["write"]
     assert kw["writer"] == ("agent-1", "u1", "s1") and kw["retire_unless_live"] is True
+    assert out._retired
 
 
 async def test_a_failed_send_answers_the_op_pending_and_a_kind_op_its_record(

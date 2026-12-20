@@ -8,7 +8,9 @@ import email.message
 import hashlib
 import io
 import json
+import os
 import sys
+import tempfile
 import types
 import urllib.error
 from pathlib import Path
@@ -24,7 +26,11 @@ from server.embedding.local_models import (
     PinnedModel,
 )
 from server.settings import settings
-from server.settings.catalog import LOCAL_EMBEDDING_MODELS, LOCAL_RERANK_MODELS
+from server.settings.catalog import (
+    LOCAL_EMBEDDING_MODELS,
+    LOCAL_RERANK_MODELS,
+    fastembed_installed,
+)
 from tests.unit.clock_fake import ManualClock
 
 _BODY = {"model.onnx": b"weights", "tokenizer.json": b"{}"}
@@ -58,10 +64,8 @@ def test_every_local_alias_is_pinned_to_a_commit_and_file_hashes() -> None:
         assert len(model.revision) == 40 and all(len(sha) == 64 for sha in model.files.values())
 
 
-def test_fastembed_knows_each_alias_source_and_files(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fastembed_knows_each_alias_source_and_files() -> None:
     """Also checked by the image build (`fetch`), where fastembed is installed."""
-    # FastEmbed sets this on import. Restore the caller's environment after the test.
-    monkeypatch.setenv("ORT_DISABLE_TELEMETRY", "1")
     pytest.importorskip("fastembed")
     local_models.check_listing()
     assert all("/" in local_models._source(alias) for alias in PINNED)
@@ -330,6 +334,60 @@ def test_fetch_reranker_refuses_an_alias_that_is_not_pinned(
     assert "jina-v1-tiny" in capsys.readouterr().err
 
 
+def test_the_embedder_check_names_the_models_directory_as_the_librarys_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Left to choose, fastembed makes a cache directory under the temporary directory,
+    also for a model it only reads."""
+    made: list[dict[str, str]] = []
+    hf_id, dim = LOCAL_EMBEDDING_MODELS["bge-small"]
+
+    class Embedding:
+        def __init__(self, model_name: str, **paths: str) -> None:
+            assert model_name == hf_id
+            made.append(paths)
+
+        def embed(self, texts: list[str]) -> list[list[float]]:
+            return [[0.0] * dim for _ in texts]
+
+    fastembed = types.ModuleType("fastembed")
+    fastembed.TextEmbedding = Embedding  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed)
+    local_models._embeds("bge-small", tmp_path)
+    assert made == [{"specific_model_path": str(tmp_path), "cache_dir": str(tmp_path)}]
+
+
+@pytest.mark.local_model
+async def test_a_model_built_from_its_directory_leaves_no_cache_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With the library itself, which settles its cache directory before it looks for the
+    model's files: none is here, so each of the three loads fails after that."""
+    if not fastembed_installed():
+        why = "the local embedder's libraries are not installed (the local-embedder extra)"
+        if os.environ.get("LOOM_TEST_REQUIRE_LOCAL_MODEL") == "1":
+            pytest.fail(why)
+        pytest.skip(why)
+    from server.embedding import local_rerank
+    from server.embedding.local import LocalEmbedder
+
+    temporary, where = tmp_path / "tmp", tmp_path / "model"
+    temporary.mkdir()
+    where.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    monkeypatch.delenv("FASTEMBED_CACHE_PATH", raising=False)
+    monkeypatch.setattr(local_models, "model_dir", lambda alias, family=None: where)
+    embedder = LocalEmbedder("local")
+    monkeypatch.setattr(embedder, "_tokenizer", lambda: None)
+    with pytest.raises(Exception, match="NO_SUCHFILE"):
+        await embedder._ensure_loaded()
+    with pytest.raises(Exception, match="NO_SUCHFILE"):
+        local_rerank.load_model(sorted(PINNED_RERANKERS)[0], where, 1)
+    with pytest.raises(Exception, match="NO_SUCHFILE"):
+        local_models._embeds(sorted(PINNED)[0], where)
+    assert list(temporary.iterdir()) == [] and list(where.iterdir()) == []
+
+
 class _CrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: records how it is built and the batch
     size of each call, and scores a passage 1 when it names the model file."""
@@ -337,9 +395,16 @@ class _CrossEncoder:
     made: list[dict[str, object]] = []
     batch_sizes: list[int] = []
 
-    def __init__(self, model_name: str, specific_model_path: str, threads: int) -> None:
+    def __init__(
+        self, model_name: str, specific_model_path: str, cache_dir: str, threads: int
+    ) -> None:
         _CrossEncoder.made.append(
-            {"model_name": model_name, "path": specific_model_path, "threads": threads}
+            {
+                "model_name": model_name,
+                "path": specific_model_path,
+                "cache": cache_dir,
+                "threads": threads,
+            }
         )
 
     def rerank(self, query: str, documents: list[str], batch_size: int = 64) -> list[float]:
@@ -366,6 +431,7 @@ def test_fetch_reranker_scores_as_a_server_on_the_hosts_threads(
         {
             "model_name": LOCAL_RERANK_MODELS["jina-v1-tiny"],
             "path": str(tmp_path),
+            "cache": str(tmp_path),
             "threads": threads,
         }
     ]

@@ -39,6 +39,8 @@ class RemovedRow:
     listing_count: int = 0
     listing_digest: str = ""
     profile_digest: str = ""
+    # A purge of the versions below the document's head alone: the document stays.
+    older_versions: bool = False
 
     @classmethod
     def of(cls, org: str, namespace: str, r: Removal) -> RemovedRow:
@@ -70,6 +72,7 @@ def _subject(row: RemovedRow, event_type: str, pass_id: str) -> dict[str, Any]:
             "address_sha256": address_sha256(row.source_uri),
             "purge_cause": row.cause,
             "pass_id": pass_id,
+            **({"older_versions": True} if row.older_versions else {}),
             **decided,
         }
     return {
@@ -89,7 +92,8 @@ async def audit_removed(
     """One audit row per document, one insert per (org, namespace) (`audit.emit_many`),
     never a title or an upstream id. A failed write never raises; an event type other
     than the three does. `knowledge.document.purged` names the cause `purge_cause`, as
-    `knowledge.restore` answers it."""
+    `knowledge.restore` answers it, and adds `older_versions: true` for a purge of the
+    versions below the document's head alone."""
     if event_type not in (PURGED, REMOVED, DEFERRED):
         raise ValueError(f"not a document removal event: {event_type!r}")
     scoped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
