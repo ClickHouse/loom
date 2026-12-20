@@ -1389,7 +1389,9 @@ class RateLimitedError(LoomServerError):
     memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
     Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
-    3600); `retry_after_s` is the hint the SDK's retry layer honours."""
+    3600); `retry_after_s` is the hint the SDK's retry layer honours. A refusal by a token
+    bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject` or
+    `trust_domain`."""
 
     code = "RATE_LIMITED"
     status_code = 429

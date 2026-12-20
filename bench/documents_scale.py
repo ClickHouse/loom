@@ -81,15 +81,19 @@ from bench.scale_load import (
     EMBED_DIM,
     EMBED_MODEL,
     MONTH_S,
+    LoopResult,
     _env,
     _error_code,
     _pct,
     _save,
+    call_outcome,
     ch_client,
     flush_logs,
     op_reads,
     open_loop,
+    open_loop_at,
     own_stores,
+    schedule,
 )
 
 if TYPE_CHECKING:
@@ -110,6 +114,8 @@ MAX_IN_FLIGHT = 128
 LIVE_VERSION = 3  # a document's live version; 1 and 2 are its retired ones
 RETIRED_AGE_S = 400 * 86400
 DATED_SPAN_S = 36 * MONTH_S
+# A date filter's lower bound, halfway back through the dated times.
+DATED_SINCE = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(BASE_TS - DATED_SPAN_S // 2))
 GRANULE = 8192  # loom.chunks and loom.chunk_supersessions index granularity
 # 37 syllables: three of them spell each of 37^3 = 50,653 words.
 SYLLABLES = [c + v for c in "bdfgklmn" for v in "aeiou"][:37]
@@ -122,6 +128,7 @@ PURGE_WORKER = "knowledge_retired_purge"
 # and the next follows five minutes later: eight passes in all.
 PURGE_DRAIN_S = 2 * 3600
 UPLOAD_OP = "knowledge.source.worker.put"
+BULK_ADD = "knowledge.bulk_add"
 
 
 @dataclass(frozen=True)
@@ -877,10 +884,6 @@ def _needle(chunks: Callable[[Shape], int]) -> Callable[[Run], str]:
     return draw
 
 
-def _dated_since(run: Run) -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(BASE_TS - DATED_SPAN_S // 2))
-
-
 def _alter_dated_at(action: str) -> Callable[[Run], str]:
     def setup(run: Run) -> str:
         run.ch.command(
@@ -950,13 +953,13 @@ CASES: dict[str, tuple[Case, ...]] = {
         Case(
             "date-filter, column not stored",
             NS_A,
-            extra=(("since", _dated_since),),
+            extra=(("since", DATED_SINCE),),
             setup=_alter_dated_at("CLEAR"),
         ),
         Case(
             "date-filter, column stored",
             NS_A,
-            extra=(("since", _dated_since),),
+            extra=(("since", DATED_SINCE),),
             setup=_alter_dated_at("MATERIALIZE"),
         ),
     ),
@@ -1042,6 +1045,68 @@ def upload(run: Run, _keep: Keep) -> dict[str, Any]:
     }
 
 
+def backfill_batch(
+    rng: random.Random, i: int, size: int, addresses: int | None = None
+) -> dict[str, Any]:
+    """Call `i` of a back-fill: `knowledge.bulk_add` with `replace` of `size` documents of
+    `CHUNKS_PER_DOC` chunks of drawn words into `backfill`, at the addresses from
+    `i * size` on, wrapped at `addresses` when set."""
+
+    def text() -> str:
+        return "\n\n".join(query_text(rng, WORDS_PER_CHUNK) for _ in range(CHUNKS_PER_DOC))
+
+    first = i * size
+    numbers = (first + j for j in range(size))
+    return {
+        "org": ORG,
+        "namespace": NS_BACKFILL,
+        "replace": True,
+        "entries": [
+            {"source_uri": f"{LARGEST}doc{n % addresses if addresses else n}", "content": text()}
+            for n in numbers
+        ],
+    }
+
+
+async def backfill_writer(
+    http: httpx.AsyncClient,
+    rng: random.Random,
+    docs_per_s: float,
+    seconds: float,
+    *,
+    batch: int = 20,
+    addresses: int | None = None,
+    answered: Callable[[str, float], None] | None = None,
+    stop: asyncio.Event | None = None,
+    max_in_flight: int = MAX_IN_FLIGHT,
+) -> LoopResult:
+    """A back-fill at `docs_per_s` documents a second for `seconds`, open loop: calls of
+    `backfill_batch` of `batch` documents each on `http`, which carries the server and the
+    writer's token, at most `max_in_flight` at once. `addresses` wraps the addresses, so
+    most calls replace documents an earlier one wrote; None writes new ones.
+    `answered(outcome, ms)` gets each call's outcome (`scale_load.call_outcome`, or the
+    transport error's name) and its time. Call `i`'s body is drawn in a thread, so drawing
+    it delays no other send of the event loop, from a generator of its own seeded by `i`
+    and one draw of `rng`: the bodies follow from `rng` whatever order the threads run
+    in. Once `stop` is set no further call starts."""
+    note = answered or (lambda _outcome, _ms: None)
+    seed = rng.getrandbits(64)
+
+    async def write(i: int) -> None:
+        drawn = random.Random(f"{seed}:{i}")
+        body = await asyncio.to_thread(backfill_batch, drawn, i, batch, addresses)
+        t = time.perf_counter()
+        try:
+            r = await http.post(f"/v1/{BULK_ADD}", json=body)
+        except httpx.HTTPError as e:
+            note(type(e).__name__, (time.perf_counter() - t) * 1000)
+            return
+        note(call_outcome(r), (time.perf_counter() - t) * 1000)
+
+    times = schedule([(seconds, docs_per_s / batch)])
+    return await open_loop_at(times, max_in_flight, write, span_s=seconds, stop=stop)
+
+
 def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     """Ten minutes of `knowledge.bulk_add` with `replace` at the op's rate class beside
     one semantic search a second: the search's p95 against twice its bar, the most active
@@ -1049,7 +1114,7 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
     after the end without an OPTIMIZE (bar 30)."""
     from server.core.ratelimit import DEFAULT_LIMITS, op_class_for
 
-    rate = DEFAULT_LIMITS[op_class_for("knowledge.bulk_add")].rate
+    rate = DEFAULT_LIMITS[op_class_for(BULK_ADD)].rate
     seconds = 2 * run.seconds  # both rates' time: ten minutes by default
     stop = threading.Event()
     failed: Counter[str] = Counter()
@@ -1059,22 +1124,9 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
         while not stop.wait(1.0):
             peak.append(_most_parts(sampler))
 
-    def body(i: int, entries: int = 20) -> dict[str, Any]:
-        # 2,000 addresses, so most calls replace documents an earlier call wrote.
-        def text() -> str:
-            return "\n\n".join(query_text(run.rng, WORDS_PER_CHUNK) for _ in range(CHUNKS_PER_DOC))
-
-        uris = [f"{LARGEST}doc{(i * 20 + j) % 2000}" for j in range(entries)]
-        return {
-            "org": ORG,
-            "namespace": NS_BACKFILL,
-            "replace": True,
-            "entries": [{"source_uri": u, "content": text()} for u in uris],
-        }
-
     probe = httpx.post(
-        f"{run.base_url}/v1/knowledge.bulk_add",
-        json=body(0, 1),
+        f"{run.base_url}/v1/{BULK_ADD}",
+        json=backfill_batch(run.rng, 0, 1),
         timeout=120,
         headers=run.tokens.ops,
     )
@@ -1082,20 +1134,20 @@ def backfill(run: Run, _keep: Keep) -> dict[str, Any]:
         return {"not_built": "the build ignores replace"}
     peak = [_most_parts(run.ch)]
 
-    async def write(http: httpx.AsyncClient, i: int) -> None:
-        try:
-            r = await http.post("/v1/knowledge.bulk_add", json=body(i))
-        except httpx.HTTPError as e:
-            failed[type(e).__name__] += 1
-            return
-        if r.status_code != 200:
-            failed[f"{r.status_code}:{_error_code(r)}"] += 1
+    def write_failed(outcome: str, _ms: float) -> None:
+        if outcome != "ok":
+            failed[outcome] += 1
+
+    rng = random.Random(run.rng.random())  # the writer's own: the search draws from run.rng
 
     async def writes() -> None:
         async with httpx.AsyncClient(
             base_url=run.base_url, timeout=120, headers=run.tokens.ops
         ) as http:
-            await open_loop(int(rate * seconds), rate, MAX_IN_FLIGHT, lambda i: write(http, i))
+            # 2,000 addresses, so most calls replace documents an earlier call wrote.
+            await backfill_writer(
+                http, rng, 20 * rate, seconds, addresses=2000, answered=write_failed
+            )
 
     writer = threading.Thread(target=lambda: asyncio.run(writes()), daemon=True)
     watcher = threading.Thread(target=sample, daemon=True)
