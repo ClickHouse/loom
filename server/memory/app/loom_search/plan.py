@@ -155,6 +155,7 @@ def _knowledge_input(
         include_turns=input.include_turns,
         since=input.since,
         until=input.until,
+        lifecycle=input.lifecycle,
     )
 
 

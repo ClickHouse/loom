@@ -343,7 +343,7 @@ describe("a hold", () => {
   it("says a hold that is not there", async () => {
     seed();
     vi.mocked(getLegalHold).mockRejectedValue(
-      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in eng" }),
+      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in 'eng'" }),
     );
     page();
     expect(await screen.findByText("This legal hold doesn't exist in eng.")).toBeInTheDocument();
@@ -357,7 +357,7 @@ describe("a hold", () => {
       next_cursor: null,
     });
     vi.mocked(getLegalHold).mockRejectedValue(
-      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in col-handbook" }),
+      new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: "no legal hold H-7 in 'col-handbook'" }),
     );
     page();
     expect(await screen.findByText("This legal hold doesn't exist in Handbook.")).toBeInTheDocument();

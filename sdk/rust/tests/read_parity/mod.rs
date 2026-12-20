@@ -61,6 +61,7 @@ parity! {
     "memory.search" => memory_search(MemorySearchInput),
     "namespace.worklist" => namespace_worklist(NamespaceWorklistInput),
     "ops.capabilities" => ops_capabilities(OpsCapabilitiesInput),
+    "ops.incidents" => ops_incidents(OpsIncidentsInput),
     "search.query" => search_query(SearchInput),
     "tracker.contract" => tracker_contract(TrackerContractInput),
     "tracker.source.inspect" => tracker_source_inspect(TrackerSourceInspectInput),

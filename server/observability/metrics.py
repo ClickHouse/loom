@@ -139,6 +139,9 @@ _live_check_failures: Any = None
 _live_registrations_unsafe: Any = None
 _live_owner_notices: Any = None
 _live_verifies: Any = None
+_upstream_draws: Any = None
+_upstream_throttles: Any = None
+_upstream_headers_unparsed: Any = None
 
 # The buckets of `loom.mcp.listing_tokens`, from 1,000 to 80,000 tokens: a curated roster
 # lists a few thousand, the whole surface tens of thousands.
@@ -235,6 +238,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_task_instruments(meter)
         _init_read_batch_instruments(meter)
         _init_live_instruments(meter)
+        _init_upstream_budget_instruments(meter)
         from server.observability import pg_pipeline
 
         pg_pipeline.register(meter)
@@ -914,6 +918,60 @@ def _init_egress_instruments(meter: Any) -> None:
             " refused) and component (web, workers, cli)"
         ),
         unit="1",
+    )
+
+
+# `upstream_budget.STATS` keys, by the `event` each counts as.
+_BUDGET_STORE_EVENTS: Mapping[str, str] = {
+    "conflicts": "conflict",
+    "contended": "contended",
+    "unavailable": "unavailable",
+    "unwritten_reports": "unwritten_report",
+}
+
+
+def _init_upstream_budget_instruments(meter: Any) -> None:
+    """The instruments of the upstream budgets document-source clients draw from
+    (docs/architecture/upstream-budgets.md). `kind` is the upstream, a source kind;
+    `method_class` and `principal_class` come from closed sets: never an org, a
+    namespace, a credential or a subject. A draw under private work, such as a connected
+    source's, is not counted (`public_only`)."""
+    from opentelemetry.metrics import CallbackOptions, Observation
+
+    from server.core import upstream_budget
+
+    global _upstream_draws, _upstream_throttles, _upstream_headers_unparsed
+    _upstream_draws = meter.create_counter(
+        name="loom.upstream_budget.draws",
+        description="Draws of upstream calls from their budget, by kind, method class, "
+        "principal class and outcome: granted, waited (granted after a wait), refused or "
+        "unavailable (the budget store did not answer)",
+        unit="{draw}",
+    )
+    _upstream_throttles = meter.create_counter(
+        name="loom.upstream_budget.throttles",
+        description="Upstream answers that were a rate limit, by kind and method class",
+        unit="{answer}",
+    )
+    _upstream_headers_unparsed = meter.create_counter(
+        name="loom.upstream_budget.headers_unparsed",
+        description="Rate-limit headers of upstream answers that could not be read, by kind",
+        unit="{header}",
+    )
+
+    def store_events(_options: CallbackOptions) -> list[Observation]:
+        return [
+            Observation(upstream_budget.STATS[key], {"event": event})
+            for key, event in _BUDGET_STORE_EVENTS.items()
+        ]
+
+    meter.create_observable_counter(
+        name="loom.upstream_budget.store_events",
+        callbacks=[store_events],
+        description="Budget store events in a process, by event: conflict (a write lost to "
+        "another), contended (a draw left undecided), unavailable (no answer) or "
+        "unwritten_report (an observation not stored)",
+        unit="{event}",
     )
 
 
@@ -1704,6 +1762,41 @@ def record_live_check_failure(*, reason: str) -> None:
         return
     try:
         _live_check_failures.add(1, attributes={"reason": reason})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_upstream_draw(
+    *, kind: str, method_class: str, principal_class: str, outcome: str
+) -> None:
+    """One tick of `loom.upstream_budget.draws`. Never raises."""
+    if _upstream_draws is None:
+        return
+    try:
+        _upstream_draws.add(
+            1,
+            attributes={
+                "kind": kind,
+                "method_class": method_class,
+                "principal_class": principal_class,
+                "outcome": outcome,
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_upstream_answer(*, kind: str, method_class: str, throttled: bool, unparsed: int) -> None:
+    """What one upstream answer counts: a tick of `loom.upstream_budget.throttles` when it
+    was a rate limit, and its unreadable rate-limit headers in
+    `loom.upstream_budget.headers_unparsed`. Never raises."""
+    try:
+        if throttled and _upstream_throttles is not None:
+            _upstream_throttles.add(1, attributes={"kind": kind, "method_class": method_class})
+        if unparsed and _upstream_headers_unparsed is not None:
+            _upstream_headers_unparsed.add(unparsed, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

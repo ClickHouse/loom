@@ -77,6 +77,8 @@ from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
 )
 from server.identity.api.models_worklist import NamespaceWorklistInput, NamespaceWorklistOutput
+from server.identity.app.attribution_settings import audit_subject as attribution_audit_subject
+from server.identity.app.attribution_settings import person_fields as attribution_person_fields
 from server.identity.app.namespace import (
     handle_namespace_browse,
     handle_namespace_delete,
@@ -140,6 +142,8 @@ namespace_register = Operation(
     # writes, one with a write claim only a name the claim covers.
     required_role=Role.VIEWER,
     audit=True,
+    audit_subject=attribution_audit_subject,
+    person_fields=attribution_person_fields,
     skip_namespace_authz=True,
     deployment_scoped=True,  # The handler checks the namespace it names
 )

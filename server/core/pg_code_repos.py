@@ -341,6 +341,29 @@ def _upsert_sql(columns: Sequence[str]) -> str:
     )
 
 
+def refuse(row: Mapping[str, Any]) -> None:
+    """ValidationError (422) for a row `put` would refuse. A governed write's caller runs it
+    before `governed_write`."""
+    head_values(row)
+
+
+def refuse_access(
+    org: str, namespace: str, *, classification: str, join_policy: str, created_by: str
+) -> None:
+    """ValidationError (422) for an access change holding text Postgres cannot store.
+    `change_access` runs it, and a governed write's caller runs it before
+    `governed_write`."""
+    pg.refuse_unstorable(
+        {
+            "org": org,
+            "namespace": namespace,
+            "classification": classification,
+            "join_policy": join_policy,
+            "created_by": created_by,
+        }
+    )
+
+
 async def put(row: Mapping[str, Any]) -> None:
     """Write a registry row whole, owing its mirror delivery: an add, an operator entry's
     retirement, or an access row with no row to change."""
@@ -360,14 +383,12 @@ async def change_access(
     """Set the active row's access fields in place, so every other column (a token a reseal
     rewrote since it was read included) stays as stored; False when the key has no row."""
     await _copied()
-    pg.refuse_unstorable(
-        {
-            "org": org,
-            "namespace": namespace,
-            "classification": classification,
-            "join_policy": join_policy,
-            "created_by": created_by,
-        }
+    refuse_access(
+        org,
+        namespace,
+        classification=classification,
+        join_policy=join_policy,
+        created_by=created_by,
     )
     async with pg.transaction() as conn:
         changed = await conn.fetchval(

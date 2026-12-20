@@ -492,7 +492,9 @@ def test_an_add_is_refused_on_mcp_and_so_is_an_updates_attestation(
     del confirm["add_links"]
     confirmed = _loom_op(control_plane_url, org, "knowledge.source.update", confirm)
     assert confirmed["code"] == "OP_NOT_ON_MCP"
-    assert confirmed["fields"] == ["members_notified"]
+    # The refusal says where a person confirms a channel: the confirmation's field first.
+    assert confirmed["fields"] == ["confirm_channels", "members_notified"]
+    assert "Channels waiting for their notice" in confirmed["instead"]
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == []

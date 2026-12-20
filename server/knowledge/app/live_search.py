@@ -116,6 +116,7 @@ class LiveResult:
                 deadline=self.deadline,
                 credential_id=credential_id,
                 upstream=upstream,
+                declared=source_draw.declared_of(source),
             ):
                 renewed = await bounded_gather(
                     _REVALIDATE_CONCURRENCY,
@@ -376,7 +377,8 @@ def _connected_runner(
 
 
 def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
-    """`ask`'s leg, which draws on the budget its source's sync turns draw on."""
+    """`ask`'s leg, which draws on the budget its source's sync turns draw on, at the rate
+    its admin declared."""
     credential_id, upstream = source_draw.key_parts(ask.source)
     return Leg(
         id=ask.leg_id,
@@ -387,6 +389,7 @@ def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
         named=ask.named is not None,
         credential_id=credential_id,
         upstream=upstream,
+        declared=source_draw.declared_of(ask.source),
     )
 
 
@@ -513,6 +516,9 @@ async def search(
         quota = math.ceil(budget / min(len(selected), limit))
         asked = [_Ask(source, quota) for source in selected]
         results, parts = await _run_legs(org, auth, query, asked, deadline, limit=limit)
+        if any(r.state == "rate_limited" for r in results):
+            # No outcome names a source here: the note says a rate limit cut the hits.
+            degradations.partial("knowledge", "live_rate_limited")
         contributions, legs = _fill(results, parts, budget, named=False)
         return LiveResult(tuple(contributions), deadline, legs=tuple(legs))
 

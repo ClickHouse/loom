@@ -203,12 +203,15 @@ its state:
 | A worker syncs it: `current` within a day of a verified healthy turn; `not_syncing` past a day, after a failed turn or when it needs a person; else `unknown`. | `current`, `not_syncing` or `unknown` |
 | Its last turn failed, or its credential, owner or governance stopped it.                                                                                       | `not_syncing`                         |
 | Its status is one this build does not know.                                                                                                                    | `unknown`                             |
-| It never synced, or last synced more than twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` ago.                                                             | `behind`                              |
+| It never synced, or last synced longer ago than its bound, below.                                                                                              | `behind`                              |
 | Otherwise.                                                                                                                                                     | `current`                             |
 
-A source without a sync time never reads `current`. `lag_bound_s` is twice
-`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`, past which the source reads `behind`, or for
-a source a worker syncs a day, past which it reads `not_syncing`. Each server judges the
+A source without a sync time never reads `current`. `lag_bound_s` is
+`LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` times
+`LOOM_KNOWLEDGE_SOURCE_AGE_OBJECTIVE_FACTOR` (3 by default), rounded up, past which the
+source reads `behind`, or for a source a worker syncs a day, past which it reads
+`not_syncing`. A source that reads `not_syncing` keeps its bound; one that reads
+`unknown` for a status this build does not know has none. Each server judges the
 sources of a namespace when it reads them, with the sync interval as it is then, and keeps
 the judged sources for `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. The states are read
 beside the search, one read at a time for each namespace, which every search that needs

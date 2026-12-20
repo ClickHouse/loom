@@ -181,6 +181,33 @@ def test_the_decisions_mined_from_the_source_print_as_their_blocks(
     assert lines[-5:] == ["cascade:", "  retired: 3", "  kept: 1", "decisions:", "  unfrozen: 5"]
 
 
+def test_an_admin_s_declared_rate_and_budget_print_as_their_blocks(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    answer = _plain(
+        rate_budget={"declared_rps": 0.5, "classes": {"users.info": 1.0}},
+        rate={
+            "state": "paused",
+            "declared_rps": 0.5,
+            "rate_rps": 0.5,
+            "paused_until": "2026-03-02T12:01:30+00:00",
+            "rate_limited_24h": 2,
+        },
+    )
+    lines = _shown(monkeypatch, capsys, answer)
+    assert lines[-9:] == [
+        "rate_budget:",
+        "  declared_rps: 0.5",
+        '  classes: {"users.info": 1.0}',
+        "rate:",
+        "  state: paused",
+        "  declared_rps: 0.5",
+        "  rate_rps: 0.5",
+        "  paused_until: 2026-03-02T12:01:30+00:00",
+        "  rate_limited_24h: 2",
+    ]
+
+
 def test_an_admin_s_retirements_print_as_their_block(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
