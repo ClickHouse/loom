@@ -11903,12 +11903,21 @@ in ClickHouse as before.
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new
      version with the row's own span, so a call meant to end a memory leaves it open on
      N-1. The Python, TypeScript, Go, Ruby and Rust SDKs raise their not-applied error when
-     the call set one (`APPLIED_FIELDS`); a call through MCP `loom_op` passes no SDK, and
-     its caller reads `ignored_args` and sends the call again, which N applies. A call
-     that sends none of the fields writes the same row on both builds. After a rollback
-     N-1 ignores the fields again; versions N wrote keep their span and read as any
-     version with that span. `tests/unit/test_update_validity.py` and
-     `tests/unit/test_memory_update_by_key.py` check N's side.
+     the call set one (`APPLIED_FIELDS`); the Java and .NET SDKs return the answer as
+     served. A call over MCP (`loom_memory_update`, `loom_op`) passes through no SDK, so
+     its caller reads `ignored_args`. A call that sends none of the fields writes the same
+     row on both builds. A keyed retry does not cross the builds: the idempotency row keys
+     the validated input, N's of which holds the three fields, their defaults included, so
+     a call sent to N-1 and sent again to N under the same `Idempotency-Key` (or
+     `_idempotency_key`) answers 409 `IDEMPOTENT_CONFLICT` while the first call's row lives,
+     even when it sends none of them. After an answer that names a field in
+     `ignored_args`, a caller reads the row again and sends a fresh update to N under a new
+     key, with `char_limit` again where the row has a cap to keep; each call N-1 answers
+     writes a version, since `memory.update` is not idempotent. After a rollback N-1
+     ignores the fields again; versions N wrote keep their span and read as any version
+     with that span. `tests/unit/test_update_validity.py` and
+     `tests/unit/test_memory_update_by_key.py` check N's side; the mixed-version gate does
+     not check this rule.
 
 ## What checks them
 
