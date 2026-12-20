@@ -60,6 +60,13 @@ class _Proc:
         self.killed, self.polls = True, 0
 
 
+def _deliver(signum: int) -> None:
+    """Run the handler installed for `signum`, as Python does when the signal comes."""
+    handler = signal.getsignal(signum)
+    assert callable(handler)
+    handler(signum, None)
+
+
 def _short_sleep(seconds: float) -> None:
     """Stands in for `time.sleep`: a longer sleep is a wait in which a recorded stop
     signal goes unseen."""
@@ -369,20 +376,14 @@ class _Stubborn(_Proc):
     def poll(self) -> int | None:
         self.calls += 1
         if self.ignores_term and self.calls == 20:
-            self._signal(signal.SIGINT)
+            _deliver(signal.SIGINT)
         return super().poll()
 
     def wait(self, timeout: float | None = None) -> int | None:
         if self.ignores_term and self.terminated and not self.killed:
-            self._signal(signal.SIGTERM)
+            _deliver(signal.SIGTERM)
             assert self.killed, "a signal while the children stop kills them at once"
         return super().wait(timeout)
-
-    @staticmethod
-    def _signal(signum: int) -> None:
-        handler = signal.getsignal(signum)
-        assert callable(handler)
-        handler(signum, None)
 
 
 def test_a_termination_signal_stops_lite_at_its_next_look(
@@ -401,9 +402,7 @@ def test_a_termination_signal_stops_lite_at_its_next_look(
                 return super().poll()
             self.looks += 1
             if self.looks == 5:
-                handler = signal.getsignal(signal.SIGTERM)
-                assert callable(handler)
-                handler(signal.SIGTERM, None)
+                _deliver(signal.SIGTERM)
             assert self.looks < 10, "the request was lost"
             return None
 
@@ -453,10 +452,8 @@ def test_a_stop_signal_as_a_child_starts_stops_that_child_too(
         def __init__(self, argv: list[str], env: dict[str, str], polls: int) -> None:
             super().__init__(argv, env, polls)
             if child in argv:
-                handler = signal.getsignal(signal.SIGTERM)
-                assert callable(handler)
                 try:
-                    handler(signal.SIGTERM, None)
+                    _deliver(signal.SIGTERM)
                 except KeyboardInterrupt:
                     pytest.fail("the signal cut the start of a child short")
 
@@ -481,9 +478,7 @@ def test_a_stop_signal_that_comes_with_another_does_not_interrupt_the_stop(
     real = lite._stop
 
     def stop(procs: list[Any]) -> None:
-        handler = signal.getsignal(second)
-        assert callable(handler)
-        handler(second, None)
+        _deliver(second)
         real(procs)
 
     class Signalled(_Proc):
@@ -494,9 +489,7 @@ def test_a_stop_signal_that_comes_with_another_does_not_interrupt_the_stop(
                 return super().poll()
             self.looks += 1
             if self.looks == 5:
-                handler = signal.getsignal(signal.SIGTERM)
-                assert callable(handler)
-                handler(signal.SIGTERM, None)
+                _deliver(signal.SIGTERM)
             assert self.looks < 10, "the request was lost"
             return None
 
@@ -546,9 +539,7 @@ def test_a_stop_signal_as_the_server_becomes_ready_shows_no_banner(
     real = lite._is_process
 
     def is_process(body: dict[str, Any], pid: int) -> bool:
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler)
-        handler(signal.SIGTERM, None)  # the signal arrives with the server's answer
+        _deliver(signal.SIGTERM)  # the signal arrives with the server's answer
         return real(body, pid)
 
     monkeypatch.setattr(lite, "_is_process", is_process)
@@ -617,9 +608,7 @@ def test_ctrl_c_or_a_hangup_the_process_started_out_ignoring_stays_ignored_while
         def poll(self) -> int | None:
             if self.ignores_term and (data / "lite.json").exists() and not self.asked:
                 self.asked = True
-                handler = signal.getsignal(signal.SIGTERM)
-                assert callable(handler)
-                handler(signal.SIGTERM, None)
+                _deliver(signal.SIGTERM)
             return super().poll()
 
         def wait(self, timeout: float | None = None) -> int | None:
@@ -765,9 +754,7 @@ class _SignalledAtFirstPoll(_Proc):
     def poll(self) -> int | None:
         if not self.signalled:
             self.signalled = True
-            handler = signal.getsignal(signal.SIGINT)
-            assert callable(handler)
-            handler(signal.SIGINT, None)
+            _deliver(signal.SIGINT)
         return super().poll()
 
 
@@ -1367,9 +1354,7 @@ def test_a_stop_signal_after_a_port_was_picked_again_stops_lite(
                 return super().poll()
             self.looks += 1
             if self.looks == 5:
-                handler = signal.getsignal(signal.SIGTERM)
-                assert callable(handler)
-                handler(signal.SIGTERM, None)
+                _deliver(signal.SIGTERM)
             assert self.looks < 10, "the request was lost"
             return None
 
@@ -1586,9 +1571,7 @@ def test_a_termination_during_an_ephemeral_start_removes_its_directory(
 
     def fetch(settings: Any, env: dict[str, str], service_stop: Path | None) -> bool:
         assert (scratch / "loom.key").exists()
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler)
-        handler(signal.SIGTERM, None)  # the signal arrives
+        _deliver(signal.SIGTERM)  # the signal arrives
         return True
 
     def settings_then_fetch(args: argparse.Namespace) -> Any:
@@ -1612,9 +1595,9 @@ def test_a_stop_signal_as_an_ephemeral_directory_is_made_removes_it(
 
     def mkdtemp(*args: Any) -> str:
         made = make(*args)
-        handler = signal.getsignal(signal.SIGTERM)
-        assert handler is lite._record_stop, "the directory is made before the signals are taken"
-        handler(signal.SIGTERM, None)  # the signal arrives
+        taken = signal.getsignal(signal.SIGTERM) is lite._record_stop
+        assert taken, "the directory is made before the stop signals are taken"
+        _deliver(signal.SIGTERM)  # the signal arrives
         return made
 
     monkeypatch.setattr(lite.tempfile, "mkdtemp", mkdtemp)
@@ -1641,10 +1624,8 @@ def test_a_stop_signal_during_the_removal_of_an_ephemeral_directory_does_not_int
 
     def remove(made: tempfile.TemporaryDirectory[str]) -> None:
         for signum in stops:
-            handler = signal.getsignal(signum)
-            assert callable(handler)
             try:
-                handler(signum, None)
+                _deliver(signum)
             except KeyboardInterrupt:
                 interrupted.append(signum)
         real(made)
@@ -1666,9 +1647,7 @@ def test_a_stop_signal_as_an_ephemeral_start_returns_leaves_no_directory(
 
     def start(args: argparse.Namespace) -> int:
         returned = real(args)
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler)
-        handler(signal.SIGTERM, None)
+        _deliver(signal.SIGTERM)
         return returned
 
     monkeypatch.setattr(lite, "_start", start)
@@ -1943,9 +1922,7 @@ def test_a_stop_signal_as_lite_stops_by_itself_does_not_interrupt_the_stop(
     real = lite._stop
 
     def stop(procs: list[Any]) -> None:
-        handler = signal.getsignal(signal.SIGTERM)
-        assert callable(handler)
-        handler(signal.SIGTERM, None)
+        _deliver(signal.SIGTERM)
         real(procs)
 
     monkeypatch.setattr(lite, "_stop", stop)
