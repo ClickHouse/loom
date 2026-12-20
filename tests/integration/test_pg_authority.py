@@ -2146,6 +2146,9 @@ async def test_an_unpublished_commit_is_published_by_the_next_admission(
     does, through the same `pg_delivery.publish_claims`)."""
     ns = f"pg-{uuid.uuid4().hex[:8]}"
     first = (await call("memory.set", _set(ns, "k", "written and published"))).json()
+    # Published first: while its search document is staged, the stage serves the copy
+    # below, which has its content, and the admission measures on it without a wait.
+    await _published(pg_conn, org, ns)
     # A later revision of `k` committed by a writer that stopped before publishing.
     async with pg_conn.transaction():
         seq = await pg_conn.fetchval(
