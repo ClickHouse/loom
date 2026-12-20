@@ -254,9 +254,9 @@ def holds_beyond_setup(state: RoleState) -> bool:
 
 
 def setup_problem(
-    role: str, state: RoleState, *, loom: str, superuser: bool, createrole: bool
+    role: str, state: RoleState, *, member: str, superuser: bool, createrole: bool
 ) -> tuple[str, str]:
-    """Why Loom's Postgres role `loom` may not set the role up as `loom migrate` does, and
+    """Why Loom's Postgres role `member` may not set the role up as `loom migrate` does, and
     the grant an admin runs so that it may, or '' for each. A superuser may. A role with
     CREATEROLE may create the role, and alter it only with the ADMIN option on it, which
     Postgres gives such a role on the roles it creates."""
@@ -266,7 +266,7 @@ def setup_problem(
         return "Loom's Postgres role cannot create roles", ""
     if state.exists and not state.admin_option:
         why = "Loom's Postgres role lacks the ADMIN option on the surface's role"
-        return why, admin_option_sql(role, loom)
+        return why, admin_option_sql(role, member)
     return "", ""
 
 

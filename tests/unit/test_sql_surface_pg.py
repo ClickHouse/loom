@@ -886,7 +886,7 @@ def test_loom_sets_the_role_up_as_postgres_lets_it(
     superuser: bool, createrole: bool, state: surface_pg.RoleState, why: str, grant: str
 ) -> None:
     found = surface_pg.setup_problem(
-        ROLE, state, loom="loom", superuser=superuser, createrole=createrole
+        ROLE, state, member="loom", superuser=superuser, createrole=createrole
     )
     assert found == (why, grant)
 
