@@ -265,6 +265,7 @@ async def _reread(
         named=True,
         credential_id=credential_id,
         upstream=upstream,
+        declared=source_draw.declared_of(src),
         locator=item.source_uri,
     )
     (res,) = await broker.run([leg], deadline, reach)

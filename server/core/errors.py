@@ -83,6 +83,9 @@ class ValidationError(LoomServerError):
     for item tags on an item whose copies carry no item key, and `too_many_items`;
     nothing was written. A card field sent beside another change answers `BAD_CONFIG`
     with `reason` `card_alone`, and one sent to a connected or crawl add `card_after_add`.
+    A source's declared rate sent beside another change answers `reason` `rate_alone`,
+    and one the source does not take (a crawl source's, a method class its client never
+    sends) `rate_budget`.
     `knowledge.suites.publish` answers it with `field` and `case_id` for a case's pin:
     `reason` `pin_outside_namespace` for one that names another namespace, `pin_shape`
     for one without the field its kind names its item by or with one its kind does not

@@ -135,17 +135,18 @@ and the personal collection's own name included.
 
 Each outcome has a `status`, a count of `hits` and a `reason`:
 
-| `status`      | `reason`   | Meaning                                                                                                                                                                       |
-| ------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `searched`    |            | The source answered. `hits` counts its results in the section; 0 means it had none.                                                                                           |
-| `skipped`     | `kind`     | The source has no live search for this caller: a shared, crawled or worker source, a connection whose documents are not served per reader, or a kind without a native search. |
-| `skipped`     | `owner`    | The source is another person's connection.                                                                                                                                    |
-| `skipped`     | `inactive` | The caller's own registration is removed or no longer connected.                                                                                                              |
-| `skipped`     | `limit`    | More searchable sources were named than `knowledge_live_search_max_sources` allows, or the org ran too many live legs at once.                                                |
-| `cut_off`     | `hits`     | Earlier sources filled the hit budget, the smaller of `top_k` and `knowledge_live_search_max_hits`, so none of this one's hits were served.                                   |
-| `cut_off`     | `time`     | This source ran out of time, or its hits could not be renewed in time. The other sources' hits are served.                                                                    |
-| `unavailable` |            | The search could not be made, or its hits could not be confirmed. No cause is given.                                                                                          |
-| `not_found`   |            | No active source has that name in a namespace the request reads.                                                                                                              |
+| `status`       | `reason`   | Meaning                                                                                                                                                                       |
+| -------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `searched`     |            | The source answered. `hits` counts its results in the section; 0 means it had none.                                                                                           |
+| `skipped`      | `kind`     | The source has no live search for this caller: a shared, crawled or worker source, a connection whose documents are not served per reader, or a kind without a native search. |
+| `skipped`      | `owner`    | The source is another person's connection.                                                                                                                                    |
+| `skipped`      | `inactive` | The caller's own registration is removed or no longer connected.                                                                                                              |
+| `skipped`      | `limit`    | More searchable sources were named than `knowledge_live_search_max_sources` allows, or the org ran too many live legs at once.                                                |
+| `cut_off`      | `hits`     | Earlier sources filled the hit budget, the smaller of `top_k` and `knowledge_live_search_max_hits`, so none of this one's hits were served.                                   |
+| `cut_off`      | `time`     | This source ran out of time, or its hits could not be renewed in time. The other sources' hits are served.                                                                    |
+| `unavailable`  |            | The search could not be made, or its hits could not be confirmed. No cause is given.                                                                                          |
+| `rate_limited` |            | The source's [upstream budget](upstream-budgets.md) refused the call, or the upstream answered with a rate limit. No call is retried within the request.                      |
+| `not_found`    |            | No active source has that name in a namespace the request reads.                                                                                                              |
 
 Every name is classified before the first provider call, so a name that reads
 `not_found` or `skipped` keeps that word whatever the searched sources answer. The named

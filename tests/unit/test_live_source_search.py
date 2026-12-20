@@ -62,6 +62,7 @@ def native(monkeypatch, request):
         kind=kind,
         items=[{"type": "project", "id": "22345678-1234-1234-1234-123456789abc"}],
         version=1,
+        rate_budget={},
     )
     state = SimpleNamespace(
         auth=auth,
@@ -1462,7 +1463,7 @@ async def test_the_publication_recheck_is_strict(named):
         ("skipped", "kind", ("skipped", "kind")),
         ("unavailable", "breaker_open", ("unavailable", "")),
         ("unavailable", "upstream_error", ("unavailable", "")),
-        ("rate_limited", None, ("unavailable", "")),
+        ("rate_limited", None, ("rate_limited", "")),
         ("not_found", None, ("not_found", "")),
         ("skipped", "identity", ("unavailable", "")),
     ],

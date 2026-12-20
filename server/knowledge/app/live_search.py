@@ -116,6 +116,7 @@ class LiveResult:
                 deadline=self.deadline,
                 credential_id=credential_id,
                 upstream=upstream,
+                declared=source_draw.declared_of(source),
             ):
                 renewed = await bounded_gather(
                     _REVALIDATE_CONCURRENCY,
@@ -376,7 +377,8 @@ def _connected_runner(
 
 
 def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
-    """`ask`'s leg, which draws on the budget its source's sync turns draw on."""
+    """`ask`'s leg, which draws on the budget its source's sync turns draw on, at the rate
+    its admin declared."""
     credential_id, upstream = source_draw.key_parts(ask.source)
     return Leg(
         id=ask.leg_id,
@@ -387,6 +389,7 @@ def _leg(ask: _Ask, query: str, runner: Runner) -> Leg:
         named=ask.named is not None,
         credential_id=credential_id,
         upstream=upstream,
+        declared=source_draw.declared_of(ask.source),
     )
 
 

@@ -4010,6 +4010,11 @@ settings:
   # starting the source's next turn for this long. [restart]
   # knowledge_source_sync_interval_seconds: 900
 
+  # A source is behind once its last sync is older than its sync interval times this
+  # factor: a read's coverage, the catalogue card's state and its content clock all read
+  # that one bound. [live]
+  # knowledge_source_age_objective_factor: 3.0
+
   # Seconds between passes that found no source to sync; one idle sleep plus one pass
   # stays under three intervals, so the worker never reads as stalled. [restart]
   # knowledge_source_sync_idle_interval_seconds: 1800

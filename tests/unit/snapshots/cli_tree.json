@@ -45167,7 +45167,7 @@
             "inspect": {
              "prog": "loom knowledge source inspect",
              "usage": null,
-             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "description": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -45525,7 +45525,10 @@
                 "no_mining",
                 "backfill_days",
                 "members_notified",
-                "kind_option"
+                "kind_option",
+                "declared_rps",
+                "burst",
+                "class_rps"
                ]
               }
              ],
@@ -45918,6 +45921,51 @@
                "required": false,
                "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
                "metavar": "KEY=TEXT|KEY:=JSON"
+              },
+              {
+               "option_strings": [
+                "--declared-rps"
+               ],
+               "dest": "declared_rps",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_declared_rps",
+               "required": false,
+               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it",
+               "metavar": "RPS"
+              },
+              {
+               "option_strings": [
+                "--burst"
+               ],
+               "dest": "burst",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_burst",
+               "required": false,
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--class-rps"
+               ],
+               "dest": "class_rps",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_class_rps",
+               "required": false,
+               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
+               "metavar": "CLASS=RPS"
               }
              ]
             },
@@ -45977,7 +46025,11 @@
                 "clear_examples",
                 "archived_on",
                 "preferred",
-                "kind_option"
+                "kind_option",
+                "declared_rps",
+                "burst",
+                "class_rps",
+                "no_rate_budget"
                ]
               }
              ],
@@ -46544,6 +46596,66 @@
                "required": false,
                "help": "A shared native source's option, such as author_tags=true: TEXT typed as the option is, JSON after :=; repeatable",
                "metavar": "KEY=TEXT|KEY:=JSON"
+              },
+              {
+               "option_strings": [
+                "--declared-rps"
+               ],
+               "dest": "declared_rps",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_declared_rps",
+               "required": false,
+               "help": "Namespace admins: requests a second of every kind of request the source sends that --class-rps does not name; default the upstream's documented rate. A source assigned to a worker stores it, but its worker's own requests do not run at it",
+               "metavar": "RPS"
+              },
+              {
+               "option_strings": [
+                "--burst"
+               ],
+               "dest": "burst",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_burst",
+               "required": false,
+               "help": "With a declared rate: requests sent back to back at most, up to 100 seconds of requests at the lowest rate given; default the larger of 1 and the rate",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--class-rps"
+               ],
+               "dest": "class_rps",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_class_rps",
+               "required": false,
+               "help": "Requests a second of one method class of the kind's client, such as conversations.history=0.8; repeatable",
+               "metavar": "CLASS=RPS"
+              },
+              {
+               "option_strings": [
+                "--no-rate-budget"
+               ],
+               "dest": "no_rate_budget",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Clear the source's declared rate: each request runs at its documented rate",
+               "metavar": null
               }
              ]
             },
@@ -51215,7 +51327,7 @@
             },
             {
              "dest": "inspect",
-             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
+             "help": "Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of its namespace, its recent retirements, its declared upstream rate and its budget (knowledge.source.inspect). A value that is empty or 0 prints no line. A list prints its first 50 rows and how many more the answer holds; --json prints the answer whole. The answer holds at most the 200 documents ingested last, and none for a worker source: an assigned source's uri_prefix starts the address of every copy.",
              "metavar": "inspect"
             },
             {
@@ -51225,12 +51337,12 @@
             },
             {
              "dest": "add",
-             "help": "Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add).",
+             "help": "Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace; a namespace admin may declare its upstream rate (knowledge.source.add).",
              "metavar": "add"
             },
             {
              "dest": "update",
-             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; or set a source's card (knowledge.source.update).",
+             "help": "Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; pause or resume a worker source; set a source's card; or declare its upstream rate (knowledge.source.update).",
              "metavar": "update"
             },
             {

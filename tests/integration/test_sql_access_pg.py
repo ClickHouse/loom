@@ -5,7 +5,7 @@ own, a namespace the directory's or the code registry's head restricts leaves th
 pointing the views again, with a new password, keeps them open, closed views answer no row
 with no read of Postgres, the compute LOOM_CH_ANALYST_HOST names reads the tables too, and
 the tables record the replica count and the limit their pools were split for, which
-`loom doctor` checks.
+`loom doctor` checks, with the surface's role as Postgres holds it.
 Skips without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from server.cli.sql_access import _login_check
-from server.core import pg, pg_code_repos, pg_mirrors, pg_registry
+from server.core import pg, pg_code_repos, pg_mirrors, pg_profile, pg_registry
 from server.core.ch import get_client
 from server.core.ch_names import database
 from server.insights.app import sql_access, sql_surface_pg
@@ -227,8 +227,8 @@ async def test_the_tables_record_their_split_and_the_doctor_checks_it(
         return replicated, {**storage, **{f"added-{i}": "keeper" for i in range(5)}}
 
     monkeypatch.setattr(store, "replicas", added)
-    split = surface_pg.pool_size(limit, len(counted))
-    sessions = len(surface_pg.TABLES) * (len(counted) + 5) * split
+    pool = surface_pg.pool_size(limit, len(counted))
+    sessions = len(surface_pg.TABLES) * (len(counted) + 5) * pool
     name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
     assert (name, grade) == ("sql_surface", "FAIL")
     assert (
@@ -249,3 +249,45 @@ async def test_the_tables_record_their_split_and_the_doctor_checks_it(
     assert (await store.read_surface(ch)).split() == (len(counted), limit)
     name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
     assert "source tables" not in text
+
+
+async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
+    """A limit or a grant changed in Postgres since `loom migrate` fails the doctor, which
+    reads the role as it is now. Loom owns the role here, so the doctor names `loom migrate`
+    for the limit and a grant on a sequence in schema loom, which it resets, and an admin
+    for a membership, which it leaves and the setup refuses."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role = surface_pg.role_name(await pg_profile.deployment_id())
+    limit = settings.sql_surface_pg_connections
+    reset = [
+        (
+            f"ALTER ROLE {role} CONNECTION LIMIT {limit + 1}",
+            f"its connection limit is {limit + 1}, not LOOM_SQL_SURFACE_PG_CONNECTIONS {limit}",
+        ),
+        (
+            f"GRANT USAGE ON SEQUENCE loom.lease_tokens TO {role}",
+            "it holds loom.lease_tokens USAGE, beyond SELECT on the three views",
+        ),
+    ]
+    try:
+        for change, problem in reset:
+            async with pg.dedicated() as conn:
+                await conn.execute(change)
+            name, grade, text = (await sql_surface_pg.doctor_checks(ch))[0]
+            assert (name, grade) == ("sql_surface", "FAIL")
+            assert f"the Postgres role {role}: {problem}: run `loom migrate`" in text
+            assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+        async with pg.dedicated() as conn:
+            await conn.execute(f"GRANT pg_read_all_data TO {role}")
+        text = (await sql_surface_pg.doctor_checks(ch))[0][2]
+        assert (
+            f"the Postgres role {role}: it is a member of pg_read_all_data: an admin fixes it "
+            "before the next `loom migrate`"
+        ) in text
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"ALTER ROLE {role} CONNECTION LIMIT {limit}")
+            await conn.execute(f"REVOKE ALL ON SEQUENCE loom.lease_tokens FROM {role}")
+            await conn.execute(f"REVOKE pg_read_all_data FROM {role}")
+    text = (await sql_surface_pg.doctor_checks(ch))[0][2]
+    assert "the Postgres role" not in text
