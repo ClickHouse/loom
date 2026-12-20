@@ -54,7 +54,7 @@ with `uv run --frozen`, so the packages come from that commit's `uv.lock`;
 one `LOOM_REF` is one set of rules and one set of dependencies. It prints the
 summary and the first forty findings, sorted by severity, id and path, uploads
 `okf-lint.json` as an artifact, and fails on exit 2 or on a lint that did not
-run.
+run (any other exit code, or no report).
 
 Every action is pinned to a full commit SHA, with its version in a comment.
 The workflow asks for `contents: read` only, and neither checkout keeps the

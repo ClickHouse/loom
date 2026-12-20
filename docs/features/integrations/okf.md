@@ -43,8 +43,11 @@ row: concept files, and raw chunks and session digests when it carries evidence,
 index of a type directory that leaves empty. So a directory exported into again, such as
 a git checkout, holds the namespace and nothing it no longer holds. A concept file counts
 as an earlier export's only when its `loom:` block names this namespace and a memory type
-whose directory holds it, so a file you add by hand, a file in another folder or a deeper
-subfolder, and a file without Loom's frontmatter stay. `--dry-run` lists what it would
+whose directory holds it, and its body still hashes to its `loom.content_sha256` (or
+`loom.body_sha256`; only a file with no value goes without one). So a file whose body
+you write or edit by hand, a copy of an exported file with a new body included, a file in
+another folder or a deeper subfolder, and a file without Loom's frontmatter stay; the
+corpus digest then no longer matches, and `--prune` says so. `--dry-run` lists what it would
 remove. When a namespace holds more than the 2,000 session digests the server serves, the
 export says so and removes no session digest file.
 
@@ -62,7 +65,7 @@ The mapping lives in `server/memory/domain/okf_bundle.py` (pure functions, unit 
 | `status`                           | `active` → `stable`, `conflicted` → `draft`, anything else → `deprecated`                                                                                                                                                                                                                                                                                      |
 | `expires_at`                       | `stale_after`, a review-by date                                                                                                                                                                                                                                                                                                                                |
 | `source_resource_id`               | `sources: [{resource}]`                                                                                                                                                                                                                                                                                                                                        |
-| everything Loom-specific           | the `loom:` block, including `source_class`, `sensitivity`, `superseded_by`, `valid_to` and `content_sha256`                                                                                                                                                                                                                                                   |
+| everything Loom-specific           | the `loom:` block, including `source_class`, `sensitivity`, `superseded_by`, `valid_to` and `content_sha256`, with `body_sha256` (the hash of the value the body carries) when a value's outer whitespace, which the body drops, changes the hash                                                                                                              |
 
 **Links.** Edges someone authored (the namespace's typed `memory.link` edges, read with
 `memory.export_evidence kind=edges`, and the `supersedes` chain a superseded row implies)
@@ -89,22 +92,22 @@ trip cannot turn an inference into a first-hand fact.
 no network. Each finding carries an id, a path, a message and a severity
 (`server/memory/domain/okf_lint.py`).
 
-| id                              | Severity | Means                                                                                                |
-| ------------------------------- | -------- | ---------------------------------------------------------------------------------------------------- |
-| `frontmatter`                   | critical | a concept has no frontmatter, unparseable YAML, an empty `type` or a `tags` value that is not a list |
-| `required_keys`                 | critical | `title`, `description`, `loom.memory_key` or `loom.memory_type` is missing                           |
-| `relates_to`                    | critical | an edge is malformed or its `.md` target does not exist in the bundle                                |
-| `index_missing` / `okf_version` | critical | a directory with concepts has no `index.md`; the root index declares no `okf_version`                |
-| `staging`                       | critical | a `staging/` directory exists; staging never answers                                                 |
-| `type_directory_mismatch`       | warning  | `loom.memory_type` disagrees with the folder the file sits in                                        |
-| `pointer_unmounted`             | warning  | a `relates_to` path is a `loom://org/namespace/key` pointer to a concept outside the bundle          |
-| `unknown_relation`              | warning  | a `relates_to` kind outside Loom's canonical verbs                                                   |
-| `edited_since_export`           | warning  | the body no longer hashes to `loom.content_sha256` (a concept or raw chunk edited by hand)           |
-| `derived_needs_confidence`      | warning  | `source_class: derived` at confidence 1.0: an inference written as a fact                            |
-| `high_sensitivity_present`      | warning  | a high row (`loom.sensitivity: high` or the `sensitivity:high` tag) travelled                        |
-| `index_listing`                 | warning  | a concept its directory index or the root index does not list                                        |
-| `drift`                         | warning  | the root index's `loom.corpus_digest` no longer matches the concept files                            |
-| `orphans`                       | info     | concepts that link to nothing and are linked from nothing (a property of the data, not a defect)     |
+| id                              | Severity | Means                                                                                                           |
+| ------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
+| `frontmatter`                   | critical | a concept has no frontmatter, unparseable YAML, an empty `type` or a `tags` value that is not a list            |
+| `required_keys`                 | critical | `title`, `description`, `loom.memory_key` or `loom.memory_type` is missing                                      |
+| `relates_to`                    | critical | an edge is malformed or its `.md` target does not exist in the bundle                                           |
+| `index_missing` / `okf_version` | critical | a directory with concepts has no `index.md`; the root index declares no `okf_version`                           |
+| `staging`                       | critical | a `staging/` directory exists; staging never answers                                                            |
+| `type_directory_mismatch`       | warning  | `loom.memory_type` disagrees with the folder the file sits in                                                   |
+| `pointer_unmounted`             | warning  | a `relates_to` path is a `loom://org/namespace/key` pointer to a concept outside the bundle                     |
+| `unknown_relation`              | warning  | a `relates_to` kind outside Loom's canonical verbs                                                              |
+| `edited_since_export`           | warning  | the body hashes to neither `loom.content_sha256` nor `loom.body_sha256` (a concept or raw chunk edited by hand) |
+| `derived_needs_confidence`      | warning  | `source_class: derived` at confidence 1.0: an inference written as a fact                                       |
+| `high_sensitivity_present`      | warning  | a high row (`loom.sensitivity: high` or the `sensitivity:high` tag) travelled                                   |
+| `index_listing`                 | warning  | a concept its directory index or the root index does not list                                                   |
+| `drift`                         | warning  | the root index's `loom.corpus_digest` no longer matches the concept files                                       |
+| `orphans`                       | info     | concepts that link to nothing and are linked from nothing (a property of the data, not a defect)                |
 
 Exit codes follow what a compile step needs: **2** on any critical finding, **1** on
 warnings only, **0** clean. `--strict` makes warnings exit 2 as well (orphans stay
@@ -245,7 +248,7 @@ to rehearse recovery of a deployment.
 ## Review memory in pull requests
 
 Export the namespace into a directory in the repository that should review it. The
-export is read-only. A later export overwrites concept files whose text changed and
+export writes nothing to Loom. A later export overwrites concept files whose text changed and
 leaves an unchanged file alone. When it read every row, it also removes the file of a key
 that left the namespace, so the pull request diff is the memory that changed, deletions
 included. See [Import](#import).
