@@ -249,9 +249,10 @@ def lean_pack(payload: Any) -> Any:
     if cites:
         out["citations"] = cites
     meta = payload.get("section_meta") or {}
-    # A memories section that prints no hit, only the not-an-entity lines, has no verdict.
-    memories = meta.get("memories") or {}
-    verdict = memories if "abstain" in memories else meta.get("decisions") or {}
+    # Both entries carry the verdict of the one search behind them. The decisions entry
+    # has it also when the memories entry is absent or holds only the not-an-entity lines.
+    decisions = meta.get("decisions") or {}
+    verdict = decisions if "abstain" in decisions else meta.get("memories") or {}
     for k in ("abstain", "retrieval_risk"):
         if verdict.get(k):
             out[k] = verdict[k]

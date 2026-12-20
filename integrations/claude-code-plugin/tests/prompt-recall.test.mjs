@@ -119,6 +119,11 @@ test("acceptedSections reads the search's verdict from the decisions when every 
     section_meta: { ...abstained.section_meta, memories: { citations: [] } },
   };
   assert.deepEqual(sections(withHidden), []);
+  // Beside memories the search printed, both entries carry its verdict.
+  const low = { abstain: true, retrieval_confidence: 0.1 };
+  const { memories, decisions } = PACK.section_meta;
+  const mixed = { ...PACK, section_meta: { memories: { ...memories, ...low }, decisions: { ...decisions, ...low } } };
+  assert.deepEqual(sections(mixed), []);
   // An older server's decisions meta carries no verdict, and with no memories entry nothing gates them, as before.
   assert.deepEqual(sections(decisionsOnly({})), ["decisions", "procedures"]);
 });
