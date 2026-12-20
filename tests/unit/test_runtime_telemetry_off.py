@@ -19,8 +19,8 @@ from tests.unit.tracked_files import tracked
 
 _REPO = Path(__file__).resolve().parents[2]
 _SWITCH = "ORT_DISABLE_TELEMETRY"
-# Each package that sets the switch, and the directory of the modules it covers.
-_PACKAGES = {"server": "server/", "loom_extractor.stt": "extractor/loom_extractor/stt/"}
+# The packages that set the switch as they are imported.
+_PACKAGES = ("server", "loom_extractor.stt")
 # ONNX Runtime, and the packages that load it, or a copy of it they bundle, as they
 # are imported.
 _LIBRARIES = {"onnxruntime", "fastembed", "onnx_asr", "sherpa_onnx"}
@@ -122,12 +122,10 @@ def _set_first(source: str) -> bool | None:
 
 
 def _loaders() -> dict[str, bool]:
-    """Each tracked Python file that loads a library, and whether the switch is set by
-    then: the file is in a package that sets it, or sets it above its first load. A
-    source archive has no list of what git tracks, so there no dot directory is read: a
-    virtualenv made in it holds the libraries themselves."""
+    """Each tracked Python file that loads a library, and whether it sets the switch
+    above its first load. A source archive has no list of what git tracks, so there no
+    dot directory is read: a virtualenv made in it holds the libraries themselves."""
     found = {}
-    covered = tuple(_PACKAGES.values())
     listed = (_REPO / ".git").exists()
     for name in tracked():
         hidden = not listed and any(part.startswith(".") for part in Path(name).parts)
@@ -138,14 +136,15 @@ def _loaders() -> dict[str, bool]:
             continue
         set_first = _set_first(text)
         if set_first is not None:
-            found[name] = name.startswith(covered) or set_first
+            found[name] = set_first
     return found
 
 
 def test_every_file_that_loads_the_runtime_has_the_switch_set_by_then() -> None:
-    """A loader anywhere else can run before either package is imported."""
+    """A module of either package included: run as a script, it imports its package
+    only where it says so."""
     loaders = _loaders()
-    stray = sorted(name for name, covered in loaders.items() if not covered)
+    stray = sorted(name for name, set_first in loaders.items() if not set_first)
     assert not stray, f"{stray} load the runtime before {_SWITCH} is set"
     # The scan sees each kind of loader there is: one in each package, a script that
     # sets the switch itself, and a load by name below an import of `server`.
@@ -155,6 +154,20 @@ def test_every_file_that_loads_the_runtime_has_the_switch_set_by_then() -> None:
         "tests/fixtures/media/make_clips.py",
         "tests/unit/test_local_models.py",
     } <= set(loaders)
+
+
+def test_the_census_reads_a_dot_directory_only_where_git_lists_the_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    names = [".venv/lib/onnxruntime/__init__.py", "tool.py"]
+    for name in names:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("import onnxruntime\n")
+    monkeypatch.setattr(sys.modules[__name__], "_REPO", tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "tracked", lambda: names)
+    assert _loaders() == {"tool.py": False}  # a source archive
+    (tmp_path / ".git").mkdir()
+    assert _loaders() == dict.fromkeys(names, False)
 
 
 def test_the_scan_sees_each_spelling() -> None:
