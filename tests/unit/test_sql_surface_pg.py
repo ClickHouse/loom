@@ -49,8 +49,8 @@ ON_CLICKHOUSE = {
 
 
 def _pointed(split: tuple[int, int] = (1, 32)) -> list[dict[str, Any]]:
-    """The catalog's rows once the views read Postgres, the tables' pools split for
-    `split`'s replica count under its limit."""
+    """The catalog's rows once the views read Postgres, the tables' pools made for `split`
+    (replicas, limit)."""
     rows = [
         {"name": surface_pg.SCOPE, "engine_full": "", "as_select": surface_pg.scope_sql("loom")},
         {
@@ -64,7 +64,7 @@ def _pointed(split: tuple[int, int] = (1, 32)) -> list[dict[str, Any]]:
             "name": t,
             "engine_full": surface_pg.engine_full(NAME, t),
             "as_select": "",
-            "comment": surface_pg.split_comment(*split),
+            "comment": surface_pg.split_comment(surface_pg.Split(*split)),
         }
         for t in surface_pg.TABLES
     ]
@@ -846,26 +846,28 @@ def test_a_limit_under_one_connection_per_pool_is_refused(
 
 
 def test_the_tables_record_the_replica_count_and_the_limit_their_pools_were_split_for() -> None:
-    made = surface_pg.table_sql("loom", surface_pg.SCOPE_TABLE, NAME, replace=True, split=(6, 64))
+    split = surface_pg.Split(replicas=6, limit=64)
+    made = surface_pg.table_sql("loom", surface_pg.SCOPE_TABLE, NAME, replace=True, split=split)
     assert made.endswith(
         "ENGINE = PostgreSQL(`loom_sql_surface`, table = 'sql_surface_scope', schema = 'loom') "
         "COMMENT 'pools split for replicas: 6 under limit: 64'"
     )
-    assert surface_pg.split_for(surface_pg.split_comment(6, 64)) == (6, 64)
+    assert surface_pg.split_for(surface_pg.split_comment(split)) == split
     for unrecorded in ("", "hand made", "pools split for replicas: 6"):
         assert surface_pg.split_for(unrecorded) == (0, 0)
     tables = {t: surface_pg.engine_full(NAME, t) for t in surface_pg.TABLES}
-    comments = dict.fromkeys(surface_pg.TABLES, surface_pg.split_comment(6, 64))
-    assert surface_pg.Surface("", "", tables, comments).split() == (6, 64)
+    comments = dict.fromkeys(surface_pg.TABLES, surface_pg.split_comment(split))
+    assert surface_pg.Surface("", "", tables, comments).split() == split
     # None while one table records another split, or none.
-    for other in (surface_pg.split_comment(2, 64), surface_pg.split_comment(6, 32), ""):
+    differing = (surface_pg.Split(2, 64), surface_pg.Split(6, 32))
+    for other in ["", *map(surface_pg.split_comment, differing)]:
         mixed = {**comments, surface_pg.LINK_TABLE: other}
         assert surface_pg.Surface("", "", tables, mixed).split() == (0, 0)
     assert surface_pg.Surface("", "", tables, {}).split() == (0, 0)
 
 
 @pytest.mark.parametrize(
-    "limit, split, replicas, overrun",
+    "setting, split, replicas, overrun",
     [
         (32, (2, 32), 2, False),
         (32, (6, 32), 6, False),
@@ -876,30 +878,31 @@ def test_the_tables_record_the_replica_count_and_the_limit_their_pools_were_spli
         (32, (0, 0), 1, True),
         (64, (4, 64), 4, False),
         (64, (4, 64), 5, True),  # pools of 5: 75 sessions
-        # The setting changed since the split: the pools and the role keep the recorded pair.
-        (32, (4, 64), 5, True),  # pools of 5: 75 sessions, past the role's 64
-        (64, (4, 32), 5, False),  # pools of 2: 30 sessions, under the role's 32
-        (8, (4, 32), 2, False),  # pools of 2: 12 sessions, under the role's 32
+        # The setting changed since the split, lowered or raised: `loom migrate` applies it.
+        (32, (4, 64), 4, True),  # pools of 5: 60 sessions, past the 32 the budget counts
+        (32, (4, 64), 5, True),
+        (64, (4, 32), 5, True),
+        (8, (4, 32), 2, True),
     ],
 )
 def test_more_replicas_than_the_split_was_made_for_can_overrun_the_limit(
-    limit: int, split: tuple[int, int], replicas: int, overrun: bool
+    setting: int, split: tuple[int, int], replicas: int, overrun: bool
 ) -> None:
-    problem = surface_pg.overrun_problem(limit, split, replicas)
+    problem = surface_pg.overrun_problem(setting, surface_pg.Split(*split), replicas)
     assert bool(problem) is overrun
     assert not problem or problem.endswith("run `loom migrate`")
 
 
 @pytest.mark.parametrize(
-    "limit, split, replicas", [(32, (4, 32), 11), (8, (4, 32), 100), (8, (0, 0), 3)]
+    "setting, split, replicas", [(32, (4, 32), 11), (8, (4, 32), 100), (8, (0, 0), 3)]
 )
 def test_a_limit_the_replicas_cannot_be_split_over_comes_before_the_overrun(
-    limit: int, split: tuple[int, int], replicas: int
+    setting: int, split: tuple[int, int], replicas: int
 ) -> None:
-    """A `loom migrate` would refuse these replicas at this limit, so the limit to set is
+    """A `loom migrate` would refuse these replicas at this setting, so the limit to set is
     what to fix, whatever the tables record."""
-    problem = surface_pg.overrun_problem(limit, split, replicas)
-    assert problem == surface_pg.split_problem(limit, replicas) != ""
+    problem = surface_pg.overrun_problem(setting, surface_pg.Split(*split), replicas)
+    assert problem == surface_pg.split_problem(setting, replicas) != ""
 
 
 @pytest.mark.parametrize(
@@ -994,8 +997,8 @@ def _doctored(
     replicas: int = 1,
 ) -> _CH:
     """A ClickHouse whose views read Postgres, as `loom doctor` finds it, with `replicas`
-    replicas and the tables' pools split for `split`'s replica count under its limit;
-    `sources` answers the reads of the two source views."""
+    replicas and the tables' pools made for `split` (replicas, limit); `sources` answers
+    the reads of the two source views."""
     ch = _CH().on("FROM system.tables", _pointed(split))
     ch.on("CHECK GRANT", [{"": granted}])
     ch.on("FROM system.databases", [{"engine": "Replicated" if replicas > 1 else "Atomic"}])
@@ -1067,13 +1070,13 @@ async def test_the_doctor_checks_the_limit_the_split_was_made_under(
     postgres: dict[str, Any],
 ) -> None:
     """LOOM_SQL_SURFACE_PG_CONNECTIONS lowered to 32 since a split for 4 replicas under 64:
-    the pools hold 5 connections each and the role keeps 64 until `loom migrate`, so 5
-    replicas could open 75 sessions, although pools split under 32 would fit."""
-    name, grade, text = (await app.doctor_checks(_doctored(split=(4, 64), replicas=5)))[0]
+    the pools hold 5 connections each and the role keeps 64 until `loom migrate`, so the 4
+    replicas could open 60 sessions where the connection budget counts 32."""
+    name, grade, text = (await app.doctor_checks(_doctored(split=(4, 64), replicas=4)))[0]
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == (
-        "the source tables' pools were split for 4 replica(s) under the role's limit of 64, "
-        "and the 5 that read them could open 75 sessions, past it: run `loom migrate`"
+        "the source tables' pools were split under a limit of 64, not "
+        "LOOM_SQL_SURFACE_PG_CONNECTIONS 32: run `loom migrate`"
     )
 
 

@@ -206,7 +206,7 @@ async def _open(computes: list[Any], conn: Any, name: str, deployment: str) -> s
     )
     for attempt in range(_ATTEMPTS):
         # Made again each time: a table keeps the pool, and the password, it was made with.
-        await store.make_tables(ch, name, replace=True, split=(replicas, limit))
+        await store.make_tables(ch, name, replace=True, split=surface_pg.Split(replicas, limit))
         try:
             for client in computes:
                 await store.read_tables(client, replicated)
@@ -372,11 +372,12 @@ def _read_views(user: str, password: str, host: str = "") -> str:
 async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
     """`loom doctor`'s view of the surface under Postgres: whether the views read Postgres,
     the grants this ClickHouse user holds, each replica's read of both sources and its
-    collection storage, whether the role's limit can be split over the replicas and they fit
-    the split the tables record, a SQL user's read of the six views, and the link each
-    replica opens (`sql_surface_link`), with the replicas of LOOM_CH_ANALYST_HOST's compute
-    when it is set: one that cannot be connected or read is a problem, and the rest is
-    checked on the serving ClickHouse alone. Empty under ClickHouse-only."""
+    collection storage, whether LOOM_SQL_SURFACE_PG_CONNECTIONS can be split over the
+    replicas, is the limit the tables record and holds every session their pools can open, a
+    SQL user's read of the six views, and the link each replica opens (`sql_surface_link`),
+    with the replicas of LOOM_CH_ANALYST_HOST's compute when it is set: one that cannot be
+    connected or read is a problem, and the rest is checked on the serving ClickHouse alone.
+    Empty under ClickHouse-only."""
     if not pg.enabled() or settings.storage == "chdb":
         return []
     name = surface_pg.collection(database())

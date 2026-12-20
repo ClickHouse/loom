@@ -21,6 +21,7 @@ import re
 import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import NamedTuple
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from server.core.sql_literal import sql_string
@@ -313,40 +314,48 @@ def split_problem(limit: int, replicas: int) -> str:
     )
 
 
-def split_comment(replicas: int, limit: int) -> str:
-    """The tables' COMMENT: the replica count and the role's limit their pools were split
-    for, which `loom doctor` checks the replicas it counts against."""
-    return f"pools split for replicas: {replicas} under limit: {limit}"
+class Split(NamedTuple):
+    """The replica count and the role's limit the tables' pools were split for."""
+
+    replicas: int
+    limit: int
 
 
-def split_for(comment: str) -> tuple[int, int]:
-    """The replica count and the limit a table's COMMENT records, (0, 0) when it records
-    none."""
+def split_comment(split: Split) -> str:
+    """The tables' COMMENT, which records `split` for `loom doctor` to check."""
+    return f"pools split for replicas: {split.replicas} under limit: {split.limit}"
+
+
+def split_for(comment: str) -> Split:
+    """The split a table's COMMENT records, (0, 0) when it records none."""
     m = re.fullmatch(r"pools split for replicas: (\d+) under limit: (\d+)", comment)
-    return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    return Split(int(m.group(1)), int(m.group(2))) if m else Split(0, 0)
 
 
-def overrun_problem(limit: int, split: tuple[int, int], replicas: int) -> str:
-    """Why the pools could open more sessions on the `replicas` that read the tables now
-    than the limit in `split`, the replica count and the limit they were split for, which
-    the role keeps until `loom migrate`; or ''. The current `limit` comes first: when it
-    cannot be split over those replicas, `loom migrate` would refuse it."""
-    if problem := split_problem(limit, replicas):
+def overrun_problem(setting: int, split: Split, replicas: int) -> str:
+    """Why the `replicas` that read the tables now could open more sessions than the limit
+    their pools were split under, or ''. A `setting` that `loom migrate` would refuse comes
+    first, then one that differs from the limit of the split."""
+    if problem := split_problem(setting, replicas):
         return problem
-    made_for, made_under = split
-    if not made_for:
+    if not split.replicas:
         return "the source tables record no split, or differing ones: run `loom migrate`"
-    sessions = len(TABLES) * replicas * pool_size(made_under, made_for)
-    if sessions <= made_under:
+    if split.limit != setting:
+        return (
+            f"the source tables' pools were split under a limit of {split.limit}, not "
+            f"LOOM_SQL_SURFACE_PG_CONNECTIONS {setting}: run `loom migrate`"
+        )
+    sessions = len(TABLES) * replicas * pool_size(setting, split.replicas)
+    if sessions <= setting:
         return ""
     return (
-        f"the source tables' pools were split for {made_for} replica(s) under the role's "
-        f"limit of {made_under}, and the {replicas} that read them could open {sessions} "
+        f"the source tables' pools were split for {split.replicas} replica(s) under the "
+        f"role's limit of {setting}, and the {replicas} that read them could open {sessions} "
         "sessions, past it: run `loom migrate`"
     )
 
 
-def table_sql(db: str, table: str, name: str, *, replace: bool, split: tuple[int, int]) -> str:
+def table_sql(db: str, table: str, name: str, *, replace: bool, split: Split) -> str:
     """A PostgreSQL-engine table over its Postgres view. A table builds its connection pool
     from the collection when it is created, so a changed password needs it made again."""
     view, columns = TABLES[table]
@@ -355,7 +364,7 @@ def table_sql(db: str, table: str, name: str, *, replace: bool, split: tuple[int
     return (
         f"{verb} {db}.{table} ({cols}) "
         f"ENGINE = PostgreSQL(`{name}`, table = '{view}', schema = 'loom') "
-        f"COMMENT {sql_string(split_comment(*split))}"
+        f"COMMENT {sql_string(split_comment(split))}"
     )
 
 
@@ -425,11 +434,11 @@ class Surface:
     def closed(self) -> bool:
         return self.made and SCOPE_TABLE not in self.scope and not self.on_clickhouse()
 
-    def split(self) -> tuple[int, int]:
-        """The replica count and the limit the tables' pools were split for: (0, 0) unless
-        all three record the same."""
+    def split(self) -> Split:
+        """The split the tables' pools were made for: (0, 0) unless all three record the
+        same."""
         found = {split_for(self.comments.get(t, "")) for t in TABLES}
-        return found.pop() if len(found) == 1 else (0, 0)
+        return found.pop() if len(found) == 1 else Split(0, 0)
 
     def pointed(self, name: str) -> bool:
         """Both views read their tables, each of the three over this deployment's

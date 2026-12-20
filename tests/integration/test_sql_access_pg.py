@@ -4,7 +4,8 @@ no ClickHouse one, the views read it from its commit on and a rescope narrows th
 own, a namespace the directory's or the code registry's head restricts leaves them at once,
 pointing the views again, with a new password, keeps them open, closed views answer no row
 with no read of Postgres, the compute LOOM_CH_ANALYST_HOST names reads the tables too, and
-the tables record the replica count their pools were split for, which `loom doctor` checks.
+the tables record the replica count and the limit their pools were split for, which
+`loom doctor` checks.
 Skips without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
@@ -165,7 +166,7 @@ async def test_closed_views_answer_no_row_while_the_link_fails(ch: Any) -> None:
         # Every table now logs in with a password the role does not have.
         await store.run(ch, [f"ALTER NAMED COLLECTION `{name}` SET password = 'wrong'"])
         await store.make_tables(
-            ch, name, replace=True, split=(1, settings.sql_surface_pg_connections)
+            ch, name, replace=True, split=surface_pg.Split(1, settings.sql_surface_pg_connections)
         )
         assert _rows(reader, _MEMORIES) == []
     finally:
@@ -214,7 +215,7 @@ async def test_the_tables_record_their_split_and_the_doctor_checks_it(
         params={"db": db, "names": list(surface_pg.TABLES)},
     )
     limit = settings.sql_surface_pg_connections
-    recorded = surface_pg.split_comment(len(counted), limit)
+    recorded = surface_pg.split_comment(surface_pg.Split(len(counted), limit))
     assert sorted((r["name"], r["comment"]) for r in rows) == [
         (t, recorded) for t in sorted(surface_pg.TABLES)
     ]
