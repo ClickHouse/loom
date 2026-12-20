@@ -275,7 +275,7 @@ async def run(args: argparse.Namespace) -> int:
     if not token:
         print("LOOM_API_KEY required", file=sys.stderr)
         return 2
-    client = _Client(args.base_url, token)
+    client = _Client(argparse.Namespace(server_url=args.base_url), token)
     target = args.target or f"bench-okf-rt-{secrets.token_hex(4)}"
     minted = not args.target
     t0 = datetime.now(UTC)

@@ -169,9 +169,9 @@ def _record_lost(namespace: str) -> str:
 def _full_text(namespace: str, cap: int) -> str:
     """Why a namespace takes no more keep-out entry, and the two ways to make room."""
     return (
-        f"{namespace} already keeps the words of {cap:,} erased people out of later syncs "
-        f"({KEEP_OUT_MAX_SETTING}); remove entries no longer needed, or have a platform "
-        f"admin raise {KEEP_OUT_MAX_SETTING}, then erase again."
+        f"{quoted_name(namespace)} already keeps the words of {cap:,} erased people out of "
+        f"later syncs ({KEEP_OUT_MAX_SETTING}); remove entries no longer needed, or have a "
+        f"platform admin raise {KEEP_OUT_MAX_SETTING}, then erase again."
     )
 
 
@@ -700,8 +700,8 @@ async def _owed(run: SpeakerRun, ns: str) -> list[speaker_documents.OwedHead]:
         return await speaker_documents.owed_heads(run.org, ns)
     except OwedHeadsTooMany as e:
         raise SpeakerDeliveriesOwed(
-            f"more than {speaker_documents.MAX_OWED_HEADS:,} documents of {ns} wait for "
-            "delivery to ClickHouse"
+            f"more than {speaker_documents.MAX_OWED_HEADS:,} documents of {quoted_name(ns)} "
+            "wait for delivery to ClickHouse"
         ) from e
 
 

@@ -8,6 +8,7 @@ import argparse
 import asyncio
 import base64
 import json
+import shlex
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from server.memory.domain import okf_lint
 from server.memory.domain.edge_relations import canonical_edge
 from server.memory.domain.graph_quality import canonical_entities
 from tests.unit.cli_notes import NOTED, okf_client_over, run_notes_of
+from tests.unit.login_session import empty_home
 
 _NOW = datetime(2026, 9, 1, tzinfo=UTC)
 _CLOCK = datetime(2026, 9, 1, 12)  # what the expiry tests pin `_now` to
@@ -88,6 +90,8 @@ class _FakeLoom:
         self.chunks: list[dict[str, Any]] = []
         self.digests: list[dict[str, Any]] = []
         self.more_digests = False
+        # The actor memory.set stamps: none on a server without sign-in.
+        self.actor = _ACTOR
 
     def put(self, agent: str, key: str, session_id: str = "-", **row: Any) -> None:
         self.version += 1
@@ -171,7 +175,7 @@ class _FakeLoom:
                 valid_at=body.get("valid_at"),
                 valid_to=body.get("valid_to"),
                 tags=[*body["tags"], *labels],
-                actor=_ACTOR,
+                actor=self.actor,
                 entities=canonical_entities(body.get("entities") or []),
                 content_sha256=sha256_value(body["value"]),
                 # The target labels a value it reads as a secret high, as memory.set does.
@@ -312,13 +316,15 @@ def _export(
     evidence: bool = False,
     namespace: str | None = "dst",
     token: str = _TOKEN,
+    org: str | None = "acme",
 ) -> dict[str, Any]:
     """Export namespace `dst` (every namespace with `namespace=None`) from the fake and
     return the root index's pointer."""
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["export", "--token", token, "--org", "acme"]
+        ["export", *(["--token", token] if token else [])]
+        + (["--org", org] if org else [])
         + (["--namespace", namespace] if namespace else [])
         + ["--out", str(out), "--no-links", *flags]
         + ([] if evidence else ["--no-evidence"])
@@ -333,11 +339,13 @@ def _run(
     agent: str | None = "okf-sync",
     namespace: str | None = "dst",
     org: str | None = "acme",
+    token: str = _TOKEN,
 ) -> int:
     parser = argparse.ArgumentParser()
     cli_okf.register_okf_cli(parser.add_subparsers())
     args = parser.parse_args(
-        ["import", str(root), "--token", _TOKEN]
+        ["import", str(root)]
+        + (["--token", token] if token else [])
         + (["--namespace", namespace] if namespace is not None else [])
         + (["--org", org] if org is not None else [])
         + (["--agent", agent] if agent is not None else [])
@@ -735,6 +743,109 @@ def test_prune_keeps_a_row_another_token_wrote_under_the_same_agent(
     assert ("okf-sync", "-", "theirs") in loom.rows
 
 
+def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run with no token (Loom Lite, whose server has no sign-in) is
+    refused, sends an org other than the blank one the server fills, or prunes none of
+    the rows it wrote, which such a server stamps with no actor."""
+    empty_home(monkeypatch, tmp_path)
+    loom.actor = ""
+    assert (
+        _run(_bundle(tmp_path / "1" / "b", [_entry("a"), _entry("gone")]), org=None, token="") == 0
+    )
+    assert {body["org"] for _, body in loom.calls} == {""}
+    loom.calls.clear()
+    _export(tmp_path / "out", token="", org=None)
+    assert loom.calls and {body["org"] for _, body in loom.calls} == {""}
+    loom.calls.clear()
+    assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune", org=None, token="") == 0
+    assert [b["memory_key"] for op, b in loom.calls if op == "memory.delete_version"] == ["gone"]
+
+
+def test_without_a_token_a_concept_from_a_named_org_coming_home_carries_no_origin(
+    tmp_path: Path, loom: _FakeLoom, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a run with no token, whose org the server fills, reads its blank org as
+    an org named '' and tags a concept from its own namespace as a copy from elsewhere."""
+    empty_home(monkeypatch, tmp_path)
+    root = _bundle(tmp_path / "b", [_entry("a", org="acme")])
+    assert _run(root, namespace="src", org=None, token="") == 0
+    tags = loom.rows[("okf-sync", "-", "a")]["tags"]
+    assert not [t for t in tags if t.startswith(okf.ORIGIN_TAG_PREFIX)], tags
+
+
+def test_without_a_token_a_server_that_requires_sign_in_gets_one_line_naming_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export or import with no token, refused by a server that requires
+    sign-in, ends in a traceback, exits other than 1, or does not name `loom login`."""
+    import httpx
+
+    empty_home(monkeypatch, tmp_path)
+    real = cli_okf._Client
+
+    def refusing(args: argparse.Namespace, token: str) -> Any:
+        made = real(args, token)
+        no = httpx.Response(401, json={"detail": {"code": "AUTH_REQUIRED", "message": "no"}})
+        made._c = httpx.AsyncClient(
+            base_url=args.server_url, transport=httpx.MockTransport(lambda _r: no)
+        )
+        return made
+
+    monkeypatch.setattr(cli_okf, "_Client", refusing)
+    monkeypatch.setattr(cli_okf, "_server_build", lambda _url: "")
+    root = _bundle(tmp_path / "b", [_entry("a")])
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    for argv in (
+        ["export", "--namespace", "dst", "--out", str(tmp_path / "out"), "--no-evidence"],
+        ["export", "--out", str(tmp_path / "all")],
+        ["import", str(root), "--namespace", "dst", "--no-evidence"],
+    ):
+        args = parser.parse_args([*argv, "--server-url", "http://loom"])
+        assert int(args.func(args)) == 1, argv
+        err = capsys.readouterr().err
+        assert "not signed in; run `loom login" in err and "Traceback" not in err, argv
+
+
+def test_a_token_that_names_no_org_needs_an_org(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a token without an `org` claim, given no `--org`, is sent with a blank
+    org (the server would fill the token's own) rather than refused before any call."""
+    with pytest.raises(SystemExit) as refused:
+        _run(_bundle(tmp_path / "b", [_entry("a")]), org=None, token=_token(org=None))
+    assert refused.value.code == 2 and loom.calls == []
+    assert "Could not infer org from the token; pass --org." in capsys.readouterr().err
+
+
+def test_an_export_ends_with_a_check_command_that_runs(
+    tmp_path: Path, loom: _FakeLoom, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the export's last line names a command the CLI does not have, one a
+    shell splits apart at a space in the folder, or one that does not pass on the folder
+    just written, or when a dry run, which writes no folder, names one."""
+    loom.put("okf-sync", "a", source_trace="", tags=[], value="v", memory_type="fact")
+    capsys.readouterr()
+    out = tmp_path / "my memory"
+    _export(out)
+    last = capsys.readouterr().out.splitlines()[-1]
+    words = shlex.split(last.removeprefix("  check with: loom "))
+    assert words == ["lint", str(out)]
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    args = parser.parse_args(words)
+    assert args.func(args) == 0
+    planned = parser.parse_args(
+        ["export", "--token", _TOKEN, "--org", "acme", "--namespace", "dst"]
+        + ["--out", str(tmp_path / "planned"), "--no-evidence", "--dry-run"]
+    )
+    capsys.readouterr()
+    assert planned.func(planned) == 0
+    assert "check with" not in capsys.readouterr().out
+
+
 def test_a_concept_merged_into_another_key_is_counted_apart(
     tmp_path: Path,
     loom: _FakeLoom,
@@ -1099,6 +1210,36 @@ def test_an_export_of_an_org_with_no_memory_namespace_writes_nothing(
     assert "nothing exported" in capsys.readouterr().out
 
 
+def test_an_export_of_every_namespace_names_what_it_cannot_list_and_checks_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export of every namespace without a token (a single-user server lists
+    only registered namespaces, and a write without a token registers none) does not
+    say how to export the rest, prints a check line per namespace, or prints one when
+    no namespace was exported."""
+    empty_home(monkeypatch, tmp_path)
+    deployment = _Deployment()
+    for ns in ("local", "work"):
+        deployment[ns].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: deployment)
+    parser = argparse.ArgumentParser()
+    cli_okf.register_okf_cli(parser.add_subparsers())
+    out = tmp_path / "repo"
+    args = parser.parse_args(["export", "--out", str(out)])
+    assert int(args.func(args)) == 0
+    printed = capsys.readouterr().out
+    assert f"exports with --namespace NS --out {out / 'NS'}" in printed
+    assert printed.count("check with:") == 1
+
+    refused = _Deployment()
+    refused[".."].put("claude", "deploy")
+    monkeypatch.setattr(cli_okf, "_Client", lambda *_a: refused)
+    args = parser.parse_args(["export", "--token", _TOKEN, "--org", "acme", "--out", str(out)])
+    assert int(args.func(args)) == 1
+    printed = capsys.readouterr().out
+    assert "check with:" not in printed and "--namespace NS" not in printed
+
+
 def test_a_bundle_without_its_root_index_is_one_bundle_not_one_per_type_folder(
     tmp_path: Path, loom: _FakeLoom
 ) -> None:
@@ -1215,7 +1356,7 @@ def test_prune_dry_run_skips_and_counts_rows_another_token_wrote(
     assert _run(_bundle(tmp_path / "2" / "b", [_entry("a")]), "--prune", "--dry-run") == 0
     out = capsys.readouterr().out
     assert "would delete" not in out
-    assert "0 would be pruned (1 kept: written by another token under this --agent" in out
+    assert "0 would be pruned (1 kept: written by another writer under this --agent" in out
 
 
 def test_prune_keeps_a_row_replaced_between_its_read_and_the_delete(

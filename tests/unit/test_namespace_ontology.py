@@ -14,6 +14,7 @@ import pytest
 
 from server.auth import context as auth_ctx
 from server.auth import machines
+from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyInput,
@@ -21,6 +22,7 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.identity.app import namespace_ontology as onto
 from server.identity.domain import relations
+from server.identity.store import ontology as store
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 
@@ -361,6 +363,42 @@ async def test_a_register_reaches_load_relations_at_once(
     await _register(name="closes", aliases=["shuts"])
     after = await onto.load_relations("acme", "eng")
     assert after.spellings["shuts"] == ("closes", False)
+
+
+async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read answers its own caller, and the next read sees the registration."""
+    read = store.read_snapshot
+    registered = False
+
+    async def register_after_first(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        nonlocal registered
+        rows = await read(*args, **kwargs)
+        if not registered:
+            registered = True  # the register's own snapshot read comes back through here
+            await _register(name="works_at", cardinality="one")
+        return rows
+
+    monkeypatch.setattr(store, "read_snapshot", register_after_first)
+    assert await onto.load_ontology("acme", "eng") == ()
+    assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
+
+
+async def test_the_read_after_a_register_sees_an_insert_another_replica_holds(
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse replica the insert has not reached yet answers it only to a
+    sequentially consistent read."""
+    read = store.read_snapshot
+
+    async def lagging(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = await read(*args, **kwargs)
+        return rows if sequential_reads_active() else []
+
+    monkeypatch.setattr(store, "read_snapshot", lagging)
+    await _register(name="works_at", cardinality="one")
+    assert await onto.load_relation_cardinality("acme", "eng") == {"work_at": "one"}
 
 
 def _stored(name: str, **fields: Any) -> dict[str, Any]:
