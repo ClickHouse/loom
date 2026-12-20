@@ -630,7 +630,8 @@ flowchart TD
   until no version names the user
   ([living documents](../../architecture/living-documents.md#review-drafts)). The
   rewrite is a step of its own, `document_people.scrub`, which a user erasure runs after
-  its deletes and the external backends, and before it records its held documents and
+  the external backends and every delete but the removal from a `loom authority migrate`
+  pre-copy, which follows the rewrite, and before it records its held documents and
   counts. An attempt that fails at an external backend's delete has not run the
   rewrite: an erasure abandoned there has rewritten no name, and a resume once the
   backend answers runs it. While a document still names the user after three rewrites
@@ -1050,7 +1051,9 @@ failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga
 external step keeps failing). A user erasure abandoned at `document_people.scrub` has
 not rewritten every name or passed its census: `--resume` runs the steps its fresh
 count reopens (`documents.tombstone` for the documents that still name the user), then
-the name rewrite, the record of held documents, and the census.
+the name rewrite, under the ClickHouse authority the removal from a
+`loom authority migrate` pre-copy unless an earlier attempt ran it, the record of held
+documents, and the census.
 `--completed-since <ISO timestamp>` re-checks the completed
 sagas verified since then instead of the failed ones: the erasures a previous build ran
 during an upgrade, and any erasure whose census a read receipt landed after. With

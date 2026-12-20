@@ -1,8 +1,9 @@
 """A user erasure's rewrite of the user's name on other writers' documents
 (`document_people.scrub`) and the document writes it meets: the step rewrites the names
 in place, waits out the writes that held a rewritten address's claim, looks again, and
-rewrites again until a read finds no name. The saga runs it after its deletes and the
-external backends, and before it records its held documents and counts."""
+rewrites again until a read finds no name. The saga runs it after the external backends
+and every delete but the removal from a `loom authority migrate` pre-copy, which follows
+it, and before it records its held documents and counts."""
 
 from __future__ import annotations
 
@@ -408,7 +409,7 @@ def _saga_over(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> list[str]:
 
 
 @pytest.mark.parametrize("postgres", [False, True])
-async def test_a_name_that_stays_fails_the_saga_after_every_other_step_and_backend(
+async def test_a_name_that_stays_fails_the_saga_after_every_step_but_a_pre_copys_removal_and_every_backend(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when a name still found after the last rewrite stops a user erasure with an

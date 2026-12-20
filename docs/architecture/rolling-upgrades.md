@@ -11313,10 +11313,15 @@ in ClickHouse as before.
 544. **A user erasure rewrites the user's name on other writers' documents in a step of
      its own** (`document_people.scrub` in `steps_completed` and among the steps
      `erasure.request` answers; no migration, no stored form): N's user erasure runs the
-     step after its deletes and the external backends, and before it records its held
-     documents and counts, at every run of the erasure, whatever its checkpoint names. A
+     step after the external backends and every delete but the removal from a
+     `loom authority migrate` pre-copy (`authority_copy.forget`), which follows the step,
+     and before it records its held documents and counts, at every run of the erasure,
+     whatever its checkpoint names. A
      replay after a ClickHouse restore (`loom reconcile`) runs it too, and rewrites only
-     a name set up to the second the erasure completed in. A build without the step
+     a name set up to the second the erasure completed in. N, resuming from a checkpoint
+     that names the removal, whichever build wrote it, runs the rewrite and not the
+     removal, unless the erasure's last census counted a row in the copy: the count
+     opens the removal again, and it runs after the rewrite. A build without the step
      ignores its name in `steps_completed`. An erasure such a build began and N resumes
      runs the step: where that build's `documents.tombstone` rewrote the names, the step
      reads them once and finds none. An erasure N began and such a build resumes is
@@ -11331,9 +11336,9 @@ in ClickHouse as before.
      and ignores it. `tests/unit/test_erasure_document_people_step.py`,
      `tests/unit/test_erasure_resume_reopens_steps.py`,
      `tests/unit/test_erasure_step_order.py`,
-     `tests/unit/test_erasure_claim_busy_retry.py` and
-     `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate does
-     not check this rule.
+     `tests/unit/test_erasure_claim_busy_retry.py`, `tests/unit/test_authority_copy.py`
+     and `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate
+     does not check this rule.
 
 545. **A replay after a Postgres restore rewrites an erased user's name on the restored
      heads and owed rows of other writers' documents**

@@ -1327,9 +1327,11 @@ async def test_the_replays_read_takes_the_owed_held_heads_its_erasure_covered(st
             False,
         ),
         "written-over": (_owed_head(org, ns, "written-over", user, **rewritten), False, False),
-        # A text the user wrote before the bound and stored again unchanged from it on:
-        # the write keeps the writer and stores the time of the text again, so the head
-        # reads as `written-over` does.
+        # A text the user wrote before the bound, stored again unchanged from it on,
+        # reads as `written-over` does: that write keeps the writer and takes its own
+        # time as the text's, which
+        # `test_an_unguarded_write_of_the_same_text_keeps_the_author_and_takes_the_writes_time`
+        # of `tests/unit/test_sharing.py` pins. The times of this head are set by hand.
         "stored-again": (_owed_head(org, ns, "stored-again", user, **rewritten), False, False),
         # The name of who published a revision is set at its text's time.
         "published-edited": (

@@ -672,8 +672,8 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   user with a name set up to that second; for a namespace's also a head first committed
   in the namespace up to that second whose text was written up to it. A commit that
   stores no text (a metadata edit without `reindex`, a protection, a retag) moves the
-  head's last commit and nothing else the record reads but a name it sets: the writer,
-  the text's time, the first commit and the time of every name it does not set stay, so
+  head's last commit: the writer, the text's time, the first commit and the time of
+  every name it does not set stay, so
   a kept document the user wrote, or any of a namespace's, is recorded however often such
   a commit followed. A document whose text was written after that second gets no row,
   at an address the erasure kept too: one first written after the erasure, a text the

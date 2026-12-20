@@ -275,20 +275,23 @@ async def test_a_bounded_pass_names_whether_it_deleted_rows(
 
 
 PEOPLE = "document_people.scrub"  # the rewrite of a user's name on other writers' documents
+COPY = "authority_copy.forget"  # the removal from a pre-copy, which follows the rewrite
 STILL_NAMED = f"{PEOPLE}: BACKEND_UNAVAILABLE: documents still name the user after 3 rewrites"
 
 
 def _before_the_name_rewrite() -> list[str]:
     """A user saga's steps ahead of the name rewrite, all checkpointed: every other Loom
-    step and each external backend's."""
-    names = [name for name, _ in authority_steps(USER_STEPS) if name != PEOPLE]
+    step but the removal from a pre-copy, which follows the rewrite, and each external
+    backend's."""
+    names = [name for name, _ in authority_steps(USER_STEPS) if name not in (PEOPLE, COPY)]
     return [*names, "langfuse.delete_user", "clickstack.delete_user"]
 
 
 def _past_the_record() -> list[str]:
-    """A user saga's checkpoint once an attempt ran the name rewrite and the record of
-    held documents and failed its census: every step but the census."""
-    return [*_before_the_name_rewrite(), PEOPLE, "erasure_hold_waits.record"]
+    """A user saga's checkpoint once an attempt ran the name rewrite, the removal from a
+    pre-copy and the record of held documents and failed its census: every step but the
+    census."""
+    return [*_before_the_name_rewrite(), PEOPLE, COPY, "erasure_hold_waits.record"]
 
 
 def _user_row(*, attempts: int, done: list[str] | None = None) -> dict[str, Any]:
@@ -315,11 +318,11 @@ async def test_a_name_still_stored_fails_the_name_rewrite_with_a_counted_attempt
 ) -> None:
     """A user saga whose checkpoint names every step ahead of the name rewrite, resumed
     while a read after the last rewrite still finds a name: the row is `failed` naming
-    `document_people.scrub`, the attempt counts, neither the record of held documents
-    nor the saga's census is checkpointed, and the row's `residue` counts the version
-    that still names the user. The attempt that spends the budget abandons the saga with
-    that step as its last reason. Fails when a resume skips the rewrite, gives its
-    attempt back, or writes the failed row without the count."""
+    `document_people.scrub`, the attempt counts, none of the removal from a pre-copy,
+    the record of held documents and the saga's census is checkpointed, and the row's
+    `residue` counts the version that still names the user. The attempt that spends the
+    budget abandons the saga with that step as its last reason. Fails when a resume skips
+    the rewrite, gives its attempt back, or writes the failed row without the count."""
     rows, audits = _recorded(monkeypatch)
     _names_read(monkeypatch)
 
@@ -338,7 +341,7 @@ async def test_a_name_still_stored_fails_the_name_rewrite_with_a_counted_attempt
     assert failed["residue_count"] == 1
     assert json.loads(failed["residue"]) == {"loom.documents": 1}
     assert set(failed["steps_completed"]) == set(row["steps_completed"])
-    assert not {PEOPLE, "erasure_hold_waits.record", "verify.residue"} & set(
+    assert not {PEOPLE, COPY, "erasure_hold_waits.record", "verify.residue"} & set(
         failed["steps_completed"]
     )
     assert result.failed_permanently == 0 and "erasure.abandoned" not in audits
@@ -360,10 +363,11 @@ async def test_a_name_still_stored_fails_the_name_rewrite_with_a_counted_attempt
 async def test_a_resume_that_finds_no_name_completes_with_the_rewrite_checkpointed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The same saga resumed once no document names the user: the rewrite, the record of
-    held documents and the census run, in that order, and the saga completes with the
-    three checkpointed. Fails when the rewrite is left out of `steps_completed`, or runs
-    after the record of held documents."""
+    """The same saga resumed once no document names the user: the rewrite, the removal
+    from a pre-copy, the record of held documents and the census run, in that order, and
+    the saga completes with the four checkpointed. Fails when the rewrite is left out of
+    `steps_completed` or runs after the record of held documents, or when the removal
+    runs anywhere but between the two."""
     rows, audits = _recorded(monkeypatch)
     _names_read(monkeypatch)["stored"] = False
     row = _user_row(attempts=1)
@@ -372,13 +376,13 @@ async def test_a_resume_that_finds_no_name_completes_with_the_rewrite_checkpoint
     await recovery._recover_one(row=row, cfg=cfg, result=result)  # type: ignore[arg-type]
     assert result.completed == 1 and rows[-1]["status"] == "completed"
     assert rows[-1]["attempts"] == 2 and "erasure.abandoned" not in audits
-    # Each checkpoint adds the step that just ran: the order the three ran in.
+    # Each checkpoint adds the step that just ran: the order the four ran in.
     ran = [
         (set(after["steps_completed"]) - set(before["steps_completed"])).pop()
         for before, after in zip([row, *rows], rows, strict=False)
         if set(after["steps_completed"]) - set(before["steps_completed"])
     ]
-    assert ran == [PEOPLE, "erasure_hold_waits.record", "verify.residue"]
+    assert ran == [PEOPLE, COPY, "erasure_hold_waits.record", "verify.residue"]
 
 
 async def test_an_erasure_abandoned_at_the_name_rewrite_does_not_list_it_as_completed(
@@ -410,7 +414,8 @@ async def test_an_erasure_abandoned_at_the_name_rewrite_does_not_list_it_as_comp
     failed, abandoned = rows[-2:]
     assert failed["failure_reason"].startswith(STILL_NAMED)
     assert abandoned["failure_reason"].startswith(f"max_attempts (5) exceeded; last: {STILL_NAMED}")
-    kept = sorted(_before_the_name_rewrite())
+    # The removal from a pre-copy stays listed: only a census count opens it again.
+    kept = sorted([*_before_the_name_rewrite(), COPY])
     assert failed["steps_completed"] == kept
     assert abandoned["steps_completed"] == kept and abandoned["current_step"] == len(kept)
     (subject,) = abandonments
@@ -486,6 +491,6 @@ async def test_a_resume_runs_the_name_rewrite_and_the_record_its_checkpoint_name
     # One checkpoint for each step that ran, the rewrite, the record and the census,
     # then the terminal row.
     assert [r["status"] for r in rows] == [*["in_progress"] * 3, "completed"]
-    assert set(rows[0]["steps_completed"]) == {*_before_the_name_rewrite(), PEOPLE}
+    assert set(rows[0]["steps_completed"]) == {*_before_the_name_rewrite(), COPY, PEOPLE}
     assert set(rows[1]["steps_completed"]) == set(_past_the_record())
     assert set(rows[-1]["steps_completed"]) == {*_past_the_record(), "verify.residue"}
