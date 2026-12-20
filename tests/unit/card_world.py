@@ -53,6 +53,9 @@ class CardWorld:
         self.fleet_ready = True
         self.admin = True
         self.leases: list[str] = []
+        # The namespaces the acting caller does not reach.
+        self.unreached: set[str] = set()
+        self.names_read = 0
         self.ch = RecordingCH()
 
     def store(self, namespace: str, key: str, source_id: str, **columns: Any) -> None:
@@ -99,6 +102,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     async def get_source(org: str, namespace: str, name: str) -> KnowledgeSource | None:
         return w.sources.get(name)
 
+    async def list_sources(org: str, namespace: str) -> list[KnowledgeSource]:
+        w.names_read += 1
+        return list(w.sources.values())
+
+    async def row_reach(org: str, namespace: str, role: Any) -> bool:
+        return namespace not in w.unreached
+
     @contextlib.asynccontextmanager
     async def lease(org: str, namespace: str, **_: Any) -> AsyncIterator[None]:
         w.leases.append(namespace)
@@ -107,6 +117,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[CardWorld]:
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
     monkeypatch.setattr(catalog_admin.authz, "row_in_scope", row_in_scope)
     monkeypatch.setattr(catalog_admin.store, "get_source", get_source)
+    monkeypatch.setattr(catalog_admin.store, "list_sources", list_sources)
+    monkeypatch.setattr(catalog_admin.lifecycle.namespace_lifecycle.authz, "row_reach", row_reach)
     monkeypatch.setattr(source_ops, "sources_lease", lease)
     with acting_as(principal("admin", org=ORG, namespaces=(NS,), subject="sa:admin")):
         yield w

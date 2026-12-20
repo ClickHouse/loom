@@ -6,16 +6,18 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 import pytest
 
 from server.clients import _vendor, notion
 from server.clients._checked_access import CheckedAccess
+from server.clients.connected_oauth import Kind
 from server.knowledge.app import live_provider_search as live
 from server.knowledge.domain.sources import KnowledgeSource
 from tests.unit.clock_fake import ManualClock
+from tests.unit.connected_account_fake import checked
 
 # Each search runs in the draw scope the live broker opens around its leg.
 pytestmark = pytest.mark.usefixtures("draw_scope")
@@ -41,16 +43,8 @@ def _source(kind: str, items: list[dict[str, Any]]) -> KnowledgeSource:
     )
 
 
-def _access(kind: Literal["gdrive", "notion", "linear"]) -> CheckedAccess:
-    async def validate() -> None:
-        pass
-
-    return CheckedAccess(
-        "checked-token",
-        kind=kind,
-        deadline=asyncio.get_running_loop().time() + 60,
-        validate=validate,
-    )
+def _access(kind: Kind) -> CheckedAccess:
+    return checked(kind, token="checked-token")
 
 
 async def test_drive_search_quotes_query_and_refuses_a_hit_moved_out_of_its_filter(

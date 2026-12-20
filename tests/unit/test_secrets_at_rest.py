@@ -1005,7 +1005,7 @@ async def test_reseal_reaches_query_history_passwords_and_stops_at_an_erased_nam
         key = "loom.query_history_sources.password_enc"
         assert counts[key] == 2 and lost == {key: ["acme/docs/lost"]} and inserted == []
         return
-    with pytest.raises(ErasureRunningError, match="acme/erased"):
+    with pytest.raises(ErasureRunningError, match="an erasure of 'acme/erased' may still run"):
         await cli.reseal_all(Ch(), dry_run=False)
     [(table, written)] = inserted
     assert table == "loom.query_history_sources"

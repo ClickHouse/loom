@@ -59,6 +59,14 @@ def _postgres_columns() -> dict[str, str]:
             out[column] = m.group(2)
         elif line.startswith(" " * 8) and column:  # a column's CHECK on a line of its own
             out[column] += " " + line.strip().rstrip(",")
+    # Columns later files add, in file order, after the table's own.
+    for later in sorted(MIGRATION.parent.glob("*.sql")):
+        if later.name > MIGRATION.name:
+            for name, kind in re.findall(
+                r"ALTER TABLE loom\.namespaces ADD COLUMN IF NOT EXISTS (\w+) (.+?);",
+                later.read_text(),
+            ):
+                out[name] = kind
     return out
 
 
@@ -468,6 +476,30 @@ def test_a_write_replaces_the_row_whole_and_postgres_sets_its_version() -> None:
     assert versioned.rstrip().endswith(
         "WHERE n.updated_at < EXCLUDED.updated_at RETURNING namespace"
     )
+
+
+async def test_an_edit_serves_on_a_head_a_later_build_added_a_column_to(
+    owing: _Owing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an edit reads the head row whole: the column a later build's migration
+    added, which this build does not know, would be refused on the write back."""
+    stored = {**pg_registry.head_values(_row(title="old")), "later_column": "theirs"}
+    upserts: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
+        listed = sql.removeprefix("SELECT ").split(" FROM ", 1)[0]
+        names = [*pg_registry.NAMES, "later_column"] if listed == "*" else listed.split(", ")
+        return {c: stored.get(c) for c in names}  # a column never set reads NULL
+
+    async def execute(sql: str, *args: Any) -> None:
+        upserts.append(sql)
+
+    monkeypatch.setattr(owing, "fetchrow", fetchrow)
+    monkeypatch.setattr(owing, "execute", execute)
+    written = await pg_registry.change("acme", "ns", lambda held: held and {**held, "title": "new"})
+    assert written is not None and written["title"] == "new" and "later_column" not in written
+    # the upsert names only this build's columns, so the later one keeps its stored value
+    assert len(upserts) == 1 and "later_column" not in upserts[0]
 
 
 async def test_the_restore_rebuild_passes_the_mirror_guard(

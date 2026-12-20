@@ -110,6 +110,8 @@ def _entries(allowed: Sequence[Allowed], kept: Sequence[Kept]) -> list[Allowed |
 
 
 _SET = ("memory.set", "memory.set.if_match", "memory.pin")
+# A get sent with a token reads the traffic class and the grant map first.
+_GET = ("memory.get", "memory.get.authenticated")
 # A proposal skips the review policy and the suite holds, and checks its citations.
 _PROPOSED = "memory.set.proposed"
 _UPDATE = ("memory.update", "memory.update_by_id")
@@ -128,7 +130,6 @@ _USER_ERASURE = "erasure.request.user_id"
 _DECISION = "decision.record"
 
 # The changes that take statements off the path, with the release each lands in.
-_SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _HEADS = ("document heads in Postgres", "N+2")
 _RECORD_HEADS = ("record heads in Postgres", "N")
 
@@ -160,16 +161,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
             *_seq("erasure.store.steps_pg.documents_in_clickhouse", "documents"),
         ],
         _HEADS,
-    ),
-    # A read a process caches: capture consent.
-    *_allowed(
-        ANY,
-        [
-            # The namespace registry's mirror read, behind its barrier.
-            *_seq("observability.capture_consent._read", "namespaces"),
-        ],
-        _SETTINGS,
-        sent_by="some_request",
     ),
 )
 
@@ -443,7 +434,7 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes, and the
     # watched edges out of a decision's key (`upstream_settle.check_depends_on`).
-    *_kept(("memory.get", "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
+    *_kept((*_GET, "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
     # A thread's turns, the projection's tombstones that leave its compacted turns out,
     # their embeddings and the evidence its window reads; its head comes from Postgres.
     *_kept(
@@ -479,7 +470,7 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     *_kept(("knowledge.get",), _seq("knowledge.app.drafts.get_reads", "document_drafts"), _CH_ROWS),
     *_kept(
-        ("memory.get",),
+        _GET,
         _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
         _CH_ROWS,
     ),

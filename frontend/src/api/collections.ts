@@ -44,6 +44,11 @@ export interface CollectionEntry {
   /** Its rules for its documents; null when it holds none or they were not read, absent
    *  from a server a release behind. */
   document_rules?: DocumentRulesOut | null;
+  /** The date it is archived from, the namespaces that replace it (only those the caller
+   *  reaches) and its down-rank factor; absent from a server a release behind. */
+  archived_on?: string | null;
+  preferred_namespaces?: string[];
+  archived_down_rank_factor?: number | null;
 }
 
 export interface CollectionListPage {

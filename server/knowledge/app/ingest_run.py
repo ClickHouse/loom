@@ -75,6 +75,7 @@ from server.core.leases import LeaseLost
 from server.core.pg import PostgresUnavailableError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import (
+    attribution_optout,
     chunk_writes,
     datasets,
     discussion_writes,
@@ -97,6 +98,7 @@ from server.knowledge.app.extractors import (
     extract,
 )
 from server.knowledge.domain import hidden_text, source_fields, transcript_upload
+from server.knowledge.domain.attribution_optout import relabel
 from server.knowledge.domain.chunking import (
     Chunk,
     WindowSpec,
@@ -248,6 +250,7 @@ class Suppressed:
 
 
 _SUPPRESSION_UNREAD = "Loom couldn't read the words kept out after erasures; retry"
+_OPTOUT_UNREAD = "Loom couldn't read the namespace's attribution opt-out list; retry"
 
 
 def _author(job: dict[str, Any]) -> dict[str, str]:
@@ -602,6 +605,7 @@ async def _parse_transcript(job: dict[str, Any]) -> Parsed:
         item = kept.result.item
         turns = c.turns - kept.result.dropped
         c, title = replace(c, text=item.text, turn_map=item.turn_map, turns=turns), item.title
+    c = await _opted_out(job, c, title)
     if not c.text:
         raise JobFailed("no_text", "the transcript holds no turn with text")
     await _refuse_kept_out(job, title, c.text, suppress)
@@ -668,6 +672,24 @@ async def _suppressed(
     except (suppression.SuppressionUnreadable, HoldsUnreadable) as e:
         raise BackendUnavailableError(_SUPPRESSION_UNREAD, operation="knowledge.ingest") from e
     return Suppressed(result, hold_ids, suppression.applied_ids(suppress)), suppress
+
+
+async def _opted_out(
+    job: dict[str, Any], c: transcript_upload.Converted, title: str
+) -> transcript_upload.Converted:
+    """`c`, after the speaker suppression, with each person on the job's namespace's
+    attribution opt-out list read as `Participant`, their name and email out of its
+    participants. BackendUnavailableError (retried) when the list cannot be read: an
+    upload is never stored naming a person the list may hold."""
+    try:
+        optout = await attribution_optout.read(job["org"], job["namespace"])
+    except attribution_optout.OptOutUnreadable as e:
+        raise BackendUnavailableError(
+            _OPTOUT_UNREAD, operation="knowledge.ingest", reason=e.reason
+        ) from e
+    before = _item(job, c, title)
+    item, _ = relabel(before, optout)
+    return c if item is before else replace(c, text=item.text, turn_map=item.turn_map)
 
 
 async def _refuse_kept_out(

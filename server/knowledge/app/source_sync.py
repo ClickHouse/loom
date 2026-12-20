@@ -153,6 +153,7 @@ from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
 from server.knowledge.app import (
     catalog_leg,
+    catalog_probe,
     catalog_tags,
     discussion_writes,
     document_removals,
@@ -164,6 +165,7 @@ from server.knowledge.app import (
     source_gate,
     suite_checks,
     suppression,
+    sync_health,
     writes,
 )
 from server.knowledge.app import source_gdrive_items as gdrive_items
@@ -175,6 +177,7 @@ from server.knowledge.domain import (
     convert,
     hidden_text,
     kinds,
+    slack_follow,
     source_fields,
     transcripts,
 )
@@ -205,6 +208,7 @@ from server.knowledge.domain.sources import (
     TURN_LEASE_TTL_S,
     KnowledgeSource,
     checks_held_in,
+    follow_item,
     governed,
     has_home,
     home,
@@ -1130,6 +1134,10 @@ async def _sync_turn(
         if turn.status != "ok":
             _mirror_failure(src, result)
         return turn
+    if turn.full and turn.complete and turn.status == "ok":
+        # Past the turn's lease, read beside the pass: the fields of the copies a whole
+        # listing left.
+        catalog_probe.record_fields(src, read=turn.documents_seen)
     _tally(src, turn, result)
     return turn
 
@@ -1191,7 +1199,8 @@ def _budget_ending(src: KnowledgeSource, turn: TurnResult, draws: upstream_draw.
     if turn.status == BUDGET_UNAVAILABLE:
         log.info("knowledge_source_sync: %s: upstream budget store unavailable", _cursor_of(src))
     elif turn.status == "rate_limited" and draws.paused_until is not None:
-        turn.paused_until = draws.paused_until.replace(microsecond=0).isoformat()
+        # Named as the source's `rate.paused_until` names the same instant.
+        turn.paused_until = sync_health.paused_text(draws.paused_until)
 
 
 async def _end_turn(
@@ -2869,11 +2878,14 @@ async def _write_state(
     the turn started from (`_turn_start`), was made during the turn and stays. A mirrored
     source's namespace row keeps only its request, status and time: the rest is
     derived from the mirror's documents, so it goes under the mirror (`mirror_state`).
-    A complete turn that served a request settles it (`_settle_request`)."""
+    A complete turn that served a request settles it (`_settle_request`). A source that
+    holds no follow item as registered now keeps its follow keys cleared, whatever the
+    turn resolved (`slack_follow.clear_follow_state`)."""
     asked = json_object(read.get("detail", "")).get("requested_at")
     async with source_ops.sources_lease(src.org, src.namespace, wait_s=wait_s):
         with sequential_reads():
-            if await _registered(src) is None:
+            fresh = await _registered(src)
+            if fresh is None:
                 return
             states = await store.read_states(
                 src.org, src.namespace, {src.name: src.source_id}, maps=True
@@ -2890,6 +2902,8 @@ async def _write_state(
         detail = json_object(current.get("detail", ""))
         now = _now_iso()
         _record_turn(detail, turn, now)
+        if follow_item(fresh.items) is None:
+            slack_follow.clear_follow_state(detail)
         # With the turn's own stamp, on every turn: a reader is shown the reason of the
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason

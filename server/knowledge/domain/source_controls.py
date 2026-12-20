@@ -58,8 +58,15 @@ RETENTION_UNREADABLE = "retention_unreadable"
 RULES_UNREADABLE = "exclusion_rules_unreadable"
 HOLDS_UNREADABLE = "holds_unreadable"
 SUPPRESSION_UNREADABLE = "suppression_unreadable"
+OPTOUT_UNREADABLE = "optout_unreadable"  # the namespace's attribution opt-out list
 # Display priority: the first present is the one shown.
-BLOCK_REASONS = (RETENTION_UNREADABLE, RULES_UNREADABLE, HOLDS_UNREADABLE, SUPPRESSION_UNREADABLE)
+BLOCK_REASONS = (
+    RETENTION_UNREADABLE,
+    RULES_UNREADABLE,
+    HOLDS_UNREADABLE,
+    SUPPRESSION_UNREADABLE,
+    OPTOUT_UNREADABLE,
+)
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 

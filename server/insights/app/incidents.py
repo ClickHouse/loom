@@ -368,9 +368,10 @@ class _SourceReads(NamedTuple):
     contract: list[OpsIncident]
 
 
-# A contract reason's detail, from the bound it was judged against.
+# A contract reason's detail, from the bound it was judged against or the probe's line.
 _CONTRACT_DETAIL = {
     "deletion_lag": "no complete listing within twice its {} s deletion bound",
+    "card_probe_failing": "{}",
 }
 
 
@@ -408,7 +409,7 @@ async def _sources(org: str, scope: str, params: dict[str, Any]) -> OpsIncidentS
     )
     return OpsIncidentSources(
         failing=failing,
-        sample=[OpsFailingSource(**row) for row in sample],
+        sample=[OpsFailingSource.model_validate(row) for row in sample],
         notice_waiting=waiting,
         notice_waiting_sample=[OpsNoticeWaiting.model_validate(row) for row in waits],
         read="read",

@@ -129,6 +129,7 @@ def bounds_for(src: KnowledgeSource) -> LagBounds:
     deletion_max = settings.knowledge_source_deletion_lag_max_seconds
     bounds = default_bounds(
         sync_interval_s=settings.knowledge_source_sync_interval_seconds,
+        content_factor=settings.knowledge_source_age_objective_factor,
         acl_stale_s=settings.knowledge_source_acl_stale_seconds,
         deletion_max_s=deletion_max,
         worker_withhold_s=settings.knowledge_source_worker_copy_withhold_seconds,

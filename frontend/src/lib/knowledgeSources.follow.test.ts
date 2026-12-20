@@ -75,6 +75,16 @@ describe("a slack source's follow item", () => {
     expect(followPatterns("A\na\n")).toEqual(["a"]);
   });
 
+  it("counts the follow item in the channel cap, as the server does", () => {
+    const channels = (n: number) => Array.from({ length: n }, (_, i) => `C${String(i).padStart(8, "0")}`).join("\n");
+    expect(sourceFormProblems(slackForm({ channels: channels(49) }))).toEqual([]);
+    expect(sourceFormProblems(slackForm({ channels: channels(50) }))).toContain(
+      "At most 49 channels beside the follow item.",
+    );
+    expect(sourceFormProblems(slackForm({ channels: channels(50), follow: false }))).toEqual([]);
+    expect(sourceFormProblems(slackForm({ channels: channels(51), follow: false }))).toContain("At most 50 channels.");
+  });
+
   it("reads the stored follow item from the items", () => {
     expect(storedFollowItem([{ type: "channel", id: "C1" }])).toBeNull();
     expect(storedFollowItem([{ type: "follow", include: ["eng-*"] }])).toEqual({ include: ["eng-*"], exclude: [] });
