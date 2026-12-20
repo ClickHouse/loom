@@ -2734,6 +2734,32 @@ def test_a_member_a_retargeted_hub_link_drops_has_its_files_retired(tmp_path: Pa
     assert delta["deleted_files"] == ["a/a.ts"]
 
 
+def test_a_discovery_that_fails_fails_the_pass(tmp_path: Path) -> None:
+    """Five links back to the hub's own directory name it again at each depth, past the
+    configs the tree reads beyond the tracked tsconfig files (`MAX_REACHED_CONFIGS`): the
+    pass fails before any indexer runs, where a discovery that printed nothing would index
+    the umbrella root as one workspace."""
+    links = [f"s{i}" for i in range(5)]
+    references = [*({"path": link} for link in links), {"path": "../a"}]
+    repo, base = _layout(
+        tmp_path,
+        {
+            "tsconfig.json": json.dumps({"files": [], "references": [{"path": "hubs"}]}),
+            "hubs/tsconfig.json": json.dumps({"files": [], "references": references}),
+            "a/tsconfig.json": json.dumps({"include": ["."]}),
+            "a/a.ts": "export function a() {}\n",
+        },
+    )
+    for link in links:
+        (repo / "hubs" / link).symlink_to(".")
+    head = _commit(repo, "five links back to the hub")
+    proc, log = _run_status(tmp_path, repo, "--full", head)
+    assert proc.returncode != 0, proc.stderr
+    assert "more than 10000 configs" in proc.stderr
+    assert _runs(log) == []
+    assert not (tmp_path / "delta.json").exists()
+
+
 @pytest.mark.parametrize("shape", ["file", "link", "large"])
 def test_a_hub_that_turns_into_a_member_rebuilds_the_member_that_owns_its_members_files(
     tmp_path: Path, shape: str
@@ -2809,18 +2835,15 @@ def test_a_member_that_turns_into_a_hub_has_its_own_files_retired(tmp_path: Path
     assert delta["deleted_files"] == ["packages/m/src/m.ts"]
 
 
-_ONE_PROCESS_LAYOUTS = {
-    # no root tsconfig: scip-typescript indexes each package, a's then b's
-    "workspace": {
-        "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
-        "package.json": '{"name": "root", "private": true}\n',
-        "packages/a/package.json": '{"name": "a"}\n',
-        "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
-        "packages/a/a.ts": "export function a() {}\n",
-    },
-    # A root project with references is no single process: discovery names each project it
-    # references, and the root's own files, as members, and one whose config does not load
-    # is a failed member.
+# No root tsconfig: scip-typescript indexes each package, a's then b's. A root project with
+# references is no single process: discovery names each project it references, and the
+# root's own files, as members, and one whose config does not load is a failed member.
+_ONE_PROCESS_LAYOUT = {
+    "pnpm-workspace.yaml": 'packages:\n  - "packages/*"\n',
+    "package.json": '{"name": "root", "private": true}\n',
+    "packages/a/package.json": '{"name": "a"}\n',
+    "packages/a/tsconfig.json": json.dumps({"include": ["."]}),
+    "packages/a/a.ts": "export function a() {}\n",
 }
 
 
@@ -2836,9 +2859,8 @@ _B_CONFIGS = {
 
 @pytest.mark.parametrize("config", sorted(_B_CONFIGS))
 @pytest.mark.parametrize("window", ["config", "full"])
-@pytest.mark.parametrize("layout", sorted(_ONE_PROCESS_LAYOUTS))
 def test_a_root_pass_keeps_the_rows_of_a_project_whose_config_does_not_load(
-    tmp_path: Path, config: str, window: str, layout: str
+    tmp_path: Path, config: str, window: str
 ) -> None:
     """With no member list one indexer process indexes every project. When b's tsconfig
     gains an option tsc 5.9.3 rejects (TS5025) or an `extends` of a missing file (TS5083),
@@ -2853,13 +2875,13 @@ def test_a_root_pass_keeps_the_rows_of_a_project_whose_config_does_not_load(
     repo, base = _layout(
         tmp_path,
         {
-            **_ONE_PROCESS_LAYOUTS[layout],
+            **_ONE_PROCESS_LAYOUT,
             "packages/b/package.json": '{"name": "b"}\n',
             "packages/b/tsconfig.json": json.dumps({"include": ["."]}),
             "packages/b/b.ts": "export function b() {}\n",
         },
     )
-    other = "packages/a/a.ts" if layout == "workspace" else "src/a.ts"
+    other = "packages/a/a.ts"
     delta = _compiled_delta(tmp_path, repo, "--full", base)
     assert sorted(f["path"] for f in delta["files"]) == sorted([other, "packages/b/b.ts"])
     tsconfig, diagnostic = _B_CONFIGS[config]

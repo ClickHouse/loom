@@ -986,10 +986,10 @@ memory the workers process has. The full index of such a tree takes about an hou
   window that changes one rebuilds no member for it. The member
   list follows references as tsc 5.9.3 does, from the path a reference reached a config
   by: a nested umbrella reached by two paths, such as a directory link and its target,
-  names the members each path's `../` reaches, and a directory link back into a hub's own
-  directory is followed until the kernel's link limit in one path (40 on Linux) refuses
-  it. A discovery that reads one umbrella config from more than 10,000 directory paths, as two
-  such links in one directory make it, fails the pass. An
+  names the members each path's `../` reaches, each member by the directory git tracks its
+  files under, and a directory link back into a hub's own directory is followed six
+  references deep. A discovery that reads more than 10,000 configs past the tracked
+  tsconfig files, as five such links in one directory make it, fails the pass. An
   `imports` target that names a package rather than a `./`
   path can resolve to any file, and the harness does not follow it: while a config
   extends an entry that can reach one, every window that changes a path other than a
@@ -997,8 +997,9 @@ memory the workers process has. The full index of such a tree takes about an hou
   tsconfig still extends runs the
   indexer too, which cannot load that tsconfig: one project's pass fails instead of moving
   the watermark past the change, and under an umbrella root the member that extends it
-  fails, so its files read stale. With no member list (one root tsconfig with references,
-  or a pnpm or Yarn workspace) the indexer indexes every project in one process and skips
+  fails, so its files read stale. With no member list (a root tsconfig that references no
+  project and whose files no other config covers, or a pnpm or Yarn workspace without a
+  root tsconfig) the indexer indexes every project in one process and skips
   a project whose config does not load (an `extends` it cannot read, an option its
   TypeScript does not know), printing the diagnostic without failing. The diagnostic
   rarely names the project, so the pass lists each tracked file the index lacks as a

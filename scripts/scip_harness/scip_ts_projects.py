@@ -90,6 +90,12 @@ ROOT_MEMBER_PREFIX = ".scip-root."
 
 _TRAILING_COMMA = re.compile(r",(\s*[}\]])")
 
+# not a setting: the most configs the tree reads past the tracked tsconfig files, those a
+# reference or an extends chain names. A directory link back into a hub's own directory
+# names the hub again at each depth, and a few of them multiply the paths to it; a tree
+# past this fails the pass, where a member list cut short would index too little.
+MAX_REACHED_CONFIGS = 10_000
+
 
 # The `exports` conditions TypeScript resolves an `extends` entry's package under, a
 # CommonJS lookup with types. A `types@<range>` key applies when TypeScript's version is in
@@ -333,7 +339,8 @@ def load_tree(checkout: Path, extra_configs: list[str] | None = None) -> _Tree:
     see them whatever their name. So does a directory reference's `tsconfig.json`
     that git lists under no name, one a directory link leads to (`hubs` -> `one/`):
     the pass reads it at the path the reference reaches it by, where tsc reads its
-    references from. `extra_configs` seeds the scan with configs
+    references from. More than `MAX_REACHED_CONFIGS` of those fail the pass.
+    `extra_configs` seeds the scan with configs
     the caller named explicitly (`SCIP_TS_PROJECTS=app/build.json`): the tree
     scan never sees one no tsconfig references, and an owner map without it
     would identify no project for its files."""
@@ -353,6 +360,7 @@ def load_tree(checkout: Path, extra_configs: list[str] | None = None) -> _Tree:
                 configs[posix_path(entry["path"])] = _normalize_entry(entry)
 
     absorb(payload.get("configs") or [])
+    reached = 0
     for _round in range(6):
         named = {
             target
@@ -366,6 +374,14 @@ def load_tree(checkout: Path, extra_configs: list[str] | None = None) -> _Tree:
         }
         if not named:
             break
+        reached += len(named)
+        if reached > MAX_REACHED_CONFIGS:
+            raise SystemExit(
+                f"scip_ts_projects: cannot read the TypeScript projects: references and"
+                f" extends chains name more than {MAX_REACHED_CONFIGS} configs past the"
+                " tracked tsconfig files; links that lead back into a hub's directory name"
+                " it again at each depth"
+            )
         before = len(configs)
         absorb(run_oracle(checkout, sorted(named)).get("configs") or [])
         if len(configs) == before:
@@ -1595,9 +1611,12 @@ def _expand_references(disc: _Discovery, config: str, seen: set[str]) -> None:
                     _expand_references(disc, member_config, seen)
                 continue
         real = _real_member(disc.checkout, project)
-        hub = disc.tree.entry(_member_config(real)) if real != project else None
-        if hub is not None and _is_solution_entry(hub):
-            continue  # a hub reached again through a link, expanded where it is read
+        if real != project:
+            held = disc.tree.entry(_member_config(real))
+            if held is not None and _is_solution_entry(held):
+                continue  # a hub reached again through a link, expanded where it is read
+            if held is None and (disc.checkout / _member_config(real)).exists():
+                real = project  # a config the tree holds by the reference's name alone
         disc.add(real)
 
 
@@ -1628,7 +1647,7 @@ def discover_umbrella_projects(
     root — its references, or the member configs covering its include — plus
     the root's own residual files as one more member; an empty list when the
     root is a regular project. `expanded` collects each config discovery read
-    and expanded through, so a change to one can count as a walked change."""
+    and expanded through, so a change to one keeps the full set (`umbrella_configs`)."""
     checkout = checkout.resolve()
     root = tsconfig or checkout / "tsconfig.json"
     if not root.is_file():
@@ -2299,6 +2318,14 @@ def _heirs(project: str, present: list[str]) -> list[str]:
     return [other for other in holders if scope_specificity(other) == best]
 
 
+def _files_in(checkout: Path, members: list[str]) -> list[str]:
+    """The tracked files in the directories of `members`; none without a member."""
+    if not members:
+        return []
+    tracked = _tracked_paths(checkout) or []
+    return [path for path in tracked if any(project_owns(m, path) for m in members)]
+
+
 def _in_tree(checkout: Path, project: str) -> bool:
     """Whether the checkout holds `project`, a config file or a directory, as the
     harness tests a member before it indexes it."""
@@ -2803,8 +2830,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         if tree is not None:
-            # the rule above looks only at directories; see `members_listing`
-            listed = members_listing(tree, args.checkout, list(args.projects), changed)
+            # the rule above looks only at directories; see `members_listing`. A selected
+            # member the tree does not hold compiles nothing now, so a file in its
+            # directory is the document of the member whose file list holds it, if any.
+            gone = _files_in(args.checkout, [p for p in projects if p in missing])
+            listed = members_listing(tree, args.checkout, list(args.projects), changed + gone)
             projects = [p for p in args.projects if p in projects or p in listed]
     # One NUL-terminated path per record: a member directory is a path, so a space, a
     # tab or a newline in it is a byte of the name, not a record break. The shell loads

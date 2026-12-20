@@ -12368,7 +12368,7 @@ in ClickHouse as before.
      such window, for a file no member owns). N reads a nested umbrella once per path a
      reference reaches it by, as tsc 5.9.3 does, where N-1 reads it once per real directory
      and drops the members a second path's `../` names; N fails a pass whose discovery reads
-     one umbrella config from more than 10,000 paths, which N-1 indexes. When N's one
+     more than 10,000 configs past the tracked tsconfig files, which N-1 indexes. When N's one
      indexer process, with no member list, skipped a project whose config does not load, N's
      harness lists each tracked file the index lacks as failed instead, so it keeps its
      rows, marked stale (`scip_stale:typescript:<path>`, the commit), where N-1 keeps them

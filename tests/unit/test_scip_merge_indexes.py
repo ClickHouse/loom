@@ -441,6 +441,18 @@ def test_a_rebuilt_sibling_tsconfig_speaks_only_for_what_every_sibling_ran_for()
     assert _MOD.rebuilt_by(paths, known, ["tsconfig.node.json"], known) == []
 
 
+def test_a_rebuilt_member_does_not_speak_for_a_path_another_projects_file_list_holds() -> None:
+    """`lib`'s compiler file list holds `app/x.ts` (`ownership_of`), so the merge keeps that
+    file's document from `lib` alone: a rebuild of `app` does not retire its rows, and one
+    of both does."""
+    known = ["app", "lib"]
+    paths = ["app/a.ts", "app/x.ts"]
+    owner_of = {"app/x.ts": "lib"}
+    assert _MOD.rebuilt_by(paths, ["app"], [], known, owner_of) == ["app/a.ts"]
+    assert _MOD.rebuilt_by(paths, known, [], known, owner_of) == paths
+    assert _MOD.rebuilt_by(paths, known, ["lib"], known, owner_of) == ["app/a.ts"]
+
+
 def test_the_rebuilt_paths_are_written_back_nul_separated(tmp_path: Path) -> None:
     """The merge writes the rebuilt members' paths beside the failed ones, from the same
     NUL-separated candidate list, a name holding a tab intact."""

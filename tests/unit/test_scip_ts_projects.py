@@ -381,6 +381,74 @@ def test_two_links_back_to_a_hub_end_its_reading(tmp_path: Path) -> None:
     assert sorted(discover_umbrella_projects(tmp_path)) == ["a", "hubs/a"]
 
 
+def test_a_tree_past_its_bound_on_reached_configs_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each link back to the hub's own directory names the hub again at each depth, and two
+    of them double the paths to it: a tree that reads more than `MAX_REACHED_CONFIGS`
+    configs past the tracked tsconfig files fails, where a member list cut short would
+    index too little."""
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": [{"path": "hubs"}]}))
+    references = [{"path": "s1"}, {"path": "s2"}, {"path": "../a"}]
+    _write(tmp_path, "hubs/tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "a/tsconfig.json", json.dumps({"include": ["."]}))
+    for link in ("s1", "s2"):
+        (tmp_path / "hubs" / link).symlink_to(".")
+    monkeypatch.setattr(_MOD, "MAX_REACHED_CONFIGS", 64)
+    with pytest.raises(SystemExit, match="more than 64 configs"):
+        discover_umbrella_projects(tmp_path)
+
+
+def test_an_explicit_member_reached_through_a_directory_link_keeps_its_name(
+    tmp_path: Path,
+) -> None:
+    """The root names `hubs/build.json`, and `hubs` links to `one`: the tree holds the
+    config by that name alone, as only a tsconfig is listed by its own, so the member keeps
+    it and the plan reads the config the tree holds, references included."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps({"files": [], "references": [{"path": "hubs/build.json"}, {"path": "c"}]}),
+    )
+    _write(
+        tmp_path, "one/build.json", json.dumps({"include": ["."], "references": [{"path": "../c"}]})
+    )
+    _write(tmp_path, "one/x.ts", "export const x = 1;\n")
+    _write(tmp_path, "c/tsconfig.json", json.dumps({"include": ["."]}))
+    _write(tmp_path, "c/c.ts", "export const c = 1;\n")
+    (tmp_path / "hubs").symlink_to("one")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    members = discover_umbrella_projects(tmp_path)
+    assert members == ["hubs/build.json", "c"]
+    assert _MOD.load_tree(tmp_path).entry("hubs/build.json")["projectReferences"] == ["c"]
+
+
+def test_a_deleted_member_selects_the_member_whose_file_list_holds_its_files(
+    tmp_path: Path,
+) -> None:
+    """The root names `app`, `app/worker/build.json` and `lib`; `app` leaves `worker` out,
+    and `lib` lists `../app/worker`. The window deletes the worker's config: its member
+    compiles nothing at the head, and the merge keeps `app/worker/x.ts` from `lib`, whose
+    file list holds it, so the filter rebuilds `lib` beside `app`, where the directory rule
+    alone gives the file to `app`, which does not compile it."""
+    references = [{"path": "app"}, {"path": "app/worker/build.json"}, {"path": "lib"}]
+    _write(tmp_path, "tsconfig.json", json.dumps({"files": [], "references": references}))
+    _write(tmp_path, "app/tsconfig.json", json.dumps({"include": ["."], "exclude": ["worker"]}))
+    _write(tmp_path, "app/a.ts", "export const a = 1;\n")
+    _write(tmp_path, "app/worker/x.ts", "export const x = 1;\n")
+    _write(tmp_path, "lib/tsconfig.json", json.dumps({"include": [".", "../app/worker/**/*"]}))
+    _write(tmp_path, "lib/l.ts", "export const l = 1;\n")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    members = ["app", "app/worker/build.json", "lib"]
+    out = _run(
+        "filter", tmp_path, "app/worker/build.json", "--", *members, listed_as="--deleted-file-list"
+    )
+    assert out.returncode == 0, out.stderr
+    assert [p for p in out.stdout.decode().split("\0") if p] == members
+
+
 def test_a_member_config_that_is_a_link_is_the_member_by_its_own_name(tmp_path: Path) -> None:
     """The root names `a/tsconfig.build.json`, a tracked link to `../shared/one.json`
     (`include: ["."]`): tsc 5.9.3 builds `a/tsconfig.build.json` and compiles a's files,
