@@ -812,25 +812,55 @@ test("pointers: under auto an index that is not the checkout's own repository wa
   }
 });
 
-test("pointers: an origin whose path holds an `@` is said to name no host, and no part of it is printed", async (t) => {
+test("pointers: an origin with a user info and no scheme is read by its reduction, and no part of the user info is printed", async (t) => {
   const origin = "ci:made-up@git.example/acme/api";
   // An index of the same name on another host, and the index of the origin's own host and path.
   const namesake = { ...LISTED, repo: "acme/api", repo_key: "github.com/acme/api", namespace: "code-api" };
   const hosted = { ...namesake, repo: "git.example/acme/api", repo_key: "git.example/acme/api" };
-  for (const listed of [namesake, hosted]) {
-    const { check } = await pointersFixture(t, { remotes: { origin }, repos: [listed] });
-    const { grade, detail, section } = await check();
-    assert.equal(grade, "WARN", listed.repo);
-    assert.equal(
-      detail,
-      `this Loom holds ${listed.repo} as code-api, matched through a repository of the same name on another host than this checkout's origin, which names no host, and not this checkout's own repository: under \`auto\` prompts here get no code pointers and none of their text is sent to code search; \`prompt_pack\` \`on\` searches that index`,
-    );
-    assert.deepEqual(
-      [section.repository, section.own_remote_indexed, section.matched_via, section.namespace],
-      ["acme/api", false, "origin", "code-api"],
-    );
-    assert.doesNotMatch(JSON.stringify([detail, section]), /made|ci[:@/]/, listed.repo);
-  }
+  const other = await pointersFixture(t, { remotes: { origin }, repos: [namesake] });
+  const warned = await other.check();
+  assert.equal(warned.grade, "WARN");
+  assert.equal(
+    warned.detail,
+    "this Loom holds acme/api as code-api, matched through a repository of the same name on another host than this checkout's origin, which reads as git.example/acme/api, and not this checkout's own repository: under `auto` prompts here get no code pointers and none of their text is sent to code search; `prompt_pack` `on` searches that index",
+  );
+  assert.deepEqual(
+    [warned.section.repository, warned.section.own_remote_indexed, warned.section.matched_via],
+    ["acme/api", false, "origin"],
+  );
+  assert.deepEqual(other.ops(), ["code.repos", "code.index_status"]);
+  // The index of the host the reduction names is the checkout's own, and is searched.
+  const own = await pointersFixture(t, { remotes: { origin }, repos: [hosted] });
+  const passed = await own.check();
+  assert.equal(passed.grade, "PASS");
+  assert.deepEqual(
+    [
+      passed.section.repository,
+      passed.section.own_remote_indexed,
+      passed.section.matched_via,
+      passed.section.namespace,
+    ],
+    ["acme/api", true, "origin", "code-api"],
+  );
+  assert.deepEqual(own.ops(), ["code.repos", "code.index_status", "code.search"]);
+  assert.doesNotMatch(JSON.stringify([warned, passed, other.requests, own.requests]), /made|ci[:@/]/);
+});
+
+test("pointers: an origin written as an owner and a name alone is said to name no host", async (t) => {
+  // The index of that owner and name on a host: the origin names none, so it is not its own.
+  const hosted = { ...LISTED, repo: "git.example/acme/api", repo_key: "git.example/acme/api", namespace: "code-api" };
+  const { check, ops } = await pointersFixture(t, { remotes: { origin: "acme/api" }, repos: [hosted] });
+  const { grade, detail, section } = await check();
+  assert.equal(grade, "WARN");
+  assert.equal(
+    detail,
+    "this Loom holds git.example/acme/api as code-api, matched through a repository of the same name on another host than this checkout's origin, which names no host, and not this checkout's own repository: under `auto` prompts here get no code pointers and none of their text is sent to code search; `prompt_pack` `on` searches that index",
+  );
+  assert.deepEqual(
+    [section.repository, section.own_remote_indexed, section.matched_via, section.namespace],
+    ["acme/api", false, "origin", "code-api"],
+  );
+  assert.deepEqual(ops(), ["code.repos", "code.index_status"]);
 });
 
 test("pointers: an operator's entry on a server that does not say its host warns under auto and is not searched", async (t) => {

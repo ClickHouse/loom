@@ -535,9 +535,16 @@ test("no field of a candidate holds a login or a part of a secret, for an origin
   // bare host as an origin; an `atOwner` one as an origin alone; a path on the machine
   // is neither.
   assert.equal(candidates, 2 * (named.length + short.length) - 1 + atOwner.length);
-  // A login before a host and a name: the candidate is named by the host and the name.
+  // A login before a host and a name: the candidate is named by the host and the name,
+  // and is at that host, which its reduction names.
   assert.deepEqual(checkoutRemotes(tmpRepo("ci:made-up@git.example/api"), {}), [
-    { slug: "git.example/api", stated: "git.example/api", via: "origin", name: "git.example/api", at: "" },
+    {
+      slug: "git.example/api",
+      stated: "git.example/api",
+      via: "origin",
+      name: "git.example/api",
+      at: "git.example/api",
+    },
   ]);
   for (const name of atOwner) assert.deepEqual(checkoutRemotes(null, { LOOM_CODE_REPO: name }), [], name);
   // A host alone is the bare name of a configured repository, and no remote's.
@@ -559,8 +566,11 @@ test("no reduction of a remote holds a part of the user info the rule cuts", () 
     // The same value as the origin of a checkout: git stores and prints it as typed.
     const remotes = checkoutRemotes(tmpRepo(typed), {});
     candidates += remotes.length;
-    // A candidate's host and path are those of the value read.
-    for (const candidate of remotes) assert.equal(candidate.at, remoteAt(read), shown);
+    // A candidate's host and path are those of the value read: the ones `remoteAt`
+    // reads, or the parts of its reduction where `remoteAt` reads no host.
+    for (const candidate of remotes) {
+      assert.equal(candidate.at, remoteAt(read) || identityParts(read).join("/"), shown);
+    }
     const reduced = JSON.stringify([repoIdentity(typed), repoSlug(typed), remotes]);
     assert.doesNotMatch(reduced, /made|ci[:@[%]/, shown);
   }

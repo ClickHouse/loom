@@ -570,7 +570,7 @@ test("a remote's host and path are one string for every form of its URL", () => 
   // folded, and the digits after the `:` of `user@host:path` kept.
   assert.equal(remoteAt("https://git.example/acme/./api.git"), "git.example/acme/api");
   assert.equal(remoteAt("https://git.example/team/../acme/api.git"), "git.example/acme/api");
-  assert.equal(remoteAt("git@git.example:7999/acme/api.git"), "git.example/7999/acme/api");
+  assert.equal(remoteAt("git@git.example:5678/acme/api.git"), "git.example/5678/acme/api");
   // A local path, a file URL and a bare name are at no host.
   for (const url of ["/srv/git/app.git", "../app", "file:///srv/git/app.git", "app", "", undefined]) {
     assert.equal(remoteAt(url), "", String(url));
@@ -684,7 +684,7 @@ test("a checkout whose origin holds user info before a path of one part is match
     branch: "main",
     repo_key: "git.example/api",
   };
-  const candidate = { slug: "git.example/api", stated: "git.example/api", via: "origin" };
+  const candidate = { slug: "git.example/api", stated: "git.example/api", via: "origin", at: "git.example/api" };
   const ask = async (dir, rows) => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-user-info-"));
     const { calls, post } = server(rows);
@@ -692,23 +692,23 @@ test("a checkout whose origin holds user info before a path of one part is match
     const cached = entry.indexed ? fs.readFileSync(cachePathFor(dir, tmp, { token: "t" }), "utf8") : "";
     return { entry, remotes, calls, cached };
   };
-  for (const [url, name, at] of [
-    ["https://ci:made-up@git.example/api.git", "git.example/api", "git.example/api"],
-    ["https://made-up@git.example/api.git", "git.example/api", "git.example/api"],
-    ["https://ci@corp.example:made-up@git.example/api.git", "git.example/api", "git.example/api"],
-    // a remote-helper address names no host
-    ["helper::https://ci:made-up@git.example/api", "git.example/api", ""],
+  for (const [url, name] of [
+    ["https://ci:made-up@git.example/api.git", "git.example/api"],
+    ["https://made-up@git.example/api.git", "git.example/api"],
+    ["https://ci@corp.example:made-up@git.example/api.git", "git.example/api"],
+    // the host of a remote-helper address is the one its reduction names
+    ["helper::https://ci:made-up@git.example/api", "git.example/api"],
     // the display name keeps the remote's own spelling
-    ["HTTPS://ci:made-up@Git.Example/Api.git", "Git.Example/Api", "git.example/api"],
-    ["ssh://git@git.example/api.git", "git.example/api", "git.example/api"],
+    ["HTTPS://ci:made-up@Git.Example/Api.git", "Git.Example/Api"],
+    ["ssh://git@git.example/api.git", "git.example/api"],
   ]) {
     const dir = checkout([["origin", url]]);
     const hit = await ask(dir, [listed]);
-    assert.deepEqual(hit.remotes, [{ ...candidate, name, at }], url);
+    assert.deepEqual(hit.remotes, [{ ...candidate, name }], url);
     assert.deepEqual(hit.calls[0], ["code.repos", { consumer: "claude-code-shunt", repos: ["git.example/api"] }], url);
     assert.deepEqual(
       [hit.entry.indexed, hit.entry.namespace, hit.entry.matchedVia, hit.entry.checkoutSlug, hit.entry.own],
-      [true, "code-api", "origin", "git.example/api", at !== ""],
+      [true, "code-api", "origin", "git.example/api", true],
       url,
     );
     // Where the server lists no entry, the session's first lines name the repository the same way.
@@ -721,6 +721,64 @@ test("a checkout whose origin holds user info before a path of one part is match
       url,
     );
   }
+});
+
+test("an origin whose host the reduction alone names takes the index of that host and no namesake's", async () => {
+  // The index of the origin's own host and path, and the same owner and name on
+  // another host, listed first and on the branch the pick prefers.
+  const own = {
+    repo: "git.example/acme/api",
+    org: "o",
+    namespace: "code-api",
+    branch: "main",
+    repo_key: "git.example/acme/api",
+  };
+  const namesake = { ...own, repo: "corp/acme/api", namespace: "code-namesake", repo_key: "corp/acme/api" };
+  const ask = async (dir, rows) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-reduced-host-"));
+    const { calls, post } = server(rows);
+    const { entry, remotes } = await lookupIndexedRepo(dir, { env: NO_OVERRIDE, token: "t", post, tmp });
+    return { entry, remotes, calls };
+  };
+  for (const url of [
+    // a login that holds an `@`
+    "ci@corp@git.example:acme/api.git",
+    // a remote-helper prefix
+    "helper::https://git.example/acme/api.git",
+    // `login@host/owner/name` with no `:`
+    "ci@git.example/acme/api",
+    // a user info written with no scheme
+    "ci:made-up@git.example/acme/api",
+  ]) {
+    assert.equal(remoteAt(url), "", url);
+    const dir = checkout([["origin", url]]);
+    const candidate = {
+      slug: "acme/api",
+      stated: "acme/api",
+      via: "origin",
+      name: "acme/api",
+      at: "git.example/acme/api",
+    };
+    const both = await ask(dir, [namesake, own]);
+    assert.deepEqual(
+      [both.entry.indexed, both.entry.namespace, both.entry.matchedVia, both.entry.own],
+      [true, "code-api", "origin", true],
+      url,
+    );
+    assert.deepEqual(both.remotes, [candidate], url);
+    assert.deepEqual(both.calls[0], ["code.repos", { consumer: "claude-code-shunt", repos: ["acme/api"] }], url);
+    // The row of the other host alone is not taken, readable or not.
+    const other = await ask(dir, [namesake]);
+    assert.deepEqual(other.entry.indexed, false, url);
+    const refused = await ask(dir, [{ ...namesake, readable: false, unreadable_reason: "not_member" }]);
+    assert.deepEqual([refused.entry.indexed, "unreadable" in refused.entry], [false, false], url);
+    assert.deepEqual(userInfoIn([both, other, refused]), [], url);
+  }
+  // An owner and a name written alone name no host: the candidate has none, it
+  // is matched on its name, and no row is the origin's own.
+  const plain = await ask(checkout([["origin", "acme/api"]]), [own]);
+  assert.deepEqual(plain.remotes, [{ slug: "acme/api", stated: "acme/api", via: "origin", name: "acme/api", at: "" }]);
+  assert.deepEqual([plain.entry.namespace, plain.entry.own], ["code-api", false]);
 });
 
 test("the configured repository is read without the user info of its URL", () => {

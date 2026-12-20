@@ -436,7 +436,7 @@ export const LOOKUP_ENTRY_CHARS_MAX = 256;
  * the one part of a bare configured name (`loom`); `stated` is what the
  * lookup sends for the candidate (`statedCandidate`) and `name` the slug as
  * the reference spells it (`spelledSlug`); `at` is a remote's `host/path`
- * (`remoteAt`), absent for the configured repository; de-duplicated; one
+ * (`candidateAt`), absent for the configured repository; de-duplicated; one
  * bounded git call, none outside a checkout. A remote and the configured
  * repository are read as repository references (`readReference`) and a
  * candidate's `slug`, `stated` and `name` are taken from the reduction of the
@@ -475,6 +475,23 @@ function withinLookup(candidates, configured) {
   return sendable.filter((c) => kept(c) || room-- > 0);
 }
 
+/** A candidate's `host/path`: its remote's as `remoteAt` reads it, else every
+ *  part of the remote's reduction (`identityParts`), the host folded as
+ *  `remoteAt` folds it. The reduction names a host where `remoteAt` reads
+ *  none: after a login that holds an `@`, after a remote-helper prefix, in
+ *  `login@host/path` written with no `:`, and after a user info written with
+ *  no scheme. A candidate with no host is matched on its name on any host, so
+ *  the rows of such a remote are compared with the host its id is derived
+ *  from. "" for a reduction of two parts whose remote holds no `:` and no
+ *  `@`: an owner and a name written alone name no host. */
+function candidateAt(remoteUrl) {
+  const at = remoteAt(remoteUrl);
+  if (at) return at;
+  const [host, ...path] = identityParts(remoteUrl);
+  const hosted = path.length > 1 || (path.length === 1 && /[:@]/.test(readReference(remoteUrl)));
+  return hosted ? `${HOST_ALIASES[host] || host}/${path.join("/")}` : "";
+}
+
 /** The checkout's own remotes as candidates (see `checkoutRemotes`). */
 function gitRemotes(root) {
   const lines = remoteLines(root);
@@ -485,7 +502,13 @@ function gitRemotes(root) {
     const slug = repoSlug(r.url);
     if (!slug || out.some((c) => c.slug === slug)) continue;
     const via = r.name === "origin" || r.name === "upstream" ? r.name : `remote:${r.name}`;
-    out.push({ slug, stated: statedCandidate(r.url, slug), via, name: spelledSlug(r.url, slug), at: remoteAt(r.url) });
+    out.push({
+      slug,
+      stated: statedCandidate(r.url, slug),
+      via,
+      name: spelledSlug(r.url, slug),
+      at: candidateAt(r.url),
+    });
   }
   return out;
 }
