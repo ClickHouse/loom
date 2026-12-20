@@ -28,7 +28,8 @@ are in [troubleshooting](../operations/troubleshooting.md).
 | Erasure              | `erasure.request` is a checkpointed saga. `erasure_recovery` resumes it, and a residue census over every table decides success.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 
 **Retryable answers.** `OVERLOADED`, `AUTH_UNAVAILABLE` and `RATE_LIMITED` carry
-`Retry-After` (and `retry_after_s`); retry after the hint. `SCHEMA_PENDING` clears when an
+`Retry-After` (`OVERLOADED` and an op's `RATE_LIMITED` also `retry_after_s`); retry after
+the hint. `SCHEMA_PENDING` clears when an
 operator applies the named migration. `EMBED_TIMEOUT`: a raw HTTP or MCP
 caller retries once; an SDK caller has already retried (idempotent ops), so it backs off.
 `BACKEND_TIMEOUT` is retryable only for an `idempotent` op, with an idempotency key for a

@@ -142,10 +142,9 @@ def _listed() -> set[str]:
 
 
 def test_the_scan_finds_a_code_of_each_kind() -> None:
-    """Fails when the scan stops reading the source as this test expects, so an empty
-    scan cannot pass for a complete row: a hint a constructor passes, one an ancestor's
-    constructor passes, one only a place that builds the error passes, and a header set
-    beside a literal code."""
+    """Fails when the scan stops reading one kind of place, so a row cut down to match
+    it cannot pass: a hint a constructor passes, one only a place that builds the error
+    passes, a header set beside a literal code, and a `retry_after` argument."""
     carried = _scan().carried()
     assert {"OVERLOADED", "POSTGRES_UNAVAILABLE", "MODEL_CALL_DEFERRED"} <= carried
     assert {"AUTH_UNAVAILABLE", "IDEMPOTENT_IN_PROGRESS", "CONFIG_DRIFT"} <= carried
