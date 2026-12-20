@@ -3176,10 +3176,20 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "conflict policy, no memory content; copied once from the ClickHouse table at the "
         "first boot."
     ),
+    "loom.sql_access": (
+        "which org and namespace a SQL user of the SQL surface reads, and when that was "
+        "written, no memory content; copied once from the ClickHouse table at the first boot."
+    ),
     "loom.org_retention": (
         "an org's default retention in days, when it last changed, was lowered or "
         "lengthened, and who set it, no memory content; copied once from the ClickHouse "
         "table at the first boot."
+    ),
+    "loom.instances": (
+        "one heartbeat row per Loom process: build, schema version, fingerprints and host, "
+        "no tenant data; copied once from the ClickHouse KeeperMap at the first boot, and "
+        "the leader deletes a row an hour past its last beat but the newest of each schema "
+        "version."
     ),
     "loom.suite_sends": (
         "a random token and a deadline per row; no content, and no build writes it."
@@ -3348,13 +3358,13 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # datasets, source worker metadata, schema checks, originals' catalog and upload records,
 # document sources, push setup, mirrors, pending source retirements, record heads, jobs,
 # learnings queue, thread heads, working-memory blocks, conflict allowlist pairs, shared
-# heads, context offload heads, grants, collection tree rows or single sign-on links live
-# in, which the in-use check reads, each with the condition that makes its row hold the name
-# ('' for every row). A redaction's row is not among them: it would hold the namespace in
-# use for the journal's horizon after its last memory went. The journal is: a namespace
-# whose memories all left their heads holds its revisions there alone, and a read of it
-# plans and locks every hourly partition (storage-authority.md, "The journal and the vector
-# stage").
+# heads, context offload heads, grants, collection tree rows, single sign-on links or SQL
+# surface grants live in, which the in-use check reads, each with the condition that makes
+# its row hold the name ('' for every row). A redaction's row is not among them: it would
+# hold the namespace in use for the journal's horizon after its last memory went. The
+# journal is: a namespace whose memories all left their heads holds its revisions there
+# alone, and a read of it plans and locks every hourly partition (storage-authority.md, "The
+# journal and the vector stage").
 PG_IN_USE_TABLES: dict[str, str] = {
     "loom.memory_current": "",
     "loom.memory_journal": "",
@@ -3394,6 +3404,8 @@ PG_IN_USE_TABLES: dict[str, str] = {
     "loom.collections": " AND NOT deleted",
     # A link would sign a later owner of the name in as the linked person.
     "loom.sso_links": " AND linked",
+    # A SQL user granted the name would read a new owner's rows through the SQL surface.
+    "loom.sql_access": " AND granted",
 }
 
 # The PG_CENSUS tables whose rows a user step finds by who wrote them, not by `user_id`
@@ -3418,12 +3430,21 @@ PG_IN_USE_LIVE: dict[str, tuple[str, str]] = {
 # The tables of PG_IN_USE_TABLES whose ClickHouse legs the in-use check leaves out, because
 # Postgres takes their writes and their ClickHouse rows go stale. A source retired in
 # Postgres stays `active` in ClickHouse, a forgotten mirror stays not `deleted`, and a grant
-# revoked, a collection deleted or a link unlinked in Postgres stays live in its frozen
-# ClickHouse row, so those legs would keep a freed name in use. Every push setup ClickHouse
-# holds is one the first boot copied, so its leg would only repeat what Postgres answers. A
-# table moved to Postgres joins this set when its ClickHouse leg would do no more than that.
+# revoked, a collection deleted, a link unlinked or a SQL surface grant revoked in Postgres
+# stays live in its frozen ClickHouse row, so those legs would keep a freed name in use.
+# Every push setup ClickHouse holds is one the first boot copied, so its leg would only
+# repeat what Postgres answers. A table moved to Postgres joins this set when its ClickHouse
+# leg would do no more than that.
 PG_IN_USE_FROZEN = frozenset(
-    {_SOURCES, _PUSH, _MIRRORS, "loom.namespace_grants", "loom.collections", "loom.sso_links"}
+    {
+        _SOURCES,
+        _PUSH,
+        _MIRRORS,
+        "loom.namespace_grants",
+        "loom.collections",
+        "loom.sso_links",
+        "loom.sql_access",
+    }
 )
 
 
@@ -3435,10 +3456,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     push setup, a live mirror, a pending source retirement, a record head, a job, a learning
     candidate or supporter, a task, a conversation thread head, a working-memory block, a
     conflict allowlist pair, a live repository entry, a live grant, a live tree row, a
-    single sign-on link, a shared head or a context offload head of (org, namespace): one
-    committed but not yet delivered to ClickHouse is in no census table there, a block, a
-    pair or an offload head, never sent there, is in none, and a grant's, a tree row's or a
-    link's ClickHouse row is frozen
+    single sign-on link, a SQL surface grant, a shared head or a context offload head of
+    (org, namespace): one committed but not yet delivered to ClickHouse is in no census
+    table there, a block, a pair or an offload head, never sent there, is in none, and a
+    grant's, a tree row's, a link's or a SQL surface grant's ClickHouse row is frozen
     (`PG_IN_USE_FROZEN`).
 
     Raises `mode_steps.StepOpen` until the step that fills each head of `PG_IN_USE_LIVE` has
@@ -3456,10 +3477,10 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
 
 async def pg_holds_org(org: str) -> bool:
     """Whether the Postgres authority holds a registry row or a group of `org` or a row, live
-    or not, of a table of `PG_IN_USE_TABLES`, a grant or a tree row among them: one
-    committed but not yet delivered to ClickHouse makes the org taken there too. A head of
-    `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror in ClickHouse, which waits
-    for the org's undelivered entries."""
+    or not, of a table of `PG_IN_USE_TABLES`, a grant, a tree row or a SQL surface grant
+    among them: one committed but not yet delivered to ClickHouse makes the org taken there
+    too. A head of `PG_IN_USE_LIVE` is left out: `org_in_use` reads its mirror in
+    ClickHouse, which waits for the org's undelivered entries."""
     if not pg.enabled() or pg.unstorable(org):
         return False
     tables = ("loom.namespaces", "loom.principal_groups", *PG_IN_USE_TABLES)

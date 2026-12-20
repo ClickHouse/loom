@@ -257,8 +257,14 @@ type CarriedEdge = wire.CarriedEdge
 // CascadeCounts is a model used by Loom operations.
 type CascadeCounts = wire.CascadeCounts
 
+// CatalogCard is a model used by Loom operations.
+type CatalogCard = wire.CatalogCard
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn = wire.CatalogColumn
+
+// CatalogItem is a model used by Loom operations.
+type CatalogItem = wire.CatalogItem
 
 // CatalogTable is a model used by Loom operations.
 type CatalogTable = wire.CatalogTable
@@ -364,6 +370,12 @@ type CitedChunk = wire.CitedChunk
 
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
+
+// ClockView is a model used by Loom operations.
+type ClockView = wire.ClockView
+
+// ClocksView is a model used by Loom operations.
+type ClocksView = wire.ClocksView
 
 // CloseOut is a model used by Loom operations.
 type CloseOut = wire.CloseOut
@@ -1418,8 +1430,14 @@ type CuratorWithheldOpinion = wire.CuratorWithheldOpinion
 // CurrentRuleView is a model used by Loom operations.
 type CurrentRuleView = wire.CurrentRuleView
 
+// Cut is a model used by Loom operations.
+type Cut = wire.Cut
+
 // DanglingEdges is a model used by Loom operations.
 type DanglingEdges = wire.DanglingEdges
+
+// DataSetView is a model used by Loom operations.
+type DataSetView = wire.DataSetView
 
 // DatasetClarificationOut is a model used by Loom operations.
 type DatasetClarificationOut = wire.DatasetClarificationOut
@@ -2171,6 +2189,12 @@ type KnowledgeBulkEntryOutcome = wire.KnowledgeBulkEntryOutcome
 // KnowledgeBulkEntryResult is a model used by Loom operations.
 type KnowledgeBulkEntryResult = wire.KnowledgeBulkEntryResult
 
+// KnowledgeCatalogInput is the request to knowledge.catalog.
+type KnowledgeCatalogInput = wire.KnowledgeCatalogInput
+
+// KnowledgeCatalogOutput is the response from knowledge.catalog.
+type KnowledgeCatalogOutput = wire.KnowledgeCatalogOutput
+
 // KnowledgeChunkCluster is a model used by Loom operations.
 type KnowledgeChunkCluster = wire.KnowledgeChunkCluster
 
@@ -2569,6 +2593,9 @@ type KnowledgeSourceExcludeOutput = wire.KnowledgeSourceExcludeOutput
 
 // KnowledgeSourceExclusion is a model used by Loom operations.
 type KnowledgeSourceExclusion = wire.KnowledgeSourceExclusion
+
+// KnowledgeSourceFollow is a model used by Loom operations.
+type KnowledgeSourceFollow = wire.KnowledgeSourceFollow
 
 // KnowledgeSourceImportArchiveInput is the request to knowledge.source.import_archive.
 type KnowledgeSourceImportArchiveInput = wire.KnowledgeSourceImportArchiveInput
@@ -3755,6 +3782,9 @@ type Message = wire.Message
 // MineEntry is a model used by Loom operations.
 type MineEntry = wire.MineEntry
 
+// ModeView is a model used by Loom operations.
+type ModeView = wire.ModeView
+
 // ModelCodeRepoRemoveOutput is a model used by Loom operations.
 type ModelCodeRepoRemoveOutput = wire.ModelCodeRepoRemoveOutput
 
@@ -3985,6 +4015,9 @@ type NamespaceWorklistInput = wire.NamespaceWorklistInput
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
+
+// NextCall is a model used by Loom operations.
+type NextCall = wire.NextCall
 
 // NoLongerCurrent is a model used by Loom operations.
 type NoLongerCurrent = wire.NoLongerCurrent
@@ -4924,6 +4957,9 @@ type RunStateView = wire.RunStateView
 
 // RunSummary is a model used by Loom operations.
 type RunSummary = wire.RunSummary
+
+// RungView is a model used by Loom operations.
+type RungView = wire.RungView
 
 // SQLAccessGrant is a model used by Loom operations.
 type SQLAccessGrant = wire.SQLAccessGrant
@@ -5866,6 +5902,9 @@ type WebhookRemoveOutput = wire.WebhookRemoveOutput
 
 // WhyPr is a model used by Loom operations.
 type WhyPr = wire.WhyPr
+
+// WordView is a model used by Loom operations.
+type WordView = wire.WordView
 
 // WorkerAccountChoice is a model used by Loom operations.
 type WorkerAccountChoice = wire.WorkerAccountChoice
@@ -8753,6 +8792,19 @@ func (s KnowledgeService) BulkDelete(ctx context.Context, in KnowledgeBulkDelete
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[KnowledgeBulkDeleteOutput](s.client, ctx, "knowledge.bulk_delete", in)
+}
+
+// Catalog calls knowledge.catalog.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Catalog(ctx context.Context, opts ...Option[KnowledgeCatalogInput]) (*KnowledgeCatalogOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCatalogOutput](s.client, ctx, "knowledge.catalog", in)
 }
 
 // CitationsCheck calls knowledge.citations.check.
@@ -13994,6 +14046,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.add":                          {idempotent: true, readOnly: false, replays: true},
 	"knowledge.bulk_add":                     {idempotent: true, readOnly: false, replays: true},
 	"knowledge.bulk_delete":                  {idempotent: true, readOnly: false, replays: true},
+	"knowledge.catalog":                      {idempotent: true, readOnly: true, replays: true},
 	"knowledge.citations.check":              {idempotent: true, readOnly: true, replays: true},
 	"knowledge.corrections.apply":            {idempotent: true, readOnly: false, replays: true},
 	"knowledge.corrections.cancel":           {idempotent: true, readOnly: false, replays: true},

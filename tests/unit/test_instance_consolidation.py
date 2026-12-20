@@ -842,6 +842,27 @@ def test_the_export_reads_the_revocation_of_every_subject_it_brings() -> None:
     ]
 
 
+async def test_rows_folding_to_one_subject_carry_one_reason_whatever_their_order() -> None:
+    """An operator's and SCIM's revocation of one subject fold to one row of the bundle:
+    whichever order the store returns them in, it carries the same reason."""
+    from server.cli import instance_export as exp
+
+    rows = [
+        {"subject": "bob", "reason": "scim: deactivated"},
+        {"subject": "bob", "reason": "left the team"},
+    ]
+
+    class Returning:
+        def __init__(self, revoked: list[dict[str, str]]) -> None:
+            self.revoked = revoked
+
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, str]]:
+            return self.revoked if sql == exp.REVOKED else []
+
+    runs = [await exp.revocations(Returning(r), [("acme", "bob")]) for r in (rows, rows[::-1])]
+    assert runs == [[{"org": "", "subject": "bob", "reason": "left the team"}]] * 2
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 async def test_an_email_the_source_refuses_for_a_revocation_or_scim_is_revoked() -> None:
     """Single sign-on on the source refuses an address SCIM deactivated, and takes any

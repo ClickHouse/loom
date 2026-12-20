@@ -5631,6 +5631,7 @@ export interface SpeakerNamingDecision {
 
 export interface ErasureSpeakerPreviewOutput {
   namespaces: SpeakerPreviewNamespace[];
+  preview_id: string;
   preview_sha256: string;
   leads_with_unchecked: boolean;
   as_of: string; // date-time
@@ -6753,6 +6754,128 @@ export interface KnowledgeBulkDeleteResult {
 export interface KnowledgeBulkDeleteOutput {
   deleted: KnowledgeBulkDeleteResult[];
   total_chunks_tombstoned: number;
+}
+
+export interface KnowledgeCatalogInput {
+  org: string;
+  namespace: string;
+  namespaces?: string[];
+  sources?: string[];
+  kinds?: string[];
+  fields?: Array<"items" | "mode" | "capabilities" | "clocks" | "data_sets" | "card_lint" | "lifecycle" | "pending_notice" | "rate" | "cost_30d" | "contract" | "progress" | "probe" | "mode_advice">;
+  include_items?: boolean;
+  lint?: boolean;
+}
+
+export interface Applied {
+  field: string;
+  requested: unknown;
+  served: unknown;
+  setting?: string | null;
+  reason?: string | null;
+}
+
+export interface Cut {
+  reason: "deadline" | "cap" | "limit" | "hub" | "nodes" | "reply_budget" | "transport_ceiling";
+  dropped?: number | null;
+  clipped?: number | null;
+  remaining?: number | null;
+  next?: NextCall | null;
+  next_live?: NextCall | null;
+}
+
+export interface NextCall {
+  op: string;
+  arguments?: Record<string, unknown>;
+}
+
+export interface CatalogCard {
+  type?: "source" | "repository_set" | "registration";
+  name: string;
+  namespace: string;
+  kind: string;
+  engine: "native" | "worker";
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  owner: "namespace" | "person" | "worker";
+  state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
+  description?: string | null;
+  tags?: string[];
+  date_kind?: string;
+  documents?: number | null;
+  facet_prefixes?: string[];
+  mode?: ModeView | null;
+  quality_tier?: "indexed_mirrored" | "indexed_namespace" | "rolling" | "cached" | "live" | "fetch_only" | null;
+  capabilities?: Record<string, WordView>;
+  clocks?: ClocksView | null;
+  data_sets?: DataSetView[];
+  items?: CatalogItem[];
+  tags_pending?: boolean | null;
+  card_lint?: CardLintFinding[] | null;
+}
+
+export interface ModeView {
+  computed: RungView;
+  capability_ceiling: RungView;
+  terms_ceiling: RungView;
+  admin_choice?: RungView | null;
+  missing?: string[];
+}
+
+export interface RungView {
+  name: "none" | "live" | "cache" | "rolling" | "index" | "delegated";
+  days?: number | null;
+  ttl_s?: number | null;
+}
+
+export interface WordView {
+  declared: boolean;
+  proven: boolean;
+  proven_at?: string | null;
+  reason?: string;
+}
+
+export interface ClocksView {
+  content?: ClockView | null;
+  permissions?: ClockView | null;
+  discoverability?: ClockView | null;
+  deletion?: ClockView | null;
+}
+
+export interface ClockView {
+  at?: string | null;
+  bound_s: number;
+  state: "current" | "behind" | "withheld" | "not_applicable";
+}
+
+export interface DataSetView {
+  name: string;
+  mode: ModeView;
+}
+
+export interface CatalogItem {
+  key: string;
+  name: string;
+  visibility: "full" | "name_only";
+  follow_state?: string;
+  confirmation?: string;
+  listing_state?: string;
+  description?: string | null;
+  tags?: string[];
+  documents?: number | null;
+  oldest_at?: string | null;
+  newest_at?: string | null;
+  content_state?: string | null;
+}
+
+export interface KnowledgeCatalogOutput {
+  coverage?: Coverage | null;
+  applied?: Applied[];
+  truncated?: boolean;
+  cut?: Cut | null;
+  ignored_args?: string[] | null;
+  namespaces_unread_count?: number | null;
+  set_changed?: boolean | null;
+  sources?: CatalogCard[];
 }
 
 export interface Citation {
@@ -9569,7 +9692,7 @@ export interface KnowledgeSourceAddInput {
   repo?: string;
   /** Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value */
   kind_options?: KnowledgeSourceKindOptions | null;
-  /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source unless dry_run, recor */
+  /** slack only: true says the person adding the source posted the notice (the dry run's `notice`) in each channel; required for a slack source with a channel item u */
   members_notified?: boolean;
   /** slack only: how many days before each channel is added its threads are also read, 0-3,650; default 30; used for channels added later, and changed with knowledge */
   backfill_days?: number | null;
@@ -9619,6 +9742,10 @@ export interface KnowledgeSourceChannel {
   read_floor?: string;
   oldest_seen?: string;
   beyond_api_window?: number;
+  follow?: string;
+  followed_since?: string;
+  pending_since?: string;
+  confirmed_at?: string;
 }
 
 export interface KnowledgeSourceAccessRule {
@@ -9938,6 +10065,18 @@ export interface KnowledgeSourceExclusion {
   title?: string;
 }
 
+export interface KnowledgeSourceFollow {
+  include?: string[];
+  exclude?: string[];
+  resolved_at?: string;
+  read?: string;
+  pending?: number;
+  oldest_pending_since?: string;
+  skipped_count?: number;
+  skipped?: string[];
+  overlap?: string[];
+}
+
 export interface SourceRetirements {
   days: number;
   counts?: RetirementCount[];
@@ -10082,6 +10221,8 @@ export interface KnowledgeSourceInspectOutput {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
+  follow?: KnowledgeSourceFollow | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -10171,6 +10312,8 @@ export interface KnowledgeSourceEntry {
   backfill_days?: number | null;
   read_floor_days?: number | null;
   notice?: string;
+  /** Slack only, to a caller shown the items: the follow item's patterns and its last resolution; null without a follow item. */
+  follow?: KnowledgeSourceFollow | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
   documents_on_hold?: number | null;
@@ -10612,12 +10755,16 @@ export interface KnowledgeSourceUpdateInput {
   repo?: string | null;
   /** Shared source of a native kind only: the options to set, each null or absent kept as stored (BAD_CONFIG with reason `kind_options` for another source, a key the */
   kind_options?: KnowledgeSourceKindOptions | null;
-  /** slack only: true says the caller posted the notice in each channel added or read again, or in every channel when backfill_days widens the window; required with  */
+  /** slack only: true says the caller posted the notice in each channel added, read again or confirmed, or in every channel when backfill_days widens the window; req */
   members_notified?: boolean | null;
   /** slack only: a new backfill window, 0-3,650 days, default unchanged; a wider one needs members_notified. */
   backfill_days?: number | null;
   /** slack only: channel ids the source holds to check and read again from now, each with its backfill_days before; after a channel turned private, was shared, delet */
   read_again?: string[];
+  /** slack only: ids of the follow item's channels waiting for their notice (follow pending_notice) to start reading, after a person posted the source's notice in ea */
+  confirm_channels?: string[];
+  /** With confirm_channels: the SHA-256 hex of the notice the person posted; a different current notice refuses the call (notice_changed) with the new text. '' check */
+  expected_notice_sha256?: string;
   /** slack only: an emoji name; a thread whose first message carries it from anyone is not read, and removed with its decisions if stored; an unthreaded message that */
   optout_reaction?: string | null;
   /** Recording source only: whether citations of its transcripts carry the recording's Zoom share link with no passcode; default unchanged. Turning it on needs confi */
@@ -10644,6 +10791,7 @@ export interface KnowledgeSourceUpdateOutput {
   config?: Record<string, unknown>;
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
+  confirmed?: string[];
   repo?: string;
   /** A shared source of a native kind's options, each as stored, null where the kind's default applies; None for a source that takes none (connected, crawl, a worker */
   kind_options?: KnowledgeSourceKindOptions | null;
@@ -17641,7 +17789,7 @@ export interface OpsIncidentsInput {
 }
 
 export interface OpsIncident {
-  kind: "readiness" | "provider" | "worker" | "requests" | "quota";
+  kind: "readiness" | "provider" | "worker" | "requests" | "quota" | "source_contract";
   subject: string;
   severity: "warn" | "error";
   detail: string;
@@ -19568,14 +19716,6 @@ export interface LiveSearchHit {
   provider: "gdrive" | "notion" | "linear";
   content?: string;
   live?: true;
-}
-
-export interface Applied {
-  field: string;
-  requested: unknown;
-  served: unknown;
-  setting?: string | null;
-  reason?: string | null;
 }
 
 export interface SearchSection {
@@ -21547,6 +21687,7 @@ export type OpName =
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
+  | "knowledge.catalog"
   | "knowledge.citations.check"
   | "knowledge.corrections.apply"
   | "knowledge.corrections.cancel"
@@ -22107,6 +22248,7 @@ export interface OpMap {
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
+  "knowledge.catalog": { input: KnowledgeCatalogInput; output: KnowledgeCatalogOutput };
   "knowledge.citations.check": { input: KnowledgeCitationsCheckInput; output: KnowledgeCitationsCheckOutput };
   "knowledge.corrections.apply": { input: KnowledgeCorrectionsApplyInput; output: KnowledgeCorrectionsApplyOutput };
   "knowledge.corrections.cancel": { input: KnowledgeCorrectionsCancelInput; output: KnowledgeCorrectionsCancelOutput };
@@ -22667,6 +22809,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "knowledge.catalog", group: "knowledge", method: "catalog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "knowledge.citations.check", group: "knowledge", method: "citationsCheck", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"include_turns": ""} },
   { name: "knowledge.corrections.apply", group: "knowledge", method: "correctionsApply", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 45000, audit: true, readOnly: false },
   { name: "knowledge.corrections.cancel", group: "knowledge", method: "correctionsCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },

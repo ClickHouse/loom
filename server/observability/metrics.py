@@ -89,6 +89,8 @@ _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
 _catalog_lint_findings: Any = None
+_catalog_requests: Any = None
+_source_clock_lag: Any = None
 _revalidation: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
@@ -143,6 +145,20 @@ _live_verifies: Any = None
 _LISTING_TOKEN_BOUNDS = tuple(1000.0 * k for k in (1, 2, 3, 4, 6, 8, 10, 15, 20, 30, 40, 60, 80))
 # The buckets of `loom.live.leg_duration`, from 50 ms to the longest live deadline.
 _LIVE_LEG_BOUNDS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 120.0, 600.0)
+# A clock's lag from a quarter hour to a week, in seconds: its bounds sit between an hour and
+# a few days.
+_CLOCK_LAG_BOUNDS = (
+    900.0,
+    1800.0,
+    3600.0,
+    7200.0,
+    14400.0,
+    43200.0,
+    86400.0,
+    172800.0,
+    259200.0,
+    604800.0,
+)
 
 _initialized = False
 
@@ -486,13 +502,25 @@ def _init_governance_instruments(meter: Any) -> None:
 
 
 def _init_catalog_instruments(meter: Any) -> None:
-    """The instrument of the source card lint."""
-    global _catalog_lint_findings
+    """The instruments of the source card lint, the catalogue's reads and its clocks."""
+    global _catalog_lint_findings, _catalog_requests, _source_clock_lag
     _catalog_lint_findings = meter.create_counter(
         name="loom.catalog.lint.findings",
         description="Findings the source card lint made of a card write, by rule and action "
         "(refuse or advise)",
         unit="1",
+    )
+    _catalog_requests = meter.create_counter(
+        name="loom.catalog.requests",
+        description="knowledge.catalog reads, by result (ok or failed)",
+        unit="1",
+    )
+    _source_clock_lag = meter.create_histogram(
+        name="loom.source.clock_lag",
+        description="Seconds each clock of a source lagged when the catalogue refreshed it, "
+        "by clock (content, deletion)",
+        unit="s",
+        explicit_bucket_boundaries_advisory=_CLOCK_LAG_BOUNDS,
     )
 
 
@@ -1857,6 +1885,30 @@ def record_catalog_lint(rule: str, action: str) -> None:
     try:
         if _catalog_lint_findings is not None:
             _catalog_lint_findings.add(1, attributes={"rule": rule, "action": action})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_catalog_request(result: str) -> None:
+    """Add one `knowledge.catalog` read. `result`: ok or failed. No org or source. Never
+    raises."""
+    try:
+        if _catalog_requests is not None:
+            _catalog_requests.add(1, attributes={"result": result})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_source_clock_lag(clock: str, seconds: float) -> None:
+    """Record how far one clock of a source lagged at a catalogue refresh. `clock`: content
+    or deletion, the clocks with a time outside a private scope. No org or source; a
+    mirrored source's clocks, refreshed in its private scope, are not recorded. Never
+    raises."""
+    try:
+        if _source_clock_lag is not None:
+            _source_clock_lag.record(max(0.0, seconds), attributes={"clock": clock})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

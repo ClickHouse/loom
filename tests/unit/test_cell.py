@@ -649,7 +649,8 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch: pytest.MonkeyPatch, in_a_cell: bool
 ) -> None:
     """With LOOM_CELL set the child reads its cell's rows first; with it unset (under
-    the Postgres authority too) it reads none: the parent's lease stops it."""
+    the Postgres authority too) it reads none: the parent's lease stops it. Under the
+    Postgres authority it writes its first cell row before any service starts either way."""
 
     order: list[str] = []
 
@@ -703,9 +704,10 @@ def test_the_workers_child_reads_its_cell_rows_only_in_a_cell(
     monkeypatch.setattr(ch_mod, "get_client", lambda: _Client())
     with pytest.raises(_Done):
         asyncio.run(worker_main._serve(0, 0))
-    # In a cell the first cell heartbeat is written before any service starts.
     expected = (
-        ["cell", "cell beat", "services", "start_all"] if in_a_cell else ["services", "start_all"]
+        ["cell", "cell beat", "services", "start_all"]
+        if in_a_cell
+        else ["cell beat", "services", "start_all"]
     )
     assert order == expected
 
@@ -747,35 +749,17 @@ def test_a_clickhouse_only_tick_builds_no_cell_row(monkeypatch: pytest.MonkeyPat
     assert (written, called) == ([instances.TABLE], [])
 
 
-def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.MonkeyPatch) -> None:
-    written: list[str] = []
-
-    class _CH:
-        async def insert(self, table: str, rows: list) -> None:
-            raise ConnectionError("keeper")
-
-    async def _nothing(*_a, **_k) -> None:
-        return None
-
-    monkeypatch.setattr(settings, "storage_authority", "postgres")
-    monkeypatch.setattr(instances.deployment_config, "check", _nothing)
-    monkeypatch.setattr(pg, "transaction", _transactions(written.append))
-    asyncio.run(_with_its_tasks(instances.tick(_CH(), term=None)))
-    assert written == [instances.org_registry.LOCAL_COMMIT, instances._UPSERT_CELL]
-
-
 @pytest.mark.parametrize("failing", ["loom.instances", "loom.cell_heartbeats"])
 def test_a_failed_sweep_leaves_the_other_tables_sweep_to_run(
     monkeypatch: pytest.MonkeyPatch, failing: str
 ) -> None:
-    """The instance keys in ClickHouse and, under the Postgres authority, the cell rows."""
+    """Under the Postgres authority the instance rows and the cell rows, both in Postgres:
+    no ClickHouse statement."""
     swept: list[str] = []
 
     class _CH:
         async def execute(self, sql: str) -> None:
-            swept.append(sql.split()[2])
-            if failing in sql:
-                raise ConnectionError("keeper")
+            raise AssertionError(sql)
 
     async def _execute(sql: str, *_args) -> str:
         swept.append(sql.split()[2])

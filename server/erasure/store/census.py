@@ -596,6 +596,10 @@ _CENSUS: tuple[Substrate, ...] = (
     ),
     # When each mirrored source last listed, under its mirror's name: names and times.
     Substrate("loom.knowledge_source_listings", None, "knowledge_source_listings.delete", None),
+    # The catalogue's item names, counts and clocks of each source, a mirrored source's
+    # under its mirror's name with the access lists its copies carry: derived, rebuilt by
+    # the next refresh from the copies a person erasure rewrote, and gone after 7 days.
+    Substrate("loom.knowledge_source_stats", None, "knowledge_source_stats.delete", None),
     # Source-scoped ACL evidence, under the mirror: retain none after its erasure.
     Substrate("loom.knowledge_group_members", None, "knowledge_group_members.delete", None),
     # A replayed response body quotes whatever the op returned. The rows name the
@@ -1300,8 +1304,8 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     # -- ledgers of the erasure itself, kept by design ----------
     "loom.erasure_requests": "the erasure ledger; scope_value names the scope, 90-day TTL.",
     "loom.speaker_erasure_items": (
-        "a speaker erasure's write-ahead lists: addresses, revisions read and decision keys; "
-        "no text; 90-day TTL."
+        "a speaker erasure's write-ahead lists and a person preview's record: addresses, "
+        "revisions read, name, turn and quote-run hashes and decision keys; no text; 90-day TTL."
     ),
     "loom.erasure_reversals": "reversal ledger: memory ids/keys restored after an erasure.",
     "loom.audit_log": (

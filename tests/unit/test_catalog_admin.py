@@ -374,6 +374,25 @@ async def test_a_reader_is_shown_no_item_or_finding(world: CardWorld) -> None:
     assert cards["team-chat"].card_lint is None
 
 
+async def test_item_maps_for_all_show_a_reader_the_items_and_no_finding(
+    world: CardWorld,
+) -> None:
+    world.store(NS, "team-chat", "s_1", item_descriptions={"channel:C1": "Handoffs"})
+    cards = await catalog_admin.cards_of(
+        [src()],
+        op="knowledge.catalog",
+        admin=_Asked(admin=False),
+        items=True,
+        item_maps_for_all=True,
+    )
+    assert cards["team-chat"].item_descriptions == {"channel:C1": "Handoffs"}
+    assert cards["team-chat"].card_lint is None
+    assert [c for c in _read_columns(world) if c in catalog_store.ITEM_MAPS] == [
+        "item_descriptions",
+        "item_tags",
+    ]
+
+
 async def test_the_cards_degrade_when_they_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unread(*_: Any, **__: Any) -> dict[str, Any]:
         raise RuntimeError("down")

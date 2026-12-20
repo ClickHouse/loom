@@ -283,7 +283,13 @@ async def revocations(ch: Any, named: Collection[tuple[str, str]]) -> list[dict[
             if (org, email) in own and any((org, x) in by_org for x in s):
                 refused.setdefault((org, email), "the contact of a revoked row")
     wanted = set(keys)
-    out = {("", str(r["subject"])): str(r["reason"]) for r in revoked if r["subject"] in wanted}
+    out: dict[tuple[str, str], str] = {}
+    for r in revoked:
+        if r["subject"] in wanted:
+            pair, why = ("", str(r["subject"])), str(r["reason"])
+            # An operator's and SCIM's rows of one subject fold to one: the least reason
+            # keeps the bundle the same whatever order the store returns them in.
+            out[pair] = min(out.get(pair, why), why)
     out |= {pair: why for pair, why in by_org.items() if pair in own}
     for pair, why in refused.items():
         out.setdefault(pair, why)
@@ -433,13 +439,8 @@ async def _identity_sections(
     # Listed for their owners to set up again: credentials the source issued or encrypted,
     # and trust it placed in an outside issuer, never move.
     if pg.enabled():
-        for section, rows in (
-            ("service_accounts", pg_service_accounts.export_rows(orgs)),
-            ("bots", pg_machines.export_rows(orgs)),
-        ):
-            with w.section(section) as sink:
-                async for r in rows:
-                    sink.write(r)
+        await _section(w, "service_accounts", pg_service_accounts.export_rows(orgs))
+        await _section(w, "bots", pg_machines.export_rows(orgs))
     else:
         await _table(
             w,
