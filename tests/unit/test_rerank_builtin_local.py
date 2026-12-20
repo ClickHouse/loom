@@ -321,10 +321,11 @@ class _StubCrossEncoder:
     its last space, a batch of `batch_size` at a time as fastembed runs them; records each
     construction, call and batch size. `hold` blocks an inference until
     it is set; `delay_s` makes each inference take that long; `fail` makes it raise;
-    `clock` makes it answer score by score, advancing `clock` before each by `pair_s`, and
-    by `char_s` for each character of the pair as `rate` counts them, as fastembed runs a
-    batch as its first score is read. Each is read once as the inference
-    starts, so a thread that outlives its test reads none a later test sets."""
+    `clock` makes it answer batch by batch, advancing `clock` as a batch's first score is
+    read, as fastembed runs it then: by `pair_s` for each pair, and by `char_s` for each
+    character of the batch's longest pair as `rate` counts them, for each pair, as fastembed
+    pads a batch to its longest. Each is read once as the inference starts, so a thread
+    that outlives its test reads none a later test sets."""
 
     made: list[dict[str, Any]] = []
     calls: list[tuple[str, list[str]]] = []
@@ -361,9 +362,10 @@ class _StubCrossEncoder:
         scores = [float(d.rsplit(" ", 1)[-1]) for batch in batches for d in batch]
         if clock is None:
             return scores
-        steps = [
-            pair_s + char_s * (len(query) + len(d) + local_rerank.PAIR_CHARS) for d in documents
-        ]
+        steps: list[float] = []
+        for batch in batches:
+            longest = max(len(query) + len(d) + local_rerank.PAIR_CHARS for d in batch)
+            steps += [len(batch) * (pair_s + char_s * longest)] + [0.0] * (len(batch) - 1)
         return _ticking(scores, clock, steps)
 
 
@@ -1689,6 +1691,52 @@ async def test_an_inference_judges_its_next_batch_by_its_text_too(
     assert degradations.current() == ["rerank:local: partly_reranked (first 2 of 3 scored)"]
 
 
+_LONG = "x" * 290 + " 9"  # its pair: 393 characters as `rate` counts them
+_FULL = "y" * 298 + " 8"  # an excerpt's 300 characters: its pair 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("texts", "budget", "degraded"),
+    [
+        (
+            ["a 1", "b 2", "c 3", "d 4", "e 5", "f 6", "g 7", _LONG],
+            1.6,
+            ["rerank:local: partly_reranked (first 4 of 8 scored)"],
+        ),
+        ([_LONG, "b 2", "c 3", "d 4", _FULL, _FULL, _FULL, _FULL], 3.35, []),
+    ],
+    ids=["next batch", "batches run"],
+)
+async def test_a_batch_is_judged_and_counted_at_its_padded_size(
+    stub_model: type[_StubCrossEncoder],
+    monkeypatch: pytest.MonkeyPatch,
+    texts: list[str],
+    budget: float,
+    degraded: list[str],
+) -> None:
+    """fastembed pads a batch to its longest pair, so on more than ONE_PAIR_MAX_THREADS
+    threads, in batches of four, a run judges its next batch at its padded size and counts
+    its seconds per character over the padded sizes of the batches it ran, as the rate it
+    leaves does. A character takes 1 ms. Four short pairs take 0.42 s and four beside a long
+    one 1.57 s: with 1.6 s the run stops before them, where their text alone (0.71 s) would
+    let it run past its deadline. A long pair beside three short ones takes 1.57 s and four
+    excerpts 1.6 s: with 3.35 s the run scores all eight, where the first batch's text
+    alone would make a character 2.2 ms and stop it."""
+    monkeypatch.setattr(local_rerank, "onnx_threads", lambda: 8)
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+    stub_model.clock, stub_model.char_s = clock, 0.001
+    degradations.begin()
+    await _local(_cands(*texts), timeout_s=budget)
+    assert stub_model.batch_sizes == [local_rerank.MANY_THREADS_BATCH]
+    assert degradations.current() == degraded
+    rate = local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL]
+    assert rate == pytest.approx(0.001)
+
+
 @pytest.mark.asyncio
 async def test_a_partly_reranked_search_records_what_it_scored_on_its_span(
     stub_model: type[_StubCrossEncoder], in_memory_spans: Any
@@ -1935,6 +1983,33 @@ async def test_a_switched_off_org_is_refused_not_kept_in_order(
     with pytest.raises(ModelCallsDisabled):
         await _local(_cands("a 1", "b 2"))
     assert stub_model.calls == [] and stub_model.made == []
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_checks_spend_its_rerank_timeout_starts_no_inference(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checks before the inference count against the rerank timeout, and when they
+    spend it no inference starts, which would hold the slot for scores nobody reads: the
+    search keeps its order, with no provider failure when the timeout is its caller's."""
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+
+    async def _slow_checks() -> None:
+        clock.advance(2.0)
+
+    monkeypatch.setattr(R.customer, "require", _slow_checks)
+    failures: list[str] = []
+    monkeypatch.setattr(
+        R.provider_health, "record_failure", lambda provider, err: failures.append(provider)
+    )
+    degradations.begin()
+    out = await _local(_cands("a 1", "b 2"), timeout_s=1.0, own_deadline=True)
+    assert [c.content_excerpt for c in out] == ["a 1", "b 2"]
+    assert stub_model.calls == [] and failures == []
+    assert not local_rerank._turns().slot.locked()
+    assert degradations.current() == ["rerank:local: input_order_kept (TimeoutError)"]
 
 
 # ---- the searches ---------------------------------------------------------------------
@@ -2199,6 +2274,43 @@ async def test_code_search_fits_the_head_to_what_its_deadline_leaves_the_rerank(
     _, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
     assert len(stub_model.calls[0][1]) == scored
     assert ordered == {f"u{i}" for i in range(scored)}
+
+
+@pytest.mark.asyncio
+async def test_code_search_serves_a_head_fitted_to_its_deadline_however_long_the_checks_take(
+    stub_model: type[_StubCrossEncoder], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """builtin:local counts its timeout from its call, before its checks, which can wait on
+    a store read, so a code.search head fitted to what its deadline leaves the stage ends
+    before the stage's cut. At 1 s a pair, with 3.5 s left and 1 s of checks, two units fit
+    and are served; counted from after the checks, three would, and the third would end
+    past the stage's cut, which throws every score away."""
+    from server.code.app.search import rerank as code_rerank
+    from server.code.domain.units import CodeUnit
+
+    await _loaded()
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    monkeypatch.setattr(asyncio.get_running_loop(), "time", clock.monotonic)
+
+    async def _slow_checks() -> None:
+        clock.advance(1.0)
+
+    monkeypatch.setattr(R.customer, "require", _slow_checks)
+    monkeypatch.setattr(settings, "memory_search_rerank_timeout_s", 8.0)
+    stub_model.clock, stub_model.pair_s = clock, 1.0
+    units = [CodeUnit(unit_id=f"u{i}", path=f"p{i}.py", body=f"body {i}") for i in range(5)]
+    excerpt = "p0.py \nbody 0"  # what each unit sends, digits aside (`_rerank_units`)
+    local_rerank._turns().rate[catalog.DEFAULT_LOCAL_RERANK_MODEL] = _pair_rate(excerpt, 1.0)
+    cut: list[str] = []
+    budget = SimpleNamespace(
+        left_ms=lambda: 3_500.0 + code_rerank._PAGE_RESERVE_MS, drop=cut.append
+    )
+    plan = code_rerank._rerank_plan("builtin:local", units, {}, prose=False)
+    result = SimpleNamespace(budget=budget, score_explanation_extra="", pick_confidence="")
+    _, ordered = await code_rerank._rerank_stage(plan, "q", units, {}, result, org="o")
+    assert len(stub_model.calls[0][1]) == 2
+    assert ordered == {"u0", "u1"} and cut == []
 
 
 @pytest.mark.asyncio

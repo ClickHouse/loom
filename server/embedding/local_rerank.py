@@ -95,6 +95,13 @@ def batch_for(threads: int) -> int:
     return 1 if threads <= ONE_PAIR_MAX_THREADS else MANY_THREADS_BATCH
 
 
+def _pair_sizes(query: str, passages: list[str], batch: int) -> list[int]:
+    """Each pair's characters as `_Turns.rate` counts them, its text and PAIR_CHARS, at the
+    longest pair of its batch of `batch`: a batch pads every pair to its longest."""
+    sizes = [len(query) + len(p) + PAIR_CHARS for p in passages]
+    return [max(sizes[i - i % batch : i - i % batch + batch]) for i in range(len(sizes))]
+
+
 def _clock() -> float:
     """The time an inference reads between its batches (`score`), off the event loop's
     thread, where the loop's own clock is not read."""
@@ -107,9 +114,10 @@ def score(
     """The scores of the first passages, in input order, `batch` pairs per ONNX run. With
     `until`, a `_clock` time, it stops before a batch that would end past it, were it as
     long as the longest batch so far or as long as this run's seconds per character take
-    for its text, whichever is longer; the first batch always runs. Raises ValueError when
-    the model answers another count for the passages it scored."""
-    sizes = [len(query) + len(p) + PAIR_CHARS for p in passages]
+    for its text, whichever is longer, each batch counted at its padded size (`_pair_sizes`);
+    the first batch always runs. Raises ValueError when the model answers another count for
+    the passages it scored."""
+    sizes = _pair_sizes(query, passages, batch)
     scores: list[float] = []
     started = mark = _clock()
     longest = 0.0
@@ -172,10 +180,10 @@ class _Turns:
     kept, so with three orgs asking at once the third can still find no turn. The org is the
     one the search addresses, which its caller passes.
 
-    `rate` holds each alias's seconds per character in its last inference here, each pair
-    counting PAIR_CHARS beside its text, and sets how many of a search's first pairs are
-    scored (`fits`); `ends` holds when the running inference should end at its alias's
-    rate, in loop time: None while there is no rate, or no inference."""
+    `rate` holds each alias's seconds per character in its last inference here, a pair's
+    characters counted as `_pair_sizes` counts them, and sets how many of a search's first
+    pairs are scored (`fits`); `ends` holds when the running inference should end at its
+    alias's rate, in loop time: None while there is no rate, or no inference."""
 
     def __init__(self) -> None:
         self.slot = asyncio.Semaphore(1)
@@ -362,12 +370,15 @@ class LocalReranker:
         inference stops short of the budget's end (`score`). Only the inference is a
         provider wait. Raises Unready while the model is not loaded, Busy when the search,
         which addresses `org`, gets no turn at the slot, and TimeoutError when the budget
-        ends during a batch, which keeps the slot until it ends. The caller's cut does not
-        bound the inference (`BudgetDeadline`)."""
+        is spent before the search asks for the slot, or ends during a batch, which keeps
+        the slot until it ends. The caller's cut does not bound the inference
+        (`BudgetDeadline`)."""
         model = self.model()
+        if budget_s <= 0:
+            raise TimeoutError  # an inference started now would hold the slot for nothing
         query = query[:QUERY_CHARS]
         batch = batch_for(self._threads)
-        sizes = [len(query) + len(p) + PAIR_CHARS for p in passages]
+        sizes = _pair_sizes(query, passages, batch)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + budget_s
         turns = _turns()
@@ -388,7 +399,7 @@ class LocalReranker:
             if task.cancelled():
                 return
             if (error := task.exception()) is None:
-                scored = sizes[: len(task.result())]
+                scored = _pair_sizes(query, head[: len(task.result())], batch)
                 turns.rate[self.alias] = (loop.time() - started) / sum(scored)
                 return
             # A shield whose caller left stops reading the inference (it drops its own

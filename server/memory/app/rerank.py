@@ -377,19 +377,12 @@ async def rerank_scored(
     org: str,
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
-    own_deadline: bool = False,
 ) -> Reranked:
     """`rerank`, and how many of the first candidates the reranker ordered (`Reranked`):
     for a caller that names the candidates the reranker ordered, as code.search does."""
     if candidates and (alias := local_rerank_alias(endpoint)) is not None:
         return await _rerank_with_builtin_local(
-            alias,
-            query,
-            candidates,
-            org=org,
-            excerpt_chars=excerpt_chars,
-            timeout_s=timeout_s,
-            own_deadline=own_deadline,
+            alias, query, candidates, org=org, excerpt_chars=excerpt_chars, timeout_s=timeout_s
         )
     order = await rerank(
         endpoint=endpoint,
@@ -399,7 +392,6 @@ async def rerank_scored(
         org=org,
         excerpt_chars=excerpt_chars,
         timeout_s=timeout_s,
-        own_deadline=own_deadline,
     )
     return Reranked(order, 0 if order is candidates else len(order))
 
@@ -418,14 +410,16 @@ async def _rerank_with_builtin_local(
     `LOCAL_RERANK_TOP` candidates, or the head of them its time fits, named in `degraded`:
     those by score, highest first, ties in input order, then the rest in input order. Each
     reads the first `excerpt_chars` of its excerpt, as builtin:openai does. `timeout_s` None
-    takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an HTTP reranker's read does; with
-    `own_deadline` it is the caller's, and an inference it cuts counts no provider failure.
+    takes LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, as an HTTP reranker's read does, counted from
+    this call; with `own_deadline` it is the caller's, and an inference it cuts counts no
+    provider failure.
     Fail-open: an alias this install does not serve (`local_rerankers` does not list it, or
     fastembed is missing), a model still loading or that failed to load, a busy slot, a
     timeout or an inference error keeps the input order."""
     from server.embedding import local_rerank
     from server.observability.otel import traced
 
+    called = asyncio.get_running_loop().time()
     if unserved := local_rerank_unserved(alias, settings.local_reranker_aliases()):
         if _LOCAL_UNSERVED_LOGGED.first(alias):
             log.warning("%s; searches naming it keep their input order", unserved)
@@ -441,7 +435,11 @@ async def _rerank_with_builtin_local(
         with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
             try:
-                scores = await local_rerank.reranker(alias).scores(query, passages, budget, org=org)
+                # The budget counts from the call, so a caller that cuts at its end
+                # (code.search's stage) cuts no inference fitted to it, however long the
+                # checks above took.
+                left = budget - (asyncio.get_running_loop().time() - called)
+                scores = await local_rerank.reranker(alias).scores(query, passages, left, org=org)
                 if span is not None:
                     span.set_attribute("scored", len(scores))
             # caught inside the span: a loading model, a busy slot (a deadline passed while

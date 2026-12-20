@@ -42,9 +42,10 @@ async def _rerank_stage(
     rerank_endpoint, top, chars, picker = plan
     if not rerank_endpoint:
         return ranked, frozenset()
-    # under a budget: skipped when what is left cannot pay for it, cut at what is left. A
-    # builtin:local search waiting for its inference slot is cut here too, as the request's
-    # deadline (`partial_reason`), not as a busy reranker.
+    # under a budget: skipped when what is left cannot pay for it, cut at what is left.
+    # builtin:local fits its head to what is left and keeps the order as busy when none
+    # fits, before or after its wait for the inference slot; a wait the deadline ends is
+    # cut here, as the request's deadline (`partial_reason`), not as a busy reranker.
     budget = result.budget
     left_ms = None if budget is None else budget.left_ms() - _PAGE_RESERVE_MS
     floor_ms = _RERANK_MIN_MS if picker is None else MODEL_LEG_MIN_MS
@@ -167,13 +168,13 @@ async def _rerank_units(
     `left_s` is what the request's budget leaves the stage, which cuts the call there."""
     from server.memory.app.rerank import RerankCandidate, rerank_scored
 
-    # builtin:local fits the head it scores to its timeout: the stage's cut when that comes
-    # before LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S, and then the caller's own deadline, which
-    # counts no provider failure. Other rerankers are cut by the stage alone.
-    timeout_s, own_deadline = None, False
+    # builtin:local fits the head it scores to its timeout, the stage's cut when that comes
+    # before LOOM_MEMORY_SEARCH_RERANK_TIMEOUT_S. It counts that from its own call, just
+    # after the stage's timer starts, so the stage cuts it first, as it cuts the others.
+    timeout_s = None
     if left_s is not None and local_rerank_alias(endpoint) is not None:
         if left_s < settings.memory_search_rerank_timeout_s:
-            timeout_s, own_deadline = left_s, True
+            timeout_s = left_s
 
     head, tail = units[:top], units[top:]
     by_id = {u.unit_id: u for u in head}
@@ -201,7 +202,6 @@ async def _rerank_units(
                 org=org,
                 excerpt_chars=excerpt_chars,
                 timeout_s=timeout_s,
-                own_deadline=own_deadline,
             )
     except customer.HOLDS:
         raise  # a refusal or an unread switch, not a provider fault
