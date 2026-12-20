@@ -58,11 +58,11 @@ RELATIONS = ("sql_access", *PG_VIEWS)
 # schema loom and SELECT on the three views.
 _WANTED = frozenset({("schema loom", "USAGE"), *((f"view loom.{v}", "SELECT") for v in PG_VIEWS)})
 _OPTION = " WITH GRANT OPTION"
-# How the table's owner removes a column grant its grantor cannot revoke.
+# How an object's owner removes a grant its grantor cannot revoke.
 _ORPHAN_STEP = (
-    "; the owner of the table removes a grant whose grantor holds no grant option for it by "
-    "granting that grantor the privilege on the column WITH GRANT OPTION, then revoking it "
-    "from the grantor with CASCADE"
+    "; the owner of the object removes a grant whose grantor holds no grant option for it by "
+    "granting that grantor the privilege on the same object WITH GRANT OPTION, then revoking "
+    "it from the grantor with CASCADE"
 )
 # What the source views say when the surface cannot read Postgres: no row for anyone, and no
 # table read, so a query opens no Postgres session.
@@ -195,8 +195,8 @@ class Entry(NamedTuple):
     privilege: str
     grantee: str = ""
     grantor: str = ""
-    # A column grant whose grantor holds no grant option for it: Postgres refuses the
-    # grantor's own revoke of it.
+    # A grant whose grantor, not the object's owner, holds no grant option for it: the
+    # grantor's own revoke of it takes nothing.
     orphan: bool = False
 
     def line(self) -> str:
@@ -213,7 +213,8 @@ class RoleState:
     exists: bool
     limit: int = 0
     config: tuple[str, ...] = ()
-    # Each entry `Entry` describes, the role's plain CONNECT on Loom's database aside.
+    # Each entry `Entry` describes, the role's plain CONNECT on Loom's database aside: those
+    # on the surface's relations alone when the role does not exist.
     entries: tuple[Entry, ...] = ()
     # Whether Loom's Postgres role holds the ADMIN option on it, as altering it takes (a
     # superuser holds it on every role).
@@ -250,18 +251,19 @@ def beyond(role: str, state: RoleState) -> list[Entry]:
 
 def superuser_attribute(state: RoleState) -> list[Entry]:
     """The role's SUPERUSER attribute, as the one entry an admin removes before the setup
-    sends the role a statement: Postgres lets only a superuser alter a superuser."""
+    sends the role a statement: the setup never removes it, and a Loom role that is not a
+    superuser may not alter such a role."""
     return [e for e in state.entries if e.privilege == "SUPERUSER" and not e.grantor]
 
 
 def role_problem(role: str, state: RoleState, limit: int, version_num: int) -> str:
     """Everything the setup refuses in the role, or '': each entry beyond the setup's, then
-    what the role lacks, its limit and its bounds."""
-    if not state.exists:
-        return "it does not exist"
+    that the role does not exist, or what it lacks, its limit and its bounds."""
     found = []
     if extra := sorted(e.line() for e in beyond(role, state)):
         found.append(f"beyond the setup's grants: {'; '.join(extra)}")
+    if not state.exists:
+        return "; ".join([*found, "it does not exist"])
     mine = [e for e in state.entries if e.grantee == role]
     held = {(e.object, e.privilege.removesuffix(_OPTION)) for e in mine}
     if missing := sorted(f"{p} on {o}" for o, p in _WANTED - held):

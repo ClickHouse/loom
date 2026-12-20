@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock
 
+import asyncpg
 import pytest
 
 from server.core import ch as core_ch
@@ -88,13 +89,15 @@ MADE_LINE = f"{USER_NAME}: SELECT to PUBLIC granted by {ROLE}"
 MEMBER = _grant("role pg_read_all_data", "membership", grantor="postgres")
 MEMBER_LINE = f"role pg_read_all_data: membership to {ROLE} granted by postgres"
 SUPERUSER = _grant(f"role {ROLE}", "SUPERUSER", "", "")
+# A role that does not exist, in `_Conn.roles`, read with the surface's entries.
+MISSING = "missing"
 _BEYOND = "beyond the setup's grants: "
 # The admin's step when the setup's revokes take back none of those entries.
 _EVERY = "every entry beyond the setup's grants"
 _ORPHAN_STEP = (
-    "; the owner of the table removes a grant whose grantor holds no grant option for it by "
-    "granting that grantor the privilege on the column WITH GRANT OPTION, then revoking it "
-    "from the grantor with CASCADE"
+    "; the owner of the object removes a grant whose grantor holds no grant option for it by "
+    "granting that grantor the privilege on the same object WITH GRANT OPTION, then revoking "
+    "it from the grantor with CASCADE"
 )
 NO_ROW = f"WHERE user_name = '{surface_pg.NO_USER}'"
 OPEN = app.Verdict()
@@ -163,26 +166,27 @@ class _CH(RecordingCH):
 
 
 class _Tx:
-    """A transaction of `_Conn`: a rollback moves the statements it sent to `undone`."""
+    """A transaction of `_Conn`: what it sends waits in `_Conn.pending` until a commit moves
+    it to `sent` or a rollback to `undone`."""
 
     def __init__(self, conn: _Conn) -> None:
         self.conn = conn
-        self.begun = 0
 
     async def start(self) -> None:
-        self.begun = len(self.conn.sent)
+        assert not self.conn.open, "a transaction is open already"
+        self.conn.open = True
 
     async def commit(self) -> None:
-        pass
+        self.conn.end(self.conn.sent)
 
     async def rollback(self) -> None:
-        self.conn.undone += self.conn.sent[self.begun :]
-        del self.conn.sent[self.begun :]
+        self.conn.end(self.conn.undone)
 
 
 class _Conn:
     """The migration session: the authority row, the role's catalogs and every statement
-    sent, in order: `sent` holds those committed, `undone` those rolled back."""
+    sent, in order: `sent` holds those committed, `undone` those rolled back, and `pending`
+    those of the transaction still open."""
 
     def __init__(
         self,
@@ -199,13 +203,16 @@ class _Conn:
         self.superuser = superuser
         self.createrole = createrole
         self.unreachable = list(unreachable)
-        # role_state's answers, one per read: the role before the run, then after.
+        # role_state's answers, one per read: the role before the run, then after. None, or
+        # MISSING with the surface's entries, for a role that does not exist.
         self.roles = list(roles) if roles is not None else [None, GOOD_ROLE]
         self.role: Any = None
         # Statements Postgres refuses, by their start.
         self.refuses = refuses
         self.sent: list[str] = []
         self.undone: list[str] = []
+        self.pending: list[str] = []
+        self.open = False
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         assert "server_version_num" in sql, sql
@@ -221,20 +228,29 @@ class _Conn:
             }
         assert sql == store._ROLE and args == (ROLE,), sql
         self.role = self.roles.pop(0) if len(self.roles) > 1 else self.roles[0]
-        return self.role
+        return None if self.role is None or self.role.get(MISSING) else self.role
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert sql == store._ENTRIES and args == (ROLE, list(surface_pg.RELATIONS)), sql
-        return list(self.role["entries"])
+        return list(self.role["entries"]) if self.role else []
 
     async def execute(self, sql: str, *args: Any) -> str:
-        self.sent.append(sql)
+        (self.pending if self.open else self.sent).append(sql)
         if self.refuses and sql.startswith(self.refuses):
-            raise RuntimeError("permission denied for table sql_access")
+            raise asyncpg.InsufficientPrivilegeError("permission denied for table sql_access")
         return "OK"
 
     def transaction(self) -> _Tx:
         return _Tx(self)
+
+    def end(self, into: list[str]) -> None:
+        into += self.pending
+        self.pending, self.open = [], False
+
+    def close(self) -> None:
+        """Postgres rolls back the transaction a session closes in."""
+        if self.open:
+            self.end(self.undone)
 
 
 @pytest.fixture
@@ -246,7 +262,11 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     @asynccontextmanager
     async def locked(*, wait: bool) -> AsyncIterator[Any]:
         state["locks"].append(wait)
-        yield state["conn"]
+        conn = state["conn"]
+        try:
+            yield conn
+        finally:
+            conn.close()
 
     async def deployment_id() -> str:
         return state["conn"].deployment or ""
@@ -502,6 +522,9 @@ async def test_without_createrole_or_a_password_the_views_close_and_name_the_adm
 
 
 _CANNOT_CREATE = "Loom's Postgres role cannot create roles"
+# What the admin's steps add for a role holding entries beyond the setup's grants, which
+# Loom cannot run the statements to narrow.
+_REMOVES = ", then removes every entry beyond the setup's grants they leave"
 _NO_ADMIN = "Loom's Postgres role lacks the ADMIN option on the surface's role"
 # The grant that lets Loom's role, holding CREATEROLE, alter the role, and the step that
 # leads the admin's steps when the ADMIN option is all it lacks.
@@ -547,6 +570,13 @@ def _tried(first: str) -> list[str]:
 
 
 _ALTERED = f"ALTER ROLE {ROLE} PASSWORD 'SCRAM-SHA-256$4096:"
+# A grant to PUBLIC on a surface view, which statements naming the role leave, and what the
+# setup and the doctor say of it while the role does not exist.
+_PUBLIC_VIEW = _grant(SCOPE_VIEW, "SELECT", "PUBLIC")
+_MISSING_FOUND = (
+    f"the Postgres role {ROLE}: {_BEYOND}{SCOPE_VIEW}: SELECT to PUBLIC granted by loom; it "
+    f"does not exist: an admin removes {_EVERY}, then run `loom migrate`"
+)
 
 
 @pytest.mark.parametrize(
@@ -619,6 +649,20 @@ async def test_a_superuser_role_is_refused_before_any_statement(
     assert postgres["conn"].sent == [] and postgres["conn"].undone == []
 
 
+async def test_a_missing_role_is_refused_while_a_surface_view_is_granted_to_public(
+    postgres: dict[str, Any],
+) -> None:
+    """The setup makes the role in its transaction, and the grant its statements leave rolls
+    that back: the role still does not exist, and the refusal names the grant and an admin,
+    as the doctor does."""
+    missing = {MISSING: True, "entries": [_PUBLIC_VIEW]}
+    postgres["conn"] = _Conn(roles=[missing, {**GOOD_ROLE, "entries": _with(_PUBLIC_VIEW)}])
+    assert (await app.point(_fresh(), rotate=True)).closed == _MISSING_FOUND
+    conn = postgres["conn"]
+    assert conn.sent == [] and conn.undone[0].startswith(f"CREATE ROLE {ROLE} LOGIN NOINHERIT")
+    assert conn.undone == _tried(conn.undone[0])
+
+
 async def test_a_role_loom_may_not_alter_is_refused_before_any_statement(
     postgres: dict[str, Any],
 ) -> None:
@@ -631,8 +675,8 @@ async def test_a_role_loom_may_not_alter_is_refused_before_any_statement(
     assert reason == (
         f"the Postgres role {ROLE}: {_BEYOND}{MEMBER_LINE}; LOOM_SQL_SURFACE_PG_PASSWORD is "
         f"unset and {_NO_ADMIN}, so the setup refuses the role and closes the surface: "
-        f"{_LEAD}an admin runs {steps}; then set LOOM_SQL_SURFACE_PG_PASSWORD to that "
-        "password and run `loom migrate`"
+        f"{_LEAD}an admin runs {steps}{_REMOVES}; then set LOOM_SQL_SURFACE_PG_PASSWORD to "
+        "that password and run `loom migrate`"
     )
     assert postgres["conn"].sent == [] and postgres["conn"].undone == []
 
@@ -651,6 +695,7 @@ async def test_a_role_the_setup_leaves_nothing_beyond_in_is_committed(
     postgres["conn"] = _Conn(roles=[{**GOOD_ROLE, "entries": _with(*extra)}, GOOD_ROLE])
     assert await app.point(_fresh(), rotate=True) == OPEN
     conn = postgres["conn"]
+    # Committed: a transaction left open would roll back when the session closes.
     assert conn.sent[0].startswith(_ALTERED) and conn.sent == _tried(conn.sent[0])
     assert conn.undone == []
 
@@ -1072,6 +1117,11 @@ _PUBLIC_COLUMN = _grant(USER_NAME, "SELECT", "PUBLIC", "x")
     "state, problem",
     [
         (surface_pg.RoleState(False), "it does not exist"),
+        # A surface relation's entries are read while the role does not exist too.
+        (
+            surface_pg.RoleState(False, entries=(surface_pg.Entry(**_PUBLIC_VIEW),)),
+            f"{_BEYOND}{SCOPE_VIEW}: SELECT to PUBLIC granted by loom; it does not exist",
+        ),
         (_state(), ""),
         (_state(limit=-1), "its connection limit is -1, not LOOM_SQL_SURFACE_PG_CONNECTIONS 32"),
         (
@@ -1488,14 +1538,15 @@ def doctor(postgres: dict[str, Any]) -> dict[str, Any]:
 
 
 # The statements the doctor runs in a transaction it rolls back: the setup's, without the
-# password.
+# password, each waiting for a lock no longer than Postgres's deadlock_timeout (1 s).
 _SPEC = surface_pg.role_spec_sql(ROLE, 32, 170000)
+_TRIED = ["SET LOCAL lock_timeout = '100ms'", *_SPEC]
 
 
 @pytest.mark.parametrize(
     ("password", "fix", "tried"),
     [
-        ("", "run `loom migrate`", _SPEC),
+        ("", "run `loom migrate`", _TRIED),
         ("the admin's", "an admin fixes it, then run `loom migrate`", []),
     ],
 )
@@ -1565,13 +1616,23 @@ async def test_the_doctor_sends_an_admin_to_what_the_setup_leaves_in_a_role_loom
         f"LOOM_SQL_SURFACE_PG_CONNECTIONS 32: an admin removes {removes}{orphan}, then run "
         "`loom migrate`"
     )
-    assert doctor["conn"].sent == [] and doctor["conn"].undone == _SPEC
+    assert doctor["conn"].sent == [] and doctor["conn"].undone == _TRIED
 
 
 async def test_the_doctor_sends_a_superuser_role_nothing(doctor: dict[str, Any]) -> None:
     doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "entries": _with(SUPERUSER, MEMBER)}])
     text = (await app.doctor_checks(_doctored()))[0][2]
     assert text.endswith(f": an admin removes role {ROLE}: SUPERUSER, then run `loom migrate`")
+    assert doctor["conn"].sent == [] and doctor["conn"].undone == []
+
+
+async def test_the_doctor_names_a_grant_to_public_while_the_role_is_missing(
+    doctor: dict[str, Any],
+) -> None:
+    """As the setup does, and with no statement: a role that does not exist holds no grant
+    they could take."""
+    doctor["conn"] = _Conn(roles=[{MISSING: True, "entries": [_PUBLIC_VIEW]}])
+    assert (await app.doctor_checks(_doctored()))[0][2] == _MISSING_FOUND
     assert doctor["conn"].sent == [] and doctor["conn"].undone == []
 
 
@@ -1584,8 +1645,22 @@ async def test_the_doctor_names_a_statement_postgres_refuses(doctor: dict[str, A
     assert text == (
         f"the Postgres role {ROLE} was not checked: permission denied for table sql_access"
     )
-    # The refused revoke is the fourth statement.
-    assert doctor["conn"].sent == [] and doctor["conn"].undone == _SPEC[:4]
+    # The refused revoke is the fourth statement after the lock wait.
+    assert doctor["conn"].sent == [] and doctor["conn"].undone == _TRIED[:5]
+
+
+async def test_a_bug_on_the_doctors_path_is_raised_not_reported(
+    doctor: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a statement Postgres refuses becomes the doctor's finding."""
+
+    async def broken(conn: Any, role: str, statements: list[str]) -> Any:
+        raise TypeError("a bug")
+
+    monkeypatch.setattr(store, "role_tried", broken)
+    doctor["conn"] = _Conn(roles=[{**GOOD_ROLE, "entries": _with(ACCESS_SELECT)}])
+    with pytest.raises(TypeError):
+        await app.doctor_checks(_doctored())
 
 
 @pytest.mark.parametrize(
@@ -1624,10 +1699,11 @@ async def test_when_loom_may_not_set_the_role_up_the_doctor_names_the_admins_ste
     doctor["conn"] = _Conn(createrole=createrole, roles=[role])
     name, grade, text = (await app.doctor_checks(_doctored()))[0]
     steps = "; ".join(surface_pg.admin_role_sql(ROLE, 32, 170000, exists=True))
+    removes = _REMOVES if "entries" in change else ""
     assert (name, grade) == ("sql_surface", "FAIL")
     assert text == (
         f"{found}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}, so the setup refuses the role "
-        f"and closes the surface: {lead}an admin runs {steps}; then set "
+        f"and closes the surface: {lead}an admin runs {steps}{removes}; then set "
         "LOOM_SQL_SURFACE_PG_PASSWORD to that password and run `loom migrate`"
     )
     assert doctor["conn"].sent == [] and doctor["conn"].undone == []

@@ -438,9 +438,10 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   which Postgres gives the role that creates it. Postgres receives the password as a SCRAM
   verifier, and only the collection holds it, out of `system.query_log`. Otherwise an admin
   creates the role, or gives the one that exists a password, with the statements
-  `loom migrate` prints and sets `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then
-  checks that role and never changes it. When Loom's role holds `CREATEROLE` and lacks only
-  the ADMIN option on the role that exists, `loom migrate` first prints
+  `loom migrate` prints, removes every entry beyond the setup's grants they leave, and sets
+  `LOOM_SQL_SURFACE_PG_PASSWORD` to its password; Loom then checks that role and never
+  changes it. When Loom's role holds `CREATEROLE` and lacks only the ADMIN option on the
+  role that exists, `loom migrate` first prints
   `GRANT <role> TO <Loom's role> WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`, the
   membership Postgres gives a role that creates another. With it Loom's role may alter the
   surface's role, so that role stays Loom's and each `loom migrate` gives it a new password.
@@ -463,16 +464,21 @@ pointed at Postgres or a table they read is missing; `loom migrate` always sets 
   when none is left. Otherwise it rolls back and refuses the role, naming each entry left
   with its grantor for an admin to remove. `loom doctor` runs the same statements, without
   the password, in a transaction it always rolls back, when the role holds anything beyond
-  the setup's grants: a statement log or an audit log shows them. It names `loom migrate`
-  only when nothing is left after them. The setup sends a superuser role no statement, as
-  Postgres lets only a superuser alter one, and names `SUPERUSER` for an admin to remove
+  the setup's grants: a statement log or an audit log shows them. Each waits at most 100 ms
+  for a lock, under Postgres's `deadlock_timeout`, so a migration that waits on them is
+  never the session Postgres cancels as a deadlock; past that the doctor reports the role as
+  not checked. It names `loom migrate` only when nothing is left after them. The setup never
+  removes `SUPERUSER`, and a Loom role that is not a superuser may not alter such a role, so
+  the setup sends a superuser role no statement and names `SUPERUSER` for an admin to remove
   first. Postgres refuses these revokes on a relation of schema `loom` that Loom's role
   neither owns nor holds a privilege on, so the setup names such a relation and the
-  `GRANT SELECT` that lets them run. A grant is revoked by its grantor. A column grant whose
-  grantor no longer holds its grant option, which a revoke of the option on the table
-  leaves, the table's owner takes by granting the grantor the privilege on the column
-  `WITH GRANT OPTION`, then revoking it from the grantor with `CASCADE`. An admin fixes
-  every difference in an admin's role, which Loom never alters.
+  `GRANT SELECT` that lets them run. A grant is revoked by its grantor. A grant whose
+  grantor no longer holds its grant option, such as a column grant made through an option on
+  its table that a revoke of that option leaves, is named with
+  `who holds no grant option for it`, and the object's owner takes it by granting the
+  grantor the privilege on the same object `WITH GRANT OPTION`, then revoking it from the
+  grantor with `CASCADE`. An admin fixes every difference in an admin's role, which Loom
+  never alters.
 - `LOOM_CH_USER` needs `NAMED COLLECTION ADMIN` on the collection,
   `TABLE ENGINE ON PostgreSQL` and `SELECT ON system.server_settings` (`loom ch-setup`
   prints them). A replicated ClickHouse stores named collections in Keeper

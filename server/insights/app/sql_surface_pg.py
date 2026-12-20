@@ -262,11 +262,15 @@ async def _analyst(host: str) -> Any:
 async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
     """The password the collection carries. An admin's role keeps the admin's
     (LOOM_SQL_SURFACE_PG_PASSWORD) and is never altered. A role Loom owns gets a new one, as
-    its SCRAM verifier, and its limit, bounds and grants in schema loom set again, unless
-    `_role_finding` says an admin acts first."""
+    its SCRAM verifier, and its limit, bounds and grants in schema loom set again, in one
+    transaction that commits only when it leaves nothing beyond the setup's grants. Else it
+    rolls back and the role is refused, as it is before any statement when `_refusal` says
+    an admin acts first."""
     if settings.sql_surface_pg_password:
         return settings.sql_surface_pg_password
     state = await store.role_state(conn, role)
+    if refusal := await _refusal(conn, role, state, limit, version):
+        raise Unprovisioned(refusal)
     password = surface_pg.draw_password()
     verifier = surface_pg.scram_verifier(password)
     first = (
@@ -274,53 +278,46 @@ async def _role_password(conn: Any, role: str, limit: int, version: int) -> str:
         if state.exists
         else surface_pg.create_role_sql(role, verifier, limit)
     )
-    finding, admin = await _role_finding(conn, role, state, limit, version, first=first)
-    if admin:
-        raise Unprovisioned(finding)
+    statements = [first, *surface_pg.role_spec_sql(role, limit, version)]
+    after = await store.role_after(
+        conn, role, statements, lambda found: not surface_pg.beyond(role, found)
+    )
+    if left := surface_pg.beyond(role, after):
+        raise Unprovisioned(_role_finding(role, state, limit, version, left))
     return password
 
 
-async def _role_finding(
-    conn: Any,
-    role: str,
-    state: surface_pg.RoleState,
-    limit: int,
-    version: int,
-    *,
-    first: str = "",
-) -> tuple[str, bool]:
-    """What the setup refuses in the role as Postgres holds it, with the next step, or '';
-    and whether an admin acts before `loom migrate` can open the surface. The setup and
-    `loom doctor` both say it. For a role Loom owns and may set up, the setup's statements
-    run in one transaction and the role is read again: the step is `loom migrate` when they
-    leave nothing beyond the setup's grants, and an admin removes what they leave otherwise.
-    The setup sends its password statement `first` and commits only when nothing is left;
-    the doctor's transaction, which runs only for a role holding more than the setup's
-    grants, always rolls back. A superuser role gets no statement, as Postgres lets only a
-    superuser alter it. An admin fixes an admin's role."""
-    problem = surface_pg.role_problem(role, state, limit, version)
-    found = f"the Postgres role {role}: {problem}" if problem else ""
-    if settings.sql_surface_pg_password:
-        if not found:
-            return "", False
-        return f"{found}: an admin fixes it, then run `loom migrate`", True
+async def _refusal(
+    conn: Any, role: str, state: surface_pg.RoleState, limit: int, version: int
+) -> str:
+    """Why the setup refuses a role Loom owns before it sends a statement, with the admin's
+    steps, or '': Loom's Postgres role may not set the role up, or the role is a superuser.
+    The setup and `loom doctor` both say it."""
     why, steps = await _setup_problem(conn, role, state, limit, version)
     if why:
-        lead = f"{found}; " if found else ""
+        problem = surface_pg.role_problem(role, state, limit, version)
+        lead = f"the Postgres role {role}: {problem}; " if problem else ""
         return (
             f"{lead}LOOM_SQL_SURFACE_PG_PASSWORD is unset and {why}, so the setup refuses the "
-            f"role and closes the surface: {steps}",
-            True,
+            f"role and closes the surface: {steps}"
         )
-    left = surface_pg.superuser_attribute(state)
-    if not left and (first or surface_pg.beyond(role, state)):
-        spec = surface_pg.role_spec_sql(role, limit, version)
-        statements = [first, *spec] if first else spec
-        after = await store.role_after(conn, role, statements, commit=bool(first))
-        left = surface_pg.beyond(role, after)
+    if superuser := surface_pg.superuser_attribute(state):
+        return _role_finding(role, state, limit, version, superuser)
+    return ""
+
+
+def _role_finding(
+    role: str, state: surface_pg.RoleState, limit: int, version: int, left: list[surface_pg.Entry]
+) -> str:
+    """What the setup refuses in a role Loom owns, as `state` holds it, with the next step,
+    or '': an admin removes `left`, the entries beyond the setup's grants that its
+    statements leave, and `loom migrate` resets the rest."""
+    problem = surface_pg.role_problem(role, state, limit, version)
+    if not problem:
+        return ""
     if step := surface_pg.admin_step(role, state, left):
-        return f"{found}: {step}, then run `loom migrate`", True
-    return (f"{found}: run `loom migrate`" if found else ""), False
+        return f"the Postgres role {role}: {problem}: {step}, then run `loom migrate`"
+    return f"the Postgres role {role}: {problem}: run `loom migrate`"
 
 
 async def _setup_problem(
@@ -340,9 +337,13 @@ async def _setup_problem(
     if not why:
         return "", ""
     sql = "; ".join(surface_pg.admin_role_sql(role, limit, version, exists=state.exists))
+    # Loom cannot run the statements to learn which entries they leave.
+    removes = ""
+    if surface_pg.beyond(role, state):
+        removes = ", then removes every entry beyond the setup's grants they leave"
     steps = (
-        f"an admin runs {sql}; then set LOOM_SQL_SURFACE_PG_PASSWORD to that password and "
-        "run `loom migrate`"
+        f"an admin runs {sql}{removes}; then set LOOM_SQL_SURFACE_PG_PASSWORD to that "
+        "password and run `loom migrate`"
     )
     if grant:
         steps = f"an admin runs {grant}, then run `loom migrate`; or {steps}"
@@ -515,14 +516,32 @@ async def doctor_checks(ch: Any) -> list[tuple[str, str, str]]:
 
 
 async def _role_now(conn: Any, deployment: str, limit: int) -> str:
-    """`_role_finding` on the surface's role as Postgres holds it now."""
+    """What the setup refuses in the surface's role as Postgres holds it now, with the next
+    step, or ''. For a role Loom owns that holds more than the setup's grants, the setup's
+    statements run, without the password, in a transaction that rolls back, so the step is
+    `loom migrate` exactly when they leave nothing beyond those grants."""
+    import asyncpg
+
     role = surface_pg.role_name(deployment)
     state = await store.role_state(conn, role)
     version = await store.version_num(conn)
-    try:
-        return (await _role_finding(conn, role, state, limit, version))[0]
-    except Exception as e:  # noqa: BLE001 — a statement Postgres refuses is the finding
-        return f"the Postgres role {role} was not checked: {error_line(e, 300)}"
+    if settings.sql_surface_pg_password:
+        problem = surface_pg.role_problem(role, state, limit, version)
+        if not problem:
+            return ""
+        return f"the Postgres role {role}: {problem}: an admin fixes it, then run `loom migrate`"
+    if refusal := await _refusal(conn, role, state, limit, version):
+        return refusal
+    left = surface_pg.beyond(role, state)
+    # A role that does not exist holds no grant the statements could take.
+    if left and state.exists:
+        spec = surface_pg.role_spec_sql(role, limit, version)
+        try:
+            left = surface_pg.beyond(role, await store.role_tried(conn, role, spec))
+        except asyncpg.PostgresError as e:
+            # The next `loom migrate` fails on it too, and closes the surface.
+            return f"the Postgres role {role} was not checked: {error_line(e, 300)}"
+    return _role_finding(role, state, limit, version, left)
 
 
 def link_check(rows: list[dict[str, Any]], sslmode: str) -> tuple[str, str, str]:

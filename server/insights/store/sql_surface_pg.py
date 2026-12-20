@@ -5,7 +5,7 @@ tables and named collection, and the Postgres role's catalog reads and writes.""
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from server.core import pg
@@ -16,14 +16,19 @@ from server.insights.store import sql_access
 from server.settings import settings
 
 _LOCK_KEY = "hashtextextended('loom.sql_surface', 0)"
+# How long the doctor's rolled-back statements wait for a lock: under Postgres's
+# deadlock_timeout (1 s by default), so when a migration then waits on the doctor, the
+# doctor gives up before Postgres's deadlock check could cancel the migration.
+_TRIAL_LOCK_WAIT_MS = 100  # not a setting: kept under deadlock_timeout, as above
 _ROLE = """
 SELECT rolconnlimit AS conn_limit, coalesce(rolconfig, '{}') AS config,
   pg_has_role(current_user, oid, 'USAGE WITH ADMIN OPTION') AS admin_option
 FROM pg_roles WHERE rolname = $1
 """
 # `RoleState.entries` for the role $1, the surface's relations named in $2: the entries
-# `Entry` describes. An object is named by pg_identify_object's identity, which qualifies a
-# name whatever the search_path.
+# `Entry` describes, those of the surface's relations too when the role does not exist. An
+# object is named by pg_identify_object's identity, which qualifies a name whatever the
+# search_path.
 _ENTRIES = """
 WITH me AS (
   SELECT oid, rolname, rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls
@@ -31,19 +36,20 @@ WITH me AS (
 ), here AS (
   SELECT oid FROM pg_database WHERE datname = current_database()
 ), objects AS (
-  SELECT 'pg_class'::regclass AS classid, c.oid AS objid, 0 AS objsubid, c.relowner AS owner,
-         c.relacl AS acl, n.nspname = 'loom' AND c.relname = ANY($2::text[]) AS surface
+  SELECT 'pg_class'::regclass AS classid, c.oid AS objid, 0 AS objsubid, c.relkind::text AS kind,
+         c.relowner AS owner, c.relacl AS acl,
+         n.nspname = 'loom' AND c.relname = ANY($2::text[]) AS surface
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   UNION ALL
-  SELECT 'pg_class'::regclass, c.oid, t.attnum, c.relowner, t.attacl,
+  SELECT 'pg_class'::regclass, c.oid, t.attnum, c.relkind::text, c.relowner, t.attacl,
          n.nspname = 'loom' AND c.relname = ANY($2::text[])
   FROM pg_attribute t JOIN pg_class c ON c.oid = t.attrelid
        JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE t.attacl IS NOT NULL AND NOT t.attisdropped
   UNION ALL
-  SELECT 'pg_namespace'::regclass, oid, 0, nspowner, nspacl, false FROM pg_namespace
+  SELECT 'pg_namespace'::regclass, oid, 0, '', nspowner, nspacl, false FROM pg_namespace
   UNION ALL
-  SELECT 'pg_database'::regclass, oid, 0, datdba, datacl, false FROM pg_database
+  SELECT 'pg_database'::regclass, oid, 0, '', datdba, datacl, false FROM pg_database
 ), acl AS (
   SELECT o.*, a.privilege_type, a.is_grantable, a.grantee, a.grantor
   FROM objects o, aclexplode(o.acl) a WHERE a.grantee <> o.owner
@@ -55,10 +61,18 @@ SELECT (SELECT type || ' ' || identity FROM pg_identify_object(classid, objid, o
        CASE grantee WHEN 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(grantee)) END
          AS grantee,
        quote_ident(pg_get_userbyid(grantor)) AS grantor,
-       CASE WHEN objsubid > 0 AND grantor <> owner THEN NOT has_column_privilege(
-         grantor, objid, objsubid::int2, privilege_type || ' WITH GRANT OPTION') ELSE false END
-         AS orphan
-FROM acl, me, here
+       CASE WHEN grantor = owner THEN false
+            WHEN classid = 'pg_namespace'::regclass THEN NOT has_schema_privilege(
+              grantor, objid, privilege_type || ' WITH GRANT OPTION')
+            WHEN classid = 'pg_database'::regclass THEN NOT has_database_privilege(
+              grantor, objid, privilege_type || ' WITH GRANT OPTION')
+            WHEN objsubid > 0 THEN NOT has_column_privilege(
+              grantor, objid, objsubid::int2, privilege_type || ' WITH GRANT OPTION')
+            WHEN kind = 'S' THEN NOT has_sequence_privilege(
+              grantor, objid, privilege_type || ' WITH GRANT OPTION')
+            ELSE NOT has_table_privilege(grantor, objid, privilege_type || ' WITH GRANT OPTION')
+       END AS orphan
+FROM acl CROSS JOIN here LEFT JOIN me ON true
 WHERE (me.oid IN (grantee, grantor) OR (surface AND (grantee = 0 OR grantor <> owner)))
   AND NOT (classid = 'pg_database'::regclass AND objid = here.oid
            AND grantee = me.oid AND privilege_type = 'CONNECT' AND NOT is_grantable)
@@ -273,35 +287,49 @@ async def version_num(conn: Any) -> int:
 
 async def role_state(conn: Any, role: str) -> surface_pg.RoleState:
     row = await conn.fetchrow(_ROLE, role)
+    found = await conn.fetch(_ENTRIES, role, list(surface_pg.RELATIONS))
+    entries = tuple(surface_pg.Entry(**dict(e)) for e in found)
     if row is None:
-        return surface_pg.RoleState(False)
-    entries = await conn.fetch(_ENTRIES, role, list(surface_pg.RELATIONS))
+        return surface_pg.RoleState(False, entries=entries)
     return surface_pg.RoleState(
         True,
         int(row["conn_limit"]),
         tuple(row["config"]),
-        tuple(surface_pg.Entry(**dict(e)) for e in entries),
+        entries,
         bool(row["admin_option"]),
     )
 
 
 async def role_after(
-    conn: Any, role: str, statements: list[str], *, commit: bool
+    conn: Any,
+    role: str,
+    statements: list[str],
+    keep: Callable[[surface_pg.RoleState], bool],
 ) -> surface_pg.RoleState:
-    """The role as `statements`, sent in one transaction, leave it. With `commit` the
-    transaction commits when they leave nothing beyond the setup's grants; otherwise it
-    rolls back, and no other session sees them. A password goes as its SCRAM verifier."""
+    """The role as `statements`, sent in one transaction, leave it. The transaction commits
+    when `keep` holds of that state and rolls back otherwise, so no other session sees
+    them. A password goes as its SCRAM verifier."""
     tx = conn.transaction()
     await tx.start()
     try:
         for sql in statements:
             await conn.execute(sql)
         state = await role_state(conn, role)
+        commit = keep(state)
     except BaseException:
         await tx.rollback()
         raise
-    if commit and not surface_pg.beyond(role, state):
+    if commit:
         await tx.commit()
     else:
         await tx.rollback()
     return state
+
+
+async def role_tried(conn: Any, role: str, statements: list[str]) -> surface_pg.RoleState:
+    """The role as `statements` would leave it (`loom doctor`), in a transaction that always
+    rolls back. Until then it holds the catalog rows they change, which DDL in schema loom
+    takes too, so each statement waits at most _TRIAL_LOCK_WAIT_MS for a lock and fails
+    past it: a migration it would otherwise deadlock with goes on."""
+    bounded = [f"SET LOCAL lock_timeout = '{_TRIAL_LOCK_WAIT_MS}ms'", *statements]
+    return await role_after(conn, role, bounded, lambda _: False)

@@ -4,6 +4,7 @@ of them. Skips without LOOM_CH_HOST or under ClickHouse-only."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -38,13 +39,13 @@ _MEMORIES = "SELECT namespace, memory_key FROM loom.sql_v1_memories"
 _BEYOND = "beyond the setup's grants: "
 # The admin's step when the setup's revokes take back none of those entries.
 _EVERY = "every entry beyond the setup's grants"
-# How a line marks a column grant whose grantor holds no grant option for it, and how the
-# admin's step says the table's owner removes such a grant.
+# How a line marks a grant whose grantor holds no grant option for it, and how the admin's
+# step says the object's owner removes such a grant.
 _NO_OPTION = ", who holds no grant option for it"
 _ORPHAN_STEP = (
-    "; the owner of the table removes a grant whose grantor holds no grant option for it by "
-    "granting that grantor the privilege on the column WITH GRANT OPTION, then revoking it "
-    "from the grantor with CASCADE"
+    "; the owner of the object removes a grant whose grantor holds no grant option for it by "
+    "granting that grantor the privilege on the same object WITH GRANT OPTION, then revoking "
+    "it from the grantor with CASCADE"
 )
 # The grants a role made on schema loom, its relations and their columns.
 _GRANTS_BY = """
@@ -375,6 +376,34 @@ async def test_the_doctor_reads_the_role_as_postgres_holds_it(ch: Any) -> None:
     assert "the Postgres role" not in text
 
 
+async def test_the_doctor_gives_way_to_ddl_in_schema_loom(ch: Any) -> None:
+    """The setup's statements the doctor runs and rolls back change the catalog rows of
+    schema loom's relations, which DDL there changes too. The doctor waits for such a row a
+    moment at most and reports the role as not checked, so a migration that holds one and
+    then changes another goes on rather than failing as a deadlock."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role, _ = await _names()
+    async with pg.dedicated() as conn:
+        await conn.execute(f"GRANT SELECT ON loom.sql_access TO {role}")
+    migration = await asyncpg.connect(settings.pg_dsn)
+    tx = migration.transaction()
+    await tx.start()
+    try:
+        await migration.execute("SET LOCAL lock_timeout = '5s'")
+        await migration.execute("ALTER TABLE loom.sql_access SET (fillfactor = 100)")
+        name, grade, text = await asyncio.wait_for(_doctor(ch), 60)
+        await migration.execute("ALTER TABLE loom.namespaces SET (fillfactor = 100)")
+    finally:
+        await tx.rollback()
+        await migration.close()
+        async with pg.dedicated() as conn:
+            await conn.execute(f"REVOKE SELECT ON loom.sql_access FROM {role}")
+    assert (name, grade) == ("sql_surface", "FAIL")
+    assert f"the Postgres role {role} was not checked: canceling statement due to lock " in text
+    text = (await _doctor(ch))[2]
+    assert "the Postgres role" not in text
+
+
 @pytest.mark.parametrize(
     ("privilege", "lines", "to"),
     [
@@ -690,6 +719,41 @@ async def test_a_grant_to_public_on_a_surface_view_is_left_to_an_admin(ch: Any, 
     assert "the Postgres role" not in text
 
 
+async def test_a_grant_to_public_on_a_surface_view_is_named_while_the_role_is_missing(
+    ch: Any,
+) -> None:
+    """With no surface role, a grant to PUBLIC on a surface view is still the rule's entry:
+    the doctor names it for an admin, and so does the setup, whose transaction rolls back
+    the role it made. Once the grant goes, `loom migrate` makes the role and opens the
+    surface."""
+    assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+    role, me = await _names()
+    scope = f"loom.{surface_pg.SCOPE}"
+    found = (
+        f"the Postgres role {role}: {_BEYOND}view {scope}: SELECT to PUBLIC granted by {me}; "
+        f"it does not exist: an admin removes {_EVERY}, then run `loom migrate`"
+    )
+    exists = "SELECT count(*) FROM pg_roles WHERE rolname = $1"
+    async with pg.dedicated() as conn:
+        await conn.execute(f"DROP OWNED BY {role}")
+        await conn.execute(f"DROP ROLE {role}")
+        await conn.execute(f"GRANT SELECT ON {scope} TO PUBLIC")
+    try:
+        name, grade, text = await _doctor(ch)
+        assert (name, grade) == ("sql_surface", "FAIL")
+        assert found in text
+        assert (await sql_surface_pg.point(ch, rotate=True)).closed == found
+        async with pg.dedicated() as conn:
+            assert await conn.fetchval(exists, role) == 0
+    finally:
+        async with pg.dedicated() as conn:
+            await conn.execute(f"REVOKE SELECT ON {scope} FROM PUBLIC")
+        reopened = await sql_surface_pg.point(ch, rotate=True)
+    assert reopened == sql_surface_pg.Verdict()
+    text = (await _doctor(ch))[2]
+    assert "the Postgres role" not in text
+
+
 async def _drop_chain(relation: str, column: str, role: str, other: str, via: str) -> None:
     """Take back what a chain test granted on `relation` and its `column`, and drop its two
     roles."""
@@ -715,8 +779,10 @@ async def test_the_acls_order_decides_what_migrate_leaves(ch: Any, first: str) -
     grantees in the ACL's order. With the other role first, the granting role has lost its
     option when the cascade reaches it, so its grant goes too: the doctor names
     `loom migrate`, which opens the surface. With the granting role first, the other still
-    holds the option then, so the grant stays: the doctor names it for an admin, and the
-    setup rolls back and refuses."""
+    holds the option then, so the grant stays with no option behind it: the doctor names it
+    for an admin with the owner's step, and the setup rolls back and refuses. An admin who
+    revokes the role's option first leaves the grant so too, and the owner's step takes
+    it."""
     assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
     role, me = await _names()
     suffix = uuid.uuid4().hex[:12]
@@ -753,7 +819,8 @@ async def test_the_acls_order_decides_what_migrate_leaves(ch: Any, first: str) -
                 assert await conn.fetchval(_GRANTS_BY, role) == 0
                 assert await conn.fetchval(_GRANTS_BY, other) == 0
         else:
-            found = _found(role, lines, [public])
+            orphan = f"{public}{_NO_OPTION}"
+            found = _found(role, lines, [orphan])
             assert found in text
             # The setup's transaction rolled back: every ACL stays as it was.
             async with pg.dedicated() as conn:
@@ -761,6 +828,17 @@ async def test_the_acls_order_decides_what_migrate_leaves(ch: Any, first: str) -
             assert (await sql_surface_pg.point(ch, rotate=True)).closed == found
             async with pg.dedicated() as conn:
                 assert await conn.fetchrow(_ACLS) == before
+                await conn.execute(f"REVOKE GRANT OPTION FOR SELECT ON {scope} FROM {role} CASCADE")
+            closed = (await sql_surface_pg.point(ch, rotate=True)).closed
+            assert closed == _found(role, [orphan], [orphan])
+            async with pg.dedicated() as conn:
+                # The owner's step; Postgres runs a superuser's GRANT and REVOKE as the
+                # owner's.
+                await conn.execute(f"GRANT SELECT ON {scope} TO {other} WITH GRANT OPTION")
+                await conn.execute(f"REVOKE SELECT ON {scope} FROM {other} CASCADE")
+            assert await sql_surface_pg.point(ch, rotate=True) == sql_surface_pg.Verdict()
+            async with pg.dedicated() as conn:
+                assert await conn.fetchval(_GRANTS_BY, other) == 0
     finally:
         await _drop_chain(scope, "user_name", role, other, via)
         reopened = await sql_surface_pg.point(ch, rotate=True)
