@@ -1038,7 +1038,7 @@ async def _write(
         if change.backfill_changed:
             keys["slack_config"] = config_copy(updated.config)
         if change.follow_changed and change.follow is None:
-            keys |= slack_follow.CLEARED_STATE
+            keys |= slack_follow.cleared_state()
         asked = change.found is not None or bool(optout) or change.deepens or change.follow_changed
         if asked:
             # A full pass when a floor moved down: each channel's walk lists down to it. A

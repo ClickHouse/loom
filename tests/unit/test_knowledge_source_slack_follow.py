@@ -21,7 +21,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceUpdateInput,
 )
-from server.knowledge.app import slack_sources, source_sync, source_sync_slack
+from server.knowledge.app import slack_sources, source_sync_slack
 from server.knowledge.app import sources as app
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.sources import SLACK_FOLLOW_MIGRATION, KnowledgeSource
@@ -38,6 +38,7 @@ from tests.unit.test_knowledge_source_slack import (
     _detail,
     _notice,
     _ran,
+    _record,
     _refusal,
     _stored,
     _turn,
@@ -185,19 +186,6 @@ def test_removing_the_follow_item_opens_no_gate(
     assert (detail["follow_pending_count"], detail["follow_pending_oldest"]) == (0, {})
 
 
-def _record(
-    world: _World,
-    src: KnowledgeSource,
-    read: dict[str, str],
-    result: Any,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Record `result`, a turn of `src` that started from the sync state `read`, as the
-    sync records a turn (`_write_state`)."""
-    monkeypatch.setattr(source_sync, "store", world.store)
-    asyncio.run(source_sync._write_state(src, read, result))
-
-
 def _removed_during_a_turn(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -239,8 +227,7 @@ def test_the_next_turn_clears_a_waiting_count_an_earlier_build_wrote_back(
     state = world.store.states["eng-slack"]
     state["detail"] = json.dumps(_detail(world) | result.kind_state)
     assert _detail(world)["follow_pending_count"] == 1
-    src = _stored(world)
-    _record(world, src, state, _ran(world, src, monkeypatch), monkeypatch)
+    _turn(world, _stored(world), monkeypatch)
     detail = _detail(world)
     assert (detail["follow_pending_count"], detail["follow_pending_oldest"]) == (0, {})
 
