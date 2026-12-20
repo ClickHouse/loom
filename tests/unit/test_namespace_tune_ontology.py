@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -26,7 +25,6 @@ from server.identity.api.models_namespace_tune import NamespaceTuneInput, Namesp
 from server.identity.app import namespace_tune as tune
 from server.identity.app import namespace_tune_ontology as onto
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
-from server.identity.store import ontology as ontology_store
 from server.observability.budget_shape import current_budget_shape
 from server.observability.genai import current_stage
 from server.settings import settings
@@ -69,20 +67,12 @@ class World:
         self.cited: list[list[Any]] = []
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        # The stored rows under the real namespace.list_ontology, which adds the seed
-        # relations the namespace does not register itself.
-        async def stored(org: str, ns: str, *, kind: str | None, status: str | None) -> Any:
-            assert status is None  # every status: a rejected name is not drafted again
+        async def listed(inp: Any) -> Any:
+            assert inp.status is None  # every status: a rejected name is not drafted again
+            # The namespace's own entries: the drafts add the seed relations' names.
+            assert inp.origin == "namespace"
             self.reads.append("ontology")
-            return [
-                {
-                    "kind": e.kind,
-                    "name": e.name,
-                    "status": e.status,
-                    "updated_at": datetime(2026, 1, 1),
-                }
-                for e in self.entries
-            ]
+            return SimpleNamespace(entries=self.entries)
 
         async def verbs(*a: Any, **k: Any) -> Any:
             self.reads.append("verbs")
@@ -143,7 +133,7 @@ class World:
                 await asyncio.sleep(world.delay_s)
                 return SimpleNamespace(text=json.dumps(world.reply), stop_reason=world.stop_reason)
 
-        monkeypatch.setattr(ontology_store, "read_entries", stored)
+        monkeypatch.setattr(onto, "handle_namespace_list_ontology", listed)
         monkeypatch.setattr(onto.store, "relation_verbs", verbs)
         monkeypatch.setattr(onto.store, "row_identities", identities)
         monkeypatch.setattr(onto.store, "extraction_writers", writers)

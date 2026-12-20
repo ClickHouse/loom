@@ -29,10 +29,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from server.core.llm_free import reads_llm_free
-from server.identity.api.models_namespace_catalog import (
-    NamespaceListOntologyInput,
-    _OntologyEntry,
-)
+from server.identity.api.models_namespace_catalog import NamespaceListOntologyInput
 from server.identity.api.models_namespace_tune import (
     NamespaceTuneOutput,
     TuneApply,
@@ -50,6 +47,7 @@ from server.identity.app.namespace_tune import (
     memories_phrase,
     proposal_id,
 )
+from server.identity.domain import relations
 from server.identity.store import namespace_tune as store
 from server.llm.traits import is_complete_stop
 from server.memory.app.finding_evidence import IDENTITY
@@ -165,13 +163,17 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     listed = await run.guarded(
         "ontology",
         lambda: handle_namespace_list_ontology(
-            NamespaceListOntologyInput(org=i.org, namespace=i.namespace, status=None)
+            NamespaceListOntologyInput(
+                org=i.org, namespace=i.namespace, status=None, origin="namespace"
+            )
         ),
         None,
     )
     if listed is None:
         return []
-    taken = {(e.kind, spelled) for e in listed.entries for spelled in _spelled(e)}
+    taken = {(e.kind, spelled) for e in listed.entries for spelled in _spelled(e.kind, e.name)}
+    # A seed relation's own name: a rejected draft of it would retire the relation for links.
+    taken |= {("relation_verb", d.name) for d in relations.seed()}
     drafts = await _verb_drafts(run, taken)
     if i.draft_entity_types:
         accepted = [
@@ -198,21 +200,15 @@ async def _extraction_agents(run: TuneRun) -> tuple[list[str], int | None]:
     return [str(r["agent"]) for r in writers], int(writers[0]["total"]) if writers else 0
 
 
-def _spelled(e: _OntologyEntry) -> set[str]:
-    """The forms of an entry's name a draft is blocked in. The namespace's own entry blocks
-    every form a draft can spell it in: a verb as written, as a point write stores it and as
-    extraction stores it, which stems it twice (`founded_by` is `found_by` and then
-    `find_by`); a type as its words (`Billing Service` and `billing_service` are both
-    `billing service`). A seed relation the namespace stores no entry of blocks only its own
-    name: an entry of that name replaces the seed, so a rejected draft of it would retire
-    the relation for links, while an entry of a stemmed form (`block` for `blocks`) leaves
-    the relation as it is."""
-    if e.origin == "seed":
-        return {e.name}
-    if e.kind != "relation_verb":
-        return {_words(e.name)}
-    once = lemma_relation(e.name)
-    return {canonical_relation(e.name).verb, once, lemma_relation(once)}
+def _spelled(kind: str, name: str) -> set[str]:
+    """A registered name in every form a draft can spell it: a verb as written, as a point
+    write stores it and as extraction stores it, which stems it twice (`founded_by` is
+    `found_by` and then `find_by`); a type as its words (`Billing Service` and
+    `billing_service` are both `billing service`)."""
+    if kind != "relation_verb":
+        return {_words(name)}
+    once = lemma_relation(name)
+    return {canonical_relation(name).verb, once, lemma_relation(once)}
 
 
 async def _verb_drafts(run: TuneRun, taken: set[tuple[str, str]]) -> list[TuneProposal]:

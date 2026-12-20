@@ -2091,8 +2091,8 @@ for entity type drafts when an admin presses its **Draft entity types**.
   (`managed by` is stored as `manag_by`). A point write stems a verb once and extraction
   twice (`founded by` is `found_by` from a point write and `find_by` from extraction), so
   a registered name blocks the draft of each form: a registered `founded_by` keeps both
-  `found_by` and `find_by` from being drafted. A seed relation's own name is not drafted,
-  so `member_of` is not: rejecting it would retire the seed relation for links. Extraction
+  `found_by` and `find_by` from being drafted. A seed relation's own name, such as
+  `member_of`, is not drafted: rejecting it would retire the relation for links. Extraction
   reads only the namespace's own entries, so `member_of` joins its accepted verbs once
   registered with `namespace.register_ontology`. While the namespace holds no entry of a
   seed's name, a form triples store the seed in, such as `block` for `blocks`, is drafted,
