@@ -26,6 +26,10 @@ STAMPED_SITES = {
         "the memory index's fill: copies each search document's stamps into the index "
         "row of the same (org, namespace)"
     ),
+    ("server/memory/store/redaction.py", "<module>"): (
+        "a head's missing history row: copies its stamps from the head row of the same "
+        "(org, namespace), as memory_versions_mv does"
+    ),
     ("server/knowledge/store/chunks.py", "copy_revision"): (
         "knowledge.move's copy into another namespace: its REPLACE sets the target's stamps"
     ),

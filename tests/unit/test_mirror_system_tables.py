@@ -67,7 +67,7 @@ SITES = {
     "server/memory/store/pg_shared.py::_delete_counted": "the shared copies and their vectors",
     "server/storage/retention_overrides.py::compute_alters": "retention targets, no mirror",
     "server/storage/retention_overrides.py::installed_ttl": "retention targets, no mirror",
-    "server/storage/retention_overrides.py::apply": "retention targets, no mirror",
+    "server/storage/retention_overrides.py::_install": "retention targets, no mirror",
     "server/tracker/app/onboarding.py::_read_one_row_each_mapped": "a team's mapped tables",
     "server/tracker/store/github_feed.py::item_view": "the GitHub feed tables",
 }
