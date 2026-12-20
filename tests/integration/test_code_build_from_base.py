@@ -1170,7 +1170,10 @@ async def test_a_queue_that_starts_with_files_the_drain_skips_is_drained_before_
 
     repo, entries, work = env
     base, seeded = entries["base"], entries["seeded"]
-    extra = {"src/aa1.py": b"def aa1():\n    return 1\n", "src/aa2.py": b"def aa2():\n    return 2\n"}
+    extra = {
+        "src/aa1.py": b"def aa1():\n    return 1\n",
+        "src/aa2.py": b"def aa2():\n    return 2\n",
+    }
     main_sha = _commit(work, {**_BASE, **extra})
     _git(work, "checkout", "-q", "-b", "feat")
     feat_sha = _commit(work, _BRANCH, gone=(*_GONE, *extra))
