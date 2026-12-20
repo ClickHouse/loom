@@ -90,15 +90,18 @@ def test_the_jvm_toolchain_in_the_image_has_its_notices(notices: Path) -> None:
 def test_the_reranker_the_image_carries_has_its_notice(notices: Path) -> None:
     """The image's `local-models` stage fetches each reranker it carries; a new one needs
     an entry of its own."""
-    from server.settings.catalog import LOCAL_RERANK_MODELS
+    from server.settings.catalog import DEFAULT_LOCAL_RERANK_MODEL, LOCAL_RERANK_MODELS
 
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    assert re.findall(r"local_models fetch-reranker ([\w-]+)", dockerfile) == ["minilm-l6"]
+    # the image carries the default, whatever it is named
+    assert re.findall(r"local_models fetch-reranker ([\w-]+)", dockerfile) == [
+        DEFAULT_LOCAL_RERANK_MODEL
+    ]
     entry = _notice_entry(
-        notices.read_text(encoding="utf-8"), "MS MARCO MiniLM-L6 cross-encoder reranking model"
+        notices.read_text(encoding="utf-8"), "Jina Reranker v1 Tiny English reranking model"
     )
-    assert "Files: /app/models/rerank/minilm-l6/<revision>/ in the server image" in entry
-    assert LOCAL_RERANK_MODELS["minilm-l6"] in entry  # the conversion fastembed fetches
+    assert "Files: /app/models/rerank/jina-v1-tiny/<revision>/ in the server image" in entry
+    assert LOCAL_RERANK_MODELS["jina-v1-tiny"] in entry  # the repository fastembed fetches
     assert "License: Apache License 2.0" in entry
     assert "server/embedding/local_models.py" in entry
 

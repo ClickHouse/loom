@@ -151,7 +151,7 @@ class WorklistEntry(BaseModel):
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction` or `task`.
+    # `correction`, `task` or `channel` (its key is the Slack source).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

@@ -22,7 +22,8 @@ in the same loop turn, so their starts differ by less than 50 ms. Each leg then:
 - runs under its own deadline, the request's cut less a cancel window for a ClickHouse
   leg, inside a span named after its operation (`live <operation>`, `live search
   <source>`) whose `traceparent` the runner sends upstream, and inside the upstream budget
-  scope of its credential (`budget_scope`), which every call the runner sends draws from:
+  scope of its credential (`budget_scope`), at the limits an admin declared for its
+  source (`Leg.declared`), which every call the runner sends draws from:
   a budget that refuses reads `rate_limited` with the wait, a budget store that cannot
   answer reads `unavailable`, and neither sends anything;
 - runs once more after a transient failure, a runner's or a dropped connection under
@@ -53,7 +54,7 @@ import math
 import secrets
 import time
 from collections import deque
-from collections.abc import Callable, Coroutine, Iterator, Sequence
+from collections.abc import Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -80,6 +81,7 @@ from server.core.logging_config import request_id_var
 from server.core.read_envelope import LegState
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
+from server.core.upstream_budget import Declared
 from server.live.app import registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import digests, outcomes
@@ -320,10 +322,12 @@ def budget_scope(
     deadline: float,
     credential_id: str = "",
     upstream: str = "",
+    declared: Mapping[str, Declared] | None = None,
 ) -> Iterator[upstream_draw.DrawScope]:
     """The upstream budget scope that the calls of a leg on `reg`, and the renewal of its
-    hits, draw in (`budget_prefix`): the `live` class as `principal`, waiting out one
-    refusal for `upstream_draw.LIVE_WAIT_S` at most and none past `deadline`."""
+    hits, draw in (`budget_prefix`): the `live` class as `principal`, at the limits an
+    admin declared for that budget (`declared`), waiting out one refusal for
+    `upstream_draw.LIVE_WAIT_S` at most and none past `deadline`."""
     credential, kind = budget_prefix(reg, credential_id=credential_id, upstream=upstream)
     with upstream_draw.scope(
         reg.org,
@@ -331,6 +335,7 @@ def budget_scope(
         credential_id=credential,
         upstream=kind,
         principal=principal,
+        declared=declared,
         deadline=deadline,
         max_wait_s=upstream_draw.LIVE_WAIT_S,
     ) as s:
@@ -714,6 +719,7 @@ async def _attempt(leg: Leg, ctx: LegContext, breaker: SourceCircuit) -> _Outcom
             deadline=ctx.deadline,
             credential_id=leg.credential_id,
             upstream=leg.upstream,
+            declared=leg.declared,
         ) as budget,
     ):
         for attempt in (0, 1):

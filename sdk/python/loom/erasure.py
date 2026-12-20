@@ -52,34 +52,32 @@ def speaker_request_from_preview(
     the shape `loom erasure speaker preview --save` writes (extra keys ignored); of the
     request only `identifiers` is read. `keep_titles` holds NS/ADDRESS tokens of titles
     the erasure keeps; every other title it may rewrite is rewritten (a Slack channel's
-    name is never sent: Slack owns it). The scope names the namespaces the answer
-    checked, never those it left unchecked, and each listed document with the names
-    selected in it ([] leaves it out). `report_id` names the removal request the erasure
-    answers: the erasure takes it and resolves it when it finishes. ValueError for a token
-    that names no title of the preview, before anything is sent."""
+    name is never sent: Slack owns it). The scope names the preview (`preview_id`, whose
+    record the server keeps for 90 days) and the namespaces the answer checked, never
+    those it left unchecked; its selection holds only the edits, each listed document
+    whose selected names are not all its matched names ([] leaves it out), so the body
+    never grows with the person's documents. `report_id` names the removal request the
+    erasure answers: the erasure takes it and resolves it when it finishes. ValueError for
+    a token that names no title of the preview, before anything is sent."""
     request = preview.get("request") or {}
     answer = preview.get("answer") or {}
     given = request.get("identifiers") or {}
     identifiers = {k: _added(list(given.get(k) or []), []) for k in _IDENTIFIER_KEYS}
     namespaces: list[str] = []
     selection: dict[str, dict[str, list[str]]] = {}
-    preview_turns: dict[str, dict[str, list[str]]] = {}
     titles: dict[str, dict[str, str]] = {}
     listed: set[str] = set()
     for block in answer.get("namespaces") or []:
         ns = str(block["namespace"])
         namespaces.append(ns)
-        # Every namespace answered, documents or not: the preview's hash covers each.
-        selection[ns], preview_turns[ns] = {}, {}
         for r in block.get("resolved") or []:
             identifiers["slack_user_ids"] = _added(
                 identifiers["slack_user_ids"], list(r.get("member_ids") or [])
             )
         for d in block.get("documents") or []:
             names = list(d.get("selected_names") or [])
-            selection[ns][d["source_uri"]] = names
-            if names:
-                preview_turns[ns][d["source_uri"]] = list(d.get("turn_sha256s") or [])
+            if set(names) != set(d.get("matched_names") or []):
+                selection.setdefault(ns, {})[d["source_uri"]] = names
         for t in block.get("titles_naming") or []:
             token = f"{ns}/{t['source_uri']}"
             listed.add(token)
@@ -90,10 +88,10 @@ def speaker_request_from_preview(
         if token not in listed:
             raise ValueError(f"keep_titles names no title of this preview: {token}")
     scope = {
+        "preview_id": str(answer.get("preview_id") or ""),
         "namespaces": namespaces,
         "identifiers": identifiers,
         "selection": selection,
-        "preview_turns": preview_turns,
         "titles": titles,
         "include_naming_decisions": include_naming_decisions,
         "retitle_later": retitle_later,
@@ -265,8 +263,12 @@ class ErasureClient:
         """Preview one person's words in meetings and chats: the documents and turns that
         match, what could not be checked, names they may appear under, titles naming
         them, documents on legal hold, and the decisions that quote or name them.
-        `["*"]` searches every namespace with meetings or chats (org admin). Writes
-        nothing but an audit row with hashed identifiers."""
+        `["*"]` searches every namespace with meetings or chats (org admin); past the
+        setting `erasure_preview_org_max_namespaces` it is refused 422
+        `preview_org_too_large`, so name the namespaces, 500 a call. Changes nothing in
+        the sources: it writes an audit row with hashed identifiers and its record
+        (addresses and hashes, kept 90 days), and answers the record's `preview_id`,
+        which `speaker_request_from_preview` puts in the erasure request."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespaces": list(namespaces),

@@ -29,6 +29,9 @@ STAMPED_SITES = {
     ("server/knowledge/store/chunks.py", "copy_revision"): (
         "knowledge.move's copy into another namespace: its REPLACE sets the target's stamps"
     ),
+    ("server/knowledge/store/chunks.py", "copy_revisions"): (
+        "a tag rewrite's copy within the namespace: its REPLACE sets the namespace's stamps"
+    ),
 }
 
 # Statements whose target table is computed, by (file, function): what they reach.

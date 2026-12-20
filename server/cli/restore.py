@@ -429,6 +429,18 @@ async def _source_requests(after: datetime, *, apply: bool, ch: Any, steps: list
     print(f"  sources changed since {after.isoformat()}, {verb}: {step.rows}")
 
 
+async def _records(after: datetime, *, apply: bool, ch: Any, steps: list[StepTime]) -> None:
+    """After the erasures, the record projection's active keyed records made the heads
+    over the keys written since `after`; the dry run counts them."""
+    from server.memory.app import records_boot
+
+    with _timed(steps, "records") as step:
+        sent, closed = await records_boot.reconcile_after_restore(after, apply=apply, ch=ch)
+        step.rows = sent + closed
+    verbs = ("sent again", "closed") if apply else ("to send again", "to close")
+    print(f"  record heads {verbs[0]}: {sent}; projection records {verbs[1]}: {closed}")
+
+
 async def _reassert_latch(ch: Any, steps: list[StepTime]) -> None:
     """A Postgres restore takes back a knowledge mirror latch set after its point
     (`server.knowledge.app.latch_boot`)."""
@@ -472,6 +484,7 @@ async def _reconcile(
             failed = await _private_sources(ch, apply=False, restored=store)
         if store == "postgres" and not failed:
             await _source_requests(after, apply=False, ch=ch, steps=steps)
+        await _records(after, apply=False, ch=ch, steps=steps)
         return failed
     from server.code.app.index import repo_registry
 
@@ -508,20 +521,12 @@ async def _reconcile(
         [*erasures, *still_open], point, steps
     ):
         return 1
-    failed = await _erasures(store, point, erasures, still_open, steps)
+    failed = await _erasures(ch, store, point, erasures, still_open, steps)
     failed += await _index_reset(steps)
     if store == "clickhouse":
         # After the erasures: a row republished before one ran would be deleted with it.
-        with _timed(steps, "republish") as step:
-            sent = await restore_reconcile.republish(after, ch)
-            step.rows = sent.rows
-            print(
-                f"  republished: {sent.rows} memory rows; older vectors retired under "
-                f"{sent.retired} heads that serve no search document"
-            )
-        with _timed(steps, "publish") as step:
-            step.rows = await knowledge_reconcile.publish_held()
-            print(f"  published: {step.rows} knowledge documents")
+        await _republish(after, ch, steps)
+    await _records(after, apply=True, ch=ch, steps=steps)
     with _timed(steps, "redactions") as step:
         step.rows = len(redactions)
         for entry in redactions:
@@ -543,6 +548,24 @@ async def _reconcile(
     return max(shared, offloads, conversations)
 
 
+async def _republish(after: datetime, ch: Any, steps: list[StepTime]) -> None:
+    """After a ClickHouse restore: the memory rows committed since `after` published
+    again, then the knowledge documents held for publication."""
+    from server.knowledge.app import restore_reconcile as knowledge_reconcile
+    from server.memory.app import restore_reconcile
+
+    with _timed(steps, "republish") as step:
+        sent = await restore_reconcile.republish(after, ch)
+        step.rows = sent.rows
+        print(
+            f"  republished: {sent.rows} memory rows; older vectors retired under "
+            f"{sent.retired} heads that serve no search document"
+        )
+    with _timed(steps, "publish") as step:
+        step.rows = await knowledge_reconcile.publish_held()
+        print(f"  published: {step.rows} knowledge documents")
+
+
 async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
     """A deleted org's rows the restore brought back: in a cell, its deletion runs its
     ClickHouse delete again at the next org_delete pass."""
@@ -561,7 +584,9 @@ async def _reopen_org_deletions(point: datetime, steps: list[StepTime]) -> None:
 
 async def _access_heads(ch: Any, steps: list[StepTime]) -> None:
     """The namespace registry's mirror rebuilt from its head, then the grants', groups' and
-    collection tree's heads copied again where the restore undid their copies."""
+    collection tree's heads copied again where the restore undid their copies. After a
+    Postgres restore the mirror is rebuilt again once the erasures ran, when it is owed a
+    delivery (`_land_namespaces_mirror`)."""
     await _rebuild_namespaces_mirror(ch, steps)
     await _copy_access_heads(ch, steps)
 
@@ -577,6 +602,21 @@ async def _rebuild_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
         await mode_steps.run_once(COPY_NAMESPACES, pg_registry.copy_step(ch))
         step.rows = await pg_registry.rebuild_mirror(ch)
     print(f"  namespaces mirror: rebuilt from the Postgres head ({step.rows} rows)")
+
+
+async def _land_namespaces_mirror(ch: Any, steps: list[StepTime]) -> None:
+    """After a Postgres restore, once the erasures ran: the registry's mirror rebuilt from
+    its head again when it is owed a delivery, parked or not. A replayed user erasure
+    rewrites registry rows (the user's personal collection, the collections they made) and
+    only a sender lands their mirror rows. A reconcile of a stopped deployment runs beside
+    no sender, so that run ends with the mirror equal to the head. It runs whatever an
+    erasure did; with `--allow-live`, beside live processes, it runs as the first rebuild
+    does, with that rebuild's exposure to a registry write committed while it runs."""
+    from server.core import pg_mirrors, pg_registry
+
+    backlog = await pg_mirrors.backlog(pg_registry.TABLE)
+    if backlog.owed or backlog.parked:
+        await _rebuild_namespaces_mirror(ch, steps)
 
 
 async def _code_repos_mirror(ch: Any, steps: list[StepTime]) -> None:
@@ -642,6 +682,7 @@ async def _copy_access_heads(ch: Any, steps: list[StepTime]) -> None:
 
 
 async def _erasures(
+    ch: Any,
     store: Restored,
     point: datetime,
     erasures: list[dict[str, Any]],
@@ -650,7 +691,8 @@ async def _erasures(
 ) -> int:
     """The completed erasures run again, then the open ones left to the recovery worker:
     how many did not complete. An entry whose run raises is counted and the rest run:
-    the republication runs whatever an erasure did."""
+    the republication runs whatever an erasure did. After a Postgres restore the registry's
+    mirror then takes the deliveries the replays owe it (`_land_namespaces_mirror`)."""
     from server.erasure.app import replay as erasure_replay
     from server.erasure.store.steps_pg import threads_copy_unchecked
 
@@ -666,6 +708,8 @@ async def _erasures(
         step.rows = len(still_open)
         for entry in still_open:
             failed += await _run_entry(erasure_replay.requeue(entry, store, point)) == "failed"
+    if store == "postgres":
+        await _land_namespaces_mirror(ch, steps)
     return failed
 
 

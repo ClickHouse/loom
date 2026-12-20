@@ -150,11 +150,13 @@ _SKIP_OPS = {
     "knowledge.source.worker_assign",
     # Writes: a claim is answered by assignment alone, a commit needs the writer role
     # and then the assignment; their gates are driven in
-    # tests/integration/test_source_worker_turn_ch.py, and as tenant B in
+    # tests/integration/test_source_worker_turn_ch.py, renew's in
+    # tests/integration/test_source_worker_budget.py, and as tenant B in
     # test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy.
     "knowledge.source.worker.claim",
     "knowledge.source.worker.commit",
     "knowledge.source.worker.put",
+    "knowledge.source.worker.renew",
     "knowledge.source.worker.stored",
     "procedure.add",
     "procedure.record_run",
@@ -7473,6 +7475,7 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
             ("knowledge.get", {**at, "source_uri": uri}),
             ("knowledge.source.worker.stored", mine),
             ("knowledge.source.worker.commit", {**mine, "seq": 2}),
+            ("knowledge.source.worker.renew", {**mine, "budget_want_rps": 1.0}),
         ):
             r = _post(control_plane_url, tokens[who], op, body)
             assert r.status_code == 403, f"{who} {op}: {r.status_code} {r.text[:200]}"
@@ -10974,6 +10977,127 @@ async def test_a_mirrored_copy_is_read_at_no_past_time(control_plane_url, mint_t
     nothing_then(outsider, "never admitted")
 
 
+async def test_a_copy_s_origin_reaches_only_a_caller_its_access_list_admits(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a search hit's `synced_from` tells a caller who may not read the copy
+    where it came from: a viewer of the namespace the copy's access list leaves out gets no
+    hit and no trace of the copy or its host document (the namespace's coverage names its
+    sources to every viewer of it), and a reader of another namespace of the org,
+    searching every namespace it reads, sees not even the source's name. The control:
+    the person the list admits gets the hit with the source's name and kind, on a server
+    that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org = unique_org("leak-origin")
+    ns, other = f"team-{uuid.uuid4().hex[:6]}", f"lab-{uuid.uuid4().hex[:6]}"
+    nonce = _canary()
+    board = f"board{nonce}"
+    text = f"{nonce} minutes of the harbour board"
+    meta = {"source_kind": "gdrive", "source_name": board, "source_document_id": "file-1"}
+    async with process_stores(control_plane_url):
+        await _mirrored_copy.install(
+            org,
+            ns,
+            text,
+            AccessList(owner="source-owner"),
+            name=board,
+            actor=SYNC_WORKER_ACTOR,
+            metadata=meta,
+            source_class="imported",
+        )
+
+    def person(subject: str, *namespaces: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=list(namespaces),
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def search(token: str, namespace: str) -> httpx.Response:
+        body = {"org": org, "namespace": namespace, "query": text, "namespace_scope": "all_mine"}
+        r = _post(control_plane_url, token, "knowledge.search", body)
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    owner = search(person("source-owner", ns), ns).json()
+    (hit,) = [h for h in owner["results"] if nonce in h["content"]]
+    assert (hit["synced_from"]["name"], hit["synced_from"]["kind"]) == (board, "gdrive")
+    outsider = search(person("outsider", ns), ns)
+    assert outsider.json()["results"] == [], outsider.text[:300]
+    assert nonce not in outsider.text.replace(board, "") and "file-1" not in outsider.text
+    elsewhere = search(person("lab-reader", other), other)
+    assert elsewhere.json()["results"] == [], elsewhere.text[:300]
+    assert board not in elsewhere.text and "file-1" not in elsewhere.text
+
+
+async def test_a_chat_hit_names_no_author_outside_the_passage_it_cites(
+    control_plane_url, mint_test_token
+) -> None:
+    """Fails when a hit of a long thread names, in `locator.authors`, the author of a
+    message the hit's own text does not hold: every hit names exactly the authors of the
+    messages its text range shares a character with, in order, and counts them."""
+    from server.knowledge.domain import slack
+    from tests.integration import _speakers
+
+    org, ns = unique_org("leak-authors"), f"chat-{uuid.uuid4().hex[:6]}"
+    members = {f"U{n:04d}MEMB": slack.Person(f"U{n:04d}MEMB", f"Member {n}") for n in range(4)}
+    start = datetime(2031, 3, 2, 9, 0, tzinfo=UTC)
+    ts = slack.ts_of(start)
+    words = "the pallet lane audit waits for the corrected labels before anyone picks " * 6
+    messages = [
+        {
+            "type": "message",
+            "ts": slack.ts_of(start + timedelta(minutes=n)),
+            "thread_ts": ts,
+            "user": list(members)[n % len(members)],
+            "text": f"message {n}: {words}",
+        }
+        for n in range(30)
+    ]
+    async with _in_process.stores():
+        uri = await _speakers.rendered_thread(
+            _speakers.source(org, ns, "chat", "slack"),
+            messages,
+            members,
+            team="T0123ABCD",
+            channel="C0123ABCD",
+            channel_name="ops",
+        )
+    viewer = str(mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="vic"))
+    at = {"org": org, "namespace": ns}
+    page = {**at, "source_uri": uri, "include_turns": True}
+    got = _post(control_plane_url, viewer, "knowledge.get", page)
+    assert got.status_code == 200, got.text[:300]
+    turns = got.json()["discussion"]["turns"]
+    assert len(turns) == len(messages)
+    body = {**at, "query": "pallet lane audit", "search_mode": "lexical", "top_k": 20}
+    body["collapse_sections"] = False  # every chunk of the thread, not one per section
+    found = _post(
+        control_plane_url, viewer, "knowledge.search", {**body, "namespace_scope": "this"}
+    )
+    assert found.status_code == 200, found.text[:300]
+    hits = [h for h in found.json()["results"] if h["source_uri"] == uri]
+    assert len(hits) > 1, "the thread is long enough for more than one chunk"
+    for hit in hits:
+        span = hit["text_range"]
+        cited = [
+            t["speaker"]
+            for t in turns
+            if t["char_start"] < span["char_end"] and t["char_end"] > span["char_start"]
+        ]
+        assert [a["name"] for a in hit["locator"]["authors"]] == cited[:20]
+        assert hit["locator"]["authors_total"] == len(cited)
+
+
 def _verified_address(ch_client: Any, org: str, email: str) -> None:
     """Seed `email` as a member's verified address: the one an access list's addresses
     and a group's members are matched on."""
@@ -14252,6 +14376,128 @@ def test_the_owner_a_first_write_named_sets_it_up_from_a_session_that_names_it_n
     assert r.status_code == 403, r.text[:300]
 
 
+async def test_knowledge_catalog_of_a_mirrored_namespace_out_of_reach_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """Namespace A holds a mirrored source whose catalogue rows, in A's mirror, count an
+    item under an access list naming member m. The viewer of namespace B names A among
+    its extra namespaces. Fails when the answer differs from the one naming a namespace
+    nobody has, or names A, the source, its mirror or the item; m, who reads A and whom
+    the list admits, is shown the item with its count (the positive control)."""
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from server.knowledge.domain.catalog_card import access_digest
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.knowledge.store import catalog as store
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-catalog"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"cat-a-{tag}", f"cat-b-{tag}", f"cat-x-{tag}"
+    member, item_name = f"member-{tag}@example.com", _canary()
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org,
+            ns_a,
+            "a private plan",
+            AccessList(owner=member),
+            name=f"private-{tag}",
+            actor=SYNC_WORKER_ACTOR,
+        )
+        at = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=1)
+        access = to_json(AccessList(owner=member))
+        when = at.isoformat()
+        clock = {"at": when, "bound_s": 3600, "state": "current"}
+
+        def row(kind: Any, **columns: Any) -> Any:
+            return store.stat_row(
+                org,
+                copy.mirror,
+                copy.source,
+                home_namespace=ns_a,
+                source_name=f"private-{tag}",
+                kind=kind,
+                computed_at=at,
+                **columns,
+            )
+
+        await store.write_stats(
+            [
+                row(
+                    "item",
+                    item_key="channel:p",
+                    item_name=item_name,
+                    item_private=True,
+                    confirmation="confirmed",
+                    listing_state="fresh",
+                    content_state="current",
+                ),
+                row(
+                    "count",
+                    item_key="channel:p",
+                    access_json=access,
+                    access_digest=access_digest(access, mirrored=True),
+                    documents=4,
+                    oldest_at=at,
+                    newest_at=at,
+                ),
+                row(
+                    "clocks",
+                    body=json.dumps(
+                        {
+                            "clocks": {
+                                n: clock
+                                for n in ("content", "permissions", "discoverability", "deletion")
+                            },
+                            "items": {"at": when, "digest": "i"},
+                            "counts": {"read_at": when, "mark": "1:1", "at": when, "digest": "c"},
+                        }
+                    ),
+                ),
+            ]
+        )
+
+    def person(subject: str, ns: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    # Positive control: m reads A and its list admits m.
+    seen = _post(
+        control_plane_url,
+        person(member, ns_a),
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_a},
+    )
+    assert seen.status_code == 200, seen.text[:300]
+    [card] = seen.json()["sources"]
+    assert [(i["name"], i["documents"]) for i in card["items"]] == [(item_name, 4)], seen.text[:300]
+
+    viewer_b = person(f"viewer-{tag}@example.com", ns_b)
+    theirs = _post(
+        control_plane_url,
+        viewer_b,
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_b, "namespaces": [ns_a]},
+    )
+    absent = _post(
+        control_plane_url,
+        viewer_b,
+        "knowledge.catalog",
+        {"org": org, "namespace": ns_b, "namespaces": [nobody]},
+    )
+    assert theirs.status_code == absent.status_code == 200, theirs.text[:300]
+    assert theirs.json() == absent.json()
+    for trace in (ns_a, copy.mirror, copy.source, f"private-{tag}", item_name):
+        assert trace not in theirs.text, trace
+
+
 def test_knowledge_source_import_archive_out_of_reach_answers_as_missing(
     control_plane_url, mint_test_token
 ) -> None:
@@ -14389,3 +14635,152 @@ def test_a_keyed_write_replays_only_to_the_caller_that_sent_it(
     other = send(ben)
     assert other.status_code == 200, other.text[:300]
     assert not replayed(other) and not other.json().get("idempotent_replay"), other.text[:300]
+
+
+@dataclasses.dataclass
+class _PlacedRepo:
+    org: str
+    code_ns: str
+    col: str  # the collection the repository's documents are written into
+    uri: str  # a document of the repository there
+    nonce: str  # in that document's text
+    owner: str  # the person who created the collection, its admin
+
+    def owner_token(self, mint: Any) -> str:
+        return mint(
+            org=self.org,
+            namespaces=[self.code_ns, self.col],
+            roles=["admin"],
+            subject=self.owner,
+            is_service_account=False,
+        )
+
+
+@pytest.fixture
+def placed_repo(control_plane_url: str, mint_test_token) -> typing.Iterator[_PlacedRepo]:
+    """A repository of a fresh org, open to its readers, whose documents option names a
+    collection its owner created, with a document of the repository there and the head row
+    a pass leaves with the documents in the collection; its row is made inactive
+    afterwards."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repo_documents as docs
+    from server.code.domain.index.remote import repo_tag
+    from server.code.store.index import CodeRepo
+
+    tag = uuid.uuid4().hex[:8]
+    org, code_ns, name = unique_org("leak-placed"), f"code-placed-{tag}", f"acme/placed-{tag}"
+    col, nonce = f"col-placed-{tag}", _canary()
+    rid = repo_tag(repo_registry.remote_for(name)).removeprefix("repo:")
+    head = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=name,
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="leakage-suite",
+        )
+        await CodeRepo().set_state(org, code_ns, "git_head", head)
+
+    async def brought() -> None:
+        row = docs.Brought(head=head, count=1, repo_id=rid, namespace=col, dated=True)
+        await CodeRepo().set_state(org, code_ns, docs.HEAD_KEY, row.head, detail=row.detail())
+
+    async def unregister() -> None:
+        await CodeRepo().deactivate_code_repo(org, code_ns)
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+    placed_at = _PlacedRepo(org, code_ns, col, "", nonce, f"owner-{tag}@example.com")
+    owner = placed_at.owner_token(mint_test_token)
+    made = _post(control_plane_url, owner, "collection.create", {"org": org, "namespace": col})
+    assert made.status_code == 200, made.text[:300]
+    body = {"org": org, "namespace": code_ns, "enabled": True, "collection": col}
+    placed = _post(control_plane_url, owner, "code.repo.set_documents", body)
+    assert placed.status_code == 200 and placed.json()["collection"] == col, placed.text[:300]
+    uri = docs.address(rid, f"docs/{tag}.md")
+    doc = {"org": org, "namespace": col, "agent": "owner", "source_uri": uri, "title": "Guide"}
+    added = _post(
+        control_plane_url,
+        owner,
+        "knowledge.add",
+        {**doc, "content": f"# Guide\n\nRotate the key: {nonce}\n", "tags": [f"repo:{rid}"]},
+    )
+    assert added.status_code == 200, added.text[:300]
+    _in_process.run(brought)
+    yield dataclasses.replace(placed_at, uri=uri)
+    _in_process.run(unregister)
+
+
+def test_a_reader_of_the_repository_learns_nothing_of_a_collection_it_does_not_read(
+    control_plane_url: str, placed_repo: _PlacedRepo, mint_test_token
+) -> None:
+    """A reader of the repository who is no member of the collection its documents are in
+    is told neither the collection's name nor its count by `code.repos`, and finds none of
+    its documents with `knowledge.search` or `knowledge.get`; the owner, a positive
+    control, is told and finds them."""
+    p, base = placed_repo, control_plane_url
+    owner = p.owner_token(mint_test_token)
+    reader = mint_test_token(org=p.org, namespaces=[p.code_ns], roles=["viewer"], subject="reader")
+
+    def documents(token: str) -> tuple[dict[str, Any], str]:
+        r = _post(base, token, "code.repos", {"org": p.org})
+        assert r.status_code == 200, r.text[:300]
+        (row,) = [row for row in r.json()["repos"] if row["namespace"] == p.code_ns]
+        return row["documents"], r.text
+
+    shown, _ = documents(owner)
+    assert (shown["collection"], shown["namespace"], shown["count"]) == (p.col, p.col, 1)
+    hidden, text = documents(reader)
+    assert (hidden["collection"], hidden["namespace"], hidden["count"]) == ("", "", 0)
+    assert p.col not in text and p.nonce not in text
+
+    found = {"org": p.org, "namespace": p.col, "agent": "a", "query": p.nonce, "top_k": 5}
+    hit = _post(base, owner, "knowledge.search", found)
+    assert hit.status_code == 200 and p.nonce in hit.text, hit.text[:300]
+    for op, body in (
+        ("knowledge.search", found),
+        ("knowledge.search", {**found, "namespace": p.code_ns, "namespaces": [p.col]}),
+        ("knowledge.get", {"org": p.org, "namespace": p.col, "source_uri": p.uri}),
+    ):
+        r = _post(base, reader, op, body)
+        assert r.status_code in (200, 403, 404), (op, r.status_code, r.text[:300])
+        assert p.nonce not in r.text and p.uri not in r.text, (op, r.text[:300])
+
+
+def test_a_maintainer_not_admin_of_the_collection_is_answered_as_for_a_missing_one(
+    control_plane_url: str, placed_repo: _PlacedRepo, mint_test_token
+) -> None:
+    """`code.repo.set_documents` moving the documents to a collection its caller does
+    not administer answers as it answers for a name no collection holds, byte for byte
+    but the name and the request's id, and keeps the stored target."""
+    p, base = placed_repo, control_plane_url
+    owner = p.owner_token(mint_test_token)
+    maintainer = mint_test_token(
+        org=p.org, namespaces=[p.code_ns], roles=["admin"], subject="maintainer"
+    )
+    unknown = f"col-unknown-{uuid.uuid4().hex[:8]}"
+
+    def answer(collection: str) -> tuple[int, str]:
+        body = {"org": p.org, "namespace": p.code_ns, "enabled": True, "collection": collection}
+        r = _post(base, maintainer, "code.repo.set_documents", body)
+        rid = r.headers.get("X-Request-ID", "")
+        text = r.text.replace(rid, "<id>") if rid else r.text
+        return r.status_code, text.replace(collection, "<name>")
+
+    # The documents go back to the trunk, so the collection is a target the call changes.
+    body = {"org": p.org, "namespace": p.code_ns, "enabled": True, "collection": ""}
+    back = _post(base, owner, "code.repo.set_documents", body)
+    assert back.status_code == 200, back.text[:300]
+    theirs, missing = answer(p.col), answer(unknown)
+    assert theirs[0] == 404 and "<name>" in theirs[1], theirs
+    assert theirs == missing
+    listed = _post(base, owner, "code.repos", {"org": p.org})
+    (row,) = [row for row in listed.json()["repos"] if row["namespace"] == p.code_ns]
+    assert row["documents"]["collection"] == ""

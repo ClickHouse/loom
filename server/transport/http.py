@@ -54,6 +54,7 @@ from server.core.naming import present
 from server.core.request_ids import bind_request, request_id_from
 from server.identity.app.me_callers import route_operation
 from server.identity.app.namespace_autoregister import NewNameRefused
+from server.identity.app.request_scope import request_narrowed
 from server.memory.domain.request_repo import (
     set_request_branch,
     set_request_client,
@@ -97,7 +98,7 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import ignored_block, named_argument_error, unencodable_identity
+from server.transport.arg_check import ignored_block, named_argument_error, unservable_name
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
@@ -216,14 +217,15 @@ def _resolve_personal(
     return payload.model_copy(update={"namespace": namespace}), {**raw_body, "namespace": namespace}
 
 
-def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
+def server_timing_header(elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool) -> str:
     """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
     `handler` the handler's own part of it; `provider` its waits on model providers and
     live sources, which its budget leaves out of `app`; `ch` is the ClickHouse time the
     work bag summed from every statement's summary, with the statement count and bytes
     read in its description; `pg` is the time of the statements on pooled Postgres
-    connections, with their count. Absent bag → `app` (and `handler`) alone. Never
-    raises."""
+    connections, with their count. Absent bag → `app` (and `handler`) alone. `narrowed`
+    leaves `ch` and `pg` out: the two store parts go to a request that reads the whole
+    namespace. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
     if handler_ms is not None:
         parts.append(f"handler;dur={int(handler_ms)}")
@@ -233,6 +235,8 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
         bag = current()
         if bag is not None and bag.provider_wait_ms:
             parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
+        if narrowed:
+            return ", ".join(parts)
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
             size = f"{mb:.1f} MB" if mb >= 1 else f"{bag.ch_read_bytes / 1e3:.0f} kB"
@@ -248,10 +252,15 @@ def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
     return ", ".join(parts)
 
 
-def _stamp_timing(response: Response, elapsed_ms: int, handler_ms: int | None = None) -> None:
+def _stamp_timing(
+    response: Response, elapsed_ms: int, handler_ms: int | None = None, *, narrowed: bool
+) -> None:
     """`Server-Timing` on a successful answer, which the browser's network
-    panel renders and the SDKs read (`server_timing_header`)."""
-    response.headers["Server-Timing"] = server_timing_header(elapsed_ms, handler_ms)
+    panel renders and the SDKs read (`server_timing_header`). `narrowed` is whether the
+    request reads below the whole namespace: every call passes it, and it has no default."""
+    response.headers["Server-Timing"] = server_timing_header(
+        elapsed_ms, handler_ms, narrowed=narrowed
+    )
 
 
 @dataclass(slots=True)
@@ -332,9 +341,10 @@ async def _parse_body(op: Operation, request: Request, request_id: str) -> Any:
 
 def _checked_body(op: Operation, request_id: str, parsed: Any) -> dict[str, Any]:
     """The parsed body as a JSON object: JSON that is not an object is the op's
-    validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
-    ledgered with an empty body before any gate after the early charge reads the identity,
-    and a field removed from the wire is a named 422. A call whose unread argument names
+    validation 422, an identity field UTF-8 cannot encode and an org or a namespace name
+    past its bound (`unservable_name`) is a 422 that names the field, ledgered with an
+    empty body before any gate after the early charge reads the identity, and a field
+    removed from the wire is a named 422. A call whose unread argument names
     cannot all be listed is a 422 that names no key (`named_argument_error`), ledgered
     with an empty body by an op that retains no payload."""
     if not isinstance(parsed, dict):
@@ -343,10 +353,10 @@ def _checked_body(op: Operation, request_id: str, parsed: Any) -> dict[str, Any]
         _validate_payload(op, request_id, parsed)
     raw_body: dict[str, Any] = parsed
 
-    unencodable = unencodable_identity(raw_body)
-    if unencodable is not None:
-        _emit_event(op, request_id, {}, 0, success=False, error_code=unencodable.code)
-        raise HTTPException(status_code=422, detail=unencodable.to_detail())
+    unservable = unservable_name(raw_body)
+    if unservable is not None:
+        _emit_event(op, request_id, {}, 0, success=False, error_code=unservable.code)
+        raise HTTPException(status_code=422, detail=unservable.to_detail())
     set_current_consumer(explicit_consumer(raw_body))
     # A write's misspelled argument is refused by name, not dropped.
     refused = named_argument_error(op, raw_body)
@@ -1071,7 +1081,7 @@ def _success_headers(
     """Headers a successful answer carries: the timing pair, the mentor's
     hint when one fires for this call, the ignored-args header, and the replay pair of
     a handler that answered from what an earlier send of the key committed."""
-    _stamp_timing(response, elapsed_ms, handler_ms)
+    _stamp_timing(response, elapsed_ms, handler_ms, narrowed=request_narrowed())
     if request_work.replayed():
         response.headers["X-Loom-Idempotent-Replay"] = "committed"
         response.headers["X-Idempotent-Replay"] = "true"
@@ -1255,7 +1265,11 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
         raise
     elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
-    _stamp_timing(response, elapsed_ms)
+    # The route recorded whether its caller reads below the whole namespace
+    # (`me_callers.remember_read_scope`); a request that recorded nothing is stamped as
+    # narrowed.
+    narrowed = getattr(request.state, "loom_read_narrowed", True)
+    _stamp_timing(response, elapsed_ms, narrowed=narrowed)
     _file_me_row(request, request_id, elapsed_ms, response.status_code)
     return response
 

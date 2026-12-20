@@ -127,38 +127,65 @@ def test_the_read_lists_at_most_its_bound_and_says_more_exist(monkeypatch) -> No
 
 
 def test_under_postgres_the_read_counts_the_authoritys_heads(monkeypatch) -> None:
-    """Under the Postgres authority the heads are counted by the writer in their stored row,
-    with the same visibility; a user id Postgres cannot store sends nothing."""
+    """Under the Postgres authority the person's tokens are read first, each creator on the
+    column the server lowers and each lineage lowered in Python, as lowerUTF8 lowers them,
+    then the heads are counted by the writer in their stored row, with the same visibility;
+    a user id Postgres cannot store sends nothing."""
     seen: list[tuple[str, tuple[object, ...]]] = []
+    tokens = [
+        {"sa_subject": "sa:mine", "created_by_folded": "bén@adm.test", "lineage": ["BÉN@adm.test"]},
+        {
+            "sa_subject": "sa:below",
+            "created_by_folded": "sa:mine",
+            "lineage": ["BÉN@adm.test", "sa:mine"],
+        },
+        # A lineage the statement's ASCII fold cannot rule out, which is another person's.
+        {
+            "sa_subject": "sa:theirs",
+            "created_by_folded": "sa:other",
+            "lineage": ["ÁNN@adm.test", "sa:other"],
+        },
+    ]
 
     async def _fetch(sql, *args):
         seen.append((sql, args))
+        if "FROM loom.service_accounts" in sql:
+            return tokens
         return [{"namespace": "team-x", "n": 2}]
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", _fetch)
+    spellings = [USER, "bén@adm.test"]
     counts, _ = asyncio.run(
         writes_left.memories_written_left(
-            ORG, USER, [USER, "bad\x00"], shown=Shown(hidden=("vault",))
+            ORG, USER, [*spellings, "bad\x00"], shown=Shown(hidden=("vault",))
         )
     )
     assert counts == [("team-x", 2)]
-    [(sql, args)] = seen
+    [(made, made_args), (sql, args)] = seen
+    # Every token made by a spelling or below one, revoked or expired too.
+    assert made == writes_left._PG_TOKENS_MADE and made_args == (ORG, spellings)
+    assert "revoked_at" not in made and "expires_at" not in made
     assert "FROM loom.memory_current" in sql and "user_id <> $2" in sql
     assert "tombstoned_at" not in sql  # a deleted head keeps its text: it counts
     assert "regexp_replace(row->>'actor', '^(human:(user:)?|process:)', '')) = ANY($3)" in sql
-    # Every token made by a spelling or below one, revoked or expired too.
-    assert "lower(row->>'actor') IN (SELECT lower('process:' || sa_subject)" in sql
-    assert "FROM loom.service_accounts WHERE org = $1 AND (lower(created_by) = ANY($3)" in sql
-    assert "unnest(lineage) AS s WHERE lower(s) = ANY($3)" in sql
-    assert "revoked_at" not in sql and "expires_at" not in sql
-    assert args[:4] == (ORG, USER, [USER], writes_left.NAMESPACES_MAX + 1)
-    assert args[4] == ["vault"]
+    assert (
+        "lower(row->>'actor') IN (SELECT lower('process:' || s) FROM unnest($5::text[]) AS s)"
+        in sql
+    )
+    assert args[:6] == (
+        ORG,
+        USER,
+        spellings,
+        writes_left.NAMESPACES_MAX + 1,
+        ["sa:mine", "sa:below"],
+        ["vault"],
+    )
     assert asyncio.run(writes_left.memories_written_left(ORG, "u\x00", ["u"], shown=Shown())) == (
         [],
         False,
     )
-    assert len(seen) == 1
+    assert len(seen) == 2
 
 
 # ============================================================

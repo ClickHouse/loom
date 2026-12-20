@@ -279,7 +279,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
     read = set(namespace_tables())
     left_out = set(census_tables("namespace")) - read
     assert left_out == {
-        "loom.idempotency",  # counted org-wide: no namespace column
+        "loom.idempotency",  # counted org-wide: it names a namespace only for a replay
         "loom.instance_transfer_orgs",  # counted org-wide: no namespace column
         "loom.memory_code_link_queue",  # a week-long queue, not ordered by org
         "loom.llm_response_cache",  # a week-long cache, not ordered by org
@@ -294,6 +294,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.document_links",  # its own predicate: a page's edges, by either namespace
         "loom.document_link_targets",  # the same edges, ordered by their target
         SEED_DOCUMENTS,  # the seed documents sit in the control-state store, keyed seed/<org>:<ns>
+        "loom.decision_proposals",  # its own predicate: proposed versions, by either namespace
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 

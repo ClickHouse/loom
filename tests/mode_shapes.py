@@ -110,6 +110,8 @@ def _entries(allowed: Sequence[Allowed], kept: Sequence[Kept]) -> list[Allowed |
 
 
 _SET = ("memory.set", "memory.set.if_match", "memory.pin")
+# A get sent with a token reads the traffic class and the grant map first.
+_GET = ("memory.get", "memory.get.authenticated")
 # A proposal skips the review policy and the suite holds, and checks its citations.
 _PROPOSED = "memory.set.proposed"
 _UPDATE = ("memory.update", "memory.update_by_id")
@@ -128,9 +130,7 @@ _USER_ERASURE = "erasure.request.user_id"
 _DECISION = "decision.record"
 
 # The changes that take statements off the path, with the release each lands in.
-_SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _HEADS = ("document heads in Postgres", "N+2")
-_RECORD_HEADS = ("record heads in Postgres", "N")
 
 # Why the property keeps a statement.
 _SCAN = "a scan of a projection or of rows only ClickHouse holds"
@@ -143,11 +143,6 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    # A record write's read of the key's active record, and a decision's of its own.
-    *_allowed(("memory.record.write", _DECISION), ["final:memory_records"], _RECORD_HEADS),
-    *_allowed(
-        (_DECISION,), _seq("memory.app.decision._write_decision", "memory_records"), _RECORD_HEADS
-    ),
     # The document reads of a search, a get, the writers and the heads a proposal cites:
     # read without sequential consistency, since the heads answer for an own write.
     *_allowed((*_DOCUMENT_READERS, _PROPOSED), ["final:documents"], _HEADS),
@@ -160,16 +155,6 @@ P_ALLOWED: tuple[Allowed, ...] = (
             *_seq("erasure.store.steps_pg.documents_in_clickhouse", "documents"),
         ],
         _HEADS,
-    ),
-    # A read a process caches: capture consent.
-    *_allowed(
-        ANY,
-        [
-            # The namespace registry's mirror read, behind its barrier.
-            *_seq("observability.capture_consent._read", "namespaces"),
-        ],
-        _SETTINGS,
-        sent_by="some_request",
     ),
 )
 
@@ -443,7 +428,7 @@ P_KEPT: tuple[Kept, ...] = (
     ),
     # The operator edges of the rows a read serves, read for their upstream notes, and the
     # watched edges out of a decision's key (`upstream_settle.check_depends_on`).
-    *_kept(("memory.get", "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
+    *_kept((*_GET, "memory.search", _DECISION), ["final:operator_edges"], _CH_FINAL),
     # A thread's turns, the projection's tombstones that leave its compacted turns out,
     # their embeddings and the evidence its window reads; its head comes from Postgres.
     *_kept(
@@ -478,8 +463,11 @@ P_KEPT: tuple[Kept, ...] = (
         _SCAN,
     ),
     *_kept(("knowledge.get",), _seq("knowledge.app.drafts.get_reads", "document_drafts"), _CH_ROWS),
+    # A record query's scan of the projection, and the records it found of a schema with
+    # no key: they have no head and live in ClickHouse alone.
+    *_kept(("memory.record.query",), ["final:memory_records"], _SCAN),
     *_kept(
-        ("memory.get",),
+        _GET,
         _seq("memory.app.handlers.handle_memory_get", "memory_instruction_refs"),
         _CH_ROWS,
     ),
@@ -643,22 +631,6 @@ P_KEPT: tuple[Kept, ...] = (
         (_USER_ERASURE,),
         _seq("erasure.app.handlers.handle_erasure_request", "erasure_hold_waits"),
         "an erasure's documents waiting on a legal hold: a ClickHouse table in both modes",
-    ),
-    # Whether every replica reads the decision links (`decision_gate.links_open`), which a
-    # parse, a read of a document's anchors and the anchor reconcile ask, cached 30 s a
-    # process: the replicas' heartbeats, and the schema version each runs, are KeeperMap
-    # rows in both modes.
-    *_kept(
-        (
-            "knowledge.add",
-            "knowledge.get",
-            "knowledge.delete",
-            "knowledge.restore",
-            "erasure.request.user_id",
-        ),
-        ["keeper:instances"],
-        "a rolling-upgrade gate's read of the replicas' heartbeats",
-        sent_by="some_request",
     ),
 )
 

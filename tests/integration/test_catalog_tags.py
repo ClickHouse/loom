@@ -148,7 +148,13 @@ class _Leg:
             held = (o.source for o in self.extra if (o.org, o.namespace, o.card_key) == at)
             return next(held, None) or await registered(org, namespace, name)
 
+        every_probed = catalog_leg.probe_sources
+
+        async def ours_probed(reads: Any, refused: Any) -> list[Any]:
+            return [s for s in await every_probed(reads, refused) if s.org == ORG]
+
         monkeypatch.setattr(catalog_leg, "owners", ours)
+        monkeypatch.setattr(catalog_leg, "probe_sources", ours_probed)
         monkeypatch.setattr(catalog_leg.source_store, "get_source", registration)
         # A card edited a moment ago is scanned at once: no other process caches it.
         monkeypatch.setattr(settings, "runtime_overrides_refresh_seconds", 0)
@@ -160,7 +166,11 @@ class _Leg:
 
     async def run(self) -> Any:
         with self.unembedded():
-            tally = await self.leg.run_once(stop_at=time.monotonic() + 300, reads=self.reads())
+            tally = await self.leg.run_once(
+                refresh_stop_at=time.monotonic() + 300,
+                stop_at=time.monotonic() + 300,
+                reads=self.reads(),
+            )
         assert self.failures == []
         return tally
 

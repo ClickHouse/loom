@@ -383,17 +383,13 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
     ) -> None:
         sent.append((table, select, params["batch"], kw["parts_of"]))
 
-    async def writers(
-        org: str, ns: str, keys: list[str], *, memory_type: str, durable: bool
-    ) -> list[Any]:
-        assert durable
-        return [("k1", "a", "u", "-")] if memory_type == "decision" else []
-
     async def tombstone(org: str, ns: str, keys: list[str], **kw: Any) -> None:
-        sent.append(("records", org, ns, keys, kw["schema"], kw["live"]))
+        # The writers that keep their records are the heads Postgres holds, which the
+        # retirement reads itself.
+        assert "live" not in kw
+        sent.append(("records", org, ns, keys, kw["schema"]))
 
     monkeypatch.setattr(restore_backlog, "_insert", insert)
-    monkeypatch.setattr(pg_memory, "live_kind_writers", writers)
     monkeypatch.setattr(restore_backlog, "tombstone_kind_records", tombstone)
     params = {"unsearchable": ["x"]}
     retired = restore_backlog._retire(_Retire(), batches, params, "stamps")  # type: ignore[arg-type]
@@ -406,8 +402,8 @@ def test_heads_that_serve_no_document_retire_their_vectors_a_batch_at_a_time(
         ("entity_vectors", entity, batches[0], entities),
         ("memory_embeddings", tombstones, batches[1], docs),
         ("entity_vectors", entity, batches[1], entities),
-        ("records", "o", "a", ["k1", "k2"], "decision", [("k1", "a", "u", "-")]),
-        ("records", "o", "a", ["k3"], "hypothesis", []),
+        ("records", "o", "a", ["k1", "k2"], "decision"),
+        ("records", "o", "a", ["k3"], "hypothesis"),
     ]
     assert "h.version AS version" in tombstones and "WHERE e.version < h.version" in tombstones
     assert "e.org AS org, now() AS tombstoned_at" in entity

@@ -327,7 +327,7 @@ def test_fetch_reranker_refuses_an_alias_that_is_not_pinned(
 ) -> None:
     monkeypatch.setattr(local_models, "check_listing", lambda: None)
     assert local_models.main(["fetch-reranker", "bge-small"]) == 2
-    assert "minilm-l6" in capsys.readouterr().err
+    assert "jina-v1-tiny" in capsys.readouterr().err
 
 
 class _CrossEncoder:
@@ -361,8 +361,12 @@ def test_fetch_reranker_scores_as_a_server_on_the_hosts_threads(
     monkeypatch.setattr("server.embedding.local.onnx_threads", lambda: threads)
     monkeypatch.setattr(_CrossEncoder, "made", [])
     monkeypatch.setattr(_CrossEncoder, "batch_sizes", [])
-    local_models._reranks("minilm-l6", tmp_path)
+    local_models._reranks("jina-v1-tiny", tmp_path)
     assert _CrossEncoder.made == [
-        {"model_name": LOCAL_RERANK_MODELS["minilm-l6"], "path": str(tmp_path), "threads": threads}
+        {
+            "model_name": LOCAL_RERANK_MODELS["jina-v1-tiny"],
+            "path": str(tmp_path),
+            "threads": threads,
+        }
     ]
     assert _CrossEncoder.batch_sizes == [batch]

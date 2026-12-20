@@ -5,7 +5,8 @@ workspace unreachable, with no request sent, and the preview still answers."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 import httpx
 import pytest
@@ -28,6 +29,9 @@ class _Source:
     org: str = "acme"
     kind: str = "slack"
     connection_id: str = ""
+    # What the draw reads of a source's declared rate: none.
+    credential_mode: str = "shared"
+    rate_budget: dict[str, Any] = field(default_factory=dict)
 
 
 # Two served chat sources of two namespaces holding one token; "s-a" has the lower id.

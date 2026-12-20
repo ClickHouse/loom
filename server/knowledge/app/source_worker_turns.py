@@ -1,6 +1,6 @@
-"""knowledge.source.worker.claim, .stored, .put and .commit: a worker subject opens one
-turn of one document source assigned to it, reads what the source holds, uploads its
-documents and closes the turn.
+"""knowledge.source.worker.claim, .stored, .put, .commit and .renew: a worker subject
+opens one turn of one document source assigned to it, reads what the source holds,
+uploads its documents, renews its upstream share and closes the turn.
 
 A worker has no listener, and the server holds no credential for it, so the worker asks
 for work. `claim` answers the caller's source that has been due longest and takes the
@@ -40,6 +40,18 @@ A put a required regression suite refuses is recorded in the source's sync state
 results are recorded under; a later put of the document that is admitted removes the
 entry (`_record`). The record is a report: the refusal never depends on it.
 
+A turn paces its upstream calls to a share of its source's upstream budget
+(`source_worker_budget`): a claim that asks for one reserves it under the turn lease, put,
+stored and commit renew it, `knowledge.source.worker.renew` renews it between them, and
+the turn's last commit releases it. Put, commit and renew teach the budget the
+rate-limit answers the worker reports before the share is renewed, once the exchange's
+own work is done, so a failed exchange teaches nothing its resend teaches again. An
+exchange that sends no budget field reads nothing of the budget, but for the turn's last
+commit, which releases the turn's share with one read of the budget whether or not the
+worker paces: the claim may hold one the worker never renewed. Every claim answers the
+protocol words this server serves (`server_features`), so a worker sends a field only to
+a server that reads it.
+
 A claim is `w1.<row version>.<32 random bytes>`. Only its SHA-256 is kept, as the holder
 of the lease row and, beside the row version, as the state's `turn`. A turn ends by its
 last commit, by its age (the lease's TTL, never renewed), and by any rewrite of the
@@ -58,7 +70,7 @@ import math
 import re
 import secrets
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -83,6 +95,7 @@ from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.api.models_source_worker import (
     READER_OPTIONS_MAX_BYTES,
     KnowledgeSourceWorkerAttention,
+    KnowledgeSourceWorkerBudget,
     KnowledgeSourceWorkerClaimInput,
     KnowledgeSourceWorkerClaimOutput,
     KnowledgeSourceWorkerCommitInput,
@@ -90,12 +103,16 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerItem,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerPutOutput,
+    KnowledgeSourceWorkerRateLimitAnswer,
+    KnowledgeSourceWorkerRenewInput,
+    KnowledgeSourceWorkerRenewOutput,
     KnowledgeSourceWorkerStoredInput,
     KnowledgeSourceWorkerStoredItem,
     KnowledgeSourceWorkerStoredOutput,
     KnowledgeSourceWorkerTurn,
 )
 from server.knowledge.app import (
+    catalog_probe,
     catalog_tags,
     copy_freshness,
     coverage_sources,
@@ -110,6 +127,7 @@ from server.knowledge.app import (
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
+from server.knowledge.app.source_worker_budget import WORKER_FEATURES, TurnBudget
 from server.knowledge.domain import card_tags, convert
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_held as holds
@@ -307,6 +325,12 @@ async def _row_of(
 async def handle_knowledge_source_worker_claim(
     input: KnowledgeSourceWorkerClaimInput,
 ) -> KnowledgeSourceWorkerClaimOutput:
+    answer = await _claim(input)
+    answer.server_features = list(WORKER_FEATURES)
+    return answer
+
+
+async def _claim(input: KnowledgeSourceWorkerClaimInput) -> KnowledgeSourceWorkerClaimOutput:
     idle = int(settings.knowledge_source_sync_interval_seconds)
     subject = _worker_subject(input.org)
     if not subject:
@@ -384,10 +408,10 @@ async def handle_knowledge_source_worker_claim(
         # Another replica of the caller may have ended the source's turn between the
         # read above and the lease: the state read under the lease decides whether a
         # turn starts, and is the one the answer is built from.
-        started = await _under_lease(found, claim, claimable, waiting)
+        started = await _under_lease(found, claim, claimable, waiting, input.budget_want_rps)
         if started is not None:
             source_context.note(src.source_id)
-            return _claimed(started[0], claim, now, *started[1:])
+            return _claimed(claim, now, started)
         # No longer due, and nobody was told this claim: a request cancelled here still
         # gives the lease back.
         await shielded(
@@ -402,25 +426,36 @@ async def handle_knowledge_source_worker_claim(
     )
 
 
+class _Started(NamedTuple):
+    """What a claimed turn starts from: the source with the sync state read under its
+    lease, how many copies it holds, the upstream ids of its exclusion list, and the
+    turn's upstream share (None for a claim that asked for none)."""
+
+    found: _Due
+    copies: int
+    excluded: list[str]
+    budget: KnowledgeSourceWorkerBudget | None
+
+
 async def _under_lease(
     found: _Due,
     claim: str,
     claimable: Callable[[_Offer], bool],
     waiting: list[KnowledgeSourceWorkerAttention],
-) -> tuple[_Due, int, list[str]] | None:
+    want_rps: float | None,
+) -> _Started | None:
     """What the turn `claim` just took the lease of starts from: `found` with the sync
     state read under that lease, how many copies the source holds once those of
-    excluded documents are retired, and the upstream ids of the exclusion list read
-    here; None when that state is not `claimable`, and for a source whose exclusion
-    list cannot be read, which joins `waiting`. Nobody was told the claim yet, so a
-    read that fails or is cancelled gives the lease back, to the end, before it
-    raises."""
+    excluded documents are retired, the upstream ids of the exclusion list read here,
+    and the share of `want_rps` reserved for the turn; None when that state is not
+    `claimable`, and for a source whose exclusion list cannot be read, which joins
+    `waiting`. Nobody was told the claim yet, so a read that fails or is cancelled gives
+    the lease back, to the end, before it raises."""
     src = found.src
     try:
         stored = await source_ops._read_state(src)
-        fresh = found._replace(
-            state=schedule.turn_state(domain.json_object(stored.get("detail", "")))
-        )
+        detail = domain.json_object(stored.get("detail", ""))
+        fresh = found._replace(state=schedule.turn_state(detail))
         if not claimable(fresh.offer()):
             return None
         try:
@@ -441,7 +476,10 @@ async def _under_lease(
             return None
         with sequential_reads():  # a replica behind the last turn's uploads
             copies = await store.count_assigned_copies(src.org, src.namespace, src.source_id)
-        return fresh, copies, exclusions.upstream_ids(src.source_id, listed)
+        budget = None
+        if want_rps is not None:
+            budget = await TurnBudget.of(src, _holder(claim), detail).lease(want_rps)
+        return _Started(fresh, copies, exclusions.upstream_ids(src.source_id, listed), budget)
     except BaseException:
         await finish_cleanup(
             _release(domain.turn_lease_name(src.org, src.namespace, src.name), _holder(claim)),
@@ -469,10 +507,9 @@ async def _take(src: KnowledgeSource) -> str:
     return claim if lease is not None else ""
 
 
-def _claimed(
-    found: _Due, claim: str, now: datetime, copies: int, excluded: list[str]
-) -> KnowledgeSourceWorkerClaimOutput:
-    src, config, items, state = found
+def _claimed(claim: str, now: datetime, started: _Started) -> KnowledgeSourceWorkerClaimOutput:
+    src, config, items, state = started.found
+    copies = started.copies
     # A cursor is the registration's it was stored for: another row version starts over.
     same = state.turn.startswith(f"{src.version}.")
     return KnowledgeSourceWorkerClaimOutput(
@@ -498,8 +535,9 @@ def _claimed(
             ),
             checkpoint=state.checkpoint if same else "",
             remaining_documents=max(0, config.max_documents - copies),
-            excluded=excluded,
+            excluded=started.excluded,
         ),
+        budget=started.budget,
     )
 
 
@@ -513,6 +551,28 @@ class Turn(NamedTuple):
     claimed_at: datetime | None
     # The stored sync state, read with the row.
     stored: dict[str, str]
+    # Its detail, parsed.
+    detail: dict[str, Any]
+
+    def budget(self) -> TurnBudget:
+        """The turn's hold on its source's upstream budget."""
+        return TurnBudget.of(self.src, self.holder, self.detail)
+
+
+async def _shared(
+    turn: Turn,
+    want_rps: float | None,
+    answers: Sequence[KnowledgeSourceWorkerRateLimitAnswer] = (),
+) -> KnowledgeSourceWorkerBudget | None:
+    """Teach the turn's budget the rate-limit `answers` an exchange reported, then renew
+    the turn's share with `want_rps`; None for an exchange that asked for none. One that
+    sends neither field, as every exchange of a worker that does not pace, reads nothing
+    of the budget."""
+    if want_rps is None and not answers:
+        return None
+    budget = turn.budget()
+    await budget.observe(answers)
+    return None if want_rps is None else await budget.lease(want_rps)
 
 
 async def current(
@@ -548,13 +608,14 @@ async def current(
         except AssignedSourceRefused:
             raise _lost() from None
         stored = await source_ops._read_state(src)
-    state = schedule.turn_state(domain.json_object(stored.get("detail", "")))
+    detail = domain.json_object(stored.get("detail", ""))
+    state = schedule.turn_state(detail)
     if state.turn == _turn_id(version, holder) and state.turn_done:
         # The state decides, not the lease row: a release that failed leaves the row
         # until it lapses, and a turn that ended lists and uploads nothing.
         if ended_ok:
             source_context.note(src.source_id)
-            return Turn(src, config, holder, None, stored)
+            return Turn(src, config, holder, None, stored, detail)
         raise _lost()
     try:
         row = await store.turn_holder(lease_name)
@@ -565,7 +626,7 @@ async def current(
         raise _lost()
     # The call's ledger row books to the source whose turn it proved.
     source_context.note(src.source_id)
-    return Turn(src, config, holder, row.acquired_at, stored)
+    return Turn(src, config, holder, row.acquired_at, stored, detail)
 
 
 async def _release(lease_name: str, holder: str) -> None:
@@ -608,6 +669,23 @@ def _verified(src: KnowledgeSource) -> None:
 async def handle_knowledge_source_worker_commit(
     input: KnowledgeSourceWorkerCommitInput,
 ) -> KnowledgeSourceWorkerCommitOutput:
+    turn, answer = await _commit(input)
+    # Outside the sources lease, which every write of the namespace's sources waits for.
+    if input.done or turn.claimed_at is None:
+        # The turn ended: the budget learns what it reported, then drops its share, even
+        # for a worker that sent no budget field since its claim, which may hold one.
+        budget = turn.budget()
+        await budget.observe(input.rate_limit_answers)
+        await budget.end()
+    else:
+        answer.budget = await _shared(turn, input.budget_want_rps, input.rate_limit_answers)
+    return answer
+
+
+async def _commit(
+    input: KnowledgeSourceWorkerCommitInput,
+) -> tuple[Turn, KnowledgeSourceWorkerCommitOutput]:
+    """Record the commit `input`: the turn it proved and the answer."""
     if input.error and input.error not in schedule.ERROR_CODES:
         raise ValidationError(f"error: '' or one of {', '.join(schedule.ERROR_CODES)}")
     if len(input.checkpoint.encode("utf-8")) > schedule.MAX_CHECKPOINT_BYTES:
@@ -626,7 +704,7 @@ async def handle_knowledge_source_worker_commit(
         src = turn.src
         lease_name = domain.turn_lease_name(src.org, src.namespace, src.name)
         answer = KnowledgeSourceWorkerCommitOutput(status="ok", source_id=src.source_id)
-        detail = domain.json_object(turn.stored.get("detail", ""))
+        detail = turn.detail
         state = schedule.turn_state(detail)
         turn_id = _turn_id(src.version, turn.holder)
         now = utc_now()
@@ -639,9 +717,9 @@ async def handle_knowledge_source_worker_commit(
             if not (state.status == schedule.REVOKED and state.decided_version == src.version):
                 await _release(lease_name, turn.holder)
             answer.next_due_s = _next_due_s(detail, src.version, interval, now)
-            return answer
+            return turn, answer
         if state.turn == turn_id and input.seq <= state.turn_seq:
-            return answer  # a replay: an older commit moves nothing back
+            return turn, answer  # a replay: an older commit moves nothing back
         if state.status == schedule.REVOKED and state.decided_version == src.version:
             raise _lost()  # no commit clears `revoked`: only a new row version does
         full_interval = int(settings.knowledge_source_sync_full_interval_seconds)
@@ -709,12 +787,22 @@ async def handle_knowledge_source_worker_commit(
             answer.next_due_s = _next_due_s(after, src.version, interval, now)
             if not revoked:
                 await _release(lease_name, turn.holder)
-    if revoked:
-        # Outside the sources lease, which every write of the namespace's sources waits
-        # for: the entry is queued and the state written, so the retirement worker
-        # finishes whatever this request's bound leaves.
-        answer.retired += await _retire_revoked(turn, held)
-    return answer
+    answer.retired += await _past_lease(turn, input, held=held, revoked=revoked, whole=whole)
+    return turn, answer
+
+
+async def _past_lease(
+    turn: Turn, input: KnowledgeSourceWorkerCommitInput, *, held: int, revoked: bool, whole: bool
+) -> int:
+    """What a commit does outside the sources lease, which every write of the namespace's
+    sources waits for: a revoked turn's retirement, whose entry is queued and state
+    written, so the retirement worker finishes whatever this request's bound leaves; and
+    after the last commit of a whole listing, the fields of the copies it left, read
+    beside the request (`catalog_probe.record_fields`). The copies it retired."""
+    retired = await _retire_revoked(turn, held) if revoked else 0
+    if input.done and whole:
+        catalog_probe.record_fields(turn.src, read=input.counts.listed)
+    return retired
 
 
 def _retirement(src: KnowledgeSource, reason: str) -> retirement_queue.Retirement:
@@ -932,6 +1020,14 @@ async def handle_knowledge_source_worker_stored(
     if input.after and not _ADDRESS_END.fullmatch(input.after):
         raise ValidationError("after: '' or the `next` of the page before")
     turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
+    answer = await _stored(turn, input)
+    answer.budget = await _shared(turn, input.budget_want_rps)
+    return answer
+
+
+async def _stored(
+    turn: Turn, input: KnowledgeSourceWorkerStoredInput
+) -> KnowledgeSourceWorkerStoredOutput:
     src = turn.src
     prefix = assigned_prefix(src.source_id)
     after = prefix + input.after if input.after else ""
@@ -1089,6 +1185,12 @@ async def handle_knowledge_source_worker_put(
     input: KnowledgeSourceWorkerPutInput,
 ) -> KnowledgeSourceWorkerPutOutput:
     turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
+    answer = await _put(turn, input)
+    answer.budget = await _shared(turn, input.budget_want_rps, input.rate_limit_answers)
+    return answer
+
+
+async def _put(turn: Turn, input: KnowledgeSourceWorkerPutInput) -> KnowledgeSourceWorkerPutOutput:
     src = turn.src
     try:
         text = observations.inflate(
@@ -1190,6 +1292,19 @@ async def handle_knowledge_source_worker_put(
     return KnowledgeSourceWorkerPutOutput(status="stored", source_uri=uri)
 
 
+async def handle_knowledge_source_worker_renew(
+    input: KnowledgeSourceWorkerRenewInput,
+) -> KnowledgeSourceWorkerRenewOutput:
+    """Renew the turn's upstream share, after teaching the budget the rate-limit answers
+    the worker reports. Nothing of the turn's state is read under a lease or written."""
+    turn = await current(input.org, input.namespace, domain.normalize_name(input.name), input.claim)
+    budget = turn.budget()
+    await budget.observe(input.rate_limit_answers)
+    return KnowledgeSourceWorkerRenewOutput(
+        source_id=turn.src.source_id, budget=await budget.lease(input.budget_want_rps)
+    )
+
+
 async def _admitted(turn: Turn, uri: str) -> None:
     """Drop the record's entry of the document at `uri`, whose put was admitted. A
     document the record does not name costs no statement."""
@@ -1279,6 +1394,7 @@ __all__ = [
     "handle_knowledge_source_worker_claim",
     "handle_knowledge_source_worker_commit",
     "handle_knowledge_source_worker_put",
+    "handle_knowledge_source_worker_renew",
     "handle_knowledge_source_worker_stored",
     "worker_commit_audit_subject",
 ]

@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from tests.integration._indexed_repo import registry_snapshot
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.asyncio
@@ -36,17 +37,11 @@ ELSEWHERE = "https://github.com/acme/elsewhere.git"
 
 @pytest.fixture(autouse=True, scope="module")
 def _registry_kept() -> Iterator[None]:
-    """The registry as the tests configured it, for the whole file. A timed read of
-    loom.code_repos, which holds none of their entries, would replace them; a mentor
-    warm-up's listing gate makes one, between tests too."""
+    """`registry_snapshot` for the whole file, between its tests too."""
     from server.code.app.index import repo_registry
-    from server.code.domain.index.repos import registry_repos
-
-    async def _kept(**_: Any) -> list[Any]:
-        return registry_repos()
 
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(repo_registry, "refresh_db_repos", _kept)
+        patch.setattr(repo_registry, "refresh_db_repos", registry_snapshot)
         yield
 
 

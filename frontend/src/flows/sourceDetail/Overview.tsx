@@ -23,6 +23,7 @@ import {
   type KnowledgeSourceDetail,
 } from "../../lib/knowledgeSources";
 import { fmtInt } from "../../lib/format";
+import { ARCHIVED_ON_LABEL, archivedText } from "../../lib/sourceArchive";
 import { NameBadge } from "../../components/AgentBadge";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { CutList } from "./CutList";
@@ -41,19 +42,22 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
 
 /**
  * What a source is, for every reader of its place: its kind and what it reads, who
- * connected or added it, its last sync, how to leave one's messages out of a Slack source,
- * and the documents it wrote. Where the place's administrator excludes a listed document,
- * `excludeButton` draws its control on the row.
+ * connected or added it, its last sync, its archive, how to leave one's messages out of a
+ * Slack source, and the documents it wrote. Where the place's administrator excludes a
+ * listed document, `excludeButton` draws its control on the row; `archive` is the
+ * administrator's Archive section.
  */
 export function Overview({
   detail,
   view,
   excludeButton,
+  archive,
   onShowDocuments,
 }: {
   detail: KnowledgeSourceDetail;
   view: DetailView;
   excludeButton?: (uri: string, title: string) => ReactNode;
+  archive?: ReactNode;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
@@ -73,6 +77,7 @@ export function Overview({
   const limit = hidden ? "" : rateLimitLine(detail.sync);
   // The notice posted in each channel names the reaction: every reader is told it.
   const optout = detail.kind === "slack" ? (detail.optout_reaction ?? "") : "";
+  const archived = detail.card?.lifecycle?.status === "archived" ? detail.card.lifecycle : null;
   return (
     <div className="space-y-4">
       {detail.kind === "recording" && detail.participants === "unavailable" && (
@@ -80,6 +85,11 @@ export function Overview({
       )}
       <MetaList>
         <MetaRow label="Kind">{kindLabel(detail.kind)}</MetaRow>
+        {archived && (
+          <MetaRow label={ARCHIVED_ON_LABEL} tone="warn">
+            {archivedText(archived)}
+          </MetaRow>
+        )}
         {detail.kind === "recording" && detail.recording_links !== undefined && (
           <MetaRow label={RECORDING_LINKS_LABEL}>{detail.recording_links ? "On" : "Off"}</MetaRow>
         )}
@@ -201,6 +211,12 @@ export function Overview({
         )}
       </MetaList>
       {optout && <p className="text-sm">{optoutLine(optout)}</p>}
+      {archive && (
+        <section>
+          <SectionHeading label="Archive" level={4} />
+          {archive}
+        </section>
+      )}
       <section>
         <SectionHeading label="Documents" level={4} count={hidden || assigned ? undefined : detail.documents.length} />
         {assigned && onShowDocuments ? (

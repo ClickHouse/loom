@@ -12,6 +12,7 @@ import {
   letInConfirm,
   letInLabel,
   SIGN_IN_TO_EXCLUDE,
+  waitingChannels,
   type KnowledgeSourceChannel,
   type KnowledgeSourceDetail,
   type PlaceNoun,
@@ -31,6 +32,7 @@ import { Contract } from "./sourceDetail/Contract";
 import { Coverage } from "./sourceDetail/Coverage";
 import { Jobs } from "./sourceDetail/Jobs";
 import { Overview } from "./sourceDetail/Overview";
+import { SourceArchiveFields } from "./SourceArchiveFields";
 import { SECTION_ORDER, SECTION_TITLE, sectionShown, type SourceSection } from "./sourceDetail/sections";
 import { detailView } from "./sourceDetail/view";
 
@@ -78,10 +80,13 @@ export function SourceDetailsDialog({
   onShowDocuments,
   onClose,
   focusChannels = false,
+  siblings = [],
 }: {
   org: string;
   namespace: string;
   name: string;
+  /** The names of the place's other sources, offered as the source's replacements. */
+  siblings?: readonly string[];
   /** Opened from a row's "Read a channel again…": the Channels heading takes the focus. */
   focusChannels?: boolean;
   /** What the copy calls the place the source lives on. */
@@ -92,7 +97,7 @@ export function SourceDetailsDialog({
   /** The list's read of the namespace's holds, for the badge's tooltip. */
   holdFacts?: ReadonlyMap<string, LegalHold>;
   /** The server took a change of the source: its exclusion list, its channels, its
-   *  retention or its recording links. */
+   *  retention, its recording links or its archive. */
   onChanged: () => void;
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
@@ -101,7 +106,8 @@ export function SourceDetailsDialog({
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
-  // Bumped when Privacy and retention… changed the source: the details are read again.
+  // Bumped when Privacy and retention… changed the source, or channels were confirmed: the
+  // details are read again.
   const [nonce, setNonce] = useState(0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
   // Open the rule: Privacy and retention… opens at that rule's Remove…; Open the setting
@@ -150,12 +156,17 @@ export function SourceDetailsDialog({
     target.focus();
     setChannelFocus(null);
   }, [channelFocus, channelsId, detail]);
-  // The channels as the list answers them now: one list call, in place.
+  // The channels as the list answers them now: one list call, in place. The list leaves out
+  // the channels waiting for their notice, which neither change touches: the details keep
+  // theirs.
   const reloadChannels = async (focus: string | null) => {
     try {
       const listed = await listKnowledgeSources({ org, namespace });
       const fresh = listed.sources.find((src) => src.name === name);
-      if (fresh) setDetail((d) => (d ? { ...d, channels: fresh.channels, items: fresh.items ?? d.items } : d));
+      if (fresh)
+        setDetail((d) =>
+          d ? { ...d, channels: [...(fresh.channels ?? []), ...waitingChannels(d)], items: fresh.items ?? d.items } : d,
+        );
     } catch (e) {
       setError(e);
       return;
@@ -271,6 +282,21 @@ export function SourceDetailsDialog({
                   excludeButton={
                     exclusions && caller.admin ? (uri, title) => changeButton("exclude", uri, title) : undefined
                   }
+                  archive={
+                    caller.admin ? (
+                      <SourceArchiveFields
+                        org={org}
+                        namespace={namespace}
+                        name={name}
+                        lifecycle={detail.card?.lifecycle}
+                        siblings={siblings}
+                        onSaved={(lifecycle) => {
+                          setDetail((d) => (d ? { ...d, card: { ...d.card, lifecycle } } : d));
+                          onChanged();
+                        }}
+                      />
+                    ) : undefined
+                  }
                   onShowDocuments={
                     onShowDocuments
                       ? () => {
@@ -283,9 +309,15 @@ export function SourceDetailsDialog({
               )}
               {section === "coverage" && (
                 <Coverage
+                  org={org}
+                  namespace={namespace}
                   detail={detail}
                   caller={caller}
                   hidden={view.hidden}
+                  onWaitingChanged={() => {
+                    setNonce((n) => n + 1);
+                    onChanged();
+                  }}
                   channels={{
                     busy: removing,
                     expired,

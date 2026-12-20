@@ -8,20 +8,23 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from server.auth import namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
 from server.code.app.index import erasing
 from server.code.app.index.retire import code_tables_keyed_by_namespace, refresh_code_views
 from server.core import grant_cache, pg, pg_groups
-from server.core.ch import sequential_reads
+from server.core.ch import own_write_reads, sequential_reads
+from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
-from server.core.repo_base import _CHClient
+from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
@@ -56,8 +59,10 @@ from server.erasure.store.mutations import (
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_frozen_sources, retire_sources_of
+from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
+from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import kind_status, run_feedback
+from server.memory.app import graph_write_marks, kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -435,13 +440,16 @@ async def _step_revoke_grants_by_user(org: str, user_id: str) -> int:
     """Every grant naming the user as a principal, `user:<user_id>`, revoked (which moves
     the watermark) and then deleted; then the user's id off the grants they gave others and
     the invitations they made. Returns the grants revoked. Under Postgres `pg_grants.revoke`
-    has revoked and deleted the head's grants, and this step takes the user off the
-    invitations and deletes the frozen ClickHouse rows."""
+    has revoked and deleted the head's grants and `pg_invites.forget_maker` has taken the
+    user off the invitations, which are Postgres rows, and this step deletes the frozen
+    ClickHouse rows and sends Postgres nothing."""
     from server.identity.app.invites import forget_maker
 
     principal = "user:" + user_id
-    revoked = 0 if pg.enabled() else await _revoke_and_forget_granter(org, principal)
-    await forget_maker(org, principal)
+    revoked = 0
+    if not pg.enabled():
+        revoked = await _revoke_and_forget_granter(org, principal)
+        await forget_maker(org, principal)
     await principal_steps.delete_grant_rows_of_user(org, user_id)
     return revoked
 
@@ -454,13 +462,24 @@ async def _step_revoke_pg_grants_by_user(org: str, user_id: str) -> int:
     return revoked
 
 
+async def _step_forget_pg_invite_maker_by_user(org: str, user_id: str) -> int:
+    """The invitations of `grants.revoke` in their Postgres table: the user's id off every
+    invitation they made and each open one closed, each under its claim in a transaction
+    of its own, then the step's mark. Returns the invitations changed."""
+    from server.identity.app.invites import forget_maker
+
+    changed = await forget_maker(org, "user:" + user_id)
+    await pg_steps.mark_pg_step(org)
+    return changed
+
+
 async def _revoke_and_forget_granter(org: str, principal: str) -> int:
     """Revoke every grant naming `principal`, each under its claim, and blank it as the
     issuer of the grants it gave others. Returns the grants revoked."""
     from server.identity.app.grants import forget_granter, revoke_subject
     from server.memory.app.provenance import writer_actor
 
-    revoked = await revoke_subject(org, principal, actor=writer_actor("-"))
+    revoked = await revoke_subject(org, principal, actor=writer_actor("-"), erasure=True)
     await forget_granter(org, principal)
     return revoked
 
@@ -598,6 +617,48 @@ async def _step_forget_mirrors_by_ns(org: str, namespace: _NS) -> int:
 async def _step_forget_pg_knowledge_mirrors_by_ns(org: str, namespace: _NS) -> int:
     named = [ns for ns in namespaces_of(namespace) if not is_mirror_name(ns)]
     return await pg_steps.forget_pg_knowledge_mirrors_by_namespace(org, named)
+
+
+async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
+    """The user as the admin who added people to a namespace's attribution opt-out list,
+    under every spelling the directory ties to them: each such entry's `added_by` is
+    blanked under the namespace's directory claim, the whole row carried. The entries
+    stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
+    list this build does not read (a newer build's) stops no other: the step blanks every
+    list it reads, then fails, so a later run reaches the rest."""
+    forms = frozenset(ledger_steps.requester_forms(await folded_spellings(org, user_id)))
+    with own_write_reads():
+        listed = await principal_steps.opt_out_lists(org)
+
+    def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
+        return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms)[0]}
+
+    blanked, unread = 0, 0
+    for namespace in sorted(listed):
+        try:
+            if not forget_adder(listed[namespace], forms)[1]:
+                continue
+        except ValueError:
+            unread += 1
+            continue
+        async with account_change(org, namespace):
+            with own_write_reads():
+                row = await principal_steps.namespace_row(org, namespace)
+            try:
+                stored, n = forget_adder((row or {}).get(OPT_OUT), forms)
+            except ValueError:
+                unread += 1
+                continue
+            if row is None or n == 0:
+                continue
+            stamp = max(naive_utc_now_seconds(), row["updated_at"] + timedelta(seconds=1))
+            await namespace_rows.write(
+                org, [{**row, OPT_OUT: stored, "updated_at": stamp}], edit=edit
+            )
+            blanked += n
+    if unread:
+        raise ValueError(f"{unread} attribution opt-out lists did not read")
+    return blanked
 
 
 async def _step_forget_collection_owner_by_user(org: str, user_id: str) -> int:
@@ -967,9 +1028,25 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
+    """`entity_names.prune`, once the graph projections recorded in flight in the user's
+    namespaces have ended. A projection a `memory.set` left running checks its row once,
+    before `memory.tombstone` may run, and writes the alias map and blocking keys after:
+    landing after the prune's recount, its rows would keep a name only the user's text
+    held. One that begins after the tombstone finds no row and writes nothing. The waits
+    end together at `STALE_PENDING_S`, when the record of every projection begun before the
+    step is stale. A projection is not waited on once its record is stale, or when it has
+    none: its begin failed or, under the ClickHouse authority, claimed no slot."""
+    ch = _default_client()
+    deadline = time.monotonic() + graph_write_marks.STALE_PENDING_S
+    for ns in sorted(await memory_steps.user_namespaces(org, user_id, ch=ch)):
+        await graph_write_marks.wait_projections(org, ns, wait_s=deadline - time.monotonic())
+    return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
+
+
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     """The index rows of a namespace that has no index: what a write left that put its
-    rows in after the step above, or under a method that was turned off and whose
+    rows in after `_step_drop_chunk_vectors_by_ns`, or under a method that was turned off and whose
     index the build has dropped since. No search reads them and no build fills them,
     so there is no wait, and no reset unless the caller finds the method turned on
     once the drop is done. The caller leaves an index the build has still to drop to
@@ -1140,6 +1217,7 @@ PG_ONLY_STEPS = frozenset(
         "pg_knowledge_mirrors.forget",
         "pg_records.delete",
         "pg_grants.revoke",
+        "pg_invites.forget_maker",
         "pg_groups.remove_member",
         "pg_personal.retire",
         "pg_collections.forget_owner",
@@ -1225,7 +1303,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
     # from those rows before the links below and `memory.retire` delete them.
-    ("entity_names.prune", memory_steps.prune_entity_names_by_user),
+    ("entity_names.prune", _step_prune_entity_names_by_user),
     # With the links, the triples, edges and community rows only this user's memories (or
     # summaries of them) carried, read from the links first.
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),
@@ -1276,10 +1354,13 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("discussion_turns.delete_by_user", _step_delete_discussion_turns_by_user),
     # The user's name on the archive import decisions they made; the decisions stay.
     ("archive_imports.delete", _step_delete_archive_imports_by_user),
-    # The user as a principal (`user:<user_id>`): what a grant, a group or the tree still
-    # says about them. Under Postgres the grants, the groups, the directory and the tree
-    # are heads, each with its step ahead of the ClickHouse one.
+    # The user as a principal (`user:<user_id>`): what a grant, an invitation, a group or
+    # the tree still says about them. Under Postgres the grants, the groups, the directory
+    # and the tree are heads and the invitations a Postgres table, each with its step ahead
+    # of the ClickHouse one. The invitations' step follows the grants': a link made while
+    # it runs admits nobody, since its maker's grants are revoked.
     ("pg_grants.revoke", _step_revoke_pg_grants_by_user),
+    ("pg_invites.forget_maker", _step_forget_pg_invite_maker_by_user),
     ("grants.revoke", _step_revoke_grants_by_user),
     # An assignment made after the step can name the user again: the census counts that
     # row, and a resumed saga runs the step again.
@@ -1308,6 +1389,9 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("personal.retire", _step_retire_personal_collection_by_user),
     ("pg_collections.forget_owner", _step_forget_pg_collection_owner_by_user),
     ("collections.forget_owner", _step_forget_collection_owner_by_user),
+    # An entry added after the step can name the user again: the step finds it when a
+    # resumed saga runs it again.
+    ("namespaces.forget_optout_adder", _step_forget_optout_adder_by_user),
     # Last of the counted steps, after the scrub: a refresh of the table that
     # read the ledger before the scrub landed has most likely finished by now.
     # That is a bound in time, not an order: one still running could write the
@@ -1415,6 +1499,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     # namespace again from what they left.
     ("authority_copy.forget", forget_copy_by_ns),
     ("knowledge_source_listings.delete", ledger_steps.delete_source_listings_by_namespace),
+    ("knowledge_source_stats.delete", ledger_steps.delete_source_stats_by_namespace),
     ("knowledge_group_members.delete", ledger_steps.delete_group_members_by_namespace),
     ("knowledge_mirrors.forget", _step_forget_mirrors_by_ns),
     ("pg_knowledge_mirrors.forget", _step_forget_pg_knowledge_mirrors_by_ns),

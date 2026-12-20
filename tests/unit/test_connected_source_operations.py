@@ -548,7 +548,7 @@ def _reads(state: _World, monkeypatch: pytest.MonkeyPatch, *listed: KnowledgeSou
     monkeypatch.setattr(sources.store, "list_sources", list_sources)
     monkeypatch.setattr(sources.store, "read_states", read_states)
     monkeypatch.setattr(sources.store, "get_source", get_source)
-    monkeypatch.setattr(sources, "_source_refusal", accepted)
+    monkeypatch.setattr(sources, "place_refusal", accepted)
     monkeypatch.setattr(source_access, "prepare", no_mirror_plan)
     monkeypatch.setattr(source_titles, "collect", no_titles)
 

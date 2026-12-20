@@ -1598,6 +1598,9 @@ jobs:
       # Stock Postgres with one synchronous standby (dev/ci_start_postgres.sh).
       LOOM_STORAGE_AUTHORITY: postgres
       LOOM_PG_DSN: postgres://loom:loomdev@localhost:5432/loom
+      # Where ClickHouse reaches that Postgres for the SQL surface's grants: the primary's
+      # alias on its network, which the ClickHouse container joins.
+      LOOM_SQL_SURFACE_PG_HOST: primary:5432
       # The smallest pool and session caps boot accepts, so a request path that holds both
       # pooled connections while it waits for a third (a nested hold) waits out the 5 s and
       # fails its test. Reads that only queue side by side pass: the long wait keeps the
@@ -1639,6 +1642,8 @@ jobs:
         env:
           LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
         run: bash dev/ci_start_postgres.sh
+      - name: Let ClickHouse reach Postgres (the SQL surface's grants)
+        run: docker network connect loom-pg-net loom-ch
       # psql, pg_dump and pg_restore of the server's major, first on PATH, for the
       # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py).
       - name: Install the Postgres client of the server's major
@@ -1727,6 +1732,7 @@ jobs:
           tests/integration/test_pg_durable_publish.py
           tests/integration/test_pg_pipeline_metrics.py
           tests/integration/test_pg_retention_sweeps.py
+          tests/integration/test_retention_restamp.py
           tests/integration/test_content_deliveries.py
           tests/integration/test_auth_attempts_pg.py
           tests/integration/test_oauth_signin_state_pg.py
@@ -1738,9 +1744,11 @@ jobs:
           tests/integration/test_org_scim_pg.py
           tests/integration/test_sso_links_pg.py
           tests/integration/test_person_indexes_pg.py
+          tests/integration/test_grant_cache_spellings.py
           tests/integration/test_upstream_budget_stores.py
           tests/integration/test_revocation_deltas_pg.py
           tests/integration/test_upstream_draw_fleet.py
+          tests/integration/test_broker_fleet.py
           tests/integration/test_audit_verifier.py
           tests/integration/test_bench_drain_rate.py
           tests/integration/test_pg_lanes.py
@@ -1869,6 +1877,7 @@ jobs:
           tests/integration/test_erasure_compaction_pass_ch.py
           tests/integration/test_discussion_turns.py::test_a_postgres_authority_write_keeps_its_turn_map
           tests/integration/test_sql_surface_live_ch.py
+          tests/integration/test_sql_access_pg.py
           tests/integration/test_pg_clickhouse_live_ch.py
           tests/integration/test_cell_tenancy_pg.py
           tests/integration/test_cell_each_native.py
@@ -1943,10 +1952,12 @@ jobs:
           tests/integration/test_org_model_calls_pg.py
           tests/integration/test_namespace_types_pg.py
           tests/integration/test_org_retention_pg.py
+          tests/integration/test_instances_pg.py
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repos_changes_pg.py
           tests/integration/test_registry_settings_pg.py
+          tests/integration/test_request_path_registry_pg.py
           tests/integration/test_registry_plane_reads_pg.py
           tests/integration/test_jobs_pg.py
           tests/integration/test_delete_version_jobs_pg.py
@@ -1982,6 +1993,7 @@ jobs:
           tests/integration/test_record_schemas_pg.py
           tests/integration/test_pg_records.py
           tests/integration/test_decision_records_pg.py
+          tests/integration/test_records_writers_pg.py
           tests/integration/test_knowledge_job_leases_pg.py
           tests/integration/test_pg_learnings_erasure.py
           tests/integration/test_learnings_postgres.py
@@ -2209,13 +2221,14 @@ jobs:
       # the queue table run on that job. Of the copy rule runs, one test reads its proposal
       # back through the Postgres read paths and one looks a `served_to` rule's receipts up
       # by the authority's heads; the others read ClickHouse rows and run on that job. The
-      # presence leakage file holds no Postgres row, but runs here too: the reads that
-      # answer a run across namespaces are checked under auth in both storage modes, as the
-      # tenant-isolation files are. The plugin's question cases record a person's in-session
-      # answer as a decision on their run, which writes memory under the authority. A brief
-      # save's claim is a Postgres row lease under the authority, so its two concurrent-save
-      # cases run here as well. The org limit routes refuse an org admin only under auth,
-      # and only this authority counts an org's documents against its limit.
+      # presence leakage file runs here too: it seeds a restricted namespace's registry row
+      # and its person's grant, which this authority holds in Postgres heads, and the reads
+      # that answer a run across namespaces are checked under auth in both storage modes, as
+      # the tenant-isolation files are. The plugin's question cases record a person's
+      # in-session answer as a decision on their run, which writes memory under the
+      # authority. A brief save's claim is a Postgres row lease under the authority, so its
+      # two concurrent-save cases run here as well. The org limit routes refuse an org admin
+      # only under auth, and only this authority counts an org's documents against its limit.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2332,8 +2345,11 @@ jobs:
         run: |
           bash dev/ci_start_postgres.sh
           docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
+          # ClickHouse reads the SQL surface's grants from the primary, by its alias.
+          docker network connect loom-pg-net loom-ch
           {
             echo "LOOM_STORAGE_AUTHORITY=postgres"
+            echo "LOOM_SQL_SURFACE_PG_HOST=primary:5432"
             echo "LOOM_PG_DSN=postgres://loom:loomdev@localhost:5432/loom"
             echo "LOOM_ROUTER_PG_DSN=postgres://loom:loomdev@localhost:5432/loom_router"
             echo "LOOM_PG_POOL_MAX_SIZE=2"

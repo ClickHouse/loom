@@ -173,6 +173,51 @@ def test_set_pr_decisions_read_back_not_applied() -> None:
     assert _post("code.repo.set_pr_decisions", {"offers": False}, n1) == n1
 
 
+# A setting each op's server a release behind reads, sent beside the opt-out fields: that
+# server refuses a `collection.settings_set` without an archive field with 422.
+OPT_OUT_OPS = {
+    "namespace.register": {"retention_days": 30},
+    "collection.settings_set": {"archived_on": "2030-01-01"},
+}
+
+
+@pytest.mark.parametrize("op", OPT_OUT_OPS)
+def test_an_opt_out_change_an_older_server_ignored_raises(op: str) -> None:
+    """Fails when an answer that names an attribution opt-out list or `dry_run` in
+    `ignored_args` reaches the caller as applied: a server a release behind changes no
+    list and writes the call's other settings, a dry run's included. A current server's
+    answers are returned: the dry run's and the confirmed write's, each with its preview,
+    and an empty list's without one, since it changes nothing."""
+    base = {"org": "acme", "namespace": "support", **OPT_OUT_OPS[op]}
+    sent = {**base, "attribution_opt_out_add": ["ana@example.com"], "dry_run": True}
+    older = {"namespace": "support", "ignored_args": ["attribution_opt_out_add", "dry_run"]}
+    with pytest.raises(NotAppliedError) as raised:
+        _post(op, sent, older)
+    err = raised.value
+    assert type(err) is NotAppliedError
+    assert (err.fields, err.stored, err.code) == (
+        ("attribution_opt_out_add", "dry_run"),
+        True,
+        "NOT_APPLIED",
+    )
+    assert str(err) == (
+        f"{op}: this server does not support attribution_opt_out_add, dry_run; it stored "
+        "the write without them"
+    )
+    with pytest.raises(NotAppliedError) as raised:
+        _post(op, {**base, "dry_run": True}, {"namespace": "support", "ignored_args": ["dry_run"]})
+    assert raised.value.fields == ("dry_run",)
+    counts = {"meeting_maps": 3, "held": 1, "mirrored": False, "added": 1, "removed": 0}
+    dry = {"namespace": "support", "attribution_preview": {**counts, "preview_sha256": "a" * 64}}
+    assert _post(op, sent, dry) == dry
+    confirmed = {"namespace": "support", "attribution_preview": {**counts, "preview_sha256": ""}}
+    confirm = {**base, "attribution_opt_out_add": ["ana@example.com"], "preview_sha256": "a" * 64}
+    assert _post(op, confirm, confirmed) == confirmed
+    empty = {**base, "attribution_opt_out_add": [], "attribution_opt_out_remove": []}
+    unchanged = {"namespace": "support", "attribution_preview": None}
+    assert _post(op, empty, unchanged) == unchanged
+
+
 def test_a_person_filter_an_older_server_ignored_raises() -> None:
     """Fails when an `erasure.list` page that names a sent `person_email` in
     `ignored_args` reaches the caller as the person's erasures: that server listed every
@@ -392,6 +437,47 @@ async def test_a_tag_filter_an_older_server_ignored_raises(
         (True, True),
     ]
     assert raised.value.fields == ("exclude_tags", "tags_every")
+
+
+async def test_a_document_or_unified_search_whose_tag_filter_an_older_server_ignored_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `knowledge.search` takes an answer that names a sent `exclude_tags` in
+    `ignored_args` as a filtered one, or `search.query` one that names `exclude_tags` or
+    `tags_every`: that server served the documents and rows the call left out, or those
+    carrying any one of `tags`. A search that sends neither field passes."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = [f for f in ("tags_every", "exclude_tags") if f in body]
+        return httpx.Response(200, json={"results": [], "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.knowledge.search("deploy window", tags=["runbook"], exclude_tags=[])
+        with pytest.raises(NotAppliedError) as document:
+            await a.knowledge.search("deploy window", exclude_tags=["draft"])
+        await a.client.search.query({"query": "deploy window", "tags": ["runbook"]})
+        with pytest.raises(NotAppliedError) as unified:
+            await a.client.search.query(
+                {"query": "deploy window", "tags": ["a", "b"], "tags_every": True}
+            )
+    assert [("tags_every" in body, "exclude_tags" in body) for body in sent] == [
+        (False, False),
+        (False, True),
+        (False, False),
+        (True, False),
+    ]
+    assert (document.value.fields, document.value.stored) == (("exclude_tags",), False)
+    assert (unified.value.fields, unified.value.stored) == (("tags_every",), False)
 
 
 async def test_a_document_check_an_older_server_answered_unfiltered_raises(

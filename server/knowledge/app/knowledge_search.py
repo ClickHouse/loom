@@ -19,12 +19,20 @@ from server.core import request_work, scan_slots
 from server.core.cursor_envelope import filters_digest
 from server.core.diagnostics import private_work
 from server.core.errors import ValidationError
-from server.core.read_envelope import Coverage, LegCoverage, fanout_leg, present_coverage
+from server.core.evidence import hit_ref, ordered_matches
+from server.core.read_envelope import (
+    Applied,
+    Coverage,
+    LegCoverage,
+    fanout_leg,
+    present_coverage,
+)
 from server.core.vectors.private_first import search_private_first
 from server.embedding import get_embedder
 from server.embedding.bound import bounded_embed
 from server.embedding.documents import fit_inputs
 from server.identity.app import namespace_visibility
+from server.identity.app.namespace_lifecycle import reach_of
 from server.knowledge.api.models_knowledge import (
     KnowledgeSearchInput,
     KnowledgeSearchOutput,
@@ -42,8 +50,10 @@ from server.knowledge.app import (
     discussion_hits,
     document_rules,
     hit_documents,
+    hit_evidence,
     hit_marks,
     lexical_leg,
+    lifecycle,
     live_search,
     source_publication,
     vector_index_read,
@@ -55,6 +65,7 @@ from server.knowledge.app.readable import readable_namespaces, readable_subset
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus
 from server.knowledge.app.source_search_proofs import SearchProofs
+from server.knowledge.domain import lifecycle as lifecycle_domain
 from server.knowledge.domain import mark_notes, search_cursor
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
@@ -137,19 +148,20 @@ class _SearchRenderer:
         proofs: SearchProofs | None,
         edge: PageEdge,
     ) -> KnowledgeSearchOutput:
+        literal = self.input.contains is not None
         if self.input.order == "recent":
-            all_hits = _newest_first([_as_search_hits([group]) for group in rows])
+            all_hits = _newest_first([_as_search_hits([group], literal=literal) for group in rows])
         else:
-            all_hits = _as_search_hits(rows)
+            all_hits = _as_search_hits(rows, literal=literal)
             all_hits.sort(key=lambda hit: (hit.score, hit.similarity), reverse=True)
-        if proofs is not None:
-            await proofs.check()
-        reranked_by = ""
-        if self.endpoint and len(all_hits) > 1:
-            all_hits, reranked = await _rerank(self.endpoint, self.input.query, all_hits, self.pool)
-            if proofs is not None:
-                await proofs.check()
-            reranked_by = self.endpoint if reranked else ""
+        option = self.input.lifecycle
+        reach = reach_of(self.input.org)
+        # Another option reads the archives of every hit before ranking them; the default
+        # reads the page's beside its other reads.
+        lmap = (
+            None if option == "include" else await lifecycle.read(self.input.org, all_hits, reach)
+        )
+        all_hits, reranked_by, archived, applied = await self._ranked(all_hits, lmap, proofs)
         if self.input.collapse_sections:
             all_hits = _collapse_by_section(all_hits)
         top, next_cursor = _page(self.input, noise_last(all_hits), edge)
@@ -160,11 +172,18 @@ class _SearchRenderer:
         rules: dict[str, ReviewRules] | None = None
         if self.document_fields:
             # The reads go to the stored addresses: a hit `fill` drops is not applied.
-            found, marked, rules = await asyncio.gather(
+            page = asyncio.gather(
                 _documented(self.input, top),
                 hit_marks.read(self.input.org, top, op="knowledge.search"),
                 hit_marks.reader_rules(self.input.org, top, op="knowledge.search"),
             )
+            if option == "include":
+                # The page's archives, read beside its other reads.
+                (found, marked, rules), lmap = await asyncio.gather(
+                    page, lifecycle.read(self.input.org, top, reach)
+                )
+            else:
+                found, marked, rules = await page
         if proofs is not None:
             await proofs.check()
         if marked is not None:
@@ -175,7 +194,13 @@ class _SearchRenderer:
                 # Publication checks establish access to this revision, independent of
                 # factual review.
                 hit.use_guidance = document_guidance(hit.source_class, hit._source_state)
-        missed = _missed(self.input, top, skipped=bool(self.skipped), dropped=bool(dropped))
+        if self.document_fields:
+            if lmap is not None:
+                lifecycle.label(top, lmap)
+            hit_evidence.fill(top, found, lmap)
+        missed = _missed(
+            self.input, top, skipped=bool(self.skipped), dropped=bool(dropped or archived)
+        )
         if self.gaps and missed:
             gaps_app.record_miss(
                 op="knowledge.search",
@@ -197,14 +222,56 @@ class _SearchRenderer:
             ],
             lexical_methods=self.lexical.lexical_methods(),
             tie_shortlisted_legs=self.lexical.tie_shortlisted_legs(),
+            applied=applied,
         )
         output._lexical = self.lexical.lexical_path()
+        output._archived_trimmed = archived
         if self.input.order == "recent":
             # Set, null included, only by a search ordered by date: the answer of a
             # ranked search, which is not paged, carries no such key.
             output.next_cursor = next_cursor
         output._query_vec, output._missed = self.query_vec, missed
         return output
+
+    async def _ranked(
+        self,
+        all_hits: list[_SearchHit],
+        lmap: lifecycle_domain.LifecycleMap | None,
+        proofs: SearchProofs | None,
+    ) -> tuple[list[_SearchHit], str, int, list[Applied]]:
+        """`all_hits` in their served order under the request's `lifecycle` option and
+        the reranker, each saying what ranked it (`hit_evidence.label_ranking`); with the
+        reranker that ordered them ('' for none), how many archived hits were left out and
+        the option's `applied` entries. `lmap` is None for `include` and for a read that
+        failed, which serves the option as `include`."""
+        option = self.input.lifecycle
+        applied = [lifecycle_domain.unread(option)] if option != "include" and lmap is None else []
+        archived = 0
+        if option == "exclude_archived" and lmap is not None:
+            # before the rerank: a hit left out is no reranker's input
+            all_hits, archived, applied = lifecycle_domain.apply(
+                all_hits, option, functools.partial(lifecycle.archive_for, lmap=lmap)
+            )
+        if proofs is not None:
+            await proofs.check()
+        reranked_by, ordered = "", 0
+        if self.endpoint and len(all_hits) > 1:
+            all_hits, ordered = await _rerank(self.endpoint, self.input.query, all_hits, self.pool)
+            if proofs is not None:
+                await proofs.check()
+            reranked_by = self.endpoint if ordered else ""
+        if self.input.order != "recent":
+            hit_evidence.label_ranking(all_hits, reranked_by, ordered)
+        if option == "down_rank" and lmap is not None:
+            # after the rerank: no reranker lifts an archived hit again
+            all_hits, _, applied = lifecycle_domain.apply(
+                all_hits,
+                option,
+                functools.partial(lifecycle.archive_for, lmap=lmap),
+                ranked=self.input.order != "recent",
+                reranked=bool(reranked_by),
+            )
+        return all_hits, reranked_by, archived, applied
 
 
 def knowledge_leg(
@@ -246,6 +313,7 @@ def _covered(input: KnowledgeSearchInput, output: KnowledgeSearchOutput) -> Cove
         [leg],
         sources=output._sources,
         withheld=coverage_tally.withheld(),
+        trimmed={"archived": output._archived_trimmed} if output._archived_trimmed else None,
         empty=not output.results and not live,
         view=input.coverage,
         notes=output._coverage_notes,
@@ -386,7 +454,18 @@ async def _knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutpu
     if input.known_as_of is not None:
         from server.knowledge.app import past_time
 
-        return await past_time.search_past(input)
+        past = await past_time.search_past(input)
+        if input.lifecycle != "include":
+            # The archives are today's: a read at another time ranks and labels by none.
+            past.applied.append(
+                Applied(
+                    field="lifecycle",
+                    requested=input.lifecycle,
+                    served="include",
+                    reason="known_as_of",
+                )
+            )
+        return past
     # Every read below counts the copies it leaves out for their state into the answer's
     # coverage.
     with coverage_tally.collect():
@@ -729,6 +808,7 @@ async def _attempt(
 # `tags_every` is not one: it narrows only a search that names `tags`.
 _HARD_FILTERS = (
     "tags",
+    "exclude_tags",
     "since_seconds",
     "since",
     "until",
@@ -768,10 +848,10 @@ def _missed(
 ) -> bool:
     """No hit answers an unfiltered query: none as close as the noise filter's threshold,
     none an exact-key match, and in lexical mode none at all (its hits are BM25's,
-    whatever their cosine). A fan-out that stopped short, or hits the authority dropped,
-    is no gap, and neither is a request that names live sources: what they answer is
-    not stored. A later page of a search ordered by date is no gap either: its first
-    page held the hits."""
+    whatever their cosine). A fan-out that stopped short, or hits the authority dropped or
+    `lifecycle: exclude_archived` left out (`dropped`), is no gap, and neither is a request
+    that names live sources: what they answer is not stored. A later page of a search
+    ordered by date is no gap either: its first page held the hits."""
     if not settings.knowledge_gaps_enabled or skipped or dropped or input.live_sources:
         return False
     if input.cursor is not None:
@@ -780,7 +860,14 @@ def _missed(
         return False
     if input.search_mode == "lexical" and top:
         return False
-    return not any(h.similarity >= _close() or h.keys_matched for h in top)
+    return not answered(top)
+
+
+def answered(hits: Sequence[_SearchHit]) -> bool:
+    """Whether a hit answers its query: one as close as the noise filter's threshold, or
+    an exact-key match."""
+    close = _close()
+    return any(h.similarity >= close or h.keys_matched for h in hits)
 
 
 def noise_last(hits: list[_SearchHit]) -> list[_SearchHit]:
@@ -843,14 +930,17 @@ async def _rerank(
     query: str,
     hits: list[_SearchHit],
     top: int,
-) -> tuple[list[_SearchHit], bool]:
-    """The first `top` fused hits in the reranker's order, the rest after it, and
-    whether the reranker produced the order. Each candidate shows the chunk's context
-    (title, description, breadcrumb) before its text. A held or refused model call fails
-    the search, except one held for its endpoint's posture (`ModelEndpointInsecure`),
-    which keeps the fused order like a timeout or any other failure (the rerank service
-    hands back its input)."""
+) -> tuple[list[_SearchHit], int]:
+    """The first `top` fused hits in the reranker's order, each with the score it gave
+    (`rerank_score`), the rest after it, and how many leading hits the reranker ordered:
+    through the last one it scored, else as many as it orders (`scored_top`); 0 when it
+    produced no order. Each candidate shows the chunk's context (title, description,
+    breadcrumb) before its text. A held or refused model call fails the search, except
+    one held for its endpoint's posture (`ModelEndpointInsecure`), which keeps the fused
+    order like a timeout or any other failure (the rerank service hands back its
+    input)."""
     from server.memory.app.rerank import RerankCandidate, rerank
+    from server.memory.domain.rerank_names import scored_top
 
     chars = settings.knowledge_search_rerank_excerpt_chars
     head, tail = hits[:top], hits[top:]
@@ -890,12 +980,20 @@ async def _rerank(
         # The search's own deadline, not the provider's failure: no health record.
         degradations.partial("rerank", "input_order_kept", e)
         log.info("knowledge.search rerank cut at %ss", settings.knowledge_search_rerank_timeout_s)
-        return hits, False
-    # The service hands back its input on a failure, or an order it could not read in
-    # input order: either way no reranker ordered the page.
-    if [c.memory_key for c in ordered] == [c.memory_key for c in candidates]:
-        return hits, False
-    return [head[int(c.memory_key)] for c in ordered] + tail, True
+        return hits, 0
+    # A reply puts the candidates it scored first and the ones it left out after them,
+    # unscored and in input order. On a failure, or an order it could not read, the
+    # service hands back its input unscored: then no reranker ordered the page. A scored
+    # reply that keeps the fused order still ordered it.
+    through = 1 + max((i for i, c in enumerate(ordered) if c.rank_score is not None), default=-1)
+    if not through and [c.memory_key for c in ordered] == [c.memory_key for c in candidates]:
+        return hits, 0
+    reranked = []
+    for c in ordered:
+        hit = head[int(c.memory_key)]
+        hit.rerank_score = c.rank_score
+        reranked.append(hit)
+    return reranked + tail, through or scored_top(endpoint, len(head))
 
 
 @dataclasses.dataclass
@@ -919,8 +1017,8 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     filters = ("tags", "tags_every", "since_seconds", "since", "until", "uri_prefix")
     kinds = ("session_ids", "source_classes", "formats", "block_types")
     # In the digest only when the request sets one, so a cursor of a request that sets
-    # neither reads the same on a build without these fields.
-    exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
+    # none reads the same on a build without these fields.
+    exact = tuple(name for name in ("match", "contains", "exclude_tags") if _narrows(input, name))
     exact += ("contains_whole",) if docset_of(input).contains_whole else ()
     exact += ("include_hidden",) if input.include_hidden else ()
     return filters_digest(
@@ -1041,6 +1139,7 @@ def _namespaces_search(
             top_k=top_k,
             tags=list(input.tags or []),
             tags_every=input.tags_every,
+            exclude_tags=list(input.exclude_tags),
             since_seconds=input.since_seconds,
             dated=dated,
             uri_prefixes=list(input.uri_prefix or []),
@@ -1115,8 +1214,7 @@ async def _search_marked(
     from server.core.vectors.private_first import best_similarity, private_first_passes
 
     possible = [namespaces]
-    # A search ordered by date has no similarity to end a private pass on: one pass.
-    if input.namespace_scope == "all_mine" and len(namespaces) > 1 and input.order != "recent":
+    if _private_first(input) and len(namespaces) > 1:
         visibility = await namespace_visibility.visibility_map(input.org, namespaces)
         split = private_first_passes(input.namespace, namespaces, visibility)
         if split is not None:
@@ -1148,6 +1246,20 @@ async def _search_marked(
     return final, ordinary, ordinary_dropped
 
 
+def _private_first(input: KnowledgeSearchInput) -> bool:
+    """Whether an `all_mine` search reads the addressed and private namespaces first, and
+    the public ones only when no hit of that pass answers the query. A search ordered by
+    date has no similarity to end the first pass on. A `lifecycle` other than `include`
+    could end it on an archived hit it then leaves out or ranks lower, so the public
+    namespaces that replace an archived one would go unread. Both read every namespace
+    in one pass."""
+    return (
+        input.namespace_scope == "all_mine"
+        and input.order != "recent"
+        and input.lifecycle == "include"
+    )
+
+
 async def _search_private_first(
     input: KnowledgeSearchInput,
     namespaces: list[str],
@@ -1159,10 +1271,9 @@ async def _search_private_first(
         input.namespace,
         namespaces,
         search,
-        # A search ordered by date has no similarity to end a private pass on: one pass.
         visibility=(
             functools.partial(namespace_visibility.visibility_map, input.org)
-            if input.namespace_scope == "all_mine" and input.order != "recent"
+            if _private_first(input)
             else None
         ),
         threshold=PRIVATE_HIT_THRESHOLD,
@@ -1172,13 +1283,20 @@ async def _search_private_first(
     )
 
 
-def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_SearchHit]:
+def _as_search_hits(
+    results_per_ns: list[tuple[str, list[ChunkHit]]], *, literal: bool = False
+) -> list[_SearchHit]:
+    """The hits the legs ranked as a search serves them, each with its ref and how it
+    matched: also `literal` when the request's literal string held for every hit."""
+    also = ("literal",) if literal else ()
     all_hits: list[_SearchHit] = []
     for ns, hits in results_per_ns:
         for h in hits:
             # The revision this search read, for a receipt of a hit the answer keeps.
             note_document(ns, h.source_uri, revision=h.revision, doc_version=h.doc_version)
             hit = _SearchHit(
+                ref=hit_ref(ns, h.source_uri, h.chunk_idx, h.doc_version),
+                matched_by=ordered_matches((*h.matched, *also)),
                 source_uri=h.source_uri,
                 chunk_idx=h.chunk_idx,
                 content=h.content,
@@ -1206,7 +1324,7 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at
-            hit._char_start = h.char_start
+            hit._char_start, hit._line_start = h.char_start, h.line_start
             hit._dated_at = h.dated_at
             hit._doc_version = h.doc_version
             all_hits.append(hit)

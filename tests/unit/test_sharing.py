@@ -1019,6 +1019,7 @@ class _GrantRows:
         self.sticky = sticky
         self.moved: list[list[str]] = []
         self.audited: list[str] = []
+        self.kept: list[bool] = []  # per write: whether it asked for the row's date to be kept
 
     async def live_rows_of(self, org: str, subject: str, **_k: Any) -> list[dict[str, Any]]:
         return [r for r in self.rows.values() if r["subject"] == subject and not r["revoked_at"]]
@@ -1031,6 +1032,7 @@ class _GrantRows:
 
     async def insert_row(self, row: dict[str, Any], **_k: Any) -> None:
         self.written.append(row)
+        self.kept.append(bool(_k.get("keep_date")))
         if not self.sticky:
             self.rows[(row["namespace"], row["subject"])] = row
 
@@ -1122,6 +1124,26 @@ def test_an_erased_user_is_blanked_as_the_issuer_of_grants_others_hold(grant_row
     [row] = store.written
     assert (row["granted_by"], row["subject"], row["revoked_at"]) == ("", "user:carol", None)
     assert row["version"] > 5
+
+
+def test_only_an_erasure_asks_for_the_date_of_a_row_it_rewrites_to_be_kept(
+    grant_rows: Any,
+) -> None:
+    """Fails when a deleted group's revoke keeps the row's date (a writer's write, which
+    the check after a failover counts), or when an erasure's revoke or its blanking of
+    the issuer is dated as a writer's."""
+    from server.identity.app import grants
+
+    store = grant_rows(
+        _grant_row("group:hr"),
+        _grant_row("user:bob"),
+        _grant_row("user:carol", granted_by="user:bob"),
+    )
+    assert asyncio.run(grants.revoke_subject(ORG, "group:hr", actor="ops")) == 1
+    assert asyncio.run(grants.revoke_subject(ORG, "user:bob", actor="ops", erasure=True)) == 1
+    assert asyncio.run(grants.forget_granter(ORG, "user:bob")) == 1
+    wrote = [(row["subject"], kept) for row, kept in zip(store.written, store.kept, strict=True)]
+    assert wrote == [("group:hr", False), ("user:bob", True), ("user:carol", True)]
 
 
 def test_blanking_the_issuer_keeps_a_revoke_that_landed_meanwhile(

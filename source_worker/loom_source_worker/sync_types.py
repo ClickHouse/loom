@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+
+from .budget import Observation
 
 ReaderCode = Literal[
     "reconnect_required",
@@ -22,10 +24,13 @@ ReaderCode = Literal[
 
 
 class ReaderError(Exception):
-    """Only a fixed code leaves a reader: no upstream text, id or argument."""
+    """Only a fixed code leaves a reader: no upstream text, id or argument. With
+    `rate_limited`, the upstream's answer may come too, as its status and its rate-limit
+    headers alone (`budget.observation`), which the turn reports to the server."""
 
-    def __init__(self, code: ReaderCode) -> None:
+    def __init__(self, code: ReaderCode, *, observation: Observation | None = None) -> None:
         self.code = code
+        self.observation = observation
         super().__init__(code)
 
 
@@ -102,6 +107,12 @@ class ToolCaller(Protocol):
 
 
 class SourceReader(Protocol):
+    # True: the turn paces each upstream call of the reader to its share of the source's
+    # upstream budget. False, for an upstream that answers no rate limit to learn from,
+    # such as a database: the reader is paced only when a namespace admin declared the
+    # source's rate, and paces itself otherwise.
+    budgeted: ClassVar[bool]
+
     def list_since(
         self, checkpoint: str | None, *, full: bool, deadline: float
     ) -> AsyncIterator[Page]: ...
