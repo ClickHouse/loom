@@ -6,12 +6,12 @@ each drafted in the stemmed form triples store it in (`managed by` is stored as
 `manag_by`). Entity types, on request (`draft_entity_types`) and for an admin of the
 namespace only, come from one model call over the entities the most rows state facts about
 that no accepted type labels, each with the relations it takes part in. A drafted name is one
-no entry of the namespace, seed relations included, holds at any status, a verb compared in
-every form a write stores it in, so a name an admin rejected is not drafted again. A type's
-name is no sampled entity, its members are names from the sample and its definition is ASCII
-and names none of them, so accepting a type draft stores no memory text in
-`loom.namespace_ontology`. A verb draft names a relation as the namespace's triples already
-store it.
+no entry of the namespace holds at any status, a verb compared in every form a write stores
+it in, so a name an admin rejected is not drafted again; nor is a seed relation's name, whose
+rejection would retire the relation for links. A type's name is no sampled entity, its
+members are names from the sample and its definition is ASCII and names none of them, so
+accepting a type draft stores no memory text in `loom.namespace_ontology`. A verb draft names
+a relation as the namespace's triples already store it.
 
 A draft is applied with `namespace.register_ontology` (status `accepted`) and declined
 with the same op (status `tombstoned`), both an admin's write. Nothing is stored until a
@@ -159,8 +159,9 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     i = run.inp
     if i.max_ontology_proposals == 0:
         return []
-    # Seed relations included: a namespace entry of a seed's name replaces the seed, so a
-    # rejected draft of one would retire it for links.
+    # Seed relations included, each by its name alone: a namespace entry of a seed's name
+    # replaces the seed, so a rejected draft of one would retire it for links, while an
+    # entry of a stemmed form (`block` for `blocks`) leaves the seed as it is.
     listed = await run.guarded(
         "ontology",
         lambda: handle_namespace_list_ontology(
@@ -170,7 +171,11 @@ async def ontology_drafts(run: TuneRun, out: NamespaceTuneOutput) -> list[TunePr
     )
     if listed is None:
         return []
-    taken = {(e.kind, spelled) for e in listed.entries for spelled in _spelled(e.kind, e.name)}
+    taken = {
+        (e.kind, spelled)
+        for e in listed.entries
+        for spelled in (_spelled(e.kind, e.name) if e.origin == "namespace" else {e.name})
+    }
     drafts = await _verb_drafts(run, taken)
     if i.draft_entity_types:
         accepted = [

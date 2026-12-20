@@ -1,8 +1,8 @@
 """namespace.tune's ontology drafts.
 
-A relation verb the namespace's rows state on enough memories and facts, that no entry,
-a seed relation included, names at any status, drafts an accept and a reject, both
-namespace.register_ontology.
+A relation verb the namespace's rows state on enough memories and facts, that no entry
+names at any status and that is no seed relation's name, drafts an accept and a reject,
+both namespace.register_ontology.
 Entity types are drafted only on request, for an admin, under the spend cap and the model
 timeout; of the model's reply the server keeps a plain lower-case name no entry holds and
 that holds no sampled entity, with enough members from the sample, and a definition in
@@ -252,13 +252,14 @@ async def test_a_registered_verb_blocks_every_form_a_write_stores(
 
 
 @pytest.mark.asyncio
-async def test_a_seed_relation_blocks_every_form_a_write_stores(world: World) -> None:
+async def test_a_seed_relation_blocks_only_its_own_name(world: World) -> None:
     # Triples store `member_of` as written and `blocks` as `block`. A draft of the seed's
     # own name would be declined by registering it tombstoned, which retires the seed
-    # relation for links in the whole namespace.
+    # relation for links in the whole namespace. An entry named `block` leaves `blocks`
+    # as it is, and accepting it is what stops extraction's warnings for the verb.
     world.verbs = [_verb("member_of"), _verb("block"), _verb("depend_on")]
     drafts, _, _ = await _drafts()
-    assert [d.proposed for d in drafts] == ["depend_on"]
+    assert [d.proposed for d in drafts] == ["block", "depend_on"]
 
 
 @pytest.mark.asyncio
