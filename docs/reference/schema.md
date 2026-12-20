@@ -152,6 +152,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 280 tables, 6 views and 26 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 280 tables, 8 views and 26 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 281 tables, 8 views and 26 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
+282 tables, 8 views and 26 materialized views in the `loom` and `loom_telemetry` databases; a `loom_telemetry` object keeps its database prefix.
 
 #### Tables
 
