@@ -103,7 +103,7 @@ async def _read_window(
     versions: list[str],
     bounds: tuple[datetime | None, datetime | None],
     text: str,
-    issue_text: bool = False,
+    carried: Sequence[tuple[str, str]] = (),
 ) -> tuple[dict[int, dict[str, Any]], list[int], str]:
     """(rows by number, vector order, status): the window's PRs and the
     report's nearest among them. Status "" when read."""
@@ -113,7 +113,7 @@ async def _read_window(
         "window",
         lambda: source.window_prs(org, tracker_ns, versions, before=wall, after=floor),
         text,
-        [(org, tracker_ns)] if issue_text else [],
+        carried,
     )
     if read is None:  # the scan's candidates stand
         return {}, [], "window_unavailable"
@@ -133,7 +133,7 @@ async def _read_and_embed(
     """A window read and the report's embedding, both run to their end: a held
     embed is raised even when the read failed first. None when either failed.
     `read` is a callable because a source without `window_prs` fails on the call.
-    `carried` names the tracker when `text` is its issue's."""
+    `carried` names the namespaces whose text `text` is, which judge its embedding."""
 
     async def rows_of() -> list[dict[str, Any]]:
         return list(await read())
@@ -164,12 +164,12 @@ def start_prefetch(
     before: datetime | None,
     report_at: datetime | None,
     text: str,
-    issue_text: bool = False,
+    carried: Sequence[tuple[str, str]] = (),
 ) -> asyncio.Task[tuple[dict[int, dict[str, Any]], list[int], str]] | None:
     """The fusion's reads as a task that runs beside the diff scan (they need
     only the window, not the scan's answer); None when there is no source or
-    nothing bounds the window. `issue_text`: `text` is the tracker's issue text, not
-    the caller's, so its embedding is judged by the tracker too."""
+    nothing bounds the window. `carried`: the namespaces whose text `text` is (the
+    tracker, for its issue's text), which judge its embedding."""
     if source is None:
         return None
     bounds = _window_bounds(versions, before, report_at)
@@ -183,7 +183,7 @@ def start_prefetch(
             versions=versions,
             bounds=bounds,
             text=text,
-            issue_text=issue_text,
+            carried=carried,
         )
     )
 
@@ -418,12 +418,12 @@ async def wide_extras(
     in_window: set[int],
     text: str,
     paths: list[str],
-    issue_text: bool = False,
+    carried: Sequence[tuple[str, str]] = (),
 ) -> tuple[list[bi.Candidate], dict[int, dict[str, Any]]]:
     """The weak path's second window — 12 releases below the failing one (or 180 days with
     none named), minus what the first window already held — fused on its own; its top
     `fu.WIDE_EXTRAS` ride into the rerank, never ahead of the first window without evidence.
-    `([], {})` on any failure or with no source. `issue_text` as for `start_prefetch`."""
+    `([], {})` on any failure or with no source. `carried` as for `start_prefetch`."""
     if source is None:
         return [], {}
     wide = bi.versions_between(good, bad, master=master, lookback=12) if versions else []
@@ -435,7 +435,7 @@ async def wide_extras(
         "wide window",
         lambda: source.window_prs(org, tracker_ns, wide, before=report_at, after=floor),
         text,
-        [(org, tracker_ns)] if issue_text else [],
+        carried,
     )
     if read is None:  # the first window stands
         return [], {}

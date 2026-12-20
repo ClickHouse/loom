@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -485,10 +486,12 @@ async def _second_reading(
     facts: IssueFacts,
     plan: ScanPlan,
     report_text: str,
+    report_scope: Sequence[tuple[str, str]],
     report_at: datetime | None,
 ) -> tuple[list[bi.Candidate], dict[str, Any]]:
     """A weak fused top gets the wider window's candidates and the rerank; a strong one keeps
-    the fusion's order (unless `rerank`)."""
+    the fusion's order (unless `rerank`). `report_scope` as for `_named_or_prefetch`; the
+    rerank's prompt holds the tracker's PRs whatever the report, so it carries the tracker."""
     weak = bool(fusion.get("weak"))
     if (weak or input.rerank) and _short(RERANK_MIN_S, "rerank"):
         # the fused order stands; say why it was not read a second time
@@ -508,7 +511,7 @@ async def _second_reading(
             in_window=set(window_rows),
             text=report_text,
             paths=[str(p) for p in input.paths if p],
-            issue_text=not input.text,
+            carried=report_scope,
         )
         rows.update(extra_rows)
     named = list((fusion.get("suspects") or {}).get("named") or [])
@@ -557,6 +560,7 @@ async def _rank_pool(
     fix_pr: int,
     prefetch: Any,
     report_text: str,
+    report_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], list[bi.Candidate], MarkStage, dict[str, Any], dict[str, Any]]:
     """The scan's pool through its priors and the report-time fusion: (pool, dropped after
     the report, the marks stage, the fusion summary, the fix-blame summary)."""
@@ -600,6 +604,7 @@ async def _rank_pool(
             facts=facts,
             plan=plan,
             report_text=report_text,
+            report_scope=report_scope,
             report_at=facts.opened_at or before,
         )
         if rerank:
@@ -635,8 +640,10 @@ async def _named_or_prefetch(
     introduced: str,
     before: Any,
     report_text: str,
+    report_scope: Sequence[tuple[str, str]],
 ) -> tuple[list[bi.Candidate], Any]:
     """The graph's named cause, else the fusion's window reads started early.
+    `report_scope`: the namespaces whose text `report_text` is, which judge its embedding.
 
     The prefetch starts before the named read, beside the duplicate check; a named cause
     makes it moot, so it is cancelled.
@@ -652,8 +659,7 @@ async def _named_or_prefetch(
             before=early.before,
             report_at=facts.opened_at or before,
             text=report_text,
-            # With no text of the caller's, the report is the tracker's issue text.
-            issue_text=not input.text,
+            carried=report_scope,
         )
     )
     named: list[bi.Candidate] = []
@@ -742,6 +748,16 @@ async def _handle_bisect(input: Any, started: float) -> Any:
                 task.cancel()
 
 
+def _report(
+    input: Any, facts: IssueFacts, org: str, tracker_ns: str
+) -> tuple[str, list[tuple[str, str]]]:
+    """The report the fusion and the rerank read, and the namespaces whose text it is: the
+    caller's text, else the tracker's issue text, which the tracker judges."""
+    if input.text:
+        return str(input.text), []
+    return str(facts.text or ""), [(org, tracker_ns)]
+
+
 async def _run_bisect(
     input: Any,
     repo: CodeRepo,
@@ -793,7 +809,7 @@ async def _run_bisect(
     facts.before, facts.after = before, after  # the issue stage rebuilds facts; the window stays
     # a re-scan ignores what the record already names; the answer still carries it
     introduced = "" if input.rescan else facts.introduced
-    report_text = str(input.text or facts.text or "")
+    report_text, report_scope = _report(input, facts, org, tracker_ns)
     # The fusion's window reads run beside the diff scan and the duplicate check, so they
     # start now: the window needs no fix.
     named, prefetch = await _named_or_prefetch(
@@ -813,6 +829,7 @@ async def _run_bisect(
         introduced=introduced,
         before=before,
         report_text=report_text,
+        report_scope=report_scope,
     )
     if prefetch is not None:
         owned.append(prefetch)
@@ -865,6 +882,7 @@ async def _run_bisect(
         fix_pr=fix_pr,
         prefetch=prefetch,
         report_text=report_text,
+        report_scope=report_scope,
     )
     ranked = pool[: input.limit]
     await _attach_merge_shas(repo, org, ns, ranked)

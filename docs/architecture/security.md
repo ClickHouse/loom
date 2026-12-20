@@ -3359,8 +3359,8 @@ redirect hop it follows) asks `server/llm/endpoint_posture.py` whether the call 
   knowledge passage, the bound code index for a code grounding row, and, under a deep
   pass, each row of the ranked pool it selects from. A knowledge synthesis names the
   namespace storing each chunk it reads, and a code answer each unit's namespace and the
-  bound memory namespace its excerpts come from, and the bound tracker whose records its
-  history lines quote. A code search over several namespaces or of a bound index
+  bound memory namespace its excerpts come from, and the tracker its history lines'
+  records were read from. A code search over several namespaces or of a bound index
   (`memory.ask`'s code grounding) names the namespace searched for its rerank, pick and
   cause calls; memory search's rerank and relevance judge name each hit's namespace in the
   searched org, which a bound index makes another than the call's. `code.draft_doc`'s

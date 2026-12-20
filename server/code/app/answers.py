@@ -245,7 +245,7 @@ async def _grounded_answer(
         with (
             endpoint_posture.carrying(u.namespace for u in units),
             endpoint_posture.carrying([(memory.org, memory.namespace)] if memory.items else []),
-            endpoint_posture.carrying(_tracker_scope(org, ns, getattr(retrieval, "history", None))),
+            endpoint_posture.carrying(_tracker_scope(org, retrieval)),
         ):
             synthesis = await _synthesize(
                 llm,
@@ -481,17 +481,15 @@ def history_lines(history: dict[str, Any]) -> list[str]:
     return out[:12]
 
 
-def _tracker_scope(org: str, ns: str, history: dict[str, Any] | None) -> list[tuple[str, str]]:
-    """The tracker whose records the search's history section holds beside its items: the
-    primary tracker bound to code namespace `ns`, which `history_for_numbers` read them
-    from; [] when no item holds one. A binding gone since that read names no namespace and
-    is judged restricted."""
-    items = (history or {}).get("items") or []
+def _tracker_scope(org: str, retrieval: CodeSearchResult) -> list[tuple[str, str]]:
+    """The tracker whose records the search's history section holds beside its items:
+    the namespace they were read from (`history_tracker`), never the binding as it stands
+    now, which may have changed since; [] when no item holds one. Records with no
+    namespace named are judged restricted."""
+    items = (getattr(retrieval, "history", None) or {}).get("items") or []
     if not any(isinstance(it.get("tracker"), dict) and it["tracker"] for it in items):
         return []
-    from server.tracker.app.binding import tracker_namespace_for
-
-    return [(org, tracker_namespace_for(org, ns) or endpoint_posture.UNNAMED)]
+    return [(org, getattr(retrieval, "history_tracker", "") or endpoint_posture.UNNAMED)]
 
 
 class _SynthesisResult(NamedTuple):

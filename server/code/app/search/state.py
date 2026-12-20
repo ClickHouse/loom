@@ -22,6 +22,9 @@ class CodeSearchResult:
     # History section: item facts + up to N merged-PR rows for a question about a
     # change, with the files it anchored. Empty unless the history intent fired.
     history: dict[str, Any] = dc_field(default_factory=dict)
+    # The tracker namespace the section's item records were read from ("" for none), which
+    # judges a model call that quotes them; never on the wire.
+    history_tracker: str = ""
     abstain: bool = False
     abstain_code: str = ""
     abstain_reason: str = ""

@@ -57,8 +57,8 @@ def _held_note(effect: str) -> bool:
 
 
 def _texts(seen: list[httpx.Request]) -> list[str]:
-    """Every text that reached the wire."""
-    return [text for r in seen for text in json.loads(r.content)["input"]]
+    """Every text an embedding request took to the wire."""
+    return [text for r in seen for text in json.loads(r.content).get("input", [])]
 
 
 @pytest.fixture
@@ -260,16 +260,21 @@ async def test_a_bisect_embeds_the_trackers_issue_text_judged_by_the_tracker(
     monkeypatch.setattr("server.tracker.app.source.nearest_items", nearest)
 
     async def prefetch(tracker: str, text: str = "") -> object:
+        facts = SimpleNamespace(
+            opened_at=datetime(2026, 9, 1), qa_ok=True, caused=[], text=f"the issue of {tracker}"
+        )
+        report, scope = bisect._report(SimpleNamespace(text=text), facts, ORG, tracker)
         _, task = await bisect._named_or_prefetch(
-            SimpleNamespace(text=text, rescan=False),
+            SimpleNamespace(rescan=False),
             _Window(),
             ORG,
             tracker,
-            SimpleNamespace(opened_at=datetime(2026, 9, 1), qa_ok=True, caused=[]),
+            facts,
             early=SimpleNamespace(versions=["26.8"], before=None),
             introduced="",
             before=None,
-            report_text=text or f"the issue of {tracker}",
+            report_text=report,
+            report_scope=scope,
         )
         return await task
 
@@ -307,6 +312,7 @@ async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_orde
             facts=SimpleNamespace(),
             plan=SimpleNamespace(versions=[]),
             report_text="my report",
+            report_scope=[],  # the caller's text: the tracker's PRs alone carry it
             report_at=None,
         )
 
@@ -316,6 +322,52 @@ async def test_a_bisect_rerank_is_judged_by_the_tracker_and_keeps_the_fused_orde
         assert _held_note("llm: bisect_rerank_skipped")
         await second("qa-open")
     assert len(sent) == 1
+
+
+async def test_a_bisects_wider_window_embeds_the_issue_text_judged_by_the_tracker(
+    embedder, sent, monkeypatch
+) -> None:
+    """A weak fused top reads a wider window and embeds the report again: the tracker's
+    issue text there too when the caller sent none."""
+    import server.llm.client as llm_client
+    from server.code.app import bisect
+    from server.tracker.domain import bisect as bi
+    from tests.unit.test_bisect_weak_path import _row, _Source
+
+    async def nearest(*args: object, **kwargs: object) -> list:
+        return []
+
+    monkeypatch.setattr("server.tracker.app.source.nearest_items", nearest)
+    monkeypatch.setattr(
+        llm_client, "get_llm_client_for_model", lambda m: _WireLLM(sent, '{"ranking": []}')
+    )
+    pool = [bi.Candidate(pr_number=1, title="t", author="a", merged_at="", minor_version="")]
+
+    async def second(tracker: str, text: str = "") -> object:
+        facts = SimpleNamespace(good="", bad="", master=False, text=f"the issue of {tracker}")
+        report, scope = bisect._report(SimpleNamespace(text=text), facts, ORG, tracker)
+        return await bisect._second_reading(
+            SimpleNamespace(rerank=False, paths=[]),
+            _Source([_row(2, "an older change", ["src/a.cpp"])]),
+            ORG,
+            tracker,
+            list(pool),
+            {"weak": True},
+            {},
+            facts=facts,
+            plan=SimpleNamespace(versions=[]),
+            report_text=report,
+            report_scope=scope,
+            report_at=datetime(2026, 9, 1),
+        )
+
+    with customer.for_org(ORG, namespace="code-open"):
+        with pytest.raises(ModelEndpointInsecure):
+            await second("secret")
+        assert sent == []
+        await second("secret", "my report")  # its rerank is held and keeps the fused order
+        await second("qa-open")
+    assert _texts(sent) == ["my report", "the issue of qa-open"]
 
 
 async def test_a_code_search_for_another_namespace_is_judged_by_it(reranker, monkeypatch) -> None:
@@ -351,34 +403,98 @@ async def test_a_code_search_for_another_namespace_is_judged_by_it(reranker, mon
 
 
 async def test_a_code_answer_is_judged_by_the_tracker_its_history_quotes(sent, monkeypatch) -> None:
-    """code.ask's history lines carry the bound tracker's record of each numbered item."""
+    """code.ask's history lines carry the bound tracker's record of each numbered item,
+    judged by the tracker namespace the search read them from."""
     from server.code.app import answers
-    from server.tracker.app import binding
 
     async def no_memory(question: str, asking_org: str) -> answers.MemoryContext:
         return answers.MemoryContext()
 
-    bound = {"code-open": "secret"}
     monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
-    monkeypatch.setattr(binding, "tracker_namespace_for", lambda org, ns: bound.get(ns, ""))
 
-    async def answer(fact: dict[str, Any]) -> object:
+    async def answer(fact: dict[str, Any], read_from: str) -> object:
         ctx = SimpleNamespace(repo=None, org=ORG, ns="code-open", question="q", model="m")
         items = [{"number": 7, "kind": "issue", "tracker": fact}]
-        retrieval = SimpleNamespace(units=[_unit("a")], history={"items": items})
+        retrieval = SimpleNamespace(
+            units=[_unit("a")], history={"items": items}, history_tracker=read_from
+        )
         return await answers._grounded_answer(ctx, _WireLLM(sent), retrieval, ["#7 is an issue"])
 
     with customer.for_org(ORG, namespace="code-open"):
         with pytest.raises(ModelEndpointInsecure):
-            await answer({"verdict": "a bisected cause"})
-        bound.clear()  # unbound since the read: the record's namespace is unknown
-        with pytest.raises(ModelEndpointInsecure):
-            await answer({"verdict": "a bisected cause"})
+            await answer({"verdict": "a bisected cause"}, "secret")
+        with pytest.raises(ModelEndpointInsecure):  # records with no namespace named
+            await answer({"verdict": "a bisected cause"}, "")
         assert sent == []
-        await answer({})  # the history holds no tracker record
-        bound["code-open"] = "qa-open"
-        await answer({"verdict": "a bisected cause"})
+        await answer({}, "secret")  # the history holds no tracker record
+        await answer({"verdict": "a bisected cause"}, "qa-open")
     assert len(sent) == 2
+
+
+async def test_a_code_answer_quotes_records_judged_by_the_tracker_read_not_the_binding_now(
+    sent, monkeypatch
+) -> None:
+    """The binding may change between the search's history read and the synthesis (an
+    override refresh, a rebind): the records stay those of the tracker they were read
+    from."""
+    from server.code.app import answers
+    from server.code.app import search as cs
+    from server.tracker.app import binding, facts
+    from tests.unit.test_code_search_rerank_default import _Embedder, _Repo
+
+    class _Numbered(_Repo):
+        async def items_by_number(self, org: str, ns: str, nums: list[int]) -> dict:
+            return {117585: {"is_pr": False, "title": "a crash", "state": "open"}}
+
+        async def prs_by_number(self, org: str, ns: str, nums: list[int], **_: object) -> dict:
+            return {}
+
+        async def prs_linking_issue(self, org: str, ns: str, nums: list[int], **_: object) -> list:
+            return []
+
+    bound = {"code-x": "secret"}
+
+    async def authorized(org: str, code_ns: str, *, hides_answer: bool = True) -> str:
+        return bound.get(code_ns, "")
+
+    async def records(org: str, tracker_ns: str, nums: list[int]) -> dict:
+        return {117585: {"kind": "issue", "verdict": f"bisected in {tracker_ns}"}}
+
+    async def no_memory(question: str, asking_org: str) -> answers.MemoryContext:
+        return answers.MemoryContext()
+
+    monkeypatch.setattr(binding, "authorized_tracker_namespace", authorized)
+    monkeypatch.setattr(binding, "tracker_namespace_for", lambda org, ns: bound.get(ns, ""))
+    monkeypatch.setattr(facts, "tracker_facts_for_numbers", records)
+    monkeypatch.setattr(answers, "_inject_memory_context", no_memory)
+    for name, value in {
+        "code_search_card_leg": False,
+        "code_search_concept_expand_model": "",
+    }.items():
+        monkeypatch.setattr(settings, name, value)
+
+    async def ask(read_from: str, rebound_to: str) -> object:
+        bound["code-x"] = read_from
+        retrieval = await cs.search(
+            _Numbered(),
+            ORG,
+            "code-x",
+            query="what fixed issue 117585",
+            top_k=5,
+            embedder=_Embedder(),
+        )
+        assert retrieval.history["items"][0]["tracker"]
+        bound["code-x"] = rebound_to  # between the read and the synthesis
+        ctx = SimpleNamespace(repo=None, org=ORG, ns="code-x", question="q", model="m")
+        history = answers.history_lines(retrieval.history)
+        return await answers._grounded_answer(ctx, _WireLLM(sent), retrieval, history)
+
+    with customer.for_org(ORG, namespace="code-x"):
+        with pytest.raises(ModelEndpointInsecure):
+            await ask("secret", rebound_to="qa-open")
+        assert sent == []
+        await ask("qa-open", rebound_to="secret")
+    assert len(sent) == 1
 
 
 async def test_a_draft_docs_purpose_is_judged_by_the_trunk_whose_facts_it_sends(sent) -> None:
