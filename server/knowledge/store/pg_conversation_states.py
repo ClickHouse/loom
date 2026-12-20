@@ -146,7 +146,9 @@ class Head(NamedTuple):
     tombstoned_at: datetime | None
     summary_msg_id: str
     released: bool
-    # The releasing user and the head's ts then; None for a release that names no user.
+    # The releasing user and the head's ts then. A release that names no user, as a
+    # flag-clearing unsave by the saver '-' leaves, has None; a removing unsave by '-'
+    # stores '-'.
     released_by: str | None
     released_ts: datetime | None
     ts: datetime

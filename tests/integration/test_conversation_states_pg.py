@@ -3,13 +3,14 @@ ClickHouse (server/knowledge/store/pg_conversation_states.py, published by
 server/knowledge/app/state_publish.py): the first of two savers takes an unowned message,
 a tombstone refuses a save before and after its landing deleted its head, an unfinished
 erasure that took a key refuses its save, tombstones skip saved and tombstoned messages, a
-release supersedes the saved version, a landing deletes the unclaimed tombstone heads it
-sent and keeps a claimed one, a send that fails leaves its job to the delivery pass, the
-user erasure records what it takes and keeps a released head with a release that names no
-user, the session erasure fences its jobs once its heads are gone, the retention walk
-deletes what governs nothing, the restores, a head's size, the reads and the SQL view that
-leave compacted turns out, a turn saved after its window was read, a save refused while a
-tombstone's publication is pending, and an undo of an import that pages to its end."""
+release supersedes the saved version, a removing unsave by the saver '-' names '-' as its
+releaser, a landing deletes the unclaimed tombstone heads it sent and keeps a claimed one, a
+send that fails leaves its job to the delivery pass, the user erasure records what it takes
+and keeps a released head with a release that names no user, the session erasure fences its
+jobs once its heads are gone, the retention walk deletes what governs nothing, the restores,
+a head's size, the reads and the SQL view that leave compacted turns out, a turn saved after
+its window was read, a save refused while a tombstone's publication is pending, and an undo
+of an import that pages to its end."""
 
 from __future__ import annotations
 
@@ -268,6 +269,25 @@ async def test_a_release_supersedes_the_saved_version(stores: str, ch_client: An
         None,
         None,
     )
+
+
+async def test_a_removing_unsave_by_the_saver_dash_names_dash_as_its_releaser(
+    stores: str,
+) -> None:
+    """Its flag-clearing unsave instead keeps a release that names no user."""
+    org = unique_org("states")
+    key = ("t", "a", "m1")
+    assert await _save(org, key, "-")
+    head = await _release(org, key, "-")
+    assert await _head(org, key) == head
+    assert (head.user_id, head.is_saved, head.saved_at, head.released, head.released_by) == (
+        "-",
+        False,
+        None,
+        True,
+        "-",
+    )
+    assert head.released_ts == head.ts
 
 
 async def test_a_landing_deletes_unclaimed_tombstone_heads_and_keeps_a_claimed_one(
