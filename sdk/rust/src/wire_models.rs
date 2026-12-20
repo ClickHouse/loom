@@ -850,6 +850,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ),
     ("knowledge.catalog", true, true, &["namespace", "org"], &[]),
     (
+        "knowledge.access.explain",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.import_archive",
         false,
         false,
@@ -3162,6 +3169,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "instance.transfer.delete",
     "instance.transfer.get",
     "instance.transfer.list",
+    "knowledge.access.explain",
     "knowledge.reports.list",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
@@ -39290,6 +39298,98 @@ impl TransferListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<TransferListOutput>, crate::CallFailure> {
         client.call("instance.transfer.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeAccessExplainOutputCodesItem {
+    #[serde(rename = "item_not_found")]
+    ItemNotFound,
+    #[serde(rename = "namespace_grant")]
+    NamespaceGrant,
+    #[serde(rename = "org_admin")]
+    OrgAdmin,
+    #[serde(rename = "platform_admin")]
+    PlatformAdmin,
+    #[serde(rename = "no_namespace_grant")]
+    NoNamespaceGrant,
+    #[serde(rename = "not_a_person")]
+    NotAPerson,
+    #[serde(rename = "identity_ambiguous")]
+    IdentityAmbiguous,
+    #[serde(rename = "no_verified_email")]
+    NoVerifiedEmail,
+    #[serde(rename = "list_unread")]
+    ListUnread,
+    #[serde(rename = "list_stale")]
+    ListStale,
+    #[serde(rename = "anyone")]
+    Anyone,
+    #[serde(rename = "listed_owner")]
+    ListedOwner,
+    #[serde(rename = "listed_email")]
+    ListedEmail,
+    #[serde(rename = "listed_domain")]
+    ListedDomain,
+    #[serde(rename = "listed_group")]
+    ListedGroup,
+    #[serde(rename = "membership_stale")]
+    MembershipStale,
+    #[serde(rename = "not_listed")]
+    NotListed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeAccessExplainOutput {
+    pub reads: bool,
+    pub codes: Vec<KnowledgeAccessExplainOutputCodesItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeAccessExplainInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub item: String,
+    pub principal: String,
+}
+impl KnowledgeAccessExplainInput {
+    pub fn new(item: impl Into<String>, principal: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            item: item.into(),
+            principal: principal.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeAccessExplainOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.access.explain", &self, options)
+            .await
     }
 }
 

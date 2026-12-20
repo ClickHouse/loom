@@ -9092,6 +9092,24 @@ type KindState struct {
 	SetAside Optional[SetAside] `json:"set_aside,omitempty"`
 }
 
+// KnowledgeAccessExplainInput is the request to knowledge.access.explain.
+type KnowledgeAccessExplainInput struct {
+	Org       string `json:"org"`
+	Namespace string `json:"namespace"`
+	Item      string `json:"item"`
+	Principal string `json:"principal"`
+}
+
+// KnowledgeAccessExplainOutput is the response from knowledge.access.explain.
+type KnowledgeAccessExplainOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Reads       bool               `json:"reads"`
+	Codes       []string           `json:"codes"`
+}
+
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput struct {
 	Org                 string                      `json:"org"`

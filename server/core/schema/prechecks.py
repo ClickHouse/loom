@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from server.core.ch_names import SCHEMA, physical
+from server.core.listed_names import quoted_scope
 from server.core.naming import MIRROR_REFUSED, STORE_REFUSED, mirror_name_sql, store_name_sql
 
 if TYPE_CHECKING:
@@ -96,7 +97,10 @@ def no_ordinary_access_lists(ch: Client) -> None:
     again: refuse while one exists in ClickHouse, naming its namespace and count."""
     if not _present(ch, ["documents"]):
         return
-    found = {f"{o}/{ns}": [str(n)] for o, ns, n in ch.query(_ORDINARY_ACCESS).result_rows}
+    found: dict[str, list[str]] = {}
+    for org, namespace, count in ch.query(_ORDINARY_ACCESS).result_rows:
+        # Two names that cannot be listed are written alike: their counts stand together.
+        found.setdefault(quoted_scope(org, namespace), []).append(str(count))
     if found:
         raise RuntimeError(
             f"documents with an access list live outside a mirror: {_listed(found)}. With "

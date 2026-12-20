@@ -606,6 +606,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.access.explain": ("sdk_method",),
     "knowledge.add": (
         "sdk_method",
         "sdk_example",

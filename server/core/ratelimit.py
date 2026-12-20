@@ -115,16 +115,18 @@ _EXACT_KEY_READS: frozenset[str] = frozenset(
 # the whole namespace (knowledge.dedup_list groups every live document, and on request
 # every live chunk, by content hash), so the tight bucket bounds it. knowledge.grep stays
 # there too: it scans the text of the documents of the namespaces it names. Every op named
-# here is `read_only` except eleven that change nothing and read above the viewer floor:
+# here is `read_only` except twelve that change nothing and read above the viewer floor:
 # the three knowledge.suites reads, knowledge.gaps.list, knowledge.query_history.list,
-# knowledge.source.worker_profiles, knowledge.source.push_status and
-# knowledge.source.worker_assign_preview (admin); knowledge.corrections.get and
+# knowledge.source.worker_profiles, knowledge.source.push_status,
+# knowledge.source.worker_assign_preview and knowledge.access.explain, which an admin
+# asks of one person after another (admin); knowledge.corrections.get and
 # knowledge.corrections.list (writer); and knowledge.source.worker_resources (writer),
 # where a person pages and searches an account several times in a row, and the worker
 # channel's four slots bound each call. With the preview here, a dialog that previews
 # before each save leaves the bucket the assignment itself draws on full.
 _KNOWLEDGE_READS: frozenset[str] = frozenset(
     {
+        "knowledge.access.explain",
         "knowledge.catalog",
         "knowledge.corrections.get",
         "knowledge.corrections.list",
