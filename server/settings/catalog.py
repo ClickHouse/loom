@@ -3389,9 +3389,12 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_acl_stale_seconds: int = Field(default=3600, ge=1)
     # Most seconds a source assigned to a worker with mirrored access may trust a copy's
     # access list after the worker read it. A larger permission_lag_bound_s is refused,
-    # and one stored before this was lowered is read as this value.
+    # and one stored above this is read as this value until it is raised again. Below
+    # twice knowledge_source_sync_interval_seconds, the least bound, every bound is
+    # refused. A runtime override of it is set by a platform admin and journalled:
+    # raising it widens.
     knowledge_source_permission_lag_max_seconds: Annotated[int, LIVE] = Field(
-        default=604_800, ge=60, le=604_800
+        default=21_600, ge=60, le=604_800
     )
     # Maximum team and member rows read for one project's complete permission list.
     # A larger list refuses publication rather than granting from a partial page.

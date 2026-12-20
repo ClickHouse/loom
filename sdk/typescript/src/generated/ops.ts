@@ -9965,6 +9965,8 @@ export interface KnowledgeSourceAccessRule {
   stores_copy?: boolean | null;
   later_matches?: boolean | null;
   limits?: string[];
+  permission_lag_bound_s?: number | null;
+  capped?: boolean;
 }
 
 export interface KnowledgeSourceAddOutput {

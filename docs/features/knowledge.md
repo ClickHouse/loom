@@ -1207,11 +1207,16 @@ nothing was written." and exits 2.
   worker read upstream, and a copy is read only by the namespace's readers its list
   admits, while the list is younger than `permission_lag_bound_s`
   (`--permission-lag-bound-s`; by default `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS`, at
-  least twice the sync interval and at most
-  `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`): `access_rule` answers
-  `source_permission_checked`, and a group admits nobody (`groups_not_expanded`). The
-  preview answers the deployment's limits on the bound. A source keeps the access it
-  was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
+  least twice the sync interval and at most the cap
+  `LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, 6 hours unless it is raised):
+  `access_rule` answers `source_permission_checked`, and a group admits nobody
+  (`groups_not_expanded`). The preview answers the deployment's limits on the bound, and
+  a bound above the cap answers `BAD_CONFIG` (422) with reason `bound_above_cap`, naming
+  the setting and its value. Inspect answers the bound reads apply as
+  `access_rule.permission_lag_bound_s`, and `capped: true` while the source's own is
+  above the cap: reads apply the cap until it is raised. At runtime a platform admin
+  changes the cap, and the governance journal records each change. A source keeps the
+  access it was assigned with: another `access` answers `BAD_CONFIG` (422), and so does
   `changed_since` on a mirrored source, which lists every document each turn. Until every
   process runs the build that stores lists, `access: mirrored` answers `OVERLOADED`
   (503, `rollout_incomplete`) ([access lists on worker uploads](../architecture/access-lists.md)).

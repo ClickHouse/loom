@@ -406,9 +406,10 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
         added_restricts=True,
         default="",
     ),
-    # How long a mirrored source's access lists are trusted after they were read.
+    # How long a mirrored source's access lists are trusted after they were read: a
+    # higher cap lets a source trust a copy's list for longer.
     "knowledge_source_permission_lag_max_seconds": FieldRule(
-        "limit", "deployment", _SETTINGS_REDO, default=604_800
+        "limit", "deployment", _SETTINGS_REDO, default=21_600
     ),
     # The window a token's writes are attributed to the per-item reads of its run: a longer
     # one attributes more writes, so raising it restricts.

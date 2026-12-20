@@ -377,6 +377,32 @@ def test_a_signup_limit_of_zero_is_no_limit(name: str, old: int, new: int, effec
     assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "effect"),
+    [
+        (21_600, 86_400, "widening"),
+        (86_400, 21_600, "restrictive"),
+        (None, 43_200, "widening"),  # a first override above the default
+        (43_200, None, "restrictive"),  # cleared: back to the default
+    ],
+)
+def test_raising_the_permission_bound_cap_widens_and_lowering_it_restricts(
+    old: int | None, new: int | None, effect: str
+) -> None:
+    """A higher cap lets a mirrored source trust a copy's access list for longer."""
+    name = "knowledge_source_permission_lag_max_seconds"
+    cleared = {**_setting(name, None), "value": "null", "deleted": 1}
+    found = classify(
+        "loom.runtime_overrides",
+        None if old is None else _setting(name, old),
+        cleared if new is None else _setting(name, new),
+        default=21_600,
+    )
+    assert found.filed_on == {effect: "deployment"}
+    assert getattr(found, effect) == {"value": {"old": old or 21_600, "new": new or 21_600}}
+    assert not getattr(found, "widening" if effect == "restrictive" else "restrictive")
+
+
 def test_a_public_mail_domain_added_restricts_and_removed_widens() -> None:
     name = "platform_public_email_domains"
     found = classify(
@@ -438,8 +464,8 @@ def test_a_knowledge_limit_records_its_direction(
 def test_clearing_the_permission_lag_cap_reads_its_default() -> None:
     name = "knowledge_source_permission_lag_max_seconds"
     cleared = {**_setting(name, None), "deleted": 1}
-    found = classify("loom.runtime_overrides", _setting(name, 3600), cleared, default=604_800)
-    assert found.widening == {"value": {"old": 3600, "new": 604_800}}
+    found = classify("loom.runtime_overrides", _setting(name, 3600), cleared, default=21_600)
+    assert found.widening == {"value": {"old": 3600, "new": 21_600}}
     assert not found.restrictive
 
 

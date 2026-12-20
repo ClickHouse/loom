@@ -1341,6 +1341,7 @@ jobs:
           tests/integration/test_assigned_mirror_source.py::test_a_list_older_than_the_bound_is_withheld_and_counted
           tests/integration/test_assigned_mirror_source.py::test_a_groups_only_list_admits_nobody
           tests/integration/test_assigned_mirror_source.py::test_a_widened_list_admits_the_reader_it_adds
+          tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_ops_incidents.py
           tests/integration/test_knowledge_suites.py
           tests/integration/test_knowledge_suite_drafts.py

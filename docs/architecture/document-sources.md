@@ -430,7 +430,8 @@ the audience is fixed where the source is assigned, the assignment checks it the
 | A live process reports a schema below the migration that adds `worker_subject` | 503 `OVERLOADED`, retry after 30 s                                             |
 | `access: mirrored` while a live process does not store access lists            | 503 `OVERLOADED`, `reason: rollout_incomplete`, retry after 30 s               |
 | `access: mirrored` with `changed_since`                                        | 422 `BAD_CONFIG`: a mirrored source lists every document each turn             |
-| `permission_lag_bound_s` without `access: mirrored`, or outside its limits     | 422 `BAD_CONFIG` naming the field and the limit                                |
+| `permission_lag_bound_s` without `access: mirrored`, or below its floor        | 422 `BAD_CONFIG` naming the field and the limit                                |
+| `permission_lag_bound_s` above the deployment's cap                            | 422 `BAD_CONFIG`, `reason: bound_above_cap`, with `setting` and `limit`        |
 | An `access` other than the held source's                                       | 422 `BAD_CONFIG` naming `access`                                               |
 | No source of that name                                                         | the name and quota checks of `add`, then one row; `created: true`              |
 | A source of that name that is not an assignment                                | 422 `SOURCE_EXISTS`                                                            |

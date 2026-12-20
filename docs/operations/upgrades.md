@@ -423,6 +423,25 @@ reader of the namespace reads is made of it. A worker release that sends no list
 a mirrored source's turn at its first upload, which the server answers
 `access_missing`, and stores nothing.
 
+## The permission bound's cap
+
+`LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS`, the cap on how long a mirrored
+source assigned to a worker trusts a copy's access list, defaults to 21,600 seconds (6
+hours). A deployment that does not set it reads every source stored with a longer
+`permission_lag_bound_s` at 6 hours from the upgrade: a copy whose list is older admits
+nobody until the worker's next turn lists it again. Each source keeps its stored bound,
+so no migration runs and nothing is rewritten. `loom doctor` counts these sources
+(`sources_capped`), and inspect answers `access_rule.capped: true` for each. To keep the
+longer bounds, a platform admin raises the cap (`loom settings set
+knowledge_source_permission_lag_max_seconds <seconds>`, at most 604,800), which the
+governance journal records as a widening; the stored bounds apply again at once. The
+least bound an assignment may set is twice `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`:
+a deployment whose sync interval is above 10,800 seconds (3 hours) raises the cap to at
+least twice the interval, or every bound sent is refused and an access list can expire
+before the turn that reads it again. `sources_capped` warns while the cap is below that
+floor. During the rollout a replica of the previous build reads its own default until it
+is replaced.
+
 ## Outbound host enforcement
 
 Migration 274 marks the first release whose every outbound client checks the

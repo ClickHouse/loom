@@ -21789,6 +21789,8 @@ class KnowledgeSourceAccessRule(TypedDict, total=False):
     stores_copy: NotRequired[Optional[bool]]
     later_matches: NotRequired[Optional[bool]]
     limits: NotRequired[list[str]]
+    permission_lag_bound_s: NotRequired[Optional[int]]
+    capped: NotRequired[bool]
 
 
 class KnowledgeSourceCheckInput(TypedDict, total=False):

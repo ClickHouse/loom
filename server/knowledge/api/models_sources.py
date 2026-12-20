@@ -974,6 +974,14 @@ class KnowledgeSourceAccessRule(BaseModel):
     # admits its members only when the crawl selects the group), `link_shares_not_read`
     # (a share to anyone with the link admits nobody); [] when none.
     limits: list[str] = Field(default_factory=list)
+    # For a source assigned to a worker with mirrored access, the seconds a copy's access
+    # list is trusted after the worker read it, as every read applies it now: the source's
+    # own bound or the deployment's default, never above the cap
+    # LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. None for any other source.
+    permission_lag_bound_s: int | None = None
+    # Whether the source's own bound is above that cap, so reads apply the cap; once a
+    # platform admin raises the cap above it, the source's own bound applies again.
+    capped: bool = False
 
 
 class KnowledgeSourceWorker(BaseModel):

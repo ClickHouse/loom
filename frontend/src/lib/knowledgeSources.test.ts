@@ -990,6 +990,7 @@ describe("accessRuleWords", () => {
         policy: "This server does not say who can read the copies.",
         limits: [],
         token: "",
+        bound: "",
         copy: "",
         later: "",
       });
@@ -1001,6 +1002,19 @@ describe("accessRuleWords", () => {
         token: "",
       });
     }
+  });
+
+  it("words a mirrored source's bound, and the cap that cuts a longer one", () => {
+    const words = (permission_lag_bound_s?: number | null, capped?: boolean) =>
+      accessRuleWords({ reader_policy: "source_permission_checked", permission_lag_bound_s, capped }, "namespace")
+        .bound;
+    expect(words(7200)).toBe("Each copy's access list is trusted for 2 hours after the worker read it.");
+    expect(words(21_600, true)).toBe(
+      "Each copy's access list is trusted for 6 hours after the worker read it: this deployment's cap. The source's own bound is longer and applies again once a platform admin raises the cap.",
+    );
+    // No bound: a source that is not a mirrored assignment, or a server that does not say.
+    expect(words(null)).toBe("");
+    expect(words(undefined, true)).toBe("");
   });
 
   it("says whether a copy is kept and whether later matches are imported only when the server answers", () => {
@@ -1032,6 +1046,7 @@ describe("accessRuleWords", () => {
         limits: [],
         // A worker source has no permission listing for a token to read through.
         token: "",
+        bound: "",
         copy: "Read from the provider when asked; no copy is kept.",
         later: "Only the selected resources; nothing is added later.",
       });

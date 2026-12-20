@@ -10615,11 +10615,13 @@ type KnowledgeSearchOutput struct {
 
 // KnowledgeSourceAccessRule is a model used by Loom operations.
 type KnowledgeSourceAccessRule struct {
-	ReaderPolicy string         `json:"reader_policy"`
-	Reason       *string        `json:"reason,omitempty"`
-	StoresCopy   Optional[bool] `json:"stores_copy,omitempty"`
-	LaterMatches Optional[bool] `json:"later_matches,omitempty"`
-	Limits       *[]string      `json:"limits,omitempty"`
+	ReaderPolicy        string          `json:"reader_policy"`
+	Reason              *string         `json:"reason,omitempty"`
+	StoresCopy          Optional[bool]  `json:"stores_copy,omitempty"`
+	LaterMatches        Optional[bool]  `json:"later_matches,omitempty"`
+	Limits              *[]string       `json:"limits,omitempty"`
+	PermissionLagBoundS Optional[int64] `json:"permission_lag_bound_s,omitempty"`
+	Capped              *bool           `json:"capped,omitempty"`
 }
 
 // KnowledgeSourceAddInput is the request to knowledge.source.add.

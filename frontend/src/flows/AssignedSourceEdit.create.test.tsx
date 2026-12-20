@@ -802,7 +802,9 @@ describe("assigning a source to a worker subject from Add a source", () => {
       type(trust, "2");
       await review();
       expect(sent(PREVIEW)).toEqual([{ ...BODY, access: "mirrored", permission_lag_bound_s: 7200 }]);
-      expect(describedBy(trust)).toBe("Between 10 minutes and 168 hours on this deployment; 24 hours when left empty");
+      expect(describedBy(trust)).toBe(
+        "Between 10 minutes and 168 hours, the cap a platform admin sets for this deployment; 24 hours when left empty",
+      );
       await userEvent.click(screen.getByRole("radio", { name: "Minutes" }));
       expect(describedBy(trust)).toBe("Limits show when you review");
       await review();

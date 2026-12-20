@@ -90,6 +90,10 @@ OUTBOUND_HOSTS_MODE_SETTING = "outbound_hosts_mode"
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"
 
+# The cap on a mirrored source's permission bound, which the refusal of a larger bound and
+# `loom doctor`'s count of the sources read at the cap name.
+PERMISSION_LAG_CAP_SETTING = "knowledge_source_permission_lag_max_seconds"
+
 # The settings that name a destination a checked sender calls: the outbound host check
 # lists the host of every URL in them (`server.core.hosts.configured_hosts`). A URL in
 # any other setting (a browser origin or redirect, Loom's own address, a span filter)
@@ -517,6 +521,7 @@ __all__ = [
     "KEEP_OUT_MAX_SETTING",
     "MAX_DOCUMENTS_SETTING",
     "OUTBOUND_HOSTS_MODE_SETTING",
+    "PERMISSION_LAG_CAP_SETTING",
     "Settings",
     "VECTOR_BUDGET_SETTING",
     "VECTOR_BUILDS_SETTING",
