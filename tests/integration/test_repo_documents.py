@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -678,6 +678,60 @@ async def test_one_search_ranks_a_repository_document_beside_a_collection_docume
     # Without the repository's namespace named, the search does not reach it.
     alone = await env.search("restart the ingest worker", collection, [])
     assert {h.namespace or collection for h in alone} == {collection}
+
+
+async def test_a_window_leaves_out_the_scoped_repositorys_documents_dated_outside_it(
+    env: Any,
+) -> None:
+    """Fails when the repository's documents join a search under a code scope whatever
+    its `since` and `until`: `search.query` merges them into its knowledge section, which
+    a window keeps to the documents dated inside it, a file's by its last commit."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.code.domain.index import repo_documents as docs
+    from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+    from server.knowledge.app import repo_docs
+    from server.operations.base import Role
+
+    uri = docs.address(docs.repo_id(REMOTE, "acme/handbook"), "docs/runbook.md")
+    head = env.repository.commit({"docs/runbook.md": RUNBOOK})
+    await env.set_documents(enabled=True)
+    await env.run_leg(head)
+    home = f"handbook-home-{os.urandom(3).hex()}"
+    committed = datetime.fromtimestamp(_FIRST_DAY, UTC)
+    day = timedelta(days=1)
+
+    async def found(**window: datetime) -> set[str]:
+        set_current_auth(
+            AuthInfo(
+                subject="reader@example.com",
+                org=ORG,
+                namespaces=(home, env.trunk),
+                roles=(Role.VIEWER,),
+                is_service_account=False,
+            )
+        )
+        try:
+            out = await repo_docs.knowledge_with_repo_docs(
+                KnowledgeSearchInput(
+                    org=ORG,
+                    namespace=home,
+                    query="restart the ingest worker",
+                    top_k=5,
+                    namespace_scope="this",
+                    **window,
+                ),
+                repo_namespace=env.trunk,
+            )
+        finally:
+            set_current_auth(None)
+        return {h.source_uri for h in out.results}
+
+    assert uri in await found()
+    assert uri in await found(since=committed - day, until=committed + day)
+    assert uri in await found(since=committed, until=committed)
+    assert uri not in await found(since=committed + day)
+    assert uri not in await found(until=committed - day)
 
 
 async def test_the_attached_documents_list_is_unchanged_by_a_thousand_file_documents(

@@ -3,7 +3,9 @@ confirmed: its dry run counts the stored meeting maps it rewrites and writes not
 call sent with the dry run's `preview_sha256` stores the list, files a counts-only audit
 row and starts the rewrite, and a namespace that changed since, a fleet still on the older
 build, an unreadable list or a change past its bounds is refused with nothing written. The
-lists are refused on MCP, which names the commands a person runs."""
+owner completing a namespace's registration, who is not its admin and so does not read the
+list, is refused a change to it. The lists are refused on MCP, which names the commands a
+person runs."""
 
 from __future__ import annotations
 
@@ -16,6 +18,7 @@ import pytest
 
 from server.auth import machines
 from server.core.errors import (
+    AuthInsufficientError,
     BackendUnavailableError,
     BadConfigError,
     OverloadedError,
@@ -44,6 +47,7 @@ from server.transport import mcp_call
 AT = datetime(2026, 11, 3, tzinfo=UTC)
 ANA = "Ana Ruiz <ana@example.com>"
 ADMIN = "admin@example.com"
+OWNER = "owner@example.com"
 
 
 @dataclass
@@ -230,6 +234,32 @@ async def test_a_removal_is_previewed_and_confirmed_too(store: Store, maps: Maps
     assert store.listed() == ()
 
 
+async def test_a_preview_counts_only_the_people_the_list_gains_or_loses(
+    store: Store, maps: Maps
+) -> None:
+    """A removal names who comes off the list: an email not on it counts for nothing, so
+    the dashboard can say no one matches before anything is confirmed. An addition of a
+    person already listed counts for nothing too, and so does a call that removes and adds
+    back the same listed person."""
+    store.row[COLUMN] = encode([entry_of("o", ANA, actor=ADMIN, at=AT)])
+    both = {
+        "attribution_opt_out_add": ["ana@example.com"],
+        "attribution_opt_out_remove": ["ana@example.com"],
+    }
+
+    for change, counts in (
+        ({"attribution_opt_out_remove": ["ben@example.com"]}, (0, 0)),
+        ({"attribution_opt_out_add": ["ana@example.com"]}, (0, 0)),
+        ({"attribution_opt_out_add": ["ben@example.com"]}, (1, 0)),
+        ({"attribution_opt_out_remove": ["ana@example.com", "ben@example.com"]}, (0, 1)),
+        (both, (0, 0)),
+    ):
+        out = await h.handle_collection_settings_set(request(dry_run=True, **change))
+        assert out.attribution_preview is not None
+        assert (out.attribution_preview.added, out.attribution_preview.removed) == counts, change
+    assert store.writes == []
+
+
 async def test_a_namespace_that_changed_since_the_dry_run_is_refused(
     store: Store, maps: Maps
 ) -> None:
@@ -363,43 +393,57 @@ class _CH:
         self.inserts.extend((table, dict(r), settings) for r in rows)
 
 
+def _registered(monkeypatch: pytest.MonkeyPatch, *, admin: bool) -> _CH:
+    """A namespace a first write registered with the caller as its owner, who completes its
+    registration while nobody else holds a grant there, and who administers it only when
+    `admin`."""
+    ch = _CH(
+        {
+            "owner_email": OWNER,
+            "tags": [AUTO_REGISTER_TAG],
+            "description": "plans",
+            "visibility": "public",
+            "active": True,
+            "conversation_logging_enabled": False,
+            COLUMN: "[]",
+            "created_at": datetime(2026, 1, 1),
+            "updated_at": datetime(2026, 1, 2),
+        }
+    )
+
+    async def is_admin(*_a: Any, **_k: Any) -> bool:
+        return admin
+
+    monkeypatch.setattr(register, "get_client", lambda: ch)
+    monkeypatch.setattr(register, "resolve_subject", lambda *_a, **_k: OWNER)
+    monkeypatch.setattr(register, "_is_admin", is_admin)
+    return ch
+
+
+def _register(**fields: Any) -> NamespaceRegisterInput:
+    return NamespaceRegisterInput(
+        org="o", namespace="team", owner_email=OWNER, tags=[AUTO_REGISTER_TAG], **fields
+    )
+
+
 async def test_namespace_register_previews_then_stores_the_change(
     monkeypatch: pytest.MonkeyPatch, maps: Maps
 ) -> None:
-    """The register path answers its dry run before anything else is judged or written,
-    and writes the confirmed list on the row with every stored setting."""
-    stored = {
-        "owner_email": ADMIN,
-        "tags": [AUTO_REGISTER_TAG],
-        "description": "plans",
-        "visibility": "public",
-        "active": True,
-        "conversation_logging_enabled": False,
-        COLUMN: "[]",
-        "created_at": datetime(2026, 1, 1),
-        "updated_at": datetime(2026, 1, 2),
-    }
-    ch = _CH(stored)
-    monkeypatch.setattr(register, "get_client", lambda: ch)
-    monkeypatch.setattr(register, "resolve_subject", lambda *_a, **_k: ADMIN)
+    """An admin's change: the register path answers its dry run before anything else is
+    judged or written, and writes the confirmed list on the row with every stored setting."""
+    ch = _registered(monkeypatch, admin=True)
 
-    def call(**fields: Any) -> NamespaceRegisterInput:
-        return NamespaceRegisterInput(
-            org="o",
-            namespace="team",
-            owner_email=ADMIN,
-            tags=[AUTO_REGISTER_TAG],
-            attribution_opt_out_add=[ANA],
-            **fields,
-        )
-
-    dry = await register.handle_namespace_register(call(dry_run=True))
+    dry = await register.handle_namespace_register(
+        _register(attribution_opt_out_add=[ANA], dry_run=True)
+    )
     assert dry.attribution_preview is not None and not dry.registered
     assert (dry.attribution_preview.meeting_maps, dry.visibility) == (2, "public")
     assert ch.inserts == [] and maps.events == []
 
     done = await register.handle_namespace_register(
-        call(preview_sha256=dry.attribution_preview.preview_sha256)
+        _register(
+            attribution_opt_out_add=[ANA], preview_sha256=dry.attribution_preview.preview_sha256
+        )
     )
 
     assert done.attribution_preview is not None
@@ -409,3 +453,42 @@ async def test_namespace_register_previews_then_stores_the_change(
     assert entry.hint == "a•••@example.com" and row["description"] == "plans"
     assert [e for e, _ in maps.events] == [attribution_settings.CHANGED_EVENT]
     assert maps.started == [("o", "team")]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"attribution_opt_out_add": [ANA], "dry_run": True},
+        {"attribution_opt_out_remove": ["ana@example.com"], "preview_sha256": "0" * 64},
+    ],
+)
+async def test_the_owner_completing_the_registration_may_not_change_the_list(
+    monkeypatch: pytest.MonkeyPatch, maps: Maps, change: dict[str, Any]
+) -> None:
+    """`namespace.get` answers that owner the list as null, so a dry run or a confirm from
+    them is refused as from any caller who is not an admin, before the change is planned."""
+    ch = _registered(monkeypatch, admin=False)
+
+    async def plan(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("the change was planned before the caller was refused")
+
+    monkeypatch.setattr(attribution_settings, "plan", plan)
+
+    with pytest.raises(AuthInsufficientError) as refused:
+        await register.handle_namespace_register(_register(**change))
+
+    assert refused.value.status_code == 403
+    assert f"'{OWNER}' is not an admin of 'o/team'" in str(refused.value)
+    assert ch.inserts == [] and maps.events == [] and maps.started == []
+
+
+async def test_the_owner_completing_the_registration_still_sets_the_rest(
+    monkeypatch: pytest.MonkeyPatch, maps: Maps
+) -> None:
+    ch = _registered(monkeypatch, admin=False)
+
+    out = await register.handle_namespace_register(_register(description="plans for the year"))
+
+    assert out.registered and out.attribution_preview is None
+    [row] = [r for table, r, _ in ch.inserts if table == "loom.namespaces"]
+    assert row["description"] == "plans for the year" and row[COLUMN] == "[]"

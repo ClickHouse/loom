@@ -20,6 +20,7 @@ import httpx
 
 from server.clients._http import new_client
 from server.core.ch_errors import error_code
+from server.core.listed_names import quoted_name
 from server.observability.otel import SERVICE_NAMESPACE
 from server.settings import settings
 
@@ -452,7 +453,7 @@ class LangfuseBackend:
                 await self.api_major(c)
         except httpx.HTTPError as e:
             raise ErasureBackendError(
-                f"langfuse.delete_namespaces {org} transport error: {_describe(e)}"
+                f"langfuse.delete_namespaces {quoted_name(org)} transport error: {_describe(e)}"
             ) from e
         sem = asyncio.Semaphore(self._LIST_CONCURRENCY)
 

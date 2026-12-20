@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -23,7 +24,7 @@ from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import caller_text
 from server.core.naming import is_mirror_name
 from server.core.principals import personal_name
-from server.core.repo_base import _CHClient
+from server.core.repo_base import _CHClient, _default_client
 from server.core.vectors.index import pg_state
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import (
@@ -61,7 +62,7 @@ from server.knowledge.app.sources import retire_frozen_sources, retire_sources_o
 from server.knowledge.domain.attribution_optout import COLUMN as OPT_OUT
 from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
-from server.memory.app import kind_status, run_feedback
+from server.memory.app import graph_write_marks, kind_status, run_feedback
 from server.memory.app.code_links import queue_lease
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -473,7 +474,7 @@ async def _revoke_and_forget_granter(org: str, principal: str) -> int:
     from server.identity.app.grants import forget_granter, revoke_subject
     from server.memory.app.provenance import writer_actor
 
-    revoked = await revoke_subject(org, principal, actor=writer_actor("-"))
+    revoked = await revoke_subject(org, principal, actor=writer_actor("-"), erasure=True)
     await forget_granter(org, principal)
     return revoked
 
@@ -1022,9 +1023,25 @@ async def _step_drop_memory_vectors_by_ns(
     return await _drop_index_by_ns(MEMORY_INDEX, org, namespace, sleep)
 
 
+async def _step_prune_entity_names_by_user(org: str, user_id: str) -> int:
+    """`entity_names.prune`, once the graph projections recorded in flight in the user's
+    namespaces have ended. A projection a `memory.set` left running checks its row once,
+    before `memory.tombstone` may run, and writes the alias map and blocking keys after:
+    landing after the prune's recount, its rows would keep a name only the user's text
+    held. One that begins after the tombstone finds no row and writes nothing. The waits
+    end together at `STALE_PENDING_S`, when the record of every projection begun before the
+    step is stale. A projection is not waited on once its record is stale, or when it has
+    none: its begin failed or, under the ClickHouse authority, claimed no slot."""
+    ch = _default_client()
+    deadline = time.monotonic() + graph_write_marks.STALE_PENDING_S
+    for ns in sorted(await memory_steps.user_namespaces(org, user_id, ch=ch)):
+        await graph_write_marks.wait_projections(org, ns, wait_s=deadline - time.monotonic())
+    return await memory_steps.prune_entity_names_by_user(org, user_id, ch=ch)
+
+
 async def drop_chunk_vectors_without_index(org: str, namespace: str) -> int:
     """The index rows of a namespace that has no index: what a write left that put its
-    rows in after the step above, or under a method that was turned off and whose
+    rows in after `_step_drop_chunk_vectors_by_ns`, or under a method that was turned off and whose
     index the build has dropped since. No search reads them and no build fills them,
     so there is no wait, and no reset unless the caller finds the method turned on
     once the drop is done. The caller leaves an index the build has still to drop to
@@ -1281,7 +1298,7 @@ USER_STEPS: tuple[UserStep, ...] = (
     ("entity_vectors.delete", graph_steps.delete_entity_vectors_by_user),
     # The alias map rows and upgrade entries of the names only the user's rows held, read
     # from those rows before the links below and `memory.retire` delete them.
-    ("entity_names.prune", memory_steps.prune_entity_names_by_user),
+    ("entity_names.prune", _step_prune_entity_names_by_user),
     # With the links, the triples, edges and community rows only this user's memories (or
     # summaries of them) carried, read from the links first.
     ("graph_links.delete", graph_steps.delete_graph_links_by_user),

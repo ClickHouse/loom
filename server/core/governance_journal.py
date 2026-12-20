@@ -214,7 +214,8 @@ _PATHS: dict[str, PathRule] = {
     "memory.clear": _removal(_MEMORY),
     "memory.demote": _removal(_SHARED),
     # The version's text and every row derived from it: search documents, excerpts, kind
-    # records, cached answers and precedents that quote the key, and link suggestions.
+    # records and the decision proposals built on them, cached answers and precedents that
+    # quote the key, and link suggestions.
     "memory.redact": _removal(
         frozenset(
             {
@@ -225,6 +226,7 @@ _PATHS: dict[str, PathRule] = {
                 "loom.memory_record_versions",
                 "loom.memory_record_fields",
                 "loom.memory_record_conflicts",
+                "loom.decision_proposals",
                 "loom.memory_suggestions",
                 "loom.code_answers",
                 "loom.llm_response_cache",
@@ -383,6 +385,36 @@ _PATHS: dict[str, PathRule] = {
         "worker",
         reason="drops versions below a newer row of the same key, which serves in their place",
     ),
+    # Under Postgres a keyed record's head is its open version: the write replaces it, a
+    # retirement deletes it once its writer's row is gone, and a supersede once it is
+    # superseded.
+    "record.write": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "a record write replaces its key's head (its writer's own, for a requirement, "
+            "hypothesis or experiment) with the new version, which serves in its place"
+        ),
+    ),
+    "record.retire": PathRule(
+        "housekeeping",
+        frozenset({"pg:loom.records"}),
+        "worker",
+        reason=(
+            "closes the record heads whose writer's row a recorded delete removed, publishing "
+            "each one's closed version in its place, run by the publication of the delete"
+        ),
+    ),
+    "record.supersede": PathRule(
+        "replace",
+        frozenset({"pg:loom.records"}),
+        "op",
+        reason=(
+            "closes the record heads of the decisions a `decision.record` supersedes, "
+            "publishing each one's closed version in its place; the new decision serves"
+        ),
+    ),
     "store.derived": PathRule(
         "replace",
         frozenset(
@@ -476,7 +508,8 @@ _PATHS: dict[str, PathRule] = {
     ),
     "knowledge.document_purge": PathRule(
         "housekeeping",
-        _DOCUMENT_PURGE,
+        # A whole purge also takes the decision proposals that quote the document.
+        _DOCUMENT_PURGE | {"loom.decision_proposals"},
         "worker",
         reason="purges rows and originals a recorded removal already took out of service",
     ),

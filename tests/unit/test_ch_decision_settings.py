@@ -31,6 +31,8 @@ from server.erasure.store import census
 from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
+from server.identity.app import namespace_classification
+from server.identity.store import instance_transfers
 from server.knowledge.app import source_access, source_search
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.app.source_access import ReadPlan
@@ -252,6 +254,15 @@ async def _org_deletion_count(client: _SettingsRecorder) -> None:
     assert record.step == org_delete.CLOSE
 
 
+async def _restricted_rows(read: Callable[[], Awaitable[Any]]) -> None:
+    """A read of the restricted or closed directory rows, which every restricted check
+    stands on, with no snapshot kept: a fresh one answers with no statement."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(namespace_classification, "_cache", {})
+        patch.setattr(namespace_classification, "_closed", {})
+        await read()
+
+
 _ITEM = source_retirements.Retirement("acme", "docs", "notes", "s1", "mcp", "docs")
 _SPEC = "a" * 64
 _JOB = "ai_" + "0" * 24
@@ -290,6 +301,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),
     "grant load": lambda c: grant_cache._load(("acme", "ada@example.com"), None, None),
+    "restricted namespaces of an org": lambda c: _restricted_rows(
+        lambda: namespace_classification.restricted_set("acme")
+    ),
+    "restricted namespaces of several orgs": lambda c: _restricted_rows(
+        lambda: namespace_classification.restricted_sets(["acme", "globex"])
+    ),
     "mirror permission check": _mirror_check,
     "mirror access set admission": _mirror_admission,
     "fresh read access check": _fresh_access_check,
@@ -320,6 +337,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "idempotency replay": lambda c: idempotency._stored("key-1"),
+    # A reconcile after a Postgres restore ends a transfer by this read.
+    "transfer org index": lambda c: instance_transfers.indexed_orgs(["t-1"], ch=c),  # type: ignore[arg-type]
     "archive import job": lambda c: archive_imports.job("acme", "docs", "chat", _JOB, ch=c),  # type: ignore[arg-type]
     "archive import jobs of a source": lambda c: archive_imports.jobs_of(
         "acme",

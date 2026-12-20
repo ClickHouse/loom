@@ -338,9 +338,10 @@ Each op declares `required_role`.
   `loom mint-token --platform-admin` mints it only for a non-agent `sa:` subject, for at
   most 90 days, and audits each mint.
   Both token issuance paths require a fresh fleet view with every replica protecting
-  human credentials, including processes outside the deployment on the same ClickHouse;
-  an older replica could accept the token on an unprotected SSO route. Both checks read
-  ClickHouse directly and leave the kind-filtered replica cache unchanged.
+  human credentials, including processes outside the deployment that beat into the same
+  `loom.instances`; an older replica could accept the token on an unprotected SSO route.
+  Both checks read the heartbeats afresh and leave the kind-filtered replica cache
+  unchanged.
   Before a rollback starts an older replica, disable admin bots and revoke standalone
   CLI-minted admin subjects or tokens.
 
@@ -909,14 +910,14 @@ The handler then decides. A token with a role map (`ns_roles`) is its own ceilin
 handler acts for it only on a namespace its map reaches, and a grant its subject holds
 widens none of it.
 
-| Op                                                                                     | What a namespace-scoped token needs                                                                                                                              |
-| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                    |
-| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                            |
-| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered; writer on a new name, which the map must therefore name |
-| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                |
-| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                   |
-| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                   |
+| Op                                                                                     | What a namespace-scoped token needs                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `memory.copy_to`                                                                       | viewer on the source and writer on the target                                                                                                                                                                                                             |
+| `memory.cross_promote`                                                                 | admin on the source and on the target                                                                                                                                                                                                                     |
+| `namespace.register`                                                                   | admin on a registered namespace; writer to complete, as its owner, a namespace a first write registered, by a call that sends neither `attribution_opt_out_add` nor `attribution_opt_out_remove`; writer on a new name, which the map must therefore name |
+| `namespace.restore`                                                                    | admin on a registered target; writer on a new one                                                                                                                                                                                                         |
+| `collection.create`                                                                    | writer on the new collection's name, by its map and write claim; writer on the parent it names                                                                                                                                                            |
+| `namespace.join`, `namespace.leave`, `namespace.cancel_request`, `namespace.mark_seen` | a role of any rank in the map on the namespace                                                                                                                                                                                                            |
 
 The copy and registration roles are the gate's own check (`authz.row_in_scope`): the map
 entry, the token's write claim (`ns_write`) for writer and above, the cap its subject's
@@ -1471,18 +1472,21 @@ on no single namespace is judged by no namespace's rules
 - an evaluation error denies a write-shaped op (`writer` or above) and allows a read.
 
 A `breadth_within` rule, over `loom.memory_exposures`, caps how much of a namespace one
-credential is shown per window. A read files its exposure row under the agent, user and
-session of its validated input (`*` for a search that names no agent), so a leaf keyed by
-one of them is bound, before the handler, to the three of the judged call's validated
-input, and in a handler's ask to the ones the call's ledger row is filed under. For user
-and session it is bound to the label without the white space around it, `-` when nothing
-is left, which is the label the exposure rows carry. A marked call files no exposure row,
-so the leaf's statement also reads whether the trace holds a marked call in the window
-under either label, the one the call's exposure rows carry or the ledger row's, and in a
-handler's ask under the ledger row's and, for a leaf keyed by user or session, that label
-without the white space around it (`-` when nothing is left); where it does the leaf is
-unknown, and an enforcing rule refuses the call, a read included
-([the mirror](document-sources.md#the-mirror)). See
+credential is shown per window. A call files its exposure rows under the agent of its
+validated input, whatever read its handler makes, and under the user and session of that
+read. Where the call names no agent, that agent is the op's own default or the one the
+transport fills in ([history policies](../features/tasks-and-decisions.md#history-policies)
+lists them). A leaf keyed by agent, user or session is therefore bound, before the handler,
+to the three of the judged call's validated input and to the user a token is pinned to, and
+in a handler's ask to the ones the call's ledger row is filed under. For user and session
+it is bound to the label without the white space around it, `-` when nothing is left, which
+is the label the exposure rows carry; an empty agent is bound to `-` too. A marked call
+files no exposure row, so the leaf's statement also reads whether the trace holds a marked
+call in the window under either label, the one the call's exposure rows carry or the ledger
+row's, and in a handler's ask under the ledger row's and the label the leaf counts under:
+that label, without the white space around it for a leaf keyed by user or session, and `-`
+where it is empty or nothing is left; where it does the leaf is unknown, and an enforcing
+rule refuses the call, a read included ([the mirror](document-sources.md#the-mirror)). See
 [tokens and grants](../guides/tokens-and-grants.md).
 
 ## Identity modes
@@ -2556,7 +2560,7 @@ the part of the org's worker budget that another's draws.
 | `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `skill.delete`              | `skill.delete`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `source.worker.poll`        | `knowledge.source.worker.claim` and `knowledge.source.worker.stored`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `source.worker.poll`        | `knowledge.source.worker.claim`, `knowledge.source.worker.stored` and `knowledge.source.worker.renew`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `source.worker.write`       | `knowledge.source.worker.commit` and `knowledge.source.worker.put`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `run.progress`              | `run.progress`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |

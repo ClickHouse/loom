@@ -35,6 +35,7 @@ from fastapi import APIRouter, Request
 from starlette.responses import StreamingResponse
 
 from server.core import ratelimit, tenant_slots
+from server.core.listed_names import quoted_name
 from server.core.naming import sent_name_refusal
 from server.operations.base import Role
 from server.settings import settings
@@ -163,7 +164,7 @@ async def _resolve_key(
     try:
         await tenancy.acted_for_and_held(org, auth)
     except PermissionError as e:
-        message = f"cannot watch org {org!r}: {tenancy.refused_because(e, auth)}"
+        message = f"cannot watch org {quoted_name(org)}: {tenancy.refused_because(e, auth)}"
         raise _err(403, "AUTH_INSUFFICIENT", message) from e
     token_org = ratelimit.caller_org(auth)
     if not token_org:

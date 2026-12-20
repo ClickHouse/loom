@@ -680,6 +680,26 @@ def test_an_exclusion_narrows_the_search_so_an_empty_answer_is_no_gap() -> None:
     assert not filtered(MemorySearchInput(**base, tags_every=True), _HARD_FILTERS)
 
 
+def test_a_blank_tag_is_dropped_where_the_request_is_read() -> None:
+    """A blank tag filters no statement, so the request reads without it: it narrows no
+    search, which records a gap, runs the records leg and the term leg as an untagged
+    search does, and a trace reads the same. Fails when `tags: [""]` or
+    `exclude_tags: [""]` still counts as a filter the statements do not apply."""
+    from server.knowledge.app.gaps import filtered
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchTraceInput
+    from server.memory.app.search.filters import read_filters
+    from server.memory.app.search.output import _HARD_FILTERS
+
+    base = dict(org="o", namespace="ns", query="q")
+    some = MemorySearchInput(**base, tags=["", "kind:decision"], exclude_tags=["wip", ""])
+    assert (some.tags, some.exclude_tags) == (["kind:decision"], ["wip"])
+    for model in (MemorySearchInput, MemorySearchTraceInput):
+        blank = model(**base, tags=[""], exclude_tags=[""])
+        assert (blank.tags, blank.exclude_tags) == ([], [])
+        assert not filtered(blank, _HARD_FILTERS)
+        assert (read_filters(blank)["tags"], read_filters(blank)["exclude_tags"]) == ([], [])
+
+
 # ------------------------------------------------- side legs off the fact table
 
 WHOLE = TagFilter(("retry", "billing"), "exact_all", ("wip",))

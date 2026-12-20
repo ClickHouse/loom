@@ -1,15 +1,26 @@
 """Wire models of `knowledge.source.worker.*`: the ops a worker subject opens and
 closes one turn of one assigned document source with, and reads and uploads the source's
 copies inside it. No model carries a credential, and no validation error echoes an
-input: a claim is a bearer secret for one turn, and a payload is a document's text."""
+input: a claim is a bearer secret for one turn, and a payload is a document's text.
+
+A turn paces its reader's steps, each counted as one upstream call, to a share of its
+source's upstream budget: an exchange that sends `budget_want_rps` is answered a
+`budget`, which a later exchange, or `knowledge.source.worker.renew` when no other is
+due, renews before it ends. A rate-limit answer the turn met rides its next `put`,
+`commit` or `renew` as one of `rate_limit_answers`: the allowed header names alone, each
+value printable ASCII of at most 64 characters. `stored` takes none: the name holds
+`limit`, a field `stored` has, and a build without the field would refuse it as a
+misspelling of that field."""
 
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
 
+from server.core import gcra
+from server.core.input_bounds import ClosedModel
 from server.knowledge.domain.assigned_source import MAX_ITEM_ID_BYTES
 from server.knowledge.domain.source_exclusions import MAX_ENTRIES
 from server.knowledge.domain.source_worker_observations import (
@@ -44,6 +55,88 @@ _ReaderLeaf = (
 _ReaderKeys = Field(max_length=READER_KEYS_MAX, fail_fast=True)
 _ReaderOptionValue = _ReaderLeaf | Annotated[dict[_ReaderKey, _ReaderLeaf], _ReaderKeys] | None
 
+WANT_RPS_MAX = 1_000  # not a setting: the most requests a second a turn asks for
+RATE_LIMIT_ANSWERS_MAX = 16  # not a setting: the rate-limit answers one exchange carries
+# The headers of an upstream's answer that say how it limits its callers: the IETF
+# RateLimit fields and their older forms, the X-RateLimit convention, Retry-After and the
+# Date a Retry-After date is read against. No other header of an answer is taken.
+RateHeader = Literal[
+    "retry-after",
+    "date",
+    "ratelimit",
+    "ratelimit-policy",
+    "ratelimit-limit",
+    "ratelimit-remaining",
+    "ratelimit-reset",
+    "x-ratelimit-limit",
+    "x-ratelimit-remaining",
+    "x-ratelimit-reset",
+    "x-ratelimit-window",
+]
+_RateValue = Annotated[
+    str, StringConstraints(max_length=gcra.HEADER_VALUE_MAX, pattern=r"^[\x20-\x7e]*$")
+]
+
+
+class KnowledgeSourceWorkerRateLimitAnswer(ClosedModel):
+    """One upstream answer that limited the turn's calls: its status and its rate-limit
+    headers. Every process that calls the upstream with the source's credential waits as
+    it says."""
+
+    model_config = _PRIVATE
+
+    status: int = Field(..., ge=100, le=599, description="The upstream answer's HTTP status.")
+    headers: dict[RateHeader, _RateValue] = Field(
+        default_factory=dict,
+        max_length=len(get_args(RateHeader)),
+        fail_fast=True,
+        description="The answer's rate-limit headers by lower-case name, each value printable "
+        f"ASCII of at most {gcra.HEADER_VALUE_MAX} characters.",
+    )
+
+
+class KnowledgeSourceWorkerBudget(BaseModel):
+    """The share of the source's upstream budget the turn may spend: the worker starts at
+    most `rps` steps of its reader a second, each counted as one upstream call, and none
+    once the share ends unless an exchange renewed it."""
+
+    # Reader steps a second; 0 while the budget is paused or another caller holds it.
+    rps: float
+    # Seconds from this answer until the share ends.
+    ends_in_s: float
+    # Seconds the upstream asked every caller of the credential to wait; 0 for none.
+    paused_for_s: float = 0.0
+    # Whether a namespace admin declared the source's rate: a reader whose upstream answers
+    # no rate limit paces only to a declared rate.
+    declared: bool = False
+
+
+def _want_rps() -> Any:
+    return Field(
+        None,
+        gt=0,
+        le=WANT_RPS_MAX,
+        description="The reader steps a second the turn could use, sent when its budget "
+        "share is due for renewal; the answer's `budget` is the share it may spend. Left out, "
+        "the answer carries no budget.",
+    )
+
+
+def _share() -> Any:
+    """An answer's `budget`: left out of the answer when the exchange asked for none, so a
+    worker that sends no budget field reads the same answer as before."""
+    return Field(None, exclude_if=lambda share: share is None)
+
+
+def _rate_limit_answers() -> Any:
+    return Field(
+        default_factory=list,
+        max_length=RATE_LIMIT_ANSWERS_MAX,
+        description=f"The upstream's rate-limit answers the turn met since its last exchange, "
+        f"at most {RATE_LIMIT_ANSWERS_MAX}; every process that calls the upstream with the "
+        "source's credential waits as they say.",
+    )
+
 
 class KnowledgeSourceWorkerClaimInput(BaseModel):
     """Ask for one turn of one document source assigned to the calling worker subject.
@@ -73,6 +166,7 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         description="The SHA-256 digests of the reader profiles this worker holds, 1-64; a "
         "source approved on another profile is not offered.",
     )
+    budget_want_rps: float | None = _want_rps()
 
 
 class KnowledgeSourceWorkerItem(BaseModel):
@@ -137,6 +231,12 @@ class KnowledgeSourceWorkerClaimOutput(BaseModel):
     source: KnowledgeSourceWorkerTurn | None = None
     # With `none`: up to 8 of the caller's sources that wait for a person.
     attention: list[KnowledgeSourceWorkerAttention] = Field(default_factory=list)
+    # What this server serves of the worker protocol, one word each: a worker sends a field
+    # only when its word is listed. `budget_reservations`: the turn ops answer and renew a
+    # `budget`, and `knowledge.source.worker.renew` is served.
+    server_features: list[str] = Field(default_factory=list, max_length=32)
+    # With `claimed` and `budget_want_rps`: the turn's share of its source's upstream budget.
+    budget: KnowledgeSourceWorkerBudget | None = _share()
 
 
 class KnowledgeSourceWorkerCounts(BaseModel):
@@ -256,6 +356,8 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
             "fallbacks and redirects followed or refused; None keeps the last turn's.",
         )
     )
+    budget_want_rps: float | None = _want_rps()
+    rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
 
 class KnowledgeSourceWorkerCommitOutput(BaseModel):
@@ -272,6 +374,10 @@ class KnowledgeSourceWorkerCommitOutput(BaseModel):
     # of the source's copies one turn may retire: none of them was retired, and the
     # turn sends no further one. 0 when none is held.
     absent_held: int = 0
+    # With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share;
+    # a resend under the same idempotency key answers it again when the budget may no
+    # longer hold it, so a worker takes no share from a resend's answer.
+    budget: KnowledgeSourceWorkerBudget | None = _share()
 
 
 class KnowledgeSourceWorkerStoredInput(BaseModel):
@@ -306,6 +412,7 @@ class KnowledgeSourceWorkerStoredInput(BaseModel):
         description=f"The host's ids of the documents to answer the copies of, at most "
         f"{STORED_PAGE_MAX}; empty for every copy of the source.",
     )
+    budget_want_rps: float | None = _want_rps()
 
 
 class KnowledgeSourceWorkerStoredItem(BaseModel):
@@ -323,6 +430,10 @@ class KnowledgeSourceWorkerStoredOutput(BaseModel):
     items: list[KnowledgeSourceWorkerStoredItem] = Field(default_factory=list)
     # The `after` of the next page; '' when this page ends the source.
     next: str = ""
+    # With `budget_want_rps`: the turn's renewed share; a resend under the same
+    # idempotency key answers it again when the budget may no longer hold it, so a worker
+    # takes no share from a resend's answer.
+    budget: KnowledgeSourceWorkerBudget | None = _share()
 
 
 class KnowledgeSourceWorkerPutInput(BaseModel):
@@ -402,6 +513,8 @@ class KnowledgeSourceWorkerPutInput(BaseModel):
     payload_encoding: Literal["identity", "gzip"] = Field(
         "identity", description="How `payload` carries the text."
     )
+    budget_want_rps: float | None = _want_rps()
+    rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
 
 
 class KnowledgeSourceWorkerPutOutput(BaseModel):
@@ -409,3 +522,35 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     status: str
     # With `stored` and `unchanged`: the copy's address in the namespace.
     source_uri: str = ""
+    # With `budget_want_rps`: the turn's renewed share.
+    budget: KnowledgeSourceWorkerBudget | None = _share()
+
+
+class KnowledgeSourceWorkerRenewInput(BaseModel):
+    """Renew a claimed turn's share of its source's upstream budget, and report the
+    rate-limit answers the turn met since its last exchange. A worker calls it when its
+    share is due for renewal and no other exchange is: it writes no turn state and holds
+    no lock of the namespace. The claim must be current: 409 CLAIM_LOST otherwise, and for
+    any caller but the source's worker subject."""
+
+    model_config = _PRIVATE
+
+    org: str = Field(..., description="The org.")
+    namespace: str = Field(..., description="The namespace of the claimed source.")
+    name: str = Field(..., max_length=64, description="The claimed source's name.")
+    claim: str = Field(..., max_length=256, description="The claim the turn was answered with.")
+    budget_want_rps: float = Field(
+        ...,
+        gt=0,
+        le=WANT_RPS_MAX,
+        description="The reader steps a second the turn could use; the answer's `budget` "
+        "is the share it may spend.",
+    )
+    rate_limit_answers: list[KnowledgeSourceWorkerRateLimitAnswer] = _rate_limit_answers()
+
+
+class KnowledgeSourceWorkerRenewOutput(BaseModel):
+    # The registration's id.
+    source_id: str
+    # The turn's renewed share.
+    budget: KnowledgeSourceWorkerBudget

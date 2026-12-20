@@ -176,6 +176,7 @@ FIXED_FIELDS = (
     "contains_whole",
     "tags",
     "tags_every",
+    "exclude_tags",
     "uri_prefix",
     "since_seconds",
     "since",
@@ -189,6 +190,9 @@ FIXED_FIELDS = (
     # The fixture promotes no definition, so `glossary` would add nothing to measure.
     "glossary",
     "glossary_namespaces",
+    # The run's namespace archives nothing, so `lifecycle` would change no hit; its
+    # `exclude_archived` is one more filter.
+    "lifecycle",
     "order",
     "cursor",
     "include_hidden",

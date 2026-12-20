@@ -1,11 +1,11 @@
 """The records head on a Postgres database of its own beside the test ClickHouse: a
 `record.publish` job lands its rows in the three record projections field for field and
 a resend collapses; the erasure step deletes a scope's heads a page at a time with their
-field rows and marks itself once; a user erasure of a shared job takes the user's record
-and its half of a conflict; a redaction and the decision purge delete heads and scrub
-the jobs' copies under the record lock, waiting out a send in flight; the record locks go
-in one order whatever the order given; and the residue census counts heads and field
-rows."""
+field rows under their keys' record locks and marks itself once; a user erasure of a
+shared job takes the user's record and its half of a conflict; a redaction and the
+decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
+a send in flight but not a job its writer ended; the record locks go in one order
+whatever the order given; and the residue census counts heads and field rows."""
 
 from __future__ import annotations
 
@@ -327,6 +327,45 @@ async def test_a_user_scope_deletes_the_users_heads_in_every_namespace(
     assert (residue["pg:loom.records"], residue["pg:loom.record_fields"]) == (0, 0)
 
 
+async def test_the_erasure_page_waits_for_a_writer_holding_a_keys_record_lock(
+    stores: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer that read the user's head under the key's record lock commits before the
+    page deletes: the head it wrote, another user's, stays, and the page deletes only the
+    heads still in its scope. Its job, carrying the user's closed version, is then the jobs
+    step's to fence."""
+    monkeypatch.setattr(settings, "pg_erasure_page_rows", 10)
+    org = unique_org("records")
+    await _head(org, "k", user_id="gone")
+    await _head(org, "j", user_id="gone")
+    # A session outside the pool's places, which a CI run caps at one.
+    writer = await asyncpg.connect(stores)
+    try:
+        async with writer.transaction():
+            await pg_records.lock_keys(writer, org, NS, [("vendor", "k")])
+            erasing = asyncio.create_task(steps_pg.delete_pg_records_by_user(org, "gone"))
+            await asyncio.sleep(1)
+            assert not erasing.done(), "the page deleted a head whose writer held the lock"
+            await writer.execute(
+                "DELETE FROM loom.records WHERE org = $1 AND memory_key = 'k'", org
+            )
+            await writer.execute(
+                "INSERT INTO loom.records (org, namespace, schema_name, memory_key, record_id, "
+                "schema_id, identity_agent, user_id, session_id, record_json, created_at, "
+                "updated_at, version) VALUES ($1, $2, 'vendor', 'k', $3, $4, 'agent-1', "
+                "'stays', '-', '{}', now(), now(), 2)",
+                org,
+                NS,
+                uuid4(),
+                UUID(int=7),
+            )
+        assert await asyncio.wait_for(erasing, 10) == 1
+    finally:
+        await writer.close()
+    left = await pg.fetch("SELECT memory_key, user_id FROM loom.records WHERE org = $1", org)
+    assert [(r["memory_key"], r["user_id"]) for r in left] == [("k", "stays")]
+
+
 async def test_a_redaction_deletes_a_pending_record_and_waits_out_its_send(
     stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -362,6 +401,45 @@ async def test_a_redaction_deletes_a_pending_record_and_waits_out_its_send(
     assert rid not in payload
     # The run whose token the scrub raised sends nothing and completes nothing.
     assert await jobs.complete_many([claimed]) == []
+
+
+async def test_a_job_its_writer_finished_leaves_a_redaction_no_run_to_wait_out(
+    stores: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held job its writer sent and ended is deleted with its memory index, so a
+    redaction after it scrubs no copy and waits out no run; a held job whose lease ran out
+    and a claim took is the claim's to end, and its finished row is waited out."""
+    waited: list[list[float]] = []
+
+    async def wait_out(leases: list[float]) -> None:
+        waited.append(leases)
+
+    monkeypatch.setattr(pg, "wait_out", wait_out)
+    org = unique_org("records")
+    rid = await _head(org, "vendor:acme", user_id="u2")
+    payload = pg_records.encode_payload([_record(org, rid, "u2")])
+    async with pg.transaction() as conn:
+        mine = await jobs.enqueue_held(
+            org, pg_records.KIND, payload, namespace=NS, lease_s=60, conn=conn
+        )
+        lapsed = await jobs.enqueue_held(
+            org, pg_records.KIND, payload, namespace=NS, lease_s=0, conn=conn
+        )
+    _, (claimed,) = await jobs.claim_spread(pg_records.KIND, limit=1, lease_s=60)
+    assert claimed.id == lapsed.id
+
+    await jobs.finish_held(mine)
+    with pytest.raises(jobs.JobLost):
+        await jobs.finish_held(lapsed)
+    rows = await pg.fetch("SELECT id, state FROM loom.jobs WHERE org = $1", org)
+    assert [(r["id"], r["state"]) for r in rows] == [(lapsed.id, "running")]
+    indexed = await pg.fetch("SELECT job_id FROM loom.job_memories WHERE org = $1", org)
+    assert [r["job_id"] for r in indexed] == [lapsed.id]
+
+    await jobs.complete(claimed)
+    await pg_records.purge_records(org, NS, "vendor:acme", [rid], ["vendor"])
+    # The claimed run's finished row alone, its lease left read before the wait.
+    assert len(waited) == 1 and len(waited[0]) == 1 and waited[0][0] <= 0
 
 
 async def test_the_decision_purge_deletes_the_extractors_heads_and_their_pending_rows(
@@ -432,10 +510,10 @@ async def test_the_record_locks_go_in_lock_key_order_whatever_the_order_given(
     org = unique_org("records")
     pairs = [("vendor", "a"), ("vendor", "b")]
     rows = await pg.fetch(
-        f"SELECT s, k, {pg_records.RECORD_LOCK_KEY} AS h "
-        "FROM unnest($3::text[], $4::text[]) AS t(s, k)",
+        f"SELECT s, k, {pg.RECORD_LOCK_KEY} AS h "
+        "FROM unnest($2::text[], $3::text[], $4::text[]) AS t(n, s, k)",
         org,
-        NS,
+        [NS] * len(pairs),
         [s for s, _ in pairs],
         [k for _, k in pairs],
     )
