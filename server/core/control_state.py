@@ -125,6 +125,12 @@ def control_state(ch: Any = None) -> ControlStore:
     return KeeperControlState(ch)
 
 
+def stores(ch: Any = None) -> list[ControlStore]:
+    """Every store that can hold a document: the authority's, and under Postgres the KeeperMap
+    the first boot copied from and left (`control_state_boot`)."""
+    return [control_state(ch), *([KeeperControlState(ch)] if pg.enabled() else [])]
+
+
 def _versioned(r: dict[str, Any]) -> Versioned:
     return Versioned(
         str(r["key"]), int(r["rev"]), str(r["gen"]), str(r["by"]), json.loads(str(r["body"]))

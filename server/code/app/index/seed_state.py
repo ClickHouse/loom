@@ -215,24 +215,27 @@ async def _delete_verified(state: cs.ControlStore, key: str, rev: int, gen: str)
 
 
 async def forget(org: str, ns: str) -> None:
-    """Delete the namespace's document, verifying it is gone (raising to retry otherwise)."""
-    state = cs.control_state()
-    if (doc := await state.read(key_for(org, ns))) is not None:
-        await _delete_verified(state, doc.key, doc.rev, doc.gen)
+    """Delete the namespace's document in every store, verifying it is gone (raising to retry
+    otherwise)."""
+    for state in cs.stores():
+        if (doc := await state.read(key_for(org, ns))) is not None:
+            await _delete_verified(state, doc.key, doc.rev, doc.gen)
 
 
 async def forget_org(org: str) -> int:
-    """Delete every seed document of `org`; the number deleted."""
-    state = cs.control_state()
-    docs = await state.read_prefix(f"{PREFIX}{org}:")
-    for doc in docs:
-        await _delete_verified(state, doc.key, doc.rev, doc.gen)
-    return len(docs)
+    """Delete every seed document of `org` in every store; the number deleted."""
+    n = 0
+    for state in cs.stores():
+        docs = await state.read_prefix(f"{PREFIX}{org}:")
+        for doc in docs:
+            await _delete_verified(state, doc.key, doc.rev, doc.gen)
+        n += len(docs)
+    return n
 
 
 async def count_org(org: str) -> int:
     """How many seed documents `org` still has."""
-    return len(await cs.control_state().read_prefix(f"{PREFIX}{org}:"))
+    return sum([len(await s.read_prefix(f"{PREFIX}{org}:")) for s in cs.stores()])
 
 
 async def count_namespaces(
@@ -240,6 +243,8 @@ async def count_namespaces(
 ) -> int:
     """How many seed documents `org` still has for `namespaces`."""
     wanted = set(namespaces)
-    state = cs.control_state(ch)
-    docs = await state.read_prefix(f"{PREFIX}{org}:")
-    return sum(1 for doc in docs if split_key(doc.key)[1] in wanted)
+    n = 0
+    for state in cs.stores(ch):
+        docs = await state.read_prefix(f"{PREFIX}{org}:")
+        n += sum(1 for doc in docs if split_key(doc.key)[1] in wanted)
+    return n

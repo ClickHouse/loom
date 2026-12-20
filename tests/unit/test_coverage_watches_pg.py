@@ -18,12 +18,13 @@ import pytest
 from server import boot
 from server.code.app import watches_boot
 from server.code.store import coverage_watches, pg_coverage_watches
-from server.core import authority_copy, pg
+from server.core import authority_copy, control_state, pg
 from server.erasure.app import saga_steps
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import org_scope, steps_memory, steps_pg
 from server.workers import registry
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.ctl_fake import FakeControlState
 
 STEP = "queue_carried:code_coverage_watches"
 
@@ -195,6 +196,8 @@ def test_the_code_index_purge_sends_no_postgres_statement(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(steps_memory, "purge_code_index_by_namespace", purge)
+    # the seed documents the first boot left in the KeeperMap are this step's too
+    monkeypatch.setattr(control_state, "KeeperControlState", lambda ch=None: FakeControlState())
     for name in ("fetch", "fetchval", "fetchrow", "execute"):
         monkeypatch.setattr(pg, name, postgres)
 

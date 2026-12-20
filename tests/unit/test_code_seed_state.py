@@ -143,6 +143,35 @@ async def test_count_and_forget_org_seed_documents(seed_control: Any) -> None:
     assert seed_control.doc("other", "code-a")
 
 
+async def test_an_erasure_after_the_move_to_postgres_takes_the_documents_the_boot_left(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first boot under Postgres copies the documents and leaves the KeeperMap rows
+    frozen: the namespace and the org erasure remove them there too, and the census counts
+    both stores."""
+    from server.core import pg
+    from server.erasure.store import census
+    from tests.unit.ctl_fake import FakeControlState
+
+    keeper = FakeControlState()
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(cs, "KeeperControlState", lambda ch=None: keeper)
+    for control in (seed_control, keeper):
+        control.seed(ORG, "code-a", phase="done", chunk_id_seed="code-main")
+    keeper.seed(ORG, "code-b", phase="done")
+
+    assert await census.seed_documents_residue(ORG, ["code-a"]) == 2
+    assert await seed_state.count_org(ORG) == 3
+
+    await seed_state.forget(ORG, "code-a")
+    assert await census.seed_documents_residue(ORG, ["code-a"]) == 0
+    assert keeper.doc(ORG, "code-a") == {} and seed_control.doc(ORG, "code-a") == {}
+
+    await seed_state.forget_org(ORG)
+    assert keeper.doc(ORG, "code-b") == {}
+    assert await seed_state.count_org(ORG) == 0
+
+
 async def test_the_erasure_census_counts_seed_documents_and_reopens_the_purge_step() -> None:
     from server.code.app.index import seed_state as state
     from server.erasure.store import census as erasure_census

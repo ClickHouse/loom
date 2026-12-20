@@ -1705,8 +1705,11 @@ async def seed_documents_residue(
     from server.core import control_state as cs
 
     names = {str(n) for n in ([scope_value] if isinstance(scope_value, str) else scope_value)}
-    docs = await cs.control_state(ch).read_prefix(org_prefix(org))
-    return sum(1 for doc in docs if split_key(doc.key)[1] in names)
+    n = 0
+    for state in cs.stores(ch):
+        docs = await state.read_prefix(org_prefix(org))
+        n += sum(1 for doc in docs if split_key(doc.key)[1] in names)
+    return n
 
 
 # A speaker census's keys that are not tables, by the step that owns them: rows below a
