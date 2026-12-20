@@ -76,7 +76,7 @@ class _World:
         self.sequential: list[tuple[str, bool]] = []  # each edge and heads read, sequential
         self.link_calls: list[list[dict[str, Any]]] = []
         self.link_fails = False
-        self.retire_unless_live: list[bool] = []  # what each record write asked
+        self.kind_row: list[bool] = []  # what each record write asked
         self.closings: list[list[str]] = []  # the keys of each ClickHouse record closing
 
 
@@ -123,10 +123,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         w.head = _row(tags, memory_type=inp.memory_type)
         return SimpleNamespace(memory_id="m-1")
 
-    async def record_write(inp: Any, *, retire_unless_live: bool = False) -> Any:
+    async def record_write(inp: Any, *, kind_row: bool = False) -> Any:
         w.events.append("record")
         w.records.append(inp)
-        w.retire_unless_live.append(retire_unless_live)
+        w.kind_row.append(kind_row)
         fields = {name: f.value for name, f in inp.fields.items()}
         return SimpleNamespace(
             record_id="rec-1",
@@ -309,7 +309,7 @@ def test_the_record_is_closed_after_its_write_when_the_writers_row_went_first(
     """ClickHouse alone: the record write asks for no check, and a closing statement after
     it retires the record if the writer's row was deleted before the record landed."""
     _hypothesis()
-    assert world.retire_unless_live == [True]  # read only under Postgres
+    assert world.kind_row == [True]  # read only under Postgres
     assert world.closings == [[KEY]]
 
 
@@ -317,13 +317,13 @@ def test_under_postgres_the_record_write_itself_keeps_no_head_for_a_deleted_row(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Under Postgres the record write's transaction checks the writer's row
-    (`retire_unless_live`), and no ClickHouse closing follows it: the head and the job are
+    (`kind_row`), and no ClickHouse closing follows it: the head and the job are
     what retire the record."""
     from server.core import pg
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     _hypothesis()
-    assert world.retire_unless_live == [True] and world.closings == []
+    assert world.kind_row == [True] and world.closings == []
 
 
 def test_a_name_with_no_letter_or_digit_and_no_key_is_refused(world: _World) -> None:

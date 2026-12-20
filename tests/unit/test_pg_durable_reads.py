@@ -55,14 +55,17 @@ _NOT_READS = {
     # row's encoding.
     "pg_datasets": {"storable", "encode_row", "upsert", "approve", "forget", "forget_published"},
     # The payload's encoding, the ClickHouse projection of a claimed job, the record
-    # locks a caller's transaction takes, the rows a write builds and what Postgres can
-    # store; and writes, purges, a retirement, the boot's copy and the reconcile's repair,
-    # each in its own transaction, whose reads decide only that transaction's writes.
+    # locks a caller's transaction takes and the rows a write builds; and writes, purges
+    # and a retirement, each in its own transaction, whose reads decide only that
+    # transaction's writes.
     "pg_records": {
         "encode_payload", "decode_payload", "publish_rows", "lock_keys", "purge_records",
-        "purge_decision_heads", "close", "retired", "storable_head",
-        "storable_field", "write", "write_anonymous", "retire", "copy_heads",
-        "copy_fields", "republish",
+        "purge_decision_heads", "close", "closed_now", "write", "write_anonymous", "retire",
+    },
+    # What Postgres can store, and the boot's copy and the reconcile's repair, each in its
+    # own transaction, whose reads decide only that transaction's writes.
+    "records_copy": {
+        "storable_head", "storable_field", "copy_heads", "copy_fields", "republish",
     },
 }  # fmt: skip
 
@@ -72,6 +75,7 @@ _STORES = {
     "pg_jobs": "server/knowledge/store/pg_jobs.py",
     "pg_datasets": "server/knowledge/store/pg_datasets.py",
     "pg_records": "server/memory/store/pg_records.py",
+    "records_copy": "server/memory/store/records_copy.py",
 }
 
 # Every module that calls a read of the journal stores, and why what it reads reaches

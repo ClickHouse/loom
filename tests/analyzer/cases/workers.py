@@ -805,14 +805,14 @@ async def _records_copy(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The first boot's copy of the keyed records' heads and of their field rows into
     Postgres, from the start and past a page's last key: the next keys with no FINAL,
     then the page's rows FINAL; and the reconcile's reads after a restore."""
-    from server.memory.store import records
+    from server.memory.store import records_copy
 
-    await records.copy_heads_page(None, ch=ch)
-    await records.copy_heads_page((ORG, NS, "vendor", "k1"), ch=ch)
-    await records.copy_fields_page(None, ch=ch)
-    await records.copy_fields_page((ORG, NS, "vendor", "rating", _RECORD_ID), ch=ch)
-    await records.keys_written_since(datetime(2026, 1, 1), ch=ch)
-    await records.projection_of_keys(ORG, NS, [("vendor", "k1")], ch=ch)
+    await records_copy.copy_heads_page(None, ch=ch)
+    await records_copy.copy_heads_page((ORG, NS, "vendor", "k1"), ch=ch)
+    await records_copy.copy_fields_page(None, ch=ch)
+    await records_copy.copy_fields_page((ORG, NS, "vendor", "rating", _RECORD_ID), ch=ch)
+    await records_copy.projection_keys_since(datetime(2026, 1, 1), ch=ch)
+    await records_copy.projection_of_keys(ORG, NS, [("vendor", "k1")], ch=ch)
 
 
 # Each first read answers one key, so the page's FINAL read follows.

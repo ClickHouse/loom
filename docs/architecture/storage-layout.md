@@ -729,11 +729,12 @@ is held by the writer from the commit that inserts it (`jobs.enqueue_held`): run
 its first claim, which the writer's send runs under before the write answers, so the next
 `memory.record.query` sees it. Once its send returns, the writer deletes the job
 (`jobs.finish_held`): no other run held it, so nothing of it can still land, and a redaction
-after it has no run to wait out. A send that fails releases the job for the publish loop and
-answers 503 `PUBLICATION_PENDING` with `committed` and the `record_id`; a writer that stops
-leaves the job to the loop once its lease ends. The head deletes are the journal paths
-`record.write` and `record.retire` ([governance
-journal](../reference/governance-journal.md)).
+after it has no run to wait out. A send that fails releases the job for the publish loop;
+`memory.record.write` then answers 503 `PUBLICATION_PENDING` with `committed` and the
+`record_id`, while a decision or kind op, whose reads serve the head, goes on to its edges,
+supersedes and status as after a send. A writer that stops leaves the job to the loop once
+its lease ends. The head deletes are the journal paths `record.write`, `record.retire` and
+`record.supersede` ([governance journal](../reference/governance-journal.md)).
 
 Every closing of a keyed record goes through its head. The record of a deleted requirement,
 hypothesis, experiment or decision row retires in the delivery's transaction: one statement

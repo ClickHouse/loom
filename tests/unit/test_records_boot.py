@@ -17,7 +17,7 @@ import pytest
 from server.core import mode_steps
 from server.erasure.domain.scopes import Unfinished
 from server.memory.app import records_boot
-from server.memory.store import pg_records
+from server.memory.store import pg_records, records_copy
 
 AT = datetime(2026, 3, 1, 12, 0, 0)
 LATER = datetime(2026, 3, 2, 12, 0, 0)
@@ -60,8 +60,8 @@ async def _page(
         copied.append((heads, closed))
         return len(heads)
 
-    monkeypatch.setattr(records_boot, "copy_heads_page", copy_heads_page)
-    monkeypatch.setattr(pg_records, "copy_heads", copy_heads)
+    monkeypatch.setattr(records_copy, "copy_heads_page", copy_heads_page)
+    monkeypatch.setattr(records_copy, "copy_heads", copy_heads)
     step = records_boot.heads_step(None, Unfinished())
     page = await step.page(json.dumps(["acme", "team", "vendor", "k\x00"]))
     return page, copied
@@ -121,8 +121,8 @@ async def test_a_field_row_postgres_cannot_store_stays_in_clickhouse(
         kept.extend(rows)
         return len(rows)
 
-    monkeypatch.setattr(records_boot, "copy_fields_page", copy_fields_page)
-    monkeypatch.setattr(pg_records, "copy_fields", copy_fields)
+    monkeypatch.setattr(records_copy, "copy_fields_page", copy_fields_page)
+    monkeypatch.setattr(records_copy, "copy_fields", copy_fields)
     page = await records_boot.fields_step(None, Unfinished()).page(None)
     assert await page.insert(None) == 1 and kept == [field]
 
@@ -156,7 +156,7 @@ async def test_a_dry_run_before_the_copy_steps_passed_counts_nothing(
         raise AssertionError("nothing is read before the copy steps passed")
 
     monkeypatch.setattr(mode_steps, "open_steps", open_steps)
-    monkeypatch.setattr(pg_records, "keys_written_since", no_read)
+    monkeypatch.setattr(records_copy, "head_keys_since", no_read)
     assert await records_boot.reconcile_after_restore(AT, apply=False, ch=None) == (0, 0)
 
 

@@ -7,6 +7,7 @@ retirement of records does (`retire`).
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Sequence
 from typing import Any
@@ -32,11 +33,9 @@ PUBLISHER = pg_publish_jobs.Publisher(pg_records.KIND, pg_records.RECORDS, send=
 
 
 async def send_held(job: jobs.Job, **made: Any) -> None:
-    """The writer's send of its held job's rows, under the job's lease, then the job
-    deleted (`jobs.finish_held`), so a redaction after it waits out no run. A failed or
-    cut send releases the job for the publish loop and answers 503 PUBLICATION_PENDING
-    (`committed`, with `made`); a job an erasure or a redaction fenced during the send was
-    waited out and cleaned after, so the write stands."""
+    """Send the rows of the writer's held job under its lease, then delete the job
+    (`jobs.finish_held`). A send that fails or outlasts the lease releases the job to the
+    publish loop and raises PublicationPending with `made`."""
     try:
         with pg_lease.leased(job.deadline):
             await send([job])
@@ -57,13 +56,13 @@ async def send_held(job: jobs.Job, **made: Any) -> None:
 
 
 async def retire(org: str, namespace: str, keys: Sequence[str], *, kind: str, status: str) -> None:
-    """A request's retirement of the records of rows of `kind` at `keys` under Postgres:
-    the heads whose writer keeps no row of the kind there deleted in one transaction
-    (`pg_records.retire`, with `status` its closed versions'), then their job sent, a send
-    that fails answering 503 PUBLICATION_PENDING."""
+    """A request's retirement under Postgres of the records of rows of `kind` at `keys`
+    (`pg_records.retire`), then the send of their job. A failed send is left to the
+    publish loop: the retirement is committed, and the kind's reads serve the heads."""
     schema = KINDS[kind].schema
     job = await pg_records.retire(
         org, namespace, kind=kind, schema_name=schema, keys=keys, status=status
     )
     if job is not None:
-        await send_held(job)
+        with contextlib.suppress(pg_lease.PublicationPending):
+            await send_held(job)

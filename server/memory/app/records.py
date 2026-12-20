@@ -13,7 +13,7 @@ from typing import Any, Final, Literal
 
 from fastapi import HTTPException
 
-from server.core import pg
+from server.core import pg, pg_lease
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now, utc_now
 from server.core.errors import ValidationError
@@ -570,13 +570,12 @@ def _with_carried(
 
 
 async def handle_memory_record_write(
-    input: MemoryRecordWriteInput, *, retire_unless_live: bool = False
+    input: MemoryRecordWriteInput,
 ) -> MemoryRecordWriteOutput:
     """`memory.record.write`: `write_record`, except that a hypothesis record naming its
     stated status is refused. That status is `hypothesis.record`'s alone, stamped with the
     server's time and the caller's actor from its token, and it outranks every earlier
-    experiment; the record keeps the one its writer stated. `retire_unless_live` is
-    `write_record`'s, which the op never sets."""
+    experiment; the record keeps the one its writer stated."""
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
@@ -589,20 +588,21 @@ async def handle_memory_record_write(
         raise ValidationError(
             f"{ASSESSMENT} is set by the server", reason="field_not_allowed", field=ASSESSMENT
         )
-    return await write_record(input, retire_unless_live=retire_unless_live)
+    return await write_record(input)
 
 
 async def write_record(
-    input: MemoryRecordWriteInput, *, retire_unless_live: bool = False
+    input: MemoryRecordWriteInput, *, kind_row: bool = False
 ) -> MemoryRecordWriteOutput:
     """Write a record of an active schema over the key's active record (its writer's own,
     for a requirement, hypothesis or experiment), any field the schema holds. A hypothesis
     record that names no stated field keeps its writer's stated status.
 
-    Under Postgres the write is one transaction on the key's head (`_write_in_postgres`);
-    `retire_unless_live`, which the decision and kind record ops set, retires the record in
-    that transaction when its writer's row of the schema's kind at the key is gone, as the
-    retirement those ops run after the write does under ClickHouse alone."""
+    Under Postgres the write is one transaction on the key's head (`_write_in_postgres`).
+    `kind_row` is set by the decision and kind record ops, which write the record after
+    their row: the transaction retires the record when that writer's row is gone (under
+    ClickHouse alone the ops retire it after the write), and a failed send is left to the
+    publish loop rather than raised, since those ops read the head."""
     schema_id, field_defs, field_map = await _active_schema(
         input.org, input.namespace, input.schema_name
     )
@@ -616,7 +616,7 @@ async def write_record(
             field_map=field_map,
             memory_key=memory_key,
             key_source=key_source,
-            retire_unless_live=retire_unless_live,
+            kind_row=kind_row,
         )
 
     ch = get_client()
@@ -682,16 +682,34 @@ async def write_record(
     await get_client().insert("loom.memory_record_fields", rows)
     if fold.conflict_rows:
         await get_client().insert("loom.memory_record_conflicts", fold.conflict_rows)
-    out = MemoryRecordWriteOutput(
+    return _write_output(
+        fold,
         record_id=record_id,
         field_count=len(rows),
+        memory_key=memory_key,
+        key_source=key_source,
+    )
+
+
+def _write_output(
+    fold: _RecordFold,
+    *,
+    record_id: str,
+    field_count: int,
+    memory_key: str,
+    key_source: Literal["caller", "identity", "anonymous"],
+) -> MemoryRecordWriteOutput:
+    """What a record write answers, in either mode."""
+    out = MemoryRecordWriteOutput(
+        record_id=record_id,
+        field_count=field_count,
         memory_key=memory_key,
         key_source=key_source,
         fold=fold.fold_out,
         superseded_record_id=fold.superseded_id,
         conflicts=len(fold.conflict_rows),
     )
-    out._fields, out._prior_fields = record_json, fold.prior_json
+    out._fields, out._prior_fields = fold.record_json, fold.prior_json
     return out
 
 
@@ -723,7 +741,7 @@ async def _write_in_postgres(
     field_map: dict[str, dict[str, Any]],
     memory_key: str,
     key_source: Literal["caller", "identity", "anonymous"],
-    retire_unless_live: bool,
+    kind_row: bool,
 ) -> MemoryRecordWriteOutput:
     """The record write under Postgres. A keyed record is one transaction under the key's
     record lock (`pg_records.write`): the head it replaces read (its writer's own, for a
@@ -790,24 +808,25 @@ async def _write_in_postgres(
             writer=(input.agent, input.user_id, input.session_id),
             close_at=input.valid_at or now,
             now=now,
-            retire_unless_live=retire_unless_live,
+            retire_unless_live=kind_row,
         )
     else:
         written = build(None, next_version())
         job = await pg_records.write_anonymous(written)
-    await record_publish.send_held(job, record_id=record_id)
-    fold = written.made
-    out = MemoryRecordWriteOutput(
+    try:
+        await record_publish.send_held(job, record_id=record_id)
+    except pg_lease.PublicationPending:
+        if not kind_row:
+            raise
+        # Committed, and the kind ops read the head: their steps after the write run, and
+        # the publish loop sends the job.
+    return _write_output(
+        written.made,
         record_id=record_id,
         field_count=len(written.fields),
         memory_key=memory_key,
         key_source=key_source,
-        fold=fold.fold_out,
-        superseded_record_id=fold.superseded_id,
-        conflicts=len(fold.conflict_rows),
     )
-    out._fields, out._prior_fields = fold.record_json, fold.prior_json
-    return out
 
 
 def _record_row(

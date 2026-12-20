@@ -1,25 +1,12 @@
-"""The one-time steps `heads_copied:records` and `heads_copied:record_fields` of the first
-boot under the Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`).
+"""The first boot's steps `heads_copied:records` and `heads_copied:record_fields` under
+the Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`), and `loom
+reconcile`'s repair of the record heads after a restore (`reconcile_after_restore`).
 
-Under the Postgres authority a keyed record's active version is a head in Postgres
-`loom.records` with its field rows in `loom.record_fields`
-(`server/memory/store/pg_records.py`): one a key, or one a writer of the key for a
-requirement, hypothesis or experiment (`pg_records.PER_WRITER`). The first step walks
-`loom.memory_records` in its sort-key order and writes each head's newest active record.
-A head ClickHouse holds more than one active record of keeps the newest; each other one is
-closed as a later write would close it, superseded by the record after it, in a ready
-`record.publish` job the publish loop sends once the process serves. A record with no key
-gets no head and stays in the projection alone. The second step walks
-`loom.memory_record_fields` in its own key order and copies the field rows of each record
-a head holds.
-
-Neither step clears anything: the record tables are the ClickHouse projection, and a
-Postgres restore to before a step passed copies them again at the next boot or in `loom
-reconcile`. A row holding text Postgres cannot store is left in ClickHouse, logged by its
-key and counted when the walk ends.
-
-After a restore of either store, `loom reconcile` makes the projection's active keyed
-records the heads again (`reconcile_after_restore`).
+The first step makes each head's newest active ClickHouse record the head (one a key, or
+one a writer for `pg_records.PER_WRITER`) and closes the head's other active records in a
+ready `record.publish` job; a record with no key gets no head. The second copies the field
+rows of the records a head holds. Neither step clears ClickHouse, which stays the
+projection, and a row holding text Postgres cannot store stays there, logged and counted.
 """
 
 from __future__ import annotations
@@ -33,13 +20,7 @@ from typing import Any
 from server.core import mode_steps, pg
 from server.core.datetimes import naive_utc_now_seconds
 from server.erasure.domain.scopes import Unfinished
-from server.memory.store import next_version, pg_records
-from server.memory.store.records import (
-    copy_fields_page,
-    copy_heads_page,
-    keys_written_since,
-    projection_of_keys,
-)
+from server.memory.store import next_version, pg_records, records_copy
 
 log = logging.getLogger("loom.memory.records_boot")
 
@@ -59,13 +40,15 @@ def heads_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
 
     async def page(after: Any) -> mode_steps.Page:
         nonlocal skipped
-        rows, last = await copy_heads_page(None if after is None else json.loads(after), ch=ch)
+        rows, last = await records_copy.copy_heads_page(
+            None if after is None else json.loads(after), ch=ch
+        )
         heads: list[dict[str, Any]] = []
         closed: list[dict[str, Any]] = []
         now = naive_utc_now_seconds()
         for key, group in groupby(rows, key=_head_of):
             newer, *older = group
-            if not pg_records.storable_head(newer):
+            if not records_copy.storable_head(newer):
                 skipped += 1
                 log.warning(
                     "records copy: the head %r holds text Postgres cannot store; left in "
@@ -100,7 +83,7 @@ def heads_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             )
 
         async def insert(conn: Any) -> int:
-            return await pg_records.copy_heads(conn, heads, closed)
+            return await records_copy.copy_heads(conn, heads, closed)
 
         # JSON text inside the jsonb cursor, since jsonb refuses the escape of a NUL.
         return mode_steps.Page(insert, None if last is None else json.dumps(list(last)))
@@ -116,10 +99,12 @@ def fields_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
 
     async def page(after: Any) -> mode_steps.Page:
         nonlocal skipped
-        rows, last = await copy_fields_page(None if after is None else json.loads(after), ch=ch)
+        rows, last = await records_copy.copy_fields_page(
+            None if after is None else json.loads(after), ch=ch
+        )
         kept = []
         for row in rows:
-            if pg_records.storable_field(row):
+            if records_copy.storable_field(row):
                 kept.append(row)
                 continue
             skipped += 1
@@ -136,7 +121,7 @@ def fields_step(ch: Any, unfinished: Unfinished) -> mode_steps.Step:
             )
 
         async def insert(conn: Any) -> int:
-            return await pg_records.copy_fields(conn, kept)
+            return await records_copy.copy_fields(conn, kept)
 
         return mode_steps.Page(insert, None if last is None else json.dumps(list(last)))
 
@@ -151,24 +136,21 @@ _RECONCILE_KEYS = 1000  # not a setting: an operator command's page
 
 
 async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> tuple[int, int]:
-    """`loom reconcile`, after the erasures ran again: over each key a head or a
-    projection row was written for at or after `after`, the projection's active records
-    made the heads. A head the projection lacks, or holds only closed, is sent again above
-    the projection's version; an active keyed record with no head is closed, superseded
-    when its key has a head and retired otherwise, each checked again under the keys'
-    record locks, so a write that commits beside the reads keeps its record
-    (`pg_records.republish`). Nothing is deleted: the history and conflict rows ClickHouse
-    holds stay. Under `apply`, a restore to before the copy steps passed runs them first,
-    as the next boot would, so the heads come back from the projection; a dry run of such
-    a restore counts nothing. Returns the heads sent again and the records closed (to send
-    and to close, in a dry run)."""
+    """`loom reconcile`, after the erasures ran again, over each key a head or a projection
+    row was written for at or after `after`: a head the projection holds no active row of
+    is sent again, and an active record no head holds is closed (`records_copy.republish`
+    checks both again under the keys' record locks). Nothing is deleted. Under `apply` the
+    copy steps run first when a restore undid them; a dry run of such a restore counts
+    nothing. Returns the heads sent and the records closed (to send and to close, in a
+    dry run)."""
     if apply:
         for name, make in STEPS.items():
             await mode_steps.run_once(name, make(ch, Unfinished()))
     elif await mode_steps.open_steps(list(STEPS)):
         return 0, 0
-    keys = set(await pg_records.keys_written_since(after))
-    keys |= {k for k in await keys_written_since(after, ch=ch) if not pg.unstorable(list(k))}
+    keys = set(await records_copy.head_keys_since(after))
+    projected = await records_copy.projection_keys_since(after, ch=ch)
+    keys |= {k for k in projected if not pg.unstorable(list(k))}
     by_namespace: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for org, namespace, schema_name, memory_key in keys:
         by_namespace.setdefault((org, namespace), []).append((schema_name, memory_key))
@@ -177,13 +159,13 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
         pairs.sort()
         for start in range(0, len(pairs), _RECONCILE_KEYS):
             part = pairs[start : start + _RECONCILE_KEYS]
-            heads = await pg_records.heads_of_keys(org, namespace, part)
-            active, newest = await projection_of_keys(org, namespace, part, ch=ch)
+            heads = await records_copy.heads_of_keys(org, namespace, part)
+            active, newest = await records_copy.projection_of_keys(org, namespace, part, ch=ch)
             stale, closing = _repairs(heads, active, newest)
             if not apply:
                 sent, closed = sent + len(stale), closed + len(closing)
             elif stale or closing:
-                raised, shut = await pg_records.republish(org, namespace, stale, closing)
+                raised, shut = await records_copy.republish(org, namespace, stale, closing)
                 sent, closed = sent + raised, closed + shut
     return sent, closed
 
@@ -210,7 +192,7 @@ def _repairs(
         if head is not None and str(row["record_id"]) == head.record["record_id"]:
             continue
         if head is None:
-            closing.append((pg_records.retired(row), None))
+            closing.append((pg_records.closed_now(row), None))
             continue
         shut = pg_records.close(
             row,

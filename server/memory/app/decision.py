@@ -334,7 +334,7 @@ async def _write_decision(
     first, for an outcome as for a record. The schema reads, there and in the record
     write, are sequential: the record write validates against the field rows a moment's
     evolution inserted, in this process or another."""
-    from server.memory.app.records import handle_memory_record_write
+    from server.memory.app.records import write_record
     from server.memory.app.write import handle_memory_set
 
     with own_write_reads():
@@ -388,7 +388,7 @@ async def _write_decision(
     count_attribute_tags(added)
     await check_revised()
     with own_write_reads():
-        rec_out = await handle_memory_record_write(
+        rec_out = await write_record(
             MemoryRecordWriteInput(
                 org=org,
                 namespace=namespace,
@@ -400,9 +400,9 @@ async def _write_decision(
                 fields=svc.record_fields(payload),  # type: ignore[arg-type]
                 valid_at=valid_at,
             ),
-            # Under Postgres the record write's own transaction retires the record when the
-            # writer's row was deleted before it, whatever its send answers.
-            retire_unless_live=True,
+            # Under Postgres the write retires the record when the writer's row was deleted
+            # before it, and a failed send is the publish loop's: the edges still follow.
+            kind_row=True,
         )
     if pg.enabled():
         return WrittenDecision(str(rec_out.record_id), stored._row)

@@ -10,7 +10,8 @@ finds no head of the removed records to fold.
 
 A record write holds its job from the commit that inserts it (`jobs.enqueue_held`), sends
 it before it answers and then deletes it (`server.memory.app.record_publish.send_held`); a
-send that fails leaves the job to the publish loop.
+send that fails leaves the job to the publish loop. The first boot's copy of the heads and
+their reconcile after a restore are in `records_copy`.
 """
 
 from __future__ import annotations
@@ -370,21 +371,6 @@ _FIELD = (
     "value_state",
     "evidence_id",
 )
-# The text of a `memory_records` row a head holds as it is: its key and identity, and its
-# JSON, which a record write builds as ASCII.
-_HEAD_TEXT = (
-    "org",
-    "namespace",
-    "schema_name",
-    "memory_key",
-    "identity_agent",
-    "user_id",
-    "session_id",
-    "record_json",
-)
-# A field row's text a head holds as it is; `value_string` is held as JSON text.
-_FIELD_TEXT = ("field_name", "field_type", "value_state")
-
 _SELECT_HEAD = ", ".join(f"{c}::text AS {c}" if c in _IDS else c for c in _HEAD)
 _SELECT_FIELD = ", ".join(f"{c}::text AS {c}" if c in _IDS else c for c in _FIELD[2:])
 _INSERT_HEAD = (
@@ -403,19 +389,20 @@ _FIELDS_OF = (
     "WHERE org = $1 AND namespace = $2 AND record_id = $3::uuid ORDER BY field_name"
 )
 _DELETE_HEAD = "DELETE FROM loom.records WHERE org = $1 AND namespace = $2 AND record_id = $3::uuid"
-# A live row of kind $7 written by the identity ($4, $5, $6) at the key $3: what keeps its
-# writer's record.
-_LIVE_WRITER = (
-    "SELECT EXISTS (SELECT 1 FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-    "AND memory_key = $3 AND agent = $4 AND user_id = $5 AND session_id = $6 "
-    "AND row->>'memory_type' = $7 AND row->>'tombstoned_at' IS NULL)"
-)
-# The same for each head `r` of a statement: its writer still has a live row of the kind.
+# Whether the writer of head `r` has a live row of the kind at its key: what keeps its
+# record.
 _HEAD_WRITER_LIVE = (
     "EXISTS (SELECT 1 FROM loom.memory_current m WHERE m.org = r.org "
     "AND m.namespace = r.namespace AND m.memory_key = r.memory_key "
     "AND m.agent = r.identity_agent AND m.user_id = r.user_id AND m.session_id = r.session_id "
     "AND m.row->>'memory_type' = {kind} AND m.row->>'tombstoned_at' IS NULL{also})"
+)
+# The same for a write's writer ($4, $5, $6) at the key $3 and kind $7, before it has a
+# head: `r` is a row of the bound values.
+_LIVE_WRITER = (
+    f"SELECT {_HEAD_WRITER_LIVE.format(kind='$7', also='')} FROM (SELECT $1::text AS org, "
+    "$2::text AS namespace, $3::text AS memory_key, $4::text AS identity_agent, "
+    "$5::text AS user_id, $6::text AS session_id) r"
 )
 
 
@@ -522,7 +509,7 @@ def close(
     }
 
 
-def retired(record: Mapping[str, Any], status: str = "tombstoned") -> dict[str, Any]:
+def closed_now(record: Mapping[str, Any], status: str = "tombstoned") -> dict[str, Any]:
     """`record` closed now as `records.tombstone_kind_records` closes one: retired
     (`tombstoned`), or `superseded` by a decision that replaces it."""
     now = naive_utc_now_seconds()
@@ -595,21 +582,17 @@ async def restamp_heads(
     scrub: bool,
     whole: bool,
 ) -> HeadRestamp:
-    """A record rewrite's Postgres step, before its ClickHouse insert: under the key's
-    record lock, in one transaction, each held head rewritten from `rows` (the call's new
-    `memory_records` rows, with their `fields` by record id): replaced when its record
-    stays active, deleted when it leaves active, and swapped for the row a change makes
-    active in its place (its writer's, for a schema of `PER_WRITER`); none is written where
-    the key holds no head. Each record's entry in the open `record.publish` jobs carrying it
-    takes the new rows (with `scrub`, its conflict rows gone too).
+    """A record rewrite's Postgres step, before its ClickHouse insert, in one transaction
+    under the key's record lock: each head of the key is rewritten from `rows` (the new
+    `memory_records` rows, `fields` by record id), kept, deleted or swapped for the row
+    made active in its place (its writer's, for a schema of `PER_WRITER`), and the open
+    `record.publish` jobs carrying a record take its new rows (with `scrub`, no conflicts).
 
-    ClickHouse, where the caller read the records, lags the authority, so the step leaves
-    a record the authority holds at a version other than its `read_versions` one (a head,
-    or a pending job's row) and a row made active while its head is another record the
-    call does not rewrite: the call was built from a state a newer write replaced. With
-    `whole`, a call that sets a status, leaving one row leaves every row, so a head is
-    never deleted for a swap whose other half is left. A head replaced this way serves in
-    place of the rows it drops (`store.superseded`)."""
+    It leaves a record the authority holds at another version than `read_versions` says,
+    and a row made active while its head is a record the call does not rewrite: a newer
+    write replaced what the call read. With `whole` (a status change), leaving one row
+    leaves them all. Returns the records it left, and the leases under which a run may
+    still send the old rows."""
     if not rows or not _storable(org, namespace, schema, memory_key):
         return HeadRestamp(frozenset(), [])
     by_id = {str(r["record_id"]): r for r in rows}
@@ -668,18 +651,13 @@ async def write(
     now: datetime,
     retire_unless_live: bool = False,
 ) -> tuple[jobs.Job, Written]:
-    """A keyed record write's commit, one transaction: the key's record lock, a version
-    drawn under it (so the key's versions follow its commits), the head the write replaces
-    read with its field rows (the key's, or `writer`'s own for a schema of `PER_WRITER`),
-    `build(prior, version)` (in Python), that head deleted (`record.write`) and its
-    superseded version owed, the new head inserted, and the `record.publish` job of what
-    the commit owes ClickHouse, held by the writer (`jobs.enqueue_held`), which sends it
-    (`record_publish.send_held`). With `retire_unless_live`, a `writer` (agent, user_id,
-    session_id) with no live row of the schema's kind at the key gets no head: the job
-    carries the new record's active and retired versions, as a write and the retirement
-    after it leave them in ClickHouse. Returns the job and what `build` made. A wait for
-    the lock past `pg_commit_lock_timeout_ms` answers a retryable 503
-    (`pg.bound_lock_waits`)."""
+    """Commit a keyed record write in one transaction under the key's record lock: draw
+    the version, read the head it replaces (`writer`'s own for a schema of `PER_WRITER`)
+    with its field rows, call `build(prior, version)`, and replace the head. The rows owed
+    to ClickHouse go in a `record.publish` job the writer holds and sends. With
+    `retire_unless_live`, a writer with no live row of the kind at the key gets no head and
+    the job carries the record retired too. Returns the job and what `build` made; a lock
+    wait past `pg_commit_lock_timeout_ms` answers a retryable 503."""
     mine, by = _of_writer(schema_name, writer)
     with governance_journal.not_journalled("record.write"):
         async with pg.transaction() as conn:
@@ -718,7 +696,7 @@ async def write(
             if live:
                 await _put_head(conn, written.record, written.fields)
             else:
-                records.append(retired(written.record))
+                records.append(closed_now(written.record))
             payload = encode_payload(records, written.fields, written.conflicts)
             return await _held(conn, org, namespace, payload), written
 
@@ -956,7 +934,7 @@ def _uuids(values: Iterable[str]) -> list[UUID]:
 # ---------------------------------------------------------------- retirement
 
 
-def _retire(standing: bool) -> str:
+def _delete_orphan_heads_sql(standing: bool) -> str:
     """The delete of each head of the keys $4 whose writer has no live row of kind $5 there
     (with `standing`, no row that still stands: $6 its statuses), returning the head."""
     also = " AND coalesce(m.row->>'status', 'active') = ANY($6::text[])" if standing else ""
@@ -979,24 +957,27 @@ async def retire(
     status: str = "tombstoned",
     then: Callable[[Any], Awaitable[Any]] | None = None,
 ) -> jobs.Job | None:
-    """The retirement of the records of rows of `kind` at `keys`, one transaction: the
-    keys' record locks in key order, then one statement that deletes each head (each
-    writer's, for a schema of `PER_WRITER`) whose writer has no live row of the kind at its
-    key (`record.retire`), testing that inside it, so a writer whose row and record commit after its
-    snapshot keeps its record; their closed versions in a held `record.publish` job; and
-    `then(conn)`, the caller's end of the work owed. `status` is the closed versions':
-    `tombstoned` for a deleted row, `superseded` for a decision a newer one replaced, whose
-    writer keeps its record only while its row still stands. Returns the job to send
-    (`record_publish.send_held`), or None when no head went."""
+    """Retire the records of rows of `kind` at `keys` in one transaction: under the keys'
+    record locks, delete each head whose writer has no live row of the kind at its key
+    (with `status` `superseded`, no row that still stands), put the closed versions in a
+    held `record.publish` job, and run `then(conn)`. The test runs inside the delete, so a
+    writer whose row and record commit first keeps its record. Returns the job to send,
+    or None when no head went."""
     keys = sorted(set(_storable_only(keys)))  # Postgres holds no other key
     standing = status == "superseded"
-    with governance_journal.not_journalled("record.retire"):
+    # A decision.record's supersede, or the publication of a deleted row.
+    journal = (
+        governance_journal.not_journalled("record.supersede")
+        if standing
+        else governance_journal.not_journalled("record.retire")
+    )
+    with journal:
         async with pg.transaction() as conn:
             job = None
             if keys and _storable(org, namespace):
                 await lock_keys(conn, org, namespace, [(schema_name, k) for k in keys])
                 gone = await conn.fetch(
-                    _retire(standing),
+                    _delete_orphan_heads_sql(standing),
                     org,
                     namespace,
                     schema_name,
@@ -1005,163 +986,8 @@ async def retire(
                     *([list(LIVE_STATUSES)] if standing else []),
                 )
                 if gone:
-                    payload = encode_payload([retired(_record(g), status) for g in gone])
+                    payload = encode_payload([closed_now(_record(g), status) for g in gone])
                     job = await _held(conn, org, namespace, payload)
             if then is not None:
                 await then(conn)
     return job
-
-
-# ---------------------------------------------------------------- the first boot's copy
-
-_COPY_FIELDS = (
-    f"INSERT INTO loom.record_fields ({', '.join(_FIELD)}) "
-    f"SELECT {', '.join(f'f.{c}' for c in _FIELD)} FROM unnest($1::text[], $2::text[], "
-    "$3::uuid[], $4::text[], $5::text[], $6::text[], $7::float8[], $8::bool[], $9::text[], "
-    f"$10::uuid[]) AS f({', '.join(_FIELD)}) "
-    "JOIN loom.records r ON r.org = f.org AND r.namespace = f.namespace "
-    "AND r.record_id = f.record_id ON CONFLICT DO NOTHING"
-)
-
-
-def storable_head(record: Mapping[str, Any]) -> bool:
-    """Whether Postgres can hold `record`, a `memory_records` row, as a head."""
-    return not pg.unstorable([record[c] for c in _HEAD_TEXT])
-
-
-def storable_field(row: Mapping[str, Any]) -> bool:
-    """Whether Postgres can hold `row`, a `memory_record_fields` row, as a head's field
-    row: its value is held as JSON text."""
-    return not pg.unstorable([row[c] for c in ("org", "namespace", *_FIELD_TEXT)])
-
-
-async def copy_heads(
-    conn: Any, heads: Sequence[Mapping[str, Any]], closed: Sequence[Mapping[str, Any]]
-) -> int:
-    """One page of the boot's copy of the active keyed records: each of `heads` inserted,
-    a head Postgres already holds left as it is, and the `closed` versions of the other
-    active records of their heads in ready `record.publish` jobs, one for each (org,
-    namespace), since a job is an org's. The heads written."""
-    if heads:
-        await conn.executemany(
-            _INSERT_HEAD + " ON CONFLICT DO NOTHING", [_head_values(h) for h in heads]
-        )
-    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
-    for row in closed:
-        groups.setdefault((row["org"], row["namespace"]), []).append(row)
-    for (org, namespace), rows in sorted(groups.items()):
-        await jobs.enqueue(org, KIND, encode_payload(rows), namespace=namespace, conn=conn)
-    return len(heads)
-
-
-async def copy_fields(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
-    """One page of the boot's copy of the field rows: those of a record a head holds, each
-    inserted once. The rows written."""
-    if not rows:
-        return 0
-    values = [_field_values(r) for r in rows]
-    status = await conn.execute(_COPY_FIELDS, *(list(col) for col in zip(*values, strict=True)))
-    return int(status.rsplit(" ", 1)[-1])
-
-
-# ---------------------------------------------------------------- the reconcile
-
-
-async def keys_written_since(after: datetime) -> list[tuple[str, str, str, str]]:
-    """(org, namespace, schema_name, memory_key) of each key a head of was written at or
-    after `after`: a scan of the table, which `loom reconcile` runs once."""
-    rows = await pg.fetch(
-        "SELECT DISTINCT org, namespace, schema_name, memory_key FROM loom.records "
-        "WHERE updated_at >= $1",
-        as_aware_utc(after),
-    )
-    return [(r["org"], r["namespace"], r["schema_name"], r["memory_key"]) for r in rows]
-
-
-async def heads_of_keys(
-    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, conn: Any = None
-) -> dict[tuple[str, ...], Prior]:
-    """The heads of the (schema_name, memory_key) pairs, with their field rows, by
-    `head_key`; read in `conn` when given."""
-    fetch = pg.fetch if conn is None else conn.fetch
-    rows = await fetch(
-        f"SELECT {_SELECT_HEAD} FROM loom.records WHERE org = $1 AND namespace = $2 "
-        "AND (schema_name, memory_key) IN (SELECT * FROM unnest($3::text[], $4::text[]))",
-        org,
-        namespace,
-        [s for s, _ in keys],
-        [k for _, k in keys],
-    )
-    fields: dict[str, list[dict[str, Any]]] = {}
-    if rows:
-        found = await fetch(
-            f"SELECT record_id::text AS rid, {_SELECT_FIELD} FROM loom.record_fields "
-            "WHERE org = $1 AND namespace = $2 AND record_id = ANY($3::uuid[]) "
-            "ORDER BY field_name",
-            org,
-            namespace,
-            [UUID(r["record_id"]) for r in rows],
-        )
-        for f in found:
-            fields.setdefault(f["rid"], []).append(_field({k: f[k] for k in _FIELD[2:]}))
-    return {head_key(r): Prior(_record(r), fields.get(r["record_id"], [])) for r in rows}
-
-
-async def republish(
-    org: str,
-    namespace: str,
-    heads: Sequence[tuple[Prior, int]],
-    closed: Sequence[tuple[Mapping[str, Any], str | None]],
-) -> tuple[int, int]:
-    """The reconcile's repair of one namespace's projection, one transaction under the keys'
-    record locks: each head of `heads` raised above the version the projection holds of its
-    record (its second item) and sent again with its field rows, unless a write replaced it
-    since, and each of the `closed` versions of the active records it holds with no head,
-    unless a write changed the head it would have (`head_key`) since the repair read it
-    (each comes with the record id of that head as the repair saw it, None for none), all in
-    a ready `record.publish` job. Returns the heads sent again and the records closed."""
-    closed_keys = [_key_of(r) for r, _ in closed]
-    records: list[Mapping[str, Any]] = []
-    fields: list[dict[str, Any]] = []
-    async with pg.transaction() as conn:
-        await lock_keys(conn, org, namespace, [_key_of(p.record) for p, _ in heads] + closed_keys)
-        if closed:
-            now = await heads_of_keys(org, namespace, closed_keys, conn=conn)
-            ids = {key: head.record["record_id"] for key, head in now.items()}
-            records += [r for r, seen in closed if ids.get(head_key(r)) == seen]
-        shut = len(records)
-        for prior, above in heads:
-            version = max(next_version(), above + 1)
-            raised = await conn.fetchval(
-                "UPDATE loom.records SET version = $4 WHERE org = $1 AND namespace = $2 "
-                "AND record_id = $3::uuid RETURNING 1",
-                org,
-                namespace,
-                prior.record["record_id"],
-                version,
-            )
-            if raised is None:
-                continue  # replaced since the read: its writer's job carries it
-            record = {**prior.record, "version": version}
-            records.append(record)
-            fields += [
-                {
-                    **f,
-                    "org": org,
-                    "namespace": namespace,
-                    "schema_name": record["schema_name"],
-                    "record_id": record["record_id"],
-                    "version": version,
-                    "created_at": record["created_at"],
-                    "tombstoned_at": None,
-                }
-                for f in prior.fields
-            ]
-        if records:
-            payload = encode_payload(records, fields)
-            await jobs.enqueue(org, KIND, payload, namespace=namespace, conn=conn)
-    return len(records) - shut, shut
-
-
-def _key_of(record: Mapping[str, Any]) -> tuple[str, str]:
-    return str(record["schema_name"]), str(record["memory_key"])

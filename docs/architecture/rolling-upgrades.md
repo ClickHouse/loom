@@ -11568,26 +11568,27 @@ in ClickHouse as before.
      (`jobs.enqueue_held`) and sends before it answers. A key holds one head, and one for
      each writer (agent, user and session) of a requirement, hypothesis or experiment, whose
      record is its writer's own (rule 372). A send that fails leaves the job to the publish
-     loop and answers 503 `PUBLICATION_PENDING` with `committed` and the `record_id`. A
-     record with no key commits its job alone. Every closing of a keyed record goes through
-     its head: the record of a deleted kind row retires in the delivery's transaction, which
-     deletes the heads whose writer has no live row of the kind and clears the delivery's
-     target (`pg_records.retire`); a decision.record that supersedes earlier decisions
-     closes their heads as `superseded` with the same statement; and a kind's or a
-     decision's record write keeps no head for a writer whose row was deleted first. The
-     reads by key, by writer, by id and by run, and the namespaces holding a decision, read
-     the heads, and the record history and the records with no key stay ClickHouse reads
-     with no FINAL. N's first boot runs the steps `heads_copied:records`, which writes the
-     newest active ClickHouse record of each head as that head and closes the head's other
-     active records in ready jobs, and `heads_copied:record_fields`, which copies the field
-     rows of the records the heads hold (rule 335); `loom reconcile` makes the projection's
-     active records the heads again after a restore. N is the first release after 1.4, whose
-     upgrade is a full stop, so no N-1 process writes records beside N. Under the ClickHouse
-     authority N sends the statements N-1 sends. A rollback is the full stop's restore: N-1
-     ignores the Postgres tables, and the projection holds every record N wrote once its
-     jobs are sent. `tests/unit/test_pg_records.py`, `tests/unit/test_records_boot.py` and
-     `tests/integration/test_records_writers_pg.py` check the paths; the mixed-version gate
-     does not check this rule.
+     loop; `memory.record.write` answers 503 `PUBLICATION_PENDING` with `committed` and the
+     `record_id`, and a decision or kind op, whose reads serve the head, goes on as after a
+     send. A record with no key commits its job alone. Every closing of a keyed record goes
+     through its head: the record of a deleted kind row retires in the delivery's
+     transaction, which deletes the heads whose writer has no live row of the kind and
+     clears the delivery's target (`pg_records.retire`); a decision.record that supersedes
+     earlier decisions closes their heads as `superseded` with the same statement; and a
+     kind's or a decision's record write keeps no head for a writer whose row was deleted
+     first. The reads by key, by writer, by id and by run, and the namespaces holding a
+     decision, read the heads, and the record history and the records with no key stay
+     ClickHouse reads with no FINAL. N's first boot runs the steps `heads_copied:records`,
+     which writes the newest active ClickHouse record of each head as that head and closes
+     the head's other active records in ready jobs, and `heads_copied:record_fields`, which
+     copies the field rows of the records the heads hold (rule 335); `loom reconcile` makes
+     the projection's active records the heads again after a restore. N is the first release
+     after 1.4, whose upgrade is a full stop, so no N-1 process writes records beside N.
+     Under the ClickHouse authority N sends the statements N-1 sends. A rollback is the full
+     stop's restore: N-1 ignores the Postgres tables, and the projection holds every record
+     N wrote once its jobs are sent. `tests/unit/test_pg_records.py`,
+     `tests/unit/test_records_boot.py` and `tests/integration/test_records_writers_pg.py`
+     check the paths; the mixed-version gate does not check this rule.
 
 ## What checks them
 

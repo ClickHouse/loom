@@ -396,10 +396,10 @@ async def record_kind(
                     if name in record_fields or name not in STATED_FIELDS
                 },
             ),
-            retire_unless_live=True,
+            kind_row=True,
         )
     # Retire the record if the writer's row was deleted before the record landed; under
-    # Postgres the record write did (`retire_unless_live`).
+    # Postgres the record write did (`kind_row`).
     if not pg.enabled():
         try:
             await tombstone_kind_records(

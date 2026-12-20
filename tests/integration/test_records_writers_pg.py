@@ -1,11 +1,12 @@
 """Record writes under the Postgres authority, on a Postgres database of their own beside
 the test ClickHouse: concurrent writes of a key leave one head and one active record in
-ClickHouse; a send that fails answers PUBLICATION_PENDING and the publish loop lands it; a
-job ClickHouse refuses holds back no other; a NUL in a value is written and one in a key
-refused; the retirement keeps the record of a live writer; records with no key are queried
-from ClickHouse; the first boot's copy makes each key's newest active record its head,
-page by page, and closes the others; and the reconcile after a restore sends a lost head
-again and closes a record no head holds, keeping one written beside its reads. A
+ClickHouse; a send that fails answers PUBLICATION_PENDING (a decision or kind op's write
+and a supersede answer as written) and the publish loop lands it; a job ClickHouse refuses
+holds back no other; a NUL in a value is written and one in a key refused; the retirement
+keeps the record of a live writer; records with no key are queried from ClickHouse; the
+first boot's copy makes each key's newest active record its head, page by page, and closes
+the others; and the reconcile after a restore sends a lost head again and closes a record
+no head holds, keeping one written beside its reads. A
 requirement, hypothesis or experiment key holds a head for each writer, and every write,
 closing, copy and repair of one goes by its writer."""
 
@@ -32,7 +33,7 @@ from server.memory.api.models_records import (
 )
 from server.memory.app import record_publish, records_boot
 from server.memory.app import records as h
-from server.memory.store import pg_records, records
+from server.memory.store import pg_records, records, records_copy
 from server.memory.workers import pg_delivery
 from server.settings import settings
 from server.workers import pg_publish_jobs as loop
@@ -430,19 +431,37 @@ async def test_a_kind_record_written_after_its_writers_row_went_keeps_no_head(
     stores: str, ch_client: Any
 ) -> None:
     """The kind ops' record write checks its writer's row in its own transaction
-    (`retire_unless_live`): a writer whose row is gone gets no head and a retired record,
+    (`kind_row`): a writer whose row is gone gets no head and a retired record,
     and the other writer's head of the key stays."""
     org = unique_org("recwriters")
     await _kind_schema(org, "hypothesis")
     await _live_row(org, HYP, "w1", "hypothesis")
-    kept = await h.handle_memory_record_write(
-        _hypothesis(org, "w1", "one"), retire_unless_live=True
-    )
-    gone = await h.handle_memory_record_write(
-        _hypothesis(org, "w2", "two"), retire_unless_live=True
-    )
+    kept = await h.write_record(_hypothesis(org, "w1", "one"), kind_row=True)
+    gone = await h.write_record(_hypothesis(org, "w2", "two"), kind_row=True)
     assert await _heads(org) == [(HYP, "w1", kept.record_id)]
     assert _states(ch_client, org) == {kept.record_id: "active", gone.record_id: "tombstoned"}
+
+
+async def test_a_kind_rows_failed_send_answers_its_record_and_the_loop_lands_it(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A decision's or kind op's record write (`kind_row`) answers the record it committed
+    when its send fails, so the op's steps after it still run; the publish loop lands it."""
+    org = unique_org("recwriters")
+    await _kind_schema(org, "hypothesis")
+    await _live_row(org, HYP, "w1", "hypothesis")
+
+    async def down(table: str, rows: list[dict[str, Any]]) -> None:
+        raise ConnectionError("clickhouse down")
+
+    real = loop.insert
+    monkeypatch.setattr(loop, "insert", down)
+    monkeypatch.setattr(settings, "pg_delivery_interval_seconds", 0)
+    out = await h.write_record(_hypothesis(org, "w1", "one"), kind_row=True)
+    assert await _heads(org) == [(HYP, "w1", out.record_id)]
+    monkeypatch.setattr(loop, "insert", real)
+    assert (await _publish()).completed == 1
+    assert _states(ch_client, org) == {out.record_id: "active"}
 
 
 async def test_a_supersede_closes_the_heads_of_rows_that_no_longer_stand(
@@ -471,6 +490,28 @@ async def test_a_supersede_closes_the_heads_of_rows_that_no_longer_stand(
         org=org,
     )
     assert tombstoned == [(0,)]
+
+
+async def test_a_supersede_whose_send_fails_is_left_to_the_loop(
+    stores: str, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The supersede is committed when its send fails: decision.record goes on to answer,
+    and the publish loop closes the record in ClickHouse."""
+    org = unique_org("recwriters")
+    await _live_row(org, "decision:old", "w1", "decision", status="superseded")
+    await _decision(org, "decision:old", "w1")
+
+    async def down(table: str, rows: list[dict[str, Any]]) -> None:
+        raise ConnectionError("clickhouse down")
+
+    real = loop.insert
+    monkeypatch.setattr(loop, "insert", down)
+    monkeypatch.setattr(settings, "pg_delivery_interval_seconds", 0)
+    await record_publish.retire(org, NS, ["decision:old"], kind="decision", status="superseded")
+    assert await _heads(org) == []
+    monkeypatch.setattr(loop, "insert", real)
+    assert (await _publish()).completed == 1
+    assert _statuses(ch_client, org) == {"decision:old": ["superseded"]}
 
 
 async def test_a_restored_projection_closes_the_records_of_writers_with_no_head(
@@ -606,8 +647,8 @@ async def test_the_first_boot_copies_each_keys_newest_active_record_page_by_page
         "loom.memory_record_fields",
         [_ch_field(org, rid, n) for rid in (older, newest, single) for n in ("a", "b")],
     )
-    monkeypatch.setattr(records_boot, "copy_heads_page", _only(org, records.copy_heads_page))
-    monkeypatch.setattr(records_boot, "copy_fields_page", _only(org, records.copy_fields_page))
+    monkeypatch.setattr(records_copy, "copy_heads_page", _only(org, records_copy.copy_heads_page))
+    monkeypatch.setattr(records_copy, "copy_fields_page", _only(org, records_copy.copy_fields_page))
     client = ch.get_client()
     for name, make in records_boot.STEPS.items():
         await mode_steps.run_once(name, make(client, Unfinished()))
@@ -657,8 +698,8 @@ async def test_the_first_boot_copies_a_head_for_each_writer_of_a_hypothesis_key(
         _ch_record(org, last, "decision:a", version=2, identity_agent="w2", schema_name="decision"),
     ]
     await _insert(ch_client, "loom.memory_records", rows)
-    monkeypatch.setattr(records_boot, "copy_heads_page", _only(org, records.copy_heads_page))
-    monkeypatch.setattr(records_boot, "copy_fields_page", _only(org, records.copy_fields_page))
+    monkeypatch.setattr(records_copy, "copy_heads_page", _only(org, records_copy.copy_heads_page))
+    monkeypatch.setattr(records_copy, "copy_fields_page", _only(org, records_copy.copy_fields_page))
     client = ch.get_client()
     for name, make in records_boot.STEPS.items():
         await mode_steps.run_once(name, make(client, Unfinished()))
@@ -685,7 +726,7 @@ async def _reconciles_only(org: str, monkeypatch: pytest.MonkeyPatch) -> datetim
         await pg.execute(
             "INSERT INTO loom.mode_step_passes (step, passed_at) VALUES ($1, now())", name
         )
-    real_pg, real_ch = pg_records.keys_written_since, records_boot.keys_written_since
+    real_pg, real_ch = records_copy.head_keys_since, records_copy.projection_keys_since
 
     async def pg_keys(after: datetime) -> Any:
         return [k for k in await real_pg(after) if k[0] == org]
@@ -693,8 +734,8 @@ async def _reconciles_only(org: str, monkeypatch: pytest.MonkeyPatch) -> datetim
     async def ch_keys(after: datetime, *, ch: Any) -> Any:
         return [k for k in await real_ch(after, ch=ch) if k[0] == org]
 
-    monkeypatch.setattr(pg_records, "keys_written_since", pg_keys)
-    monkeypatch.setattr(records_boot, "keys_written_since", ch_keys)
+    monkeypatch.setattr(records_copy, "head_keys_since", pg_keys)
+    monkeypatch.setattr(records_copy, "projection_keys_since", ch_keys)
     return datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=1)
 
 
@@ -738,7 +779,7 @@ async def test_the_reconcile_keeps_a_record_written_between_its_reads(
     await _schema(org)
     await h.handle_memory_record_write(_write(org, name="Acme", rating="4"))
     after = await _reconciles_only(org, monkeypatch)
-    real = records_boot.projection_of_keys
+    real = records_copy.projection_of_keys
     written: list[Any] = []
 
     async def after_a_write(*a: Any, **k: Any) -> Any:
@@ -746,7 +787,7 @@ async def test_the_reconcile_keeps_a_record_written_between_its_reads(
             written.append(await h.handle_memory_record_write(_write(org, name="Acme", rating="5")))
         return await real(*a, **k)
 
-    monkeypatch.setattr(records_boot, "projection_of_keys", after_a_write)
+    monkeypatch.setattr(records_copy, "projection_of_keys", after_a_write)
     client = ch.get_client()
     assert await records_boot.reconcile_after_restore(after, apply=True, ch=client) == (0, 0)
     await _publish()

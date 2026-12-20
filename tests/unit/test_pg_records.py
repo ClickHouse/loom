@@ -18,7 +18,7 @@ import pytest
 
 from server.core import jobs, pg
 from server.memory.app import record_publish
-from server.memory.store import pg_records
+from server.memory.store import pg_records, records_copy
 from server.memory.workers import pg_delivery
 from server.settings import settings
 from server.workers import pg_publish_jobs
@@ -449,6 +449,7 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         return next(versions)
 
     monkeypatch.setattr(pg_records, "next_version", version)
+    monkeypatch.setattr(records_copy, "next_version", version)
     return log
 
 
@@ -802,7 +803,7 @@ async def test_the_copy_keeps_a_head_postgres_holds_and_closes_the_rest_by_names
         _record(PRIOR, status="superseded", namespace="other"),
         _record(NEW, status="superseded"),
     ]
-    copied = await pg_records.copy_heads(conn, [_record(NEW)], closed)
+    copied = await records_copy.copy_heads(conn, [_record(NEW)], closed)
     assert copied == 1
     heads, *queued = _statements(written)
     assert heads[0] == "executemany" and heads[1].endswith("ON CONFLICT DO NOTHING")
@@ -827,7 +828,7 @@ async def test_the_reconcile_raises_a_head_above_the_projection_unless_it_was_re
     # Read back from Postgres: the ids as text.
     kept = pg_records.Prior(_record(PRIOR, version=3, record_id=PRIOR), [_field(PRIOR)])
     replaced = pg_records.Prior(_record(NEW, version=3, record_id=NEW), [])
-    sent = await pg_records.republish("acme", "team", [(kept, 50), (replaced, 2)], [])
+    sent = await records_copy.republish("acme", "team", [(kept, 50), (replaced, 2)], [])
     assert sent == (1, 0)
     assert [a[3] for a in raised] == [51, 11]  # above the projection's version, or a new one
     (job,) = [s for s in _statements(written) if "INSERT INTO loom.jobs" in s[1]]
@@ -862,7 +863,7 @@ async def test_the_reconcile_closes_a_record_only_while_its_key_keeps_the_head_i
         (_record(NEW, memory_key="c", status="tombstoned"), None),
         (_record(other, memory_key="d", status="tombstoned"), None),
     ]
-    assert await pg_records.republish("acme", "team", [], closed) == (0, 2)
+    assert await records_copy.republish("acme", "team", [], closed) == (0, 2)
     lock, heads = _statements(written)[:2]
     assert lock[1] == pg.LOCK_RECORD_KEYS and "FROM loom.records WHERE" in heads[1]
     assert lock[2][3] == heads[2][3] == ["a", "b", "c", "d"]
@@ -957,16 +958,33 @@ async def test_a_keyed_write_folds_onto_the_head_and_the_writer_sends_its_job(
     assert record_write["sent"] == [("job", {"record_id": out.record_id})]
 
 
-async def test_decision_records_write_retires_a_record_its_writer_no_longer_holds(
+async def test_a_kind_rows_write_retires_a_record_its_writer_no_longer_holds(
     record_write: dict[str, Any],
 ) -> None:
     from server.memory.app import records as h
 
-    await h.handle_memory_record_write(
-        _write_input(user_id="u1", session_id="s1"), retire_unless_live=True
-    )
+    await h.write_record(_write_input(user_id="u1", session_id="s1"), kind_row=True)
     kw = record_write["write"]
     assert kw["writer"] == ("agent-1", "u1", "s1") and kw["retire_unless_live"] is True
+
+
+async def test_a_failed_send_answers_the_op_pending_and_a_kind_op_its_record(
+    monkeypatch: pytest.MonkeyPatch, record_write: dict[str, Any]
+) -> None:
+    """memory.record.write answers PUBLICATION_PENDING; a decision or kind op gets the
+    written record back, so its edges, supersedes and status still follow the write."""
+    from server.core import pg_lease
+    from server.memory.app import records as h
+
+    async def pending(job: Any, **made: Any) -> None:
+        raise pg_lease.PublicationPending(**made)
+
+    monkeypatch.setattr(record_publish, "send_held", pending)
+    with pytest.raises(pg_lease.PublicationPending):
+        await h.handle_memory_record_write(_write_input())
+    out = await h.write_record(_write_input(), kind_row=True)
+    assert out.record_id == record_write["written"].record["record_id"]
+    assert out.superseded_record_id == PRIOR
 
 
 async def test_a_write_with_no_key_commits_its_rows_alone(
