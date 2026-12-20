@@ -39,6 +39,14 @@ Run one ClickHouse Loom server on your own machine, Docker host or Kubernetes cl
 2. **Recall it from Codex or Cursor.** Open a session in Codex or Cursor connected to the same Loom server with a token that can read that namespace, and search for the lesson (`loom_search` or `memory.search`). Confirm the saved memory returns with its linked code symbol in the `fresh` state.
 3. **Edit the referenced function and confirm `changed`.** Modify that function, commit the edit so the repository index updates (and let the `memory_code_links` worker process the indexed commit), then search for the lesson again from either client. Confirm the memory now reports the `changed` state naming the commit that modified the function.
 
+OpenCode connects to that same server with `loom install --client opencode`
+([MCP clients](../features/integrations/mcp-clients.md#wire-a-client-with-loom-install)).
+It gets the tools and the code hook. Capture there is a transcript template.
+
+A team replacing a flat Markdown vault stores a standing constraint with `memory.pin`.
+A later write that contradicts a pinned fact of the same scope is refused
+([pinned facts](../features/memory/conflicts-and-refusal.md#pinned-facts)).
+
 ## When not to pick ClickHouse Loom
 
 - **You only use one client on one laptop and do not want Docker.** A local Markdown or single-client hook tool is lighter to run.
