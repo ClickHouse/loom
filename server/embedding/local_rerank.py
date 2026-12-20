@@ -174,7 +174,8 @@ class _Turns:
         - during the wait: `deadline` or the caller's cut less CUT_RESERVE_S
           (`cut_deadline`, read again every _RECHECK_S) passes, or another search takes
           the seat;
-        - after the wait: less time is left than that rate takes (`_too_slow`).
+        - after the wait: another search took the seat as the slot came free, and the slot
+          is released to it; or less time is left than that rate takes (`_too_slow`).
 
         The checks before the wait are bets: another org's inference does not move the
         caller's cut, but the caller's own provider waits meanwhile can (`BudgetDeadline`),
@@ -230,6 +231,11 @@ class _Turns:
         finally:
             if self.seat is seat:
                 self.seat = None
+        if seat.displaced:
+            # displaced as the slot came free, before its slice ended: the turn is the
+            # displacing search's, which the release wakes
+            self.release()
+            raise Busy(alias)
         if self._too_slow(alias, deadline, chars):
             # Started, it would end past its deadline and hold the slot from the next search,
             # leaving that one the same short time. One that found the slot free starts
