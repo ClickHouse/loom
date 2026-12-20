@@ -788,7 +788,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   that copy again, which `loom migrate` or the next boot runs. Under `--allow-live` it does
   not rebuild and exits 1, naming the step: run it again with every server and worker
   stopped;
-- under the Postgres authority, after that rebuild, last: brings the conversation message
+- under the Postgres authority, after that rebuild: brings the conversation message
   heads and their projection together (the `conversation_states` step); when the rebuild
   failed or did not run, it prints that the states were not reconciled. After a Postgres
   restore it writes back into the heads each message's newer projection version from the
@@ -803,7 +803,20 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   head, since a tombstone can land long after its compaction. Then it sends every head
   again, writes each head's saved state from the point onto its turn's embedding rows again
   (they rewound with ClickHouse while the heads did not), and runs each removing unsave
-  after the point again, up to the `ts` the release recorded.
+  after the point again, up to the `ts` the release recorded;
+- under the Postgres authority, after a Postgres restore, last, whether or not an erasure
+  failed (the `transfers` step): ends every [instance transfer](consolidation.md) job that
+  names an org for which the org index (`loom.instance_transfer_orgs`, in ClickHouse) holds
+  no row of that transfer, as an erasure of the org ends one: the job is cancelled and its
+  run's lease waited out, its stored parts are deleted, then the job is deleted. It deletes
+  no index row. The orgs a job names are its `orgs` and, for an import, those its map names
+  with them; an import whose stored map does not parse is ended too and listed by its id. A
+  job the index names for each of its orgs, and a job that names no org, are left as they
+  are, and the dry run prints how many it would end. A reconcile after a ClickHouse restore
+  ends none: a transfer queued between that restore's point and its reconcile has no index
+  row, and is ended if a Postgres restore follows. Under `--allow-live` it does not run and
+  exits 1, naming the step: a transfer queued under the comparison has its job before its
+  index rows. Run it again with every server and worker stopped.
 
 A dataset's rows are in ClickHouse alone, and only an ingest builds them: after a
 ClickHouse restore, a dataset whose rows were written after the point (a publish, or an

@@ -570,7 +570,10 @@ table. Requirements, as the module meets them:
   part. A delete takes the job's row lock and is refused while a run holds its lease. The
   bundle's parts and the org index stay in ClickHouse: an org's erasure finds the job
   through the index, cancels it (`fence_ids`), waits out its run's lease, deletes the parts
-  and then the job (`delete_ids`). A job is kept 30 days past its `expires_at`
+  and then the job (`delete_ids`). After a Postgres restore, `loom reconcile` ends the same
+  way every job that names an org the index holds no row of that transfer for, and deletes
+  no index row: the index is the record that decides
+  (`server/identity/app/transfers_restore.py`). A job is kept 30 days past its `expires_at`
   (`sweep_expired`), as the ledger's TTL keeps a row, a day less than the index row that
   finds it. Nothing writes the ledger but the boot: before a process serves, it carries
   each transfer a ClickHouse-only build left there into a job of its id, then deletes the

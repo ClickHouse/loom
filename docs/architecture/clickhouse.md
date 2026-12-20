@@ -3302,9 +3302,10 @@ speaker release runner, the directory read of a person's spellings, the revocati
 snapshot and the keyed and outright revocation reads, the grant load, a mirror's per-row
 permission check and its admission of the access lists a catalogue count is kept by
 (`ReadPlan.admits`), the source retirement listing, a document source's reads of its
-stored copies, the idempotency replay read and the keyed revision lookup of a memory
-update resend (`tests/unit/test_ch_decision_settings.py`, where a new decision statement
-adds its own).
+stored copies, the idempotency replay read, the keyed revision lookup of a memory
+update resend and the read of the instance transfers' org index a reconcile after a
+Postgres restore ends a transfer by (`tests/unit/test_ch_decision_settings.py`, where a new
+decision statement adds its own).
 Other reads keep the cache: a sequential read is not a decision read, so the mirror
 candidate stream, whose every candidate still passes the permission check, keeps what the
 cache skips. No statement under `server/` turns the query cache or the condition cache on,
