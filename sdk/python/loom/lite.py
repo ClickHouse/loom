@@ -133,10 +133,9 @@ def start(
     """The URL of Loom Lite on the data directory `path` (default: the environment's
     `LOOM_CHDB_PATH`, else `~/.loom/lite`; Loom Lite reads that directory's `loom.env`,
     not the application's `.env`): the one already serving there, else one started on
-    `port` (0: a free one) and waited
-    for (a first start downloads the local embedding model and applies the schema).
-    Raises RuntimeError when it exits instead, with its log named, and TimeoutError
-    past `timeout_s`, with the checks it still failed.
+    `port` (0: a free one) and waited for (a first start downloads the local embedding
+    model and applies the schema). Raises RuntimeError when it exits instead, with its
+    log named, and TimeoutError past `timeout_s`, with the checks it still failed.
 
     Port 0 needs a Loom Lite that takes `--port 0`. One from an older release (an
     installed `clickhouse-loom-lite`, or the newest published one, which `uvx` runs for

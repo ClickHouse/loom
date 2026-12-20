@@ -74,9 +74,8 @@ def _lite(
     """Run `loom lite` on `data` with fake children and a fake answer per health and
     readiness call (the last one repeats). An `instance` of "server" in a health body
     is the server's, the last one started. `flags` replace the start's own (`--port
-    7781` on `data`).
-    The started children, what the running file said while the banner printed, and the
-    exit code."""
+    7781` on `data`). The started children, what the running file said while the
+    banner printed, and the exit code."""
     started: list[_Proc] = []
     shown: list[str] = []
     ready = ready or [(True, [])]

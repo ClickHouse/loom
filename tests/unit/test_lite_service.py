@@ -292,6 +292,24 @@ def test_install_refusals(
     assert not manager.path.exists()
 
 
+def test_a_service_refuses_port_0(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A service is found at the port its unit names, so it takes no free one."""
+    monkeypatch.setattr(sys, "platform", "linux")
+    manager = service._manager()
+    data = home / "lite"
+    data.mkdir()
+
+    def systemctl(argv: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(service.subprocess, "run", systemctl)
+    assert service.run(_args("install", data, 0)) == 1
+    assert "--port must be between 1 and 65535" in capsys.readouterr().err
+    assert not manager.path.exists()
+
+
 def test_status_requires_both_the_supervisor_and_its_server(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
