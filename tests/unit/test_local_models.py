@@ -388,6 +388,46 @@ async def test_a_model_built_from_its_directory_leaves_no_cache_directory(
     assert list(temporary.iterdir()) == [] and list(where.iterdir()) == []
 
 
+@pytest.mark.local_model
+def test_the_library_runs_a_batch_as_its_first_score_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An inference stops between batches (`local_rerank.score`), which saves time only when
+    the library reads a batch's passages and runs it as its first score is read. With the
+    library's own cross-encoder, its ONNX run stood in for at 1 s a pair, an inference of
+    six pairs in batches of two whose third batch would end past its deadline runs two
+    batches and keeps their scores; a library that ran every batch first would run three."""
+    if not fastembed_installed():
+        why = "the local embedder's libraries are not installed (the local-embedder extra)"
+        if os.environ.get("LOOM_TEST_REQUIRE_LOCAL_MODEL") == "1":
+            pytest.fail(why)
+        pytest.skip(why)
+    import numpy as np
+    from fastembed.common.onnx_model import OnnxOutputContext
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+    from fastembed.rerank.cross_encoder.onnx_text_cross_encoder import OnnxTextCrossEncoder
+
+    from server.embedding import local_rerank
+
+    clock = ManualClock(t=0.0)
+    monkeypatch.setattr(local_rerank, "_clock", clock.monotonic)
+    runs: list[list[str]] = []
+
+    def _run(query: str, documents: list[str], **kwargs: object) -> OnnxOutputContext:
+        runs.append(list(documents))
+        clock.advance(len(documents))
+        return OnnxOutputContext(model_output=np.ones(len(documents)))
+
+    onnx = OnnxTextCrossEncoder.__new__(OnnxTextCrossEncoder)
+    onnx.model = object()  # loaded
+    monkeypatch.setattr(onnx, "onnx_embed", _run, raising=False)
+    model = TextCrossEncoder.__new__(TextCrossEncoder)
+    model.model = onnx
+    passages = ["a", "b", "c", "d", "e", "f"]
+    assert local_rerank.score(model, "q", passages, 2, until=4.5) == [1.0] * 4
+    assert runs == [["a", "b"], ["c", "d"]]
+
+
 class _CrossEncoder:
     """Stands in for fastembed's TextCrossEncoder: records how it is built and the batch
     size of each call, and scores a passage 1 when it names the model file."""

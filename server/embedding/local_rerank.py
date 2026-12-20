@@ -18,10 +18,11 @@ batch of its own and one with more runs small batches (`batch_for`).
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import time
 import weakref
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -74,7 +75,7 @@ class _CrossEncoder(Protocol):
     """The part of `fastembed.rerank.cross_encoder.TextCrossEncoder` this module calls."""
 
     def rerank(
-        self, query: str, documents: list[str], batch_size: int = ...
+        self, query: str, documents: Iterable[str], batch_size: int = ...
     ) -> Iterable[float]: ...
 
 
@@ -119,6 +120,15 @@ def _clock() -> float:
     return time.monotonic()
 
 
+@functools.cache
+def _warn_read_ahead() -> None:
+    """Logged once per process: the model read passages past the batch it scored."""
+    log.warning(
+        "builtin:local's fastembed read passages past the batch it scored; its inferences "
+        "run to their end instead of stopping before a batch that would end past the timeout"
+    )
+
+
 def score(
     model: _CrossEncoder, query: str, passages: list[str], batch: int, until: float | None = None
 ) -> list[float]:
@@ -126,17 +136,34 @@ def score(
     `until`, a `_clock` time, it stops before a batch that would end past it, were each of
     its pairs as long as a pair of the longest batch so far, or were it as long as this
     run's seconds per character take for its text, whichever is longer, the text at its
-    padded size (`_head_sizes`); the first batch always runs. Raises ValueError when the
-    model answers another count for the passages it scored."""
+    padded size (`_head_sizes`); the first batch always runs. A model that reads passages
+    past the batch it scores is not stopped (`_warn_read_ahead`). Raises ValueError when
+    the model answers another count for the passages it scored."""
     heads = _head_sizes(query, passages, batch)
     scores: list[float] = []
+    read = 0
+
+    def reading() -> Iterator[str]:
+        nonlocal read
+        for passage in passages:
+            read += 1
+            yield passage
+
     started = mark = _clock()
     per_pair = 0.0
-    # fastembed runs a batch as its first score is read, so the inference stops between two
-    for s in model.rerank(query, passages, batch_size=batch):
+    # fastembed reads a batch's passages and runs it as its first score is read, so the
+    # inference stops between two
+    for s in model.rerank(query, reading(), batch_size=batch):
         scores.append(float(s))
         done = len(scores)
         if until is not None and done % batch == 0 and done < len(passages):
+            if read > done:
+                # A model that read past this batch may have run the later ones already:
+                # stopping would save no time and leave the rate reading the whole run's
+                # time against the scores kept.
+                _warn_read_ahead()
+                until = None
+                continue
             now = _clock()
             per_pair, mark = max(per_pair, (now - mark) / batch), now
             per_char = (now - started) / heads[done - 1]

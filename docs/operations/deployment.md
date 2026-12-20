@@ -1016,29 +1016,31 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   run of first candidates that the rate of the last one says ends within what is left of
   its rerank timeout when it takes the slot, keeps the rest after them in fused order,
   and names `partly_reranked` with the count in `degraded`. An inference that runs slower
-  than that rate, as on denser text, stops short of the timeout and keeps the scores it
-  has, named the same way. A search that finds the slot free scores at least its first
-  candidate, so the rate stays current; one that finds the slot taken and fits none,
-  before its wait or after it, keeps its order as `busy`, since an inference ending past
-  its deadline would hold the slot from the next search. Before its wait the time left
-  counts from when the running inference should end at its alias's last rate, so a search
-  that would fit were the running inference faster can still keep its order; waiting on
-  that chance, it would keep other searches from the wait. A search whose rerank timeout
-  ends before the running inference should end keeps its order at once too, even when its
-  own alias has no rate yet: with both aliases served, the first search of one can answer
-  `busy` while the other's inference runs. A search of another org than the running
-  inference's keeps its order before its wait too when that inference should end later
-  than 500 ms before its `search.query` section deadline, which only the search's own
-  waits on providers or live sources move: waiting on that chance, it would keep out the
-  next search of the inference's org, which cannot take the wait from it. The wait goes
-  to another org than the running inference's when one asks: a search of another org
-  takes it from a waiting search of the inference's org (a `search.query` section waiting
-  for its other section's inference included), and the search it displaced keeps its
-  fused order as `busy` at once. So one org's steady stream of reranked searches keeps
-  another org's searches waiting for one inference at most; a wait held by a third org is
-  kept, so with three orgs reranking at once one can still keep its order as `busy`. In
-  `code.search` the head fits the rerank timeout or what `deadline_ms` leaves the stage,
-  whichever ends first, and that deadline cuts the rerank as it cuts any stage, named in
+  than that rate, as on denser text, stops between batches before one it expects to end
+  past the timeout and keeps the scores it has, named the same way; a batch that runs
+  past the timeout all the same ends the rerank, and the search keeps its fused order. A
+  search that finds the slot free scores at least its first candidate, so the rate stays
+  current; one that finds the slot taken and fits none, before its wait or after it,
+  keeps its order as `busy`, since an inference ending past its deadline would hold the
+  slot from the next search. Before its wait the time left counts from when the running
+  inference should end at its alias's last rate, so a search that would fit were the
+  running inference faster can still keep its order; waiting on that chance, it would
+  keep other searches from the wait. A search whose rerank timeout ends before the
+  running inference should end keeps its order at once too, even when its own alias has
+  no rate yet: with both aliases served, the first search of one can answer `busy` while
+  the other's inference runs. A search of another org than the running inference's keeps
+  its order before its wait too when that inference should end later than 500 ms before
+  its `search.query` section deadline, which only the search's own waits on providers or
+  live sources move: waiting on that chance, it would keep out the next search of the
+  inference's org, which cannot take the wait from it. The wait goes to another org than
+  the running inference's when one asks: a search of another org takes it from a waiting
+  search of the inference's org (a `search.query` section waiting for its other section's
+  inference included), and the search it displaced keeps its fused order as `busy` at
+  once. So one org's steady stream of reranked searches keeps another org's searches
+  waiting for one inference at most; a wait held by a third org is kept, so with three
+  orgs reranking at once one can still keep its order as `busy`. In `code.search` the
+  head fits the rerank timeout or what `deadline_ms` leaves the stage, whichever ends
+  first, and that deadline cuts the rerank as it cuts any stage, named in
   `partial_reason`. Text dense in tokens costs more than prose: hashes and symbols run to
   a token every character or two, and code is denser than prose too. The aliases share a
   tokenizer that reads about seven dashes a token (27 for a table rule of 190), so docs
@@ -1049,10 +1051,12 @@ conflicts and writes `memory.ask` answers. Both default to fakes that need no ne
   about one and a half times as long (9.4 s at that limit), and four threads under a
   third of the time. So on one thread `jina-v1-turbo` cannot score 30 mostly dense
   excerpts within knowledge.search's 8 s rerank timeout: the first search after the alias
-  loads stops short of it with as few as about 25 scored, and later ones score the head
-  the last inference's rate fits; either names `partly_reranked` in `degraded`. To score
-  every candidate, give each web process more threads (fewer web workers per pod, or more
-  CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
+  loads stops before a candidate it expects to end past it, with as few as about 25
+  scored, and later ones score the head the last inference's rate fits; either names
+  `partly_reranked` in `degraded`. A candidate slower than expected can still pass the
+  timeout, and the search then serves its fused order with a partial note in `degraded`.
+  To score every candidate, give each web process more threads (fewer web workers per
+  pod, or more CPUs) or raise `LOOM_KNOWLEDGE_SEARCH_RERANK_TIMEOUT_S`.
 - **Inference.** When `LOOM_LLM_PROVIDER` is empty it is inferred once at load: from the
   model name (`gpt*`, `o1*`, `o3*`, `o4*`, `chatgpt*` → openai, `claude*` → anthropic,
   `fake*` → fake), else from the key present (`OPENAI_API_KEY`, then

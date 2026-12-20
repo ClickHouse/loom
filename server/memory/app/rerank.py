@@ -70,6 +70,7 @@ from server.memory.domain.rerank_names import (
     BUILTIN_OPENAI,
     LOCAL_RERANK_TOP,
     is_rerank_choice,
+    scored_top,
 )
 from server.observability import degradations as _degradations
 from server.observability import provider_health
@@ -153,14 +154,23 @@ def _scored(candidate: RerankCandidate, score: object) -> RerankCandidate:
     return candidate
 
 
-@dataclass(frozen=True)
-class Reranked:
-    """A rerank's order and how many of its first candidates the reranker ordered: all of
-    them when it returned an order, none when it kept the input order, and builtin:local's
-    head when it scored only the candidates its time fits (`LocalReranker.scores`)."""
-
-    order: list[RerankCandidate]
-    scored: int
+def ordered_count(
+    endpoint: str, candidates: list[RerankCandidate], order: list[RerankCandidate]
+) -> int:
+    """How many of the first candidates of `order`, what `rerank` answered for `candidates`,
+    the reranker `endpoint` ordered. A reply puts the candidates it scored first and the
+    ones it left out after them, unscored and in input order, so it ordered through the
+    last one carrying a score, as builtin:local orders the head its time fits; a reply
+    with no scores ordered as many as it orders (`scored_top`). 0 when the order is the
+    input's and none carries a score: on a failure, or an order it could not read, the
+    service hands back its input. A scored reply that keeps the input order still ordered
+    it."""
+    through = 1 + max((i for i, c in enumerate(order) if c.rank_score is not None), default=-1)
+    if through:
+        return through
+    if [c.memory_key for c in order] == [c.memory_key for c in candidates]:
+        return 0
+    return scored_top(endpoint, len(order))
 
 
 # Names already logged as not configured, so a namespace holding one logs once per
@@ -233,7 +243,7 @@ async def rerank(
 
     if (alias := local_rerank_alias(endpoint)) is not None:
         # A cross-encoder, not an LLM: LLM-free reads keep it.
-        local = await _rerank_with_builtin_local(
+        return await _rerank_with_builtin_local(
             alias,
             query,
             candidates,
@@ -242,7 +252,6 @@ async def rerank(
             timeout_s=timeout_s,
             own_deadline=own_deadline,
         )
-        return local.order
 
     url = settings.rerank_endpoint_map().get(endpoint)
     if not url:
@@ -389,34 +398,6 @@ _LOCAL_UNSERVED_LOGGED = LogOnce()
 _LOCAL_UNSERVED_ROW_LOGGED = LogOnce()
 
 
-async def rerank_scored(
-    *,
-    endpoint: str,
-    prompt_template: str,
-    query: str,
-    candidates: list[RerankCandidate],
-    org: str,
-    excerpt_chars: int = 300,
-    timeout_s: float | None = None,
-) -> Reranked:
-    """`rerank`, and how many of the first candidates the reranker ordered (`Reranked`):
-    for a caller that names the candidates the reranker ordered, as code.search does."""
-    if candidates and (alias := local_rerank_alias(endpoint)) is not None:
-        return await _rerank_with_builtin_local(
-            alias, query, candidates, org=org, excerpt_chars=excerpt_chars, timeout_s=timeout_s
-        )
-    order = await rerank(
-        endpoint=endpoint,
-        prompt_template=prompt_template,
-        query=query,
-        candidates=candidates,
-        org=org,
-        excerpt_chars=excerpt_chars,
-        timeout_s=timeout_s,
-    )
-    return Reranked(order, 0 if order is candidates else len(order))
-
-
 async def _rerank_with_builtin_local(
     alias: str,
     query: str,
@@ -426,7 +407,7 @@ async def _rerank_with_builtin_local(
     excerpt_chars: int = 300,
     timeout_s: float | None = None,
     own_deadline: bool = False,
-) -> Reranked:
+) -> list[RerankCandidate]:
     """The pinned cross-encoder `alias` names (`LocalReranker.scores`) over the first
     `LOCAL_RERANK_TOP` candidates, or the head of them its time fits, named in `degraded`:
     those by score, highest first, ties in input order, each carrying its score as
@@ -448,7 +429,7 @@ async def _rerank_with_builtin_local(
         if _LOCAL_UNSERVED_LOGGED.first(alias):
             log.warning("%s; searches naming it keep their input order", unserved)
         _degradations.partial("rerank:local", "input_order_kept", unserved)
-        return Reranked(candidates, 0)
+        return candidates
     # Checked as a provider is, though nothing is sent: a switched-off org gets no rerank
     # here either. Outside the fail-open: a refusal is an error, not a kept order.
     await customer.require()
@@ -459,7 +440,7 @@ async def _rerank_with_builtin_local(
     if left <= 0:
         # no provider was waited on: a kept order, not a failed call
         _degradations.partial("rerank:local", "input_order_kept", "timeout spent before inference")
-        return Reranked(candidates, 0)
+        return candidates
     try:
         with traced("rerank.local", model=alias, candidates=len(head)) as span:
             # not provider_health.recording: it would count a loading model as a failure
@@ -472,20 +453,20 @@ async def _rerank_with_builtin_local(
             # kept order, not a failed span or call
             except local_rerank.Unready as unready:
                 _note_unready(alias, unready.cause)
-                return Reranked(candidates, 0)
+                return candidates
             except local_rerank.Busy:
                 _degradations.partial("rerank:local", "input_order_kept", "busy")
-                return Reranked(candidates, 0)
+                return candidates
             except TimeoutError as cut:
                 if not own_deadline:
                     raise
                 _degradations.partial("rerank:local", "input_order_kept", cut)
                 log.info("builtin:local rerank cut at the caller's %ss deadline", budget)
-                return Reranked(candidates, 0)
+                return candidates
     except Exception as e:  # noqa: BLE001 — a failed local rerank keeps the input order
         log.warning("builtin:local rerank failed (%r); falling back to input order", e)
         _degradations.note("rerank:local", "input_order_kept", e)
-        return Reranked(candidates, 0)
+        return candidates
     provider_health.record_success("rerank:local")
     scored = len(scores)
     if scored < len(head):
@@ -494,7 +475,7 @@ async def _rerank_with_builtin_local(
         )
     order = sorted(range(scored), key=lambda i: -scores[i])  # stable: ties keep order
     ranked = [_scored(head[i], float(scores[i])) for i in order]
-    return Reranked(ranked + head[scored:] + tail, scored)
+    return ranked + head[scored:] + tail
 
 
 def _note_unready(alias: str, cause: BaseException | None) -> None:

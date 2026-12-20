@@ -163,11 +163,12 @@ async def _rerank_units(
     left_s: float | None = None,
 ) -> tuple[list[CodeUnit], int]:
     """Re-order the top-`top` units via the shared rerank service (fail-open).
-    Returns the units and how many of the first ones the reranker ordered: 0 when the
-    call failed and the fused order was kept, so the caller counts only real rerank
-    assists, and fewer than `top` when builtin:local scored only the head its time fits.
-    `left_s` is what the request's budget leaves the stage, which cuts the call there."""
-    from server.memory.app.rerank import RerankCandidate, rerank_scored
+    Returns the units and how many of the first ones the reranker ordered
+    (`ordered_count`): 0 when the call failed and the fused order was kept, so the caller
+    counts only real rerank assists, and fewer than `top` when the reranker scored fewer,
+    as builtin:local does past the head its time fits. `left_s` is what the request's
+    budget leaves the stage, which cuts the call there."""
+    from server.memory.app.rerank import RerankCandidate, ordered_count, rerank
 
     # builtin:local fits the head it scores to its timeout and judges its turn at the
     # inference slot by it (`_Turns.admit`), so that is no later than the stage's cut:
@@ -195,7 +196,7 @@ async def _rerank_units(
     try:
         # A search over several namespaces judges the call by each unit's (`u.namespace`).
         with endpoint_posture.carrying(u.namespace for u in head):
-            reranked = await rerank_scored(
+            reranked = await rerank(
                 endpoint=endpoint,
                 prompt_template="",
                 query=query,
@@ -210,15 +211,16 @@ async def _rerank_units(
         degradations.partial("rerank", "input_order_kept", e)
         logger.warning("code.search rerank failed (%s); fused order kept", e)
         return units, 0
-    # The service fails open by handing back the SAME candidate list (a provider error, or a reply
-    # it could not parse — ~1.7% of calls). That is not a rerank: report it as none, so
+    # The service fails open by handing back its input (a provider error, or a reply it could
+    # not parse — ~1.7% of calls). That is not a rerank: report it as none, so
     # `inline_rerank_used` counts only orders the model actually produced.
-    if not reranked.scored:
+    ordered = ordered_count(endpoint, candidates, reranked)
+    if not ordered:
         return units, 0
-    reordered = [by_id[c.memory_key] for c in reranked.order if c.memory_key in by_id]
+    reordered = [by_id[c.memory_key] for c in reranked if c.memory_key in by_id]
     seen = {u.unit_id for u in reordered}
     reordered += [u for u in head if u.unit_id not in seen]
-    return reordered + tail, reranked.scored
+    return reordered + tail, ordered
 
 
 # ---- the listwise pick -------------------------------------------------------------
