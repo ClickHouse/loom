@@ -316,6 +316,15 @@ def check_groups() -> None:
         *sets("workers.replicaCount=1", "workers.claim.existingClaim=c"),
         *groups({"name": "a"}),
     )
+    refused(
+        "needs a claim per pod",
+        *CLOUD,
+        *groups({"name": "a", "claim": {"existingClaim": "c"}}),
+    )
+    # A group of no pods stays at no pods, in its StatefulSet and in the count of group pods.
+    idle = objects(render(*one, *groups({"name": "a", "replicaCount": 0})))
+    assert idle["StatefulSet/loom-workers-a"]["spec"]["replicas"] == 0
+    assert "PodDisruptionBudget/loom-workers" not in idle
     # The two names the chart renders for the groups, set for every pod of the release.
     for overlays in (EKS, CLOUD):
         for name in ("LOOM_CODE_SHARD_GROUP", "LOOM_CODE_SHARD_GROUP_NAMESPACES"):

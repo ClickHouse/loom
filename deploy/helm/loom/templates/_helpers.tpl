@@ -442,13 +442,13 @@ namespaces it runs. */}}
 {{- define "loom.workerSets" -}}
 {{- $w := .Values.workers -}}
 {{- $out := list (dict "name" "" "replicaCount" $w.replicaCount "resources" $w.resources "path" "workers.resources" "claim" ($w.claim | default dict) "env" dict) -}}
-{{- if and $w.groups ($w.claim | default dict).existingClaim }}{{ fail "workers.groups needs a claim per pod: unset workers.claim.existingClaim" }}{{ end -}}
 {{- $seen := dict -}}
 {{- range $i, $g := ($w.groups | default list) -}}
+{{- if or ($w.claim | default dict).existingClaim ($g.claim | default dict).existingClaim }}{{ fail "workers.groups needs a claim per pod: unset existingClaim in workers.claim and in every group's claim" }}{{ end -}}
 {{- $name := toString $g.name -}}
 {{- if or (hasKey $seen $name) (not (regexMatch "^[a-z0-9]([a-z0-9-]{0,18}[a-z0-9])?$" $name)) }}{{ fail (printf "workers.groups[%d].name %q: each group needs its own name of 1 to 20 lower-case letters, digits and '-'" $i $name) }}{{ end -}}
 {{- $_ := set $seen $name true -}}
-{{- $out = append $out (dict "name" $name "repos" ($g.repos | default list) "replicaCount" (default 1 $g.replicaCount) "resources" ($g.resources | default $w.resources) "path" (printf "workers.groups[%d].resources" $i) "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) "env" ($g.env | default dict)) -}}
+{{- $out = append $out (dict "name" $name "repos" ($g.repos | default list) "replicaCount" (dig "replicaCount" 1 $g) "resources" ($g.resources | default $w.resources) "path" (printf "workers.groups[%d].resources" $i) "claim" (merge (dict) ($g.claim | default dict) ($w.claim | default dict)) "env" ($g.env | default dict)) -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end }}
@@ -463,7 +463,7 @@ namespaces it runs. */}}
 {{/* How many pods the workers groups run in all. */}}
 {{- define "loom.groupPods" -}}
 {{- $n := 0 -}}
-{{- range .Values.workers.groups | default list }}{{ $n = add $n (default 1 .replicaCount) }}{{ end -}}
+{{- range include "loom.workerSets" . | fromJsonArray | rest }}{{ $n = add $n .replicaCount }}{{ end -}}
 {{- $n -}}
 {{- end }}
 
@@ -1139,7 +1139,7 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
     - name: LOOM_WORKERS_PROCESS
       value: inline
     {{- $formingName := "LOOM_CODE_SHARD_FORMING_S" }}
-    {{- if and (eq (int (default $.Values.workers.replicaCount $group.replicaCount)) 1) ($.Values.postgres | default dict).host }}
+    {{- if and (eq (int $group.replicaCount) 1) ($.Values.postgres | default dict).host }}
     {{- /* A single workers pod has no cell to form with: it clones before it runs rather
     than waiting the forming window, unless env, extraEnv, secrets.extra or settingsFile
     sets the setting. This entry wins over existingSecret and envFrom, which the chart
