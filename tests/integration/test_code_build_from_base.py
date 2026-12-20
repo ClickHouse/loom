@@ -1325,7 +1325,9 @@ async def test_a_queue_that_starts_with_files_the_drain_skips_is_drained_before_
     else:
         raise AssertionError("not built in forty calls")
 
-    assert queued and queued <= set(await gitrepo.ls_tree(seeded.git_dir, feat_sha, ("src/", "tests/")))
+    assert queued and queued <= set(
+        await gitrepo.ls_tree(seeded.git_dir, feat_sha, ("src/", "tests/"))
+    )
     assert (await read_pending(repo, seeded.org, seeded.namespace))[0] == []
     await _assert_same_as_full(repo, seeded, entries["full"])
 
