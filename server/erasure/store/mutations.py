@@ -218,13 +218,19 @@ def mutation_tag(
     `mutation`/`where` or in the values bound to them (its slices); two steps may submit
     the same statement, and the step keeps their tags apart. Without a saga in context
     the tag is unique per call."""
-    saga = _SAGA_ID.get()
-    if not saga:
+    prefix = _saga_tags()
+    if not prefix:
         return f"erasure:{uuid.uuid4().hex}"
     bound = json.dumps(params or {}, sort_keys=True, default=str)
     statement = f"{_STEP.get()}\n{table}\n{mutation}\n{where}\n{bound}"
     digest = hashlib.sha1(statement.encode()).hexdigest()[:12]
-    return f"erasure:{saga}:{digest}"
+    return f"{prefix}{digest}"
+
+
+def _saga_tags() -> str:
+    """What the tag of every mutation of the running saga begins with ("" outside one)."""
+    saga = _SAGA_ID.get()
+    return f"erasure:{saga}:" if saga else ""
 
 
 def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
@@ -271,6 +277,33 @@ async def find_pending_mutation(
     ch = ch or _default_client()
     rows = await ch.query_all(_mutation_sql(pending_only=True), params=_mutation_params(table, tag))
     return cast("MutationRow", dict(rows[0])) if rows else None
+
+
+async def wait_for_saga_mutations(
+    table: str, *, ch: _CHClient | None = None, wait_s: float | None = None
+) -> None:
+    """Wait for the command the running saga left pending on `table`, under whichever
+    step name it was sent; nothing outside a saga or with none pending. For a step whose
+    runs name their commands apart, before a run sends its first: no run finds another's
+    command by its own tag, so this is how a run waits on the command of the run before
+    it, as `_submit_and_wait` does for a tag both runs share. One that keeps failing
+    fails the run with its reason (MutationFailed), and one that is slow is not sent
+    again behind itself."""
+    tags = _saga_tags()
+    if not tags:
+        return
+    ch = ch or _default_client()
+    pending = await find_pending_mutation(table, tags, ch=ch)
+    if pending is None:
+        return
+    log.info(
+        "erasure: step re-run found the saga's mutation %s on %s still pending "
+        "(parts_to_do=%s); waiting before it submits its own",
+        pending.get("mutation_id"),
+        table,
+        pending.get("parts_to_do"),
+    )
+    await wait_for_mutation(table, tags, ch=ch, wait_s=wait_s)
 
 
 async def _submit_and_wait(

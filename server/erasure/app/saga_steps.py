@@ -60,6 +60,7 @@ from server.erasure.store.mutations import (
     recorded,
     recorded_at,
     step_scope,
+    wait_for_saga_mutations,
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app import source_claims
@@ -756,12 +757,16 @@ async def _erase_document_people(org: str, spellings: Sequence[str], sleep: _Sle
             # A name found on the last pass fails the step, the heads just rewritten
             # too: no wait follows that rewrite, so a write may still store the name.
             break
+        if not rewrites:
+            # No run finds the rewrite of a run before it by its own tag. One left
+            # pending is waited on here, by the saga's tags: while it keeps failing
+            # this run fails with its reason, and a slow one is not sent again.
+            await wait_for_saga_mutations(living_steps.DOCUMENTS)
         # The rewrite's count gates its mutation: read where the address read was, it
         # finds the versions that read found. Every rewrite is the same statement, in
         # this run and in a run the saga repeats: under a step name of its own its
         # mutation has its own tag, so the wait reads its state, never that of a
-        # finished one. A run repeated while a rewrite's mutation is pending sends its
-        # own, which ends after the pending one.
+        # finished one.
         with sequential_reads(), step_scope(f"{step}#{run}.{rewrites}"):
             rewritten += await living_steps.scrub_document_people(org, spellings)
         await _wait_out_writes(org, named, sleep)

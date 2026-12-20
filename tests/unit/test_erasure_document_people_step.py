@@ -23,12 +23,29 @@ from tests.unit.clock_fake import ManualClock
 ORG = "acme"
 A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
+# Every tag of saga e1's mutations, as a read of system.mutations matches it.
+E1_COMMANDS = "%erasure:e1:%"
+
+
+def _command(reason: str = "", *, done: bool = False) -> dict[str, Any]:
+    """A row of system.mutations: a command of the saga on loom.documents."""
+    return {
+        "mutation_id": "m7",
+        "is_done": int(done),
+        "parts_to_do": 0 if done else 1,
+        "latest_fail_reason": reason,
+    }
+
+
+_CANNOT_APPLY = "Code: 53. DB::Exception: Type mismatch in IN or VALUES section. (TYPE_MISMATCH)"
 
 
 class _Stores:
     """The stores the step reads and writes, scripted: what each read of ClickHouse and
     each rewrite of the Postgres heads finds, in order (past a list, nothing), and the
-    claims live at each read of them. `log` holds what the step did, in order."""
+    claims live at each read of them. `log` holds what the step did, in order.
+    `commands` is what each read of system.mutations lists of the saga's commands on
+    loom.documents, in order (past the list, none): a row read is logged as `command`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.found: list[list[tuple[str, str]]] = []
@@ -41,8 +58,26 @@ class _Stores:
         self.tags: list[str] = []  # the tag a mutation submitted by each rewrite carries
         self.sequential: list[bool] = []  # whether each rewrite ran in the sequential scope
         self.claims_read_at: list[float] = []  # the clock at each read of the claims
+        self.commands: list[dict[str, Any]] = []
+        self.command_reads: list[str] = []  # the tags each read of system.mutations asked for
         self.clock = ManualClock()
         steps = saga_steps
+        stores = self
+
+        class _Listed:
+            """The ClickHouse the step's own reads reach: system.mutations alone."""
+
+            async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+                assert "FROM system.mutations" in sql and params["t"] == "documents"
+                stores.command_reads.append(params["pat"])
+                if not stores.commands:
+                    return []
+                stores.log.append("command")
+                row = stores.commands.pop(0)
+                return [] if "is_done = 0" in sql and row["is_done"] else [row]
+
+        async def poll_sleep(seconds: float) -> None:  # a poll of a command waits no time
+            self.clock.advance(seconds)
 
         async def nothing(org: str, user_id: str) -> int:
             return 0
@@ -85,6 +120,8 @@ class _Stores:
         monkeypatch.setattr(steps.living_steps, "scrub_document_people", rewrite)
         monkeypatch.setattr(steps.leases, "any_live", any_live)
         monkeypatch.setattr(steps.time, "monotonic", self.clock.monotonic)
+        monkeypatch.setattr("server.core.ch.get_client", _Listed)
+        monkeypatch.setattr(mutations.asyncio, "sleep", poll_sleep)
 
     async def run(self) -> int:
         return await saga_steps._step_delete_documents_by_user(
@@ -232,6 +269,62 @@ async def test_no_rewrite_of_a_repeated_run_carries_a_tag_of_the_run_before(
     again = stores.tags[len(before) :]
     assert len(before) == passes and len(again) == 1
     assert not set(before) & set(again)
+
+
+async def test_a_repeated_run_fails_on_the_rewrite_that_keeps_failing_and_sends_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run the saga repeats sends a rewrite behind the one a run before it
+    left pending: no run finds another's command by its own tag, and a command queued
+    behind one that keeps failing lists no reason of its own, so the run would wait out
+    the mutation budget and the ledger would not name the cause. The run waits on the
+    pending command, found by the saga's tags, and fails with its reason at the third
+    poll that reports one."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    stores.commands = [_command(_CANNOT_APPLY)] * 5
+    with (
+        mutations.saga_scope("e1"),
+        mutations.step_scope("documents.tombstone"),
+        pytest.raises(mutations.MutationFailed, match="TYPE_MISMATCH"),
+    ):
+        await stores.run()
+    # The look that finds the command pending, then three polls of it.
+    assert stores.log == ["read"] + ["command"] * 4
+    assert stores.tags == [] and stores.command_reads == [E1_COMMANDS] * 4
+
+
+async def test_a_repeated_run_waits_for_a_pending_rewrite_before_it_sends_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run the saga repeats rewrites while the rewrite of a run before it is
+    still pending, a second command over the same rows, or does not go on once that
+    command is done: the names a write stored since are this run's to rewrite."""
+    stores = _Stores(monkeypatch)
+    stores.found = [[A]]
+    stores.commands = [_command(), _command(), _command(done=True)]
+    with mutations.saga_scope("e1"), mutations.step_scope("documents.tombstone"):
+        assert await stores.run() == 2
+    assert stores.did() == ["read", "command", "command", "command", "rewrite", "free", "read"]
+    assert stores.command_reads == [E1_COMMANDS] * 3
+
+
+async def test_a_run_looks_for_a_pending_command_once_and_only_when_it_rewrites(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a run reads system.mutations for a user no document names, before a
+    rewrite after its first (the run waited on each of its own), or outside a saga,
+    where no tag ties a command to a run before."""
+    stores = _Stores(monkeypatch)
+    with mutations.saga_scope("e1"):
+        assert await stores.run() == 0
+        assert stores.command_reads == []
+        stores.found = [[A], [A], [A]]
+        assert await stores.run() == 6
+        assert stores.command_reads == [E1_COMMANDS]
+    stores.found = [[A]]
+    assert await stores.run() == 2
+    assert stores.command_reads == [E1_COMMANDS]
 
 
 async def test_a_name_still_found_after_the_last_rewrite_fails_the_step(
