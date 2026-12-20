@@ -1,10 +1,10 @@
 """A model call made under private work (`server.core.diagnostics.private_work`), the
-scope a knowledge.search or search.query runs in once a namespace it searches holds an
-active mirrored source, is authorized and attributed against the org its request was
-admitted for, as outside it: a switched-off org's rerank, chat or embedding is refused,
-a metered call names its customer, and a call carrying a mirror's text to an insecure
-endpoint is held. That work's logs and spans still name no org, and no model cache
-keeps what it embeds."""
+scope a knowledge.search, search.query, memory.ask or knowledge.synthesize runs in once a
+namespace it reads holds an active mirrored source, as does a native answer there, is
+authorized and attributed against the org its request was admitted for, as outside it: a
+switched-off org's rerank, chat or embedding is refused, a metered call names its
+customer, and a call carrying a mirror's text to an insecure endpoint is held. That work's
+logs and spans still name no org, and no model cache keeps what it embeds."""
 
 from __future__ import annotations
 
@@ -39,7 +39,13 @@ from tests.unit.switch_state import switch_off
 from tests.unit.test_endpoint_posture import MIRROR, ORG, _Directory
 from tests.unit.test_model_cache_per_org import _CH, _settle
 from tests.unit.test_model_call_identity import directory  # noqa: F401
-from tests.unit.test_model_client_posture import _hit
+from tests.unit.test_model_client_posture import (  # noqa: F401
+    _hit,
+    _memory_hit,
+    ask,
+    assistant,
+    sent,
+)
 from tests.unit.test_observability_egress import _not_public
 
 OFF = "off"  # an org whose admin switched its model calls off
@@ -99,11 +105,11 @@ async def test_a_switched_off_orgs_chat_is_refused_under_private_work_too(
 ) -> None:
     from server.llm import openai as chat_mod
 
-    sent: list[str] = []
+    posted: list[str] = []
 
     class _Wire:
         async def post(self, url: str, **kw: Any) -> httpx.Response:
-            sent.append(url)
+            posted.append(url)
             return httpx.Response(200, json={}, request=httpx.Request("POST", url))
 
     monkeypatch.setattr(chat_mod, "_http_client", lambda: _Wire())
@@ -111,7 +117,7 @@ async def test_a_switched_off_orgs_chat_is_refused_under_private_work_too(
     _admitted(OFF)
     with _scope(private), pytest.raises(customer.ModelCallsDisabled):
         await chat_mod.OpenAILLMClient(model="gpt-4o-mini", api_key="k").complete("s", "u")
-    assert sent == []
+    assert posted == []
 
 
 @pytest.fixture
@@ -262,8 +268,8 @@ async def test_identity_headers_reach_the_gateway_under_private_work(
     with _scope(private):
         await R.rerank(endpoint="gw", prompt_template="", query="q", candidates=_candidates())
     [request] = seen
-    sent = {k: request.headers.get(k) for k in ("X-Actor", "X-Org", "X-Namespace", "X-User")}
-    assert sent == {
+    named = {k: request.headers.get(k) for k in ("X-Actor", "X-Org", "X-Namespace", "X-User")}
+    assert named == {
         "X-Actor": "alice@example.com",
         "X-Org": ORG,
         "X-Namespace": "ns",
@@ -401,6 +407,235 @@ async def test_a_query_embedding_for_a_restricted_namespace_is_held_from_an_inse
         await search
     assert held.value.status_code == 503
     assert plain_http_wire == []
+
+
+@pytest.fixture
+def plain_http_chat(
+    sent: list[httpx.Request],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[httpx.Request]:
+    """The answering model a keyless local server at a plain-HTTP host, on the model
+    client, which checks the call's customer before it sends, as every model client does:
+    what reached its wire (test_model_client_posture's `sent`, where `secret` is
+    restricted)."""
+    import server.llm.client as llm_client
+    from server.llm import openai as chat_mod
+    from server.llm.local import LocalLLMClient
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        choice = {"message": {"content": "An answer [k0]."}, "finish_reason": "stop"}
+        return httpx.Response(200, json={"choices": [choice]})
+
+    wire = _http._build(
+        transport=httpx.MockTransport(answer), event_hooks={"request": [_http._on_request]}
+    )
+    monkeypatch.setattr(settings, "local_llm_base_url", "http://llm.internal/v1")
+    monkeypatch.setattr(chat_mod, "_http_client", lambda: wire)
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: LocalLLMClient(model="m"))
+    monkeypatch.setattr(settings, "memory_ask_synth_model", "")
+    return sent
+
+
+@pytest.fixture
+def marked_ask(
+    ask: SimpleNamespace,  # noqa: F811
+    plain_http_chat: list[httpx.Request],
+    monkeypatch: pytest.MonkeyPatch,
+) -> SimpleNamespace:
+    """test_model_client_posture's memory.ask on `open`, answered by `plain_http_chat` and
+    admitted as the transport admits it (no `for_org`). Its knowledge plan is marked, as
+    source access marks one beside an active mirrored source, so the whole answer runs
+    under `prepared.scope()`. Its search finds two rows of `open`; `run(org)` answers for
+    `org`."""
+    from server.knowledge.app.hit_documents import stored_at
+    from server.knowledge.app.source_access import ReadPlan
+    from server.memory.app.ask import pipeline, source_context
+    from server.memory.app.ask.context_blocks import AskBlock
+    from tests.unit.test_ask_synth_accounting import _ask
+
+    async def prepare(input: Any, question: str, **_: Any) -> source_context.PreparedKnowledge:
+        return source_context.PreparedKnowledge(None, ReadPlan(input.org, marked=True))
+
+    class _Knowledge:
+        """The passages `ask.passages` holds, current and fresh."""
+
+        passages = None
+
+        @property
+        def mirrored(self) -> bool:
+            return any(stored_at(h)[0] == MIRROR for h in ask.passages)
+
+        def fresh(self) -> bool:
+            return True
+
+        async def require(self) -> None:
+            return None
+
+        async def current(self) -> AskBlock:
+            return AskBlock("KNOWLEDGE PASSAGES: ...", len(ask.passages), tuple(ask.passages))
+
+    async def knowledge(*args: object, **kwargs: object) -> _Knowledge:
+        return _Knowledge()
+
+    monkeypatch.setattr(source_context, "prepare_knowledge", prepare)
+    monkeypatch.setattr(pipeline, "knowledge_passages", knowledge)
+
+    async def run(org: str) -> Any:
+        genai.set_identity(org=org, namespace="open", user_id="ada", operation="memory.ask")
+        return await _ask(org=org, namespace="open")
+
+    ask.found, ask.run = [_memory_hit("k0"), _memory_hit("k1")], run
+    return ask
+
+
+async def test_a_marked_memory_ask_of_a_switched_off_org_is_refused(
+    marked_ask: SimpleNamespace, plain_http_chat: list[httpx.Request]
+) -> None:
+    switch_off(OFF)
+    with pytest.raises(customer.ModelCallsDisabled) as off:
+        await marked_ask.run(OFF)
+    assert (off.value.status_code, off.value.code) == (403, "MODEL_CALLS_DISABLED")
+    assert plain_http_chat == []
+
+
+async def test_a_marked_memory_ask_carrying_a_mirrors_passage_is_held_from_an_insecure_model(
+    marked_ask: SimpleNamespace, plain_http_chat: list[httpx.Request]
+) -> None:
+    marked_ask.passages = [_hit("open", stored_in=MIRROR)]
+    with pytest.raises(ModelEndpointInsecure) as held:
+        await marked_ask.run(ORG)
+    assert held.value.status_code == 503
+    assert plain_http_chat == []
+    marked_ask.passages = [_hit("open")]
+    await marked_ask.run(ORG)
+    assert plain_http_chat
+
+
+@pytest.fixture
+def marked_synthesis(plain_http_chat: list[httpx.Request], monkeypatch: pytest.MonkeyPatch) -> Any:
+    """knowledge.synthesize of `open` on `plain_http_chat`, beside an active mirrored
+    source: source access marks its plan, so the whole synthesis runs under private work and
+    reads its corpus through `source_corpus.load`. `run(org, *stored_at)` synthesizes one
+    chunk per stored address (None: the chunk's own) for `org`, admitted as the transport
+    admits it."""
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+    from server.knowledge.app import source_access, source_corpus
+    from server.knowledge.app import synthesize as app
+    from server.memory.domain.corpus_synthesis import CorpusChunk
+
+    chunks: list[CorpusChunk] = []
+
+    async def prepare(org: str, namespaces: list[str]) -> source_access.ReadPlan:
+        return source_access.ReadPlan(org, marked=True)
+
+    async def load(*args: object, **kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(chunks=list(chunks), documents=1, proofs=None, hidden_omitted=0)
+
+    async def marked(org: str, namespace: str, read: list[CorpusChunk]) -> tuple:
+        return read, {}
+
+    async def under_cap(org: str, namespace: str, *, user_id: str = "") -> bool:
+        return False
+
+    monkeypatch.setattr(source_access, "prepare", prepare)
+    monkeypatch.setattr(source_corpus, "load", load)
+    monkeypatch.setattr(app, "_marked", marked)
+    monkeypatch.setattr("server.observability.budget.namespace_over_cap", under_cap)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="e"))
+
+    async def run(org: str, *stored_at: tuple[str, str] | None) -> object:
+        chunks[:] = [CorpusChunk("doc", i, "text", stored_at=at) for i, at in enumerate(stored_at)]
+        genai.set_identity(
+            org=org, namespace="open", user_id="ada", operation="knowledge.synthesize"
+        )
+        request = KnowledgeSynthesizeInput(
+            org=org, namespace="open", source_uris=["doc"], task="sum up"
+        )
+        return await app.handle_knowledge_synthesize(request)
+
+    return run
+
+
+async def test_a_marked_synthesis_of_a_switched_off_org_is_refused(
+    marked_synthesis: Any, plain_http_chat: list[httpx.Request]
+) -> None:
+    switch_off(OFF)
+    with pytest.raises(customer.ModelCallsDisabled):
+        await marked_synthesis(OFF, None)
+    assert plain_http_chat == []
+
+
+async def test_a_marked_synthesis_of_a_mirrors_chunk_is_held_from_an_insecure_model(
+    marked_synthesis: Any, plain_http_chat: list[httpx.Request]
+) -> None:
+    with pytest.raises(ModelEndpointInsecure):
+        await marked_synthesis(ORG, None, (MIRROR, "stored"))
+    assert plain_http_chat == []
+    await marked_synthesis(ORG, None)
+    assert plain_http_chat
+
+
+@pytest.fixture
+def mirrored_answer(
+    assistant: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """test_model_client_posture's native answer on `open`, streamed by `runtime.stream`
+    from a ticket admitted beside an active mirrored source, which runs each step of the
+    answer under private work. Its model checks the call's customer before it sends, as
+    the HTTP agent client does. `run(org, question, reads_mirrors=)` answers for `org`,
+    admitted as the assistant route admits it."""
+    from server.assistant.app import runtime
+    from server.llm import agent as model
+
+    wire_model = model.model_for
+
+    class _Checked:
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        async def stream(self, *args: Any) -> Any:
+            await customer.require()
+            async for text in self.inner.stream(*args):
+                yield text
+
+    monkeypatch.setattr(model, "model_for", lambda *a: _Checked(wire_model(*a)))
+
+    async def run(org: str, question: str, *, reads_mirrors: bool = False) -> None:
+        genai.set_identity(
+            org=org, namespace="open", operation=runtime.ASSISTANT_OP, capture_level="off"
+        )
+        ticket = runtime.Ticket(
+            org, "open", "t", 0, "viewer", mirrored=True, reads_mirrors=reads_mirrors
+        )
+        asked = [{"role": "user", "content": question}]
+        async for _ in runtime.stream(ticket, asked, runtime.Answer()):
+            pass
+
+    return run
+
+
+async def test_a_mirrored_assistant_answer_of_a_switched_off_org_is_refused_while_it_streams(
+    mirrored_answer: Any,
+    sent: list[httpx.Request],  # noqa: F811
+) -> None:
+    """The org's switch turned off after the answer was admitted."""
+    switch_off(OFF)
+    with pytest.raises(customer.ModelCallsDisabled):
+        await mirrored_answer(OFF, "our deployment policy")
+    assert sent == []
+
+
+async def test_a_mirrored_assistant_answer_reading_mirrors_is_held_from_an_insecure_model(
+    mirrored_answer: Any,
+    sent: list[httpx.Request],  # noqa: F811
+) -> None:
+    with pytest.raises(ModelEndpointInsecure):
+        await mirrored_answer(ORG, "our deployment policy", reads_mirrors=True)
+    assert sent == []
+    await mirrored_answer(ORG, "our deployment policy")
+    assert len(sent) == 1
 
 
 @pytest.fixture

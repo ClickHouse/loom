@@ -255,15 +255,15 @@ raises, makes every leg read `unavailable: reach_unverified`, and no upstream is
 Work that reads a mirrored or connected source, or a person's own account, runs as
 private work, which keeps what it read out of logs, spans and metrics ([the
 mirror](document-sources.md#the-mirror)). This is all of it
-(`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs the sync
-pass, the retirement pass, the turn backfill and `loom rechunk`):
+(`server.core.diagnostics.private_work`, and `private_sync.scope`, which runs a mirrored
+source's sync turn and backfill, the retirement pass and `loom rechunk` over a mirror):
 
 - a read of a namespace that holds an active mirrored source, or whose registrations
   cannot be read, whose plan source access marks: `knowledge.search`, `get`, `outline`,
   `list`, `download`, `synthesize`, `knowledge.inspect`, `knowledge.catalog` and
-  `knowledge.source.inspect`, the `search.query` sections, `memory.ask`'s source context,
-  `memory.stack`, `context.pack` and the repository docs, with source access's own reads
-  of the mirrors and their publication checks;
+  `knowledge.source.inspect`, the `search.query` sections and the response built from
+  them, the whole `memory.ask` answer, `memory.stack`, `context.pack` and the repository
+  docs, with source access's own reads of the mirrors and their publication checks;
 - a mirrored source's private sync pass and its turn backfill, and `loom rechunk` over a
   mirror's documents;
 - the source retirement pass (`knowledge_source_retire`), an assigned source's copy-age
@@ -273,10 +273,12 @@ pass, the retirement pass, the turn backfill and `loom rechunk`):
 - connecting an account: the OAuth callback and the source worker's finish step;
 - the [MCP source worker](mcp-source-worker.md)'s enrollment, setup, credential,
   authorization, approval and read operations;
-- a crawl source's operations;
-- the owner and access checks the `knowledge.source` ops make;
-- the native assistant's answer on a namespace that holds an active mirrored source, and
-  its admission check;
+- adding, checking, rotating and updating a crawl source;
+- the owner and access checks `knowledge.source.list` and `knowledge.source.inspect`
+  make, and the owner check `knowledge.source.update` makes before it sets a connected
+  source's rate;
+- the native assistant's answer on a namespace that holds an active mirrored source,
+  with its cost check and the slot, token and caller line it takes before it streams;
 - the commit of a marked request's own event row.
 
 A leg run under private work records no metric, opens no span, sends no `traceparent`, and
@@ -291,9 +293,10 @@ row shows, and the source, which `knowledge.source.list` lists to every reader o
 namespace.
 
 A model call made under private work skips the embedding, query-entity and verb-synonym
-caches and is otherwise judged as the request's: [the switch, the customer and the
+caches and is otherwise judged as one outside it: [the switch, the customer and the
 endpoint check](llm-architecture.md#the-customer-of-a-model-call) read the org the
-request was admitted for.
+request was admitted for or, in a worker pass or `loom rechunk`, the org
+`customer.for_org` names.
 
 ## Fresh reads
 
