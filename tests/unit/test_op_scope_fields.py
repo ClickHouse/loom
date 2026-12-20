@@ -7,7 +7,10 @@ handler unchecked, so each is declared here with the function that checks it;
 a new such field fails this test until it is declared, and the function must
 exist (by name: that the handler calls it is the reviewer's to read). A
 `namespaces` field is declared even when its handler rewrites a one-entry list
-into `namespace`.
+into `namespace`. A field stored as sent may be checked where it is read instead:
+`preferred_namespaces` is written once `namespace_lifecycle.admit` finds each entry
+a namespace name other than the namespace's own, and every read filters it by the
+reader's reach, so it is declared with that filter (`namespace_lifecycle.reached`).
 
 Out of this pattern: names that resolve to a namespace indirectly (`code.repos`'
 `repo` / `repos`, filtered by readability; `repo_group` on `code.search`, `code.grep`,
@@ -40,8 +43,7 @@ _COPY = "server.memory.app.copy_ops.handle_memory_copy_to"
 _READABLE_INBOX = "server.tasks.app.common._load_readable_inbox"
 _INSTRUCTIONS = "server.memory.app.instructions.resolve_namespaces"
 _INBOX_OWNED = "server.tasks.app.inbox_notices.inbox_owned_by"
-# stored as sent (a namespace name, not its own: `namespace_lifecycle.admit`); every read
-# serves a replacement only where the reader reaches its namespace
+# checked where it is read (the module docstring)
 _PREFERRED = "server.identity.app.namespace_lifecycle.reached"
 
 # (op, field) -> the function that authorizes the field's value.

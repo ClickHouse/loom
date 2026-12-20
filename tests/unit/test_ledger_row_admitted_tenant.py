@@ -453,8 +453,10 @@ def test_the_trace_row_of_a_refused_code_call_names_what_its_ledger_row_names(
     assert _names(trace) == (contract.ORG, contract.NAMESPACE, "-", "-")
     assert (trace["consumer"], trace["query"], trace["args"]) == ("", "", {})
 
-    # A namespace past its bound. HTTP refuses it before the body is read
-    # (`arg_check.unservable_name`), with a row that takes no argument and no trace row.
+    # A namespace past its bound. Both transports refuse it before validation
+    # (`arg_check.unservable_name`): over HTTP the ledger row takes no argument and no
+    # trace row is written. `contract._mcp` calls the tool below the MCP check, so only
+    # the MCP case reaches the validation trace.
     past_bound = {**plain, "namespace": "n" * 150}
     if transport == "http":
         rows.clear()
