@@ -26,6 +26,7 @@ from server.erasure.store import steps_pg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / "schemas" / "pg_migrations" / "098_code_repos.sql"
+ADDED = ROOT / "schemas" / "pg_migrations" / "134_code_repo_name_stem.sql"
 ORG = "acme"
 
 
@@ -43,11 +44,12 @@ def _clickhouse_columns() -> list[tuple[str, str]]:
 def _postgres_columns() -> list[str]:
     body = MIGRATION.read_text().split("CREATE TABLE IF NOT EXISTS loom.code_repos (", 1)[1]
     body = body.split("\n)", 1)[0]
+    added = re.findall(r"ADD COLUMN IF NOT EXISTS (\w+) ", ADDED.read_text())
     return [
         m.group(1)
         for line in body.splitlines()
         if (m := re.match(r" {4}(\w+) ", line)) and m.group(1) != "PRIMARY"
-    ]
+    ] + added
 
 
 def test_the_head_has_the_clickhouse_columns_in_their_order() -> None:

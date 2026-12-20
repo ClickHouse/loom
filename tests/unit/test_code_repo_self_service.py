@@ -1980,3 +1980,115 @@ def test_the_indexing_fields_of_a_row_reach_its_entry() -> None:
     assert (cfg.scip_extra_producers, cfg.scip_ts_projects) == (("typescript",), ("web",))
     assert cfg.include_contrib and cfg.include_contrib_paths == ("contrib/weave",)
     assert cfg.ignore_file == ".indexignore"
+
+
+# --- a name for the namespace ----------------------------------------------------------
+
+
+def _page_rows(plane: Any) -> list[dict[str, Any]]:
+    return [r for t, rows in plane.ch.inserted if t == "loom.code_repos" for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_a_named_add_and_its_branches_sit_beside_a_repository_of_the_same_last_name(
+    plane,
+) -> None:
+    """`team-a/api` takes `code-api`; `team-b/api` named `api-b` takes `code-api-b`, and a
+    branch added to it later follows the name. Without the name the second add is refused."""
+    first = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="team-a/api", branch="main")
+    )
+    assert first.namespace == "code-api"
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="team-b/api", branch="main")
+        )
+    assert ei.value.to_detail()["code"] == "REPO_EXISTS"
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="team-b/api", branch="main", name="api-b")
+    )
+    assert out.namespace == "code-api-b"
+    # kept on the row, so a restart and `repo_for_namespace` read the same stem
+    assert _page_rows(plane)[-1]["name_stem"] == "api-b"
+    cfg = repos.repo_for_namespace(ORG, "code-api-b")
+    assert cfg is not None and cfg.name_stem == "api-b"
+    plane.ch.heads["code-api-b"] = "b" * 40  # its first index is done
+    branch = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-api-b", branch="dev")
+    )
+    assert branch.namespace == "code-api-b-dev"
+    assert _page_rows(plane)[-1]["name_stem"] == "api-b"
+    plane.ch.heads["code-api"] = "c" * 40
+    other = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-api", branch="dev")
+    )
+    assert other.namespace == "code-api-dev"
+
+
+@pytest.mark.asyncio
+async def test_the_branches_chosen_at_a_named_add_follow_its_name(plane) -> None:
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="team-b/api", branch="main", name="api-b", branches=["dev"])
+    )
+    assert out.namespace == "code-api-b"
+    assert [a["namespace"] for a in out.also] == ["code-api-b-dev"] and out.skipped == []
+    assert [r["name_stem"] for r in _page_rows(plane)] == ["api-b", "api-b"]
+
+
+@pytest.mark.asyncio
+async def test_a_name_that_makes_a_taken_namespace_is_refused(plane) -> None:
+    await admin.handle_code_repo_add(CodeRepoAddInput(org=ORG, repo="team-a/api", branch="main"))
+    with pytest.raises(ValidationError) as ei:
+        await admin.handle_code_repo_add(
+            CodeRepoAddInput(org=ORG, repo="team-b/other", branch="main", name="api")
+        )
+    assert ei.value.to_detail()["code"] == "REPO_EXISTS"
+    assert len(_page_rows(plane)) == 1
+
+
+@pytest.mark.parametrize("name", ["Api", "api_b", "-api", "api-", "api--b", "api b", "v" * 59])
+def test_a_name_that_is_no_namespace_stem_is_refused_by_the_input(name: str) -> None:
+    from pydantic import ValidationError as ModelError
+
+    with pytest.raises(ModelError):
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", name=name)
+
+
+def test_a_name_is_as_long_as_a_namespace_allows() -> None:
+    widest = CodeRepoAddInput(org=ORG, repo="acme/widgets", name="v" * 58)
+    assert len(reg.namespace_for("acme/widgets", "main", widest.name)) == 63
+
+
+@pytest.mark.asyncio
+async def test_an_add_that_names_nothing_is_unchanged(plane) -> None:
+    out = await admin.handle_code_repo_add(
+        CodeRepoAddInput(org=ORG, repo="acme/widgets", branch="main")
+    )
+    assert out.namespace == "code-widgets"
+    assert _page_rows(plane)[0]["name_stem"] == ""
+    cfg = repos.repo_for_namespace(ORG, "code-widgets")
+    assert cfg is not None and cfg.name_stem == ""
+    plane.ch.heads["code-widgets"] = "b" * 40
+    branch = await admin.handle_code_repo_add_branch(
+        CodeRepoAddBranchInput(org=ORG, namespace="code-widgets", branch="26.8")
+    )
+    assert branch.namespace == "code-widgets-26-8"
+    assert [r["name_stem"] for r in _page_rows(plane)] == ["", ""]
+
+
+def test_the_registry_read_names_the_stem_column() -> None:
+    from server.code.store.index.code_repos import CodeReposMixin
+
+    seen: list[str] = []
+
+    class _Recorder:
+        async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+            seen.append(sql)
+            return []
+
+    repo = CodeReposMixin.__new__(CodeReposMixin)
+    repo._ch = _Recorder()  # type: ignore[attr-defined]
+    asyncio.run(repo.registry_rows())
+    assert "name_stem" in seen[0]
+    assert reg.row_to_config(_row(name_stem="api-b")).name_stem == "api-b"
+    assert reg.row_to_config(_row()).name_stem == ""

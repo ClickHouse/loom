@@ -257,6 +257,15 @@ own token reads the repository on its host can still add another of its branches
 `code.repo.add`, into a new standard namespace; that person can already read the
 repository. Set up each configured branch of a private repository in the order above.
 
+`code.repo.add` takes an optional `name`, the stem of the namespace it makes:
+`code-<name>` for the first branch and `code-<name>-<branch>` for each branch added to the
+repository later, in place of the last segment of the repository's path. Two repositories
+whose paths end alike (`team-a/api` and `team-b/api`) can then both be added. It is
+lowercase letters, digits and single hyphens between them, at most 58 characters. The
+stem is kept on the entry's row (`code_repos.name_stem`), so `code.repo.add_branch` and a
+restart read it back; without a name the namespace is derived as before. A name that makes
+a namespace already in use is refused as `REPO_EXISTS`.
+
 An entry that names no `scip_producer` keeps `scip_checkout_dir` for C/C++ (see
 [Compiler tier](#compiler-tier)), so name the producer when you prepare that tree for
 another language.

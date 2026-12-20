@@ -1595,6 +1595,7 @@ Add a repository's branch as a new read-only index.
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `repo` | `str` | required | GitHub owner/name or an HTTPS/SSH Git URL. |
 | `branch` | `str` | `''` | Blank asks the remote for its symbolic default branch. |
+| `name` | `str` | `''` | The stem of the index's namespace: `code-<name>`, and `code-<name>-<branch>` for each branch of the repository added later, in place of the last segment of the repository's path. |
 | `join_policy` | `Literal['open', 'approval']` | `'open'` | `open`: any org member joins at once; `approval`: a maintainer approves each request. |
 | `classification` | `Literal['standard', 'restricted']` | `'standard'` | `standard` or `restricted` (a reader needs an approved grant and a token that names the namespace). |
 | `access_token` | `str` | `''` | Token for a private HTTPS remote; stored encrypted, never returned. |

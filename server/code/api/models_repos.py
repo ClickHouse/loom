@@ -297,6 +297,18 @@ class CodeRepoAddInput(BaseModel):
     repo: str = Field(..., description="GitHub owner/name or an HTTPS/SSH Git URL.")
     # Blank asks the remote for its symbolic default branch.
     branch: str = ""
+    name: str = Field(
+        "",
+        # `code-` and the stem fill a namespace's 63 characters.
+        pattern=r"^([a-z0-9]+(-[a-z0-9]+)*)?$",
+        max_length=58,
+        description=(
+            "The stem of the index's namespace: `code-<name>`, and `code-<name>-<branch>` "
+            "for each branch of the repository added later, in place of the last segment of "
+            "the repository's path. Lowercase letters, digits and single hyphens between "
+            "them, at most 58 characters. Default '': the repository's own name."
+        ),
+    )
     # `open`: any org member joins at once; `approval`: a maintainer approves each
     # request. A `restricted` repository is registered as `approval`, or `closed` when
     # its name is taken back from a closed one.

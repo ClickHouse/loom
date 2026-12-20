@@ -87,6 +87,10 @@ class RepoConfig:
     # shares >90% of its files with master, so pointing it here turns most
     # of a backfill's embedding spend into a lookup.
     embed_reuse_from: str = ""
+    # The stem the entry's namespace was named with at the add (`code.repo.add` `name`):
+    # `code-<name_stem>[-<branch>]`. '' = the last segment of `repo`: an operator's entry
+    # and every row added without a name. A branch added to the entry follows it.
+    name_stem: str = ""
     # Ingest denylist overrides (code/app/index/denylist.py): globs
     # never indexed for this entry; whether `contrib/` is indexed when the
     # built-in rules are on; the repo-local ignore file honoured at the

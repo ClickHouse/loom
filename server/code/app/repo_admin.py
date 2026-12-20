@@ -215,6 +215,7 @@ async def _register(
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    name_stem: str = "",
     columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
@@ -277,6 +278,7 @@ async def _register(
                 scip_producer=scip_producer,
                 git_proxy_identity=git_proxy_identity,
                 base_namespace=base_namespace,
+                name_stem=name_stem,
                 columns=columns,
             )
             stored = True
@@ -453,7 +455,7 @@ async def _add_extra_branches(
         except ValueError as e:
             skipped.append({"branch": branch, "reason": str(e)})
             continue
-        namespace = reg.namespace_for(repo, branch)
+        namespace = reg.namespace_for(repo, branch, input.name)
         if _indexed(input.org, repo, git_remote, branch):
             # The namespace that holds it may be restricted: it is not named.
             skipped.append({"branch": branch, "reason": "already indexed here"})
@@ -478,6 +480,7 @@ async def _add_extra_branches(
                 exclude_generated=bool(input.exclude_generated),
                 scip_producer=str(input.scip_producer or ""),
                 git_proxy_identity=input.git_proxy_identity,
+                name_stem=input.name,
             )
         except ValidationError as e:  # taken meanwhile, before any write: its own sentence
             skipped.append({"branch": branch, "reason": e.message})
@@ -553,7 +556,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         )
     except ValueError as e:
         raise ValidationError(str(e), code="REMOTE_REFUSED") from None
-    namespace = reg.namespace_for(repo, branch)
+    namespace = reg.namespace_for(repo, branch, input.name)
     # Another replica's entry counts too: the duplicate check reads a fresh registry.
     await reg.refresh_db_repos(force=True)
     if _indexed(input.org, repo, git_remote, branch):
@@ -585,6 +588,7 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
         exclude_generated=bool(input.exclude_generated),
         scip_producer=str(input.scip_producer or ""),
         git_proxy_identity=proxy_identity,
+        name_stem=input.name,
     )
     if input.branches:
         out.also, out.skipped = await _add_extra_branches(
@@ -1131,7 +1135,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         join_policy = "open"
     else:
         join_policy = "approval"
-    namespace = reg.namespace_for(src.repo, branch)
+    namespace = reg.namespace_for(src.repo, branch, src.name_stem)
     if _indexed(input.org, src.repo, src.git_remote, branch):
         raise ValidationError(f"{src.repo} @ {branch} is already indexed here", code="REPO_EXISTS")
     if await _namespace_taken(input.org, namespace):
@@ -1165,6 +1169,7 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         remote_head=head,
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
+        name_stem=src.name_stem,
     )
     await _inherit_tracker_links(input.org, input.namespace, namespace)
     return out

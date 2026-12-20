@@ -68,6 +68,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("include_contrib", "UInt8"),
     ("include_contrib_paths", "Array(String)"),
     ("ignore_file", "Nullable(String)"),
+    ("name_stem", "LowCardinality(String)"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -143,8 +144,8 @@ async def _copied() -> None:
 
 # -- reads --------------------------------------------------------------------------------
 
-# A removed row's repository, remote, branch, paths, token, git proxy identity and base
-# namespace read empty, as the ClickHouse statement reads them.
+# A removed row's repository, remote, branch, paths, token, git proxy identity, base
+# namespace and name stem read empty, as the ClickHouse statement reads them.
 _REGISTRY = """
 SELECT org, namespace,
        CASE WHEN active THEN repo ELSE '' END AS repo,
@@ -157,6 +158,7 @@ SELECT org, namespace,
        CASE WHEN active THEN github_token_enc ELSE '' END AS github_token_enc,
        CASE WHEN active THEN git_proxy_identity ELSE '' END AS git_proxy_identity,
        CASE WHEN active THEN base_namespace ELSE '' END AS base_namespace,
+       CASE WHEN active THEN name_stem ELSE '' END AS name_stem,
        exclude_generated, scip_producer,
        CASE WHEN active THEN forge ELSE '' END AS forge,
        CASE WHEN active THEN depends_on ELSE '{}' END AS depends_on,
