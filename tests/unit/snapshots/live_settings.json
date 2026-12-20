@@ -170,6 +170,7 @@
  "knowledge_search_rerank_excerpt_chars",
  "knowledge_search_rerank_timeout_s",
  "knowledge_search_rerank_top",
+ "knowledge_secret_policy_default",
  "knowledge_source_absent_share_max",
  "knowledge_source_age_objective_factor",
  "knowledge_source_archive_jobs_max_per_org",

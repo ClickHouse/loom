@@ -157,7 +157,8 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
 
     def _planned(memory_key: str, path: str) -> tuple[okf_bundle.Concept, dict[str, Any]]:
         concept = okf_bundle.Concept(id=path, type="note", title=path, description="")
-        payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
+        payload = {"memory_key": memory_key, "memory_type": "semantic"}
+        payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
         return concept, {**payload, "tags": []}
 
     args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
@@ -207,7 +208,8 @@ async def test_a_write_over_an_accepted_fact_is_counted_apart(
 
     def _planned(memory_key: str) -> tuple[okf_bundle.Concept, dict[str, Any]]:
         concept = okf_bundle.Concept(id=f"ops/{memory_key}", type="note", title="", description="")
-        payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
+        payload = {"memory_key": memory_key, "memory_type": "semantic"}
+        payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
         return concept, {**payload, "tags": [], "value": "SECRET"}
 
     async def _imported(*keys: str) -> Any:

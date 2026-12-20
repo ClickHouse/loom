@@ -511,6 +511,8 @@ def test_every_source_answer_states_its_access_rule(
             "stores_copy": True,
             "later_matches": True,  # a folder lists what is in it on each pass
             "limits": [],
+            "permission_lag_bound_s": None,  # only a mirrored source has a bound
+            "capped": False,
         }
     # A worker row states no rule, and nothing that follows from its items.
     key = (ORG, NS, "design-decks")
@@ -3705,6 +3707,8 @@ class _Governed:
             "follow_store": 0,
             "recording_links": 0,
             "optout_reaction": "",
+            "secret_policy": "",
+            "secret_allow_patterns": [],
             "version": 3,
             **over,
         }
@@ -4351,6 +4355,8 @@ def _switched_on(fake: _Store, links: dict[str, Any]) -> None:
         "follow_store": 0,
         "recording_links": 1,
         "optout_reaction": "",
+        "secret_policy": "",
+        "secret_allow_patterns": [],
         "version": 1,
     }
 

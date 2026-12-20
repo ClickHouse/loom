@@ -202,7 +202,9 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         ["knowledge.search", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "unembedded_chunks": (
-        # No wire op writes a chunk without its vector, so a hit is never a write in flight.
+        # No wire op writes a chunk without its vector, so a hit is never a write in flight;
+        # a chunk that holds a held value's placeholder has none on purpose and is not
+        # counted (`screen.held_unembedded`).
         RuleContract("system_state", 1),
         "unembedded",
         "Live documents with a live chunk that has no vector: search does not return that chunk.",
@@ -811,7 +813,8 @@ class _Inspect:
                 for r in rows
             ]
             out.live = sum(m.live for m in out.by_model)
-            out.unembedded = sum(m.live - m.embedded for m in out.by_model)
+            # A chunk that holds a held value's placeholder has no vector on purpose.
+            out.unembedded = sum(int(r["live"]) - int(r["embedded"]) - int(r["held"]) for r in rows)
             out.searchable = sum(m.embedded for m in out.by_model if m.model == model)
         return out
 

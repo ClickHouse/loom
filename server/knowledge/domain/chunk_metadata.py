@@ -40,6 +40,9 @@ class ChunkStructure:
     # `server.knowledge.domain.section_value`): ranked below close hits and left out of
     # context.pack and memory.stack. False for a chunk written before it was recorded.
     noise: bool = False
+    # The passages of the chunk's document reads leave out and the tag-character runs
+    # removed from it when it was written; 0 when none, or not recorded.
+    hidden_spans: int = 0
 
     @property
     def start(self) -> int:
@@ -71,6 +74,7 @@ def read_structure(chunk_metadata: object) -> ChunkStructure:
         block_type=str(meta.get("block_type") or ""),
         locator=locator if isinstance(locator, dict) else None,
         noise=meta.get("noise") is True,
+        hidden_spans=_count(meta.get("hidden_spans")),
     )
 
 

@@ -39,6 +39,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.store import (
     archive_imports,
+    held_items,
     source_controls,
     source_governance,
     source_retirements,
@@ -419,6 +420,34 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "live spec headers": lambda c: live_specs.headers(
         "acme",
         [("team", "events", _SPEC)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A document write lets a value back into its text by a person's decision, and keeps
+    # the held rows whose placeholders its text still holds.
+    "held value decisions": lambda c: held_items.decisions_for(
+        "acme",
+        "docs",
+        ["kb://acme/notes.md"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held values a text keeps": lambda c: held_items.held_by_ref(
+        "acme",
+        "docs",
+        "kb://acme/notes.md",
+        ["0123abcd"],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # A write that does not land puts these back; a move copies these where it goes.
+    "held rows a write replaces": lambda c: held_items.stored_rows(
+        "acme",
+        "docs",
+        [("kb://acme/notes.md", "0123abcd")],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "held rows a move copies": lambda c: held_items.rows_of(
+        "acme",
+        "docs",
+        "kb://acme/notes.md",
         ch=c,  # type: ignore[arg-type]
     ),
     # A person erasure judges each decision by these two.

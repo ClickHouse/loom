@@ -79,6 +79,8 @@ async def search_repo_decisions(
     # The parent serves these hits: this pass writes no trace, exposure,
     # recall credit or page of its own (`credit_merged_hits` runs after the merge).
     decision_input._merged_into_parent = True
+    # Its decisions join the parent's hits, and serve their quotes where the parent's do.
+    decision_input._serve_quotes = mem_input._serve_quotes
     try:
         out = await asyncio.wait_for(
             handle_memory_search(decision_input), timeout=settings.memory_repo_decisions_timeout_s

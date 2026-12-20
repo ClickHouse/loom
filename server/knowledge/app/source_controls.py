@@ -517,6 +517,8 @@ class GovernanceView:
     rules: list[RuleOut] | None = None  # namespace admins only
     follow_store: bool = False  # off when unreadable
     store_check: StoreCheck | None = None  # a recording source's, for an admin only
+    secret_policy: str = ""  # '' for the deployment default, and when unreadable
+    secret_allow_pattern_count: int = 0
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set."""
@@ -535,6 +537,8 @@ class GovernanceView:
             "optout_reaction": self.optout_reaction,
             "follow_store": self.follow_store,
             "store_check": self.store_check,
+            "secret_policy": self.secret_policy,
+            "secret_allow_pattern_count": self.secret_allow_pattern_count,
         }
 
 
@@ -691,6 +695,8 @@ def _view(
         optout_reaction=controls.optout_reaction,
         follow_store=src.kind == "recording" and controls.follow_store,
         store_check=check_view,
+        secret_policy=controls.secret_policy,
+        secret_allow_pattern_count=len(controls.secret_allow_patterns),
     )
 
 

@@ -204,6 +204,8 @@ def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
                 "follow_store": 0,
                 "recording_links": int(on),
                 "optout_reaction": "",
+                "secret_policy": "",
+                "secret_allow_patterns": [],
                 "version": 1,
             }
         }

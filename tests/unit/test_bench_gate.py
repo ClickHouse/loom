@@ -22,6 +22,8 @@ from bench._gate import (
     DEFAULT_FAILURE_LIMIT,
     FEW_CLUSTERS,
     SEARCH_MEASUREMENT_FIELDS,
+    VERDICTS,
+    WORST_FIRST,
     GateResult,
     JudgeCalibration,
     JudgeFloorError,
@@ -47,6 +49,7 @@ from bench._gate import (
     parse_calibration,
     printed_lines,
     verdict_for,
+    worst,
 )
 from bench.bootstrap import paired_bootstrap, t_interval
 
@@ -129,6 +132,29 @@ def test_verdict_pass_fail_and_the_two_unresolved_reasons() -> None:
     assert v == "unresolved" and "under-powered" in reason
     # a non-inferiority threshold: the arm may be up to 0.5 pp worse
     assert verdict_for(-0.2, -0.4, 0.1, band_pp=4.0, min_delta_pp=-0.5)[0] == "pass"
+
+
+def test_every_verdict_a_gate_gives_is_in_the_vocabulary() -> None:
+    assert set(VERDICTS) == {"pass", "fail", "unresolved", "withheld"}
+    assert VERDICTS == get_args(Verdict)
+    given = {
+        verdict_for(3.0, 1.0, 5.0, band_pp=4.0)[0],
+        verdict_for(-3.0, -5.0, -1.0, band_pp=4.0)[0],
+        verdict_for(0.0, -1.0, 1.0, band_pp=4.0)[0],
+        verdict_for(0.0, -1.0, 1.0, band_pp=2.5)[0],
+    }
+    assert given == {"pass", "fail", "unresolved"}
+    health = RunHealth(expected=0, unfinished=0, broken=0, reasons={})
+    assert WithheldResult(0, health, health, 0.05, "no items").verdict in VERDICTS
+
+
+def test_the_worst_of_several_verdicts_follows_the_verdict_order() -> None:
+    assert sorted(WORST_FIRST) == sorted(VERDICTS)
+    assert worst(["pass", "unresolved", "fail"]) == "fail"
+    assert worst(["fail", "withheld"]) == "withheld"
+    assert worst([]) == "pass"
+    with pytest.raises(ValueError, match="not a verdict"):
+        worst(["advisory"])
 
 
 def test_an_unresolved_reason_prints_the_tested_distance() -> None:
