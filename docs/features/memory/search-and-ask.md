@@ -144,17 +144,17 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 
 A blank tag in `tags` or `exclude_tags` is dropped where the request is read, so it
 filters nothing and counts as no filter. A hard tag filter (`tags` without `tags_soft`,
-and `exclude_tags` always) holds on every result drawn from memory rows. Facts, the current-state observation and a computed date
-difference come only from the rows it keeps. A chunk of a row's value is tested by its
-key, among the rows the read reaches (its user, session and run bounds): it is served when
-some live row of that key passes the required tags and none carries an excluded tag, so
-another writer's row under the same key decides for it too. Records, entity summaries and
-`derived_aggregate` carry no tags to check, so a search with a hard tag filter serves none
-of them. A session digest is written from a session's turns, not from memory rows, and is
-served as without the filter. A `page` call reads the rows the first page's filter kept: one
-whose hard tag filter (`tags` without `tags_soft`, with or without `tags_every`, and
-`exclude_tags`) keeps other rows than the first page's answers 422, and one that sends none
-reads the page as parked.
+and `exclude_tags` always) holds on every result drawn from memory rows. Facts, the
+current-state observation and a computed date difference come only from the rows it keeps.
+A chunk of a row's value is tested by its key, among the rows the read reaches (its user,
+session and run bounds): it is served when some live row of that key passes the required
+tags and none carries an excluded tag, so another writer's row under the same key decides
+for it too. Records, entity summaries and `derived_aggregate` carry no tags to check, so a
+search with a hard tag filter serves none of them. A session digest is written from a
+session's turns, not from memory rows, and is served as without the filter. A `page` call
+reads the rows the first page's filter kept: one whose hard tag filter (`tags` without
+`tags_soft`, with or without `tags_every`, and `exclude_tags`) keeps other rows than the
+first page's answers 422, and one that sends none reads the page as parked.
 
 `entity_filter` accepts at most 64 names before deduplication. In each namespace searched,
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))

@@ -3803,8 +3803,8 @@ compares its own `exclude_tags`. Like `tags`, it is a term of every leg's statem
 the pass over a [mirrored source's](#who-reads-a-sources-copies) copies and of a search
 with `known_as_of`, so a page fills from the documents outside it; sent with `tags`, a
 document must pass both. A blank tag in either list is dropped where the request is
-read, so it filters nothing and counts as no filter. A search that sends it records no
-[knowledge gap](../architecture/knowledge-gaps.md) when it finds nothing, and
+read, so it filters nothing and counts as no filter. A search that sends `exclude_tags`
+records no [knowledge gap](../architecture/knowledge-gaps.md) when it finds nothing, and
 `live_sources` is refused beside it. A server a release behind does not know the field:
 it leaves no document out and names the field in `ignored_args`.
 

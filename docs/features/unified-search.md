@@ -421,18 +421,17 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 
 ### Tag filters
 
-`tags` keeps the memory rows and documents carrying any one of its tags, or every one
-with `tags_every: true`; `exclude_tags` leaves out those carrying any one of its tags, at
-most 64. A blank tag in either list is dropped, and tags match as written, case
-included, as `memory.search` ([filters](./memory/search-and-ask.md#filters-and-scope))
-and `knowledge.search`
-([leaving documents out](./knowledge.md#leaving-tagged-documents-out-of-a-search)) drop
-and match them. The memory leg, the scoped repository's decisions, the knowledge leg and a search
-at another time apply the filter before they cut their page, so each fills from the rows
-the filter keeps. The scoped repository's documents join a search whatever tags it
-requires, and leave out those carrying an excluded tag. Profile sections, conversations
-and tracker records are not filtered, and live sources, whose hits carry no tag, are not
-searched under `tags` or `exclude_tags`. A search under either records no
+`tags` keeps the memory rows and documents carrying any one of its tags, or every one with
+`tags_every: true`; `exclude_tags` leaves out those carrying any one of its tags, at
+most 64. A blank tag in either list is dropped, and tags match as written, case included,
+as `memory.search` ([filters](./memory/search-and-ask.md#filters-and-scope)) and
+`knowledge.search` ([exclusion](./knowledge.md#leaving-tagged-documents-out-of-a-search))
+drop and match them. The memory leg, the scoped repository's decisions, the knowledge leg
+and a search at another time apply the filter before they cut their page, so each fills
+from the rows the filter keeps. The scoped repository's documents join a search whatever
+tags it requires, and leave out those carrying an excluded tag. Profile sections,
+conversations and tracker records are not filtered, and live sources, whose hits carry no
+tag, are not searched under `tags` or `exclude_tags`. A search under either records no
 [knowledge gap](../architecture/knowledge-gaps.md). A `page` call sends the first page's
 tag fields or none: the parked memory page holds the rows the first page's filter kept,
 and another filter leaves the memory section `unavailable`.

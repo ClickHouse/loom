@@ -77,7 +77,7 @@ def list_tag_filter(tags: Sequence[str], *, every: bool) -> TagFilter | None:
     return TagFilter(kept, "folded_all" if every else "folded_any")
 
 
-def without_blank_tags(tags: list[str]) -> list[str]:
+def without_blank_tags(tags: Sequence[str]) -> list[str]:
     """`tags` less its blank entries, which no filter applies: a search request drops
     them where it is read, so what narrows it is what its statements filter by."""
     return [t for t in tags if t]
@@ -87,10 +87,10 @@ def exact_tag_filter(
     tags: Sequence[str] | None, *, every: bool, exclude: Sequence[str] | None
 ) -> TagFilter | None:
     """A search's filter, matched as written: any one of `tags` (every one when `every`
-    is set) and none of `exclude`. Empty tags are dropped; None when neither list names
+    is set) and none of `exclude`. Blank tags are dropped; None when neither list names
     one."""
-    kept = tuple(str(t) for t in (tags or []) if t)
-    left_out = tuple(str(t) for t in (exclude or []) if t)
+    kept = tuple(without_blank_tags(tags or ()))
+    left_out = tuple(without_blank_tags(exclude or ()))
     if not kept and not left_out:
         return None
     return TagFilter(kept, "exact_all" if every else "exact_any", left_out)

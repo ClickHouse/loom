@@ -80,10 +80,10 @@ retrieval defaults filled, and soft tags such as a `role`'s, do not count):
   failed profile or tracker leg reads as empty), no tracker verdict, no namespace skipped,
   no `tags`, `exclude_tags`, `since` or `until` and nothing withheld because an answer
   led (`withheld` reason `home_fact_leads` or `tracker_verdict_leads`), no section
-  degraded, waiting on extraction or with hits dropped, no archived hit `lifecycle:
-  exclude_archived` left out (`coverage.trimmed.archived`), under a token that reads the
-  whole namespace. Its own memory and knowledge searches record nothing, so a question
-  knowledge answers is not a gap because memory abstained.
+  degraded, waiting on extraction or with hits dropped, no archived hit
+  `lifecycle: exclude_archived` left out (`coverage.trimmed.archived`), under a token
+  that reads the whole namespace. Its own memory and knowledge searches record nothing,
+  so a question knowledge answers is not a gap because memory abstained.
 
 **The asker** is the person the token stands for, never a body field
 (`server/knowledge/app/gaps.py`): the end user of an end-user token; else the token's
