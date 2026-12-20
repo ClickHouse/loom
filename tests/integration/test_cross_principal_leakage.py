@@ -2983,8 +2983,9 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
     quote (the words, the speaker, the time said) to anyone who may read Y. Its recording
     link, the meeting's file count and title reach only a caller who may also read X:
     a viewer of Y alone finds none of them in `memory.get`, `memory.get_by_id`,
-    `decision.precedents` or `context.pack`, and a viewer of both gets the link. Both
-    read `origin` `meeting`."""
+    `decision.precedents`, `context.pack` or `search.query`, whose memory hit has no
+    `quote`, and a viewer of both gets the link, and on the search hit the meeting's
+    title. Both read `origin` `meeting`."""
     from server.core.ch import get_client
     from server.memory.domain.lineage import EXTRACTOR_AGENT
     from tests.integration import _lineage as lineage
@@ -3039,8 +3040,10 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
                 found = await call(token, "decision.precedents", query)
                 mine = [p for p in found["precedents"] if p["memory_key"] == key]
                 pack = await call(token, "context.pack", {"agent": "a", **query})
-                if mine and "speaker=Ben" in pack["rendered"]:
-                    return {"precedent": mine[0], "pack": pack}
+                search = await call(token, "search.query", {**query, "sections": ["memory"]})
+                hit = [h for h in search["memory"]["results"] if h["memory_key"] == key]
+                if mine and hit and "speaker=Ben" in pack["rendered"]:
+                    return {"precedent": mine[0], "pack": pack, "search": search}
                 return None
 
             found = await eventually(
@@ -3064,12 +3067,33 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
         # The pack's decision line says who said it, and links nothing of X.
         (line,) = [ln for ln in alone["pack"]["rendered"].splitlines() if key in ln]
         assert " speaker=Ben" in line and " link=" not in line, line
+        # The search hit says nothing of where it was said: no quote, nothing to count.
+        (hit,) = [h for h in alone["search"]["memory"]["results"] if h["memory_key"] == key]
+        assert hit["origin"] == "meeting" and "quote" not in hit, hit
 
-        both = await reads(person([ns_x, ns_y]))
+        reader = person([ns_x, ns_y])
+        both = await reads(reader)
         for name in ("get", "get_by_id", "precedent"):
             assert both[name]["origin"] == "meeting", both[name]
             assert both[name]["quote"]["link"] == lineage.RECORDING_LINK, both[name]["quote"]
         assert f"link={lineage.RECORDING_LINK}" in both["pack"]["rendered"], both["pack"]
+
+        async def quoted() -> dict[str, Any] | None:
+            search = await call(
+                reader,
+                "search.query",
+                {"query": "ship the export on Friday", "top_k": 5, "sections": ["memory"]},
+            )
+            hits = search["memory"]["results"]
+            return next((h["quote"] for h in hits if h["memory_key"] == key and "quote" in h), None)
+
+        quote = await eventually(quoted, max_wait=30, description="the search hit's quote")
+        assert quote is not None
+        assert (quote["source_title"], quote["link"]) == (
+            lineage.MEETING_TITLE,
+            lineage.RECORDING_LINK,
+        ), quote
+        assert quote["next"]["arguments"] == {"source_uri": uri, "namespace": ns_x}, quote
 
 
 async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learning_nothing_of_x(

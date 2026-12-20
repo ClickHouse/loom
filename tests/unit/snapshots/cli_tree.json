@@ -53911,8 +53911,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -53927,7 +53927,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (created if missing). A complete export also removes the files an earlier export wrote there that this one no longer writes",
+       "help": "Bundle directory (created if missing); without --namespace, the folder that holds one bundle per namespace. A complete export also removes the files an earlier export wrote there that this one no longer writes; a namespace no longer listed keeps its folder",
        "metavar": null
       },
       {
@@ -53942,7 +53942,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Root index title (default: namespace)",
+       "help": "Root index title (default: the namespace); needs --namespace",
        "metavar": null
       },
       {
@@ -54108,7 +54108,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -54183,8 +54183,8 @@
        "choices": null,
        "nargs": null,
        "type": null,
-       "required": true,
-       "help": "Namespace to export, or to import into",
+       "required": false,
+       "help": "Namespace to export, or to import into. Without it, export writes every memory namespace the token holds a role on (an org admin: the org's) into a folder of its name, and import reads each such folder into the namespace it names",
        "metavar": null
       },
       {
@@ -54199,7 +54199,7 @@
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "Writer agent of the imported rows (default: okf-import). Required with --prune; use one agent per bundle imported into a namespace.",
+       "help": "Write every row under this agent. Without it, each row comes back under the agent, user and session it was exported with. Required with --prune; use one agent per bundle imported into a namespace.",
        "metavar": null
       },
       {
@@ -54208,13 +54208,13 @@
        ],
        "dest": "user_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "user_id of the imported rows (default: -)",
+       "help": "With --agent: user_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54223,13 +54223,13 @@
        ],
        "dest": "session_id",
        "action": "_StoreAction",
-       "default": "-",
+       "default": null,
        "const": null,
        "choices": null,
        "nargs": null,
        "type": null,
        "required": false,
-       "help": "session_id of the imported rows (default: -)",
+       "help": "With --agent: session_id of the imported rows (default: -)",
        "metavar": null
       },
       {
@@ -54244,7 +54244,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
+       "help": "With --agent: write each concept under the session recorded in its `loom.session_id` so a key that lived under several sessions stays several rows; --session-id is the fallback for rows that had none.",
        "metavar": null
       },
       {
@@ -54349,7 +54349,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Delete the rows an earlier import wrote (this --agent and token, an okf: source_trace) whose key is no longer in the bundle. Refuses an empty bundle or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
+       "help": "Delete the rows an earlier import wrote (this --agent and token, an okf: source_trace) whose key is no longer in the bundle. Refuses an empty bundle (but not a namespace's folder imported through the folder that holds it) or one that does not match its loom.corpus_digest; a bundle its export did not mark complete is written but not pruned. With --dry-run, lists the rows it would delete.",
        "metavar": null
       }
      ]
@@ -54411,7 +54411,7 @@
        "nargs": null,
        "type": null,
        "required": true,
-       "help": "Bundle directory (contains index.md)",
+       "help": "Bundle directory (contains index.md), or a folder of them, one per namespace",
        "metavar": null
       },
       {
@@ -70373,12 +70373,12 @@
     },
     {
      "dest": "export",
-     "help": "Write a namespace's memories to a folder as Markdown files, one per memory, ready to commit to git.",
+     "help": "Write a namespace's memories, or every namespace's, to a folder as Markdown files, one per memory, ready to commit to git.",
      "metavar": "export"
     },
     {
      "dest": "import",
-     "help": "Write the memories in a folder from `loom export` into a namespace.",
+     "help": "Write the memories in a folder from `loom export` into a namespace, or each namespace's folder into its namespace.",
      "metavar": "import"
     },
     {

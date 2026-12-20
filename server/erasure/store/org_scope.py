@@ -96,6 +96,7 @@ ORG_LESS: dict[str, tuple[OrgLessClass, str]] = {
     ),
     "loom.usage_acted_credits": ("expiry", "hashes of credited write/read pairs; 3-day TTL."),
     "loom.analysis_secrets": ("deployment", "insights.query's sealed key and password."),
+    "loom.knowledge_hold_key": ("deployment", "the key held document values are keyed under."),
     "loom.assistant_service": ("deployment", "the assistant service's own configuration."),
     "loom.audit_checkpoints": ("deployment", "hash-chain checkpoints over the audit log."),
     "loom.authority_copy": ("deployment", "whether a pre-copy of the authority exists."),
@@ -184,6 +185,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
         tuple((c, "text") for c in ("user_id", "namespace", "sha256", "location")),
     ),
     Batch("loom.knowledge_reports", (("namespace", "text"), ("report_id", "text"))),
+    Batch("loom.corrections", (("namespace", "text"), ("correction_id", "text"))),
     Batch(
         "loom.knowledge_datasets",
         (

@@ -180,6 +180,7 @@ DOC_FILTER_KINDS: dict[str, Kind] = {
     "loom.document_link_targets": "doc",
     "loom.datasets": "doc",
     "loom.dataset_rows": "doc",
+    "loom.knowledge_held_items": "doc",
     "loom.discussion_turns": "doc",
     # An agent's proposed edit of a document: a held document keeps its drafts too.
     "loom.document_drafts": "doc",

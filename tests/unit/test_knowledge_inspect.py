@@ -388,9 +388,11 @@ class Stubs:
         self.answers: dict[str, Any] = {
             "document_groups": GROUPS,
             "retired_versions": 7,
+            # One chunk of the server's model holds a held value's placeholder: no vector
+            # on purpose, so it is live and neither searchable nor unembedded.
             "chunk_models": [
-                {"model": MODEL, "live": 10, "embedded": 9},
-                {"model": "embed-old", "live": 4, "embedded": 4},
+                {"model": MODEL, "live": 11, "embedded": 9, "held": 1},
+                {"model": "embed-old", "live": 4, "embedded": 4, "held": 0},
             ],
             "chunk_health": HEALTH,
             "newest_documents": NEWEST,
@@ -831,7 +833,7 @@ async def test_searchable_chunks_are_the_embedded_ones_under_the_servers_model(
     stubs: Stubs,
 ) -> None:
     c = (await ki.handle_knowledge_inspect(_inp())).chunks
-    assert (c.embedder_model, c.live, c.searchable, c.unembedded) == (MODEL, 14, 9, 1)
+    assert (c.embedder_model, c.live, c.searchable, c.unembedded) == (MODEL, 15, 9, 1)
     assert [m.model for m in c.by_model] == [MODEL, "embed-old"]
 
 

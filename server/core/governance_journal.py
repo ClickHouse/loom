@@ -193,6 +193,7 @@ _DOCUMENT_PURGE = _DOCUMENT_REMOVAL | {
     "loom.document_links",
     "loom.document_link_targets",
     "loom.document_open_marks",
+    "loom.knowledge_held_items",
     "pg:loom.document_catalog",
     "pg:loom.document_uploaders",
     "pg:loom.knowledge_deliveries",
@@ -318,6 +319,7 @@ _PATHS: dict[str, PathRule] = {
         | {
             "loom.discussion_turns",
             "loom.document_blobs",
+            "loom.knowledge_held_items",
             "pg:loom.document_catalog",
             "pg:loom.knowledge_deliveries",
         },

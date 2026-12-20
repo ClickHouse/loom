@@ -604,6 +604,8 @@ def _controls_row(*, on: bool, source_id: str = "id-weekly") -> dict[str, Any]:
         "follow_store": 0,
         "recording_links": int(on),
         "optout_reaction": "",
+        "secret_policy": "",
+        "secret_allow_patterns": [],
         "version": 1,
     }
 

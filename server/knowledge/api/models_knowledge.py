@@ -374,6 +374,8 @@ class _SearchHit(Evidence):
                 data.pop(name, None)
         if not self.glossary_name:
             data.pop("glossary_name", None)  # only a hit the glossary added carries it
+        if not self.hidden_spans:
+            data.pop("hidden_spans", None)
         return data
 
     use_guidance: UseGuidance | None = None
@@ -452,6 +454,10 @@ class _SearchHit(Evidence):
     glossary_name: str = ""
     # True when the section is unanswered questions alone, or dated notes with no decision.
     noise: bool = False
+    # The passages of the hit's document that reads leave out (comments, hidden markup,
+    # held secrets) and the tag-character runs removed from it when it was written;
+    # absent at 0.
+    hidden_spans: int = 0
     # For a chunk of a document a source wrote (a sync's copy, a worker's upload, an MCP
     # worker source's copy, a repository's file): the source and its kind, the
     # document's id at the host, how old the copy's text is at most and who uploaded it.
@@ -1347,6 +1353,8 @@ class KnowledgeGetOutput(BaseModel):
         if self.history_coverage is None:
             for name in _PAST_TIME_GET_FIELDS:
                 data.pop(name, None)
+        if not self.bidi_controls:
+            data.pop("bidi_controls", None)
         # The hold fields ride only on an answer to a namespace admin.
         return omit_none(data, ("on_hold", "hold_ids"))
 
@@ -1484,6 +1492,9 @@ class KnowledgeGetOutput(BaseModel):
     # The passages present in `content` that the original hid (hidden slides and sheets,
     # and every one with include_hidden), offsets into `content`.
     hidden_passages: list[HiddenPassageOut] = Field(default_factory=list)
+    # The bidirectional control characters `content` holds, kept as written: they can
+    # make text read in another order than it is stored. Absent at 0.
+    bidi_controls: int = 0
     # The document's meeting or chat fields: kind, topic, participants, links, time
     # precision and, with include_turns, a page of turns; null for any other document, on
     # a read at a past time, and when its turn map could not be read on a read without

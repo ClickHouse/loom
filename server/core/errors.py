@@ -171,6 +171,32 @@ class BadConfigError(ValidationError):
     status_code = 422
 
 
+class SecretRefusedError(ValidationError):
+    """422 — a document write's text holds a credential-shaped value and the secret
+    policy that applies to it (its source's, else `knowledge_secret_policy_default`) is
+    `refuse`; nothing was stored. `detail.kinds` names the detector kinds, never the
+    values; a `knowledge.bulk_add` names the entry at fault in `entry`, and refuses the
+    whole call. Remove the value, or ask a namespace admin to change the source's policy,
+    or an operator to change `knowledge_secret_policy_default` for a write with no source.
+    A source worker's put answers VALIDATION_FAILED with `reason` `secret_refused` and the
+    same `kinds` instead: every worker build counts that code against the one document
+    and goes on past it."""
+
+    code = "SECRET_REFUSED"
+    status_code = 422
+
+    def __init__(self, *, kinds: Sequence[str], entry: int | None = None) -> None:
+        super().__init__(
+            "The text holds a credential-shaped value and the secret policy refuses it; "
+            "remove the value, or ask a namespace admin to change the source's secret policy, "
+            "or an operator to change knowledge_secret_policy_default for a write with no "
+            "source.",
+            reason="secret_refused",
+            kinds=sorted(set(kinds)),
+            **({"entry": entry} if entry is not None else {}),
+        )
+
+
 class RuleUncheckableError(ValidationError):
     """422 — a `participant` exclusion rule on a source whose credential cannot read
     participants: the message names the missing read scope (`missing_scope`). Add the
@@ -1347,6 +1373,9 @@ class OverloadedError(LoomServerError):
     ended before it was stored (`retry_after_s` 1; nothing was stored); an `org.issuers.set`
     naming required claim conditions while a live replica runs a build that does not enforce
     them (`reason: "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
+    `knowledge.source.update` with `secret_policy` or `secret_allow_patterns` while a live
+    replica runs a build that does not screen documents (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
@@ -1368,7 +1397,10 @@ class OverloadedError(LoomServerError):
     `retry_after_s` 60; nothing was written); a `cost.summary` grouped by `idp_group` under
     the Postgres authority while the process's `cost_group_reads_max_concurrent` slots for
     such reads stayed busy past the op's budget (`reason: "group_reads_busy"`,
-    `retry_after_s` 1).
+    `retry_after_s` 1); a document write whose text the secret screen's detector failed on
+    while a live replica runs a build that cannot read a held passage (`reason:
+    "screen_failed"`, `retry_after_s` 30; nothing was written: once every replica can, the
+    retry holds the text).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 
@@ -1389,7 +1421,9 @@ class RateLimitedError(LoomServerError):
     memory vector scans, knowledge.grep calls or cost.summary reads by idp_group under the
     Postgres authority, `reason: "group_reads_org_busy"`), or the assistant's share of the
     namespace's daily model cost cap is spent (`reason: "daily_cap"`, `retry_after_s`
-    3600); `retry_after_s` is the hint the SDK's retry layer honours."""
+    3600); `retry_after_s` is the hint the SDK's retry layer honours. A refusal by a token
+    bucket names the bucket in `tier`: `namespace`, `slot`, `org`, `actor`, `subject` or
+    `trust_domain`."""
 
     code = "RATE_LIMITED"
     status_code = 429

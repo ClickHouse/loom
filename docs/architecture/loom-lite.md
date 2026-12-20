@@ -9,8 +9,8 @@ Loom Lite is the Loom server with its ClickHouse engine running inside the serve
 process, through chDB, instead of on a ClickHouse server. It is for one user on one
 machine: memory shared by every coding-agent session, a code index of their own
 repositories, and the dashboard, with no Docker and no database to run. A team runs the
-full server. A git repository can carry one namespace's memory from Lite to another
-machine ([export memory to Markdown](../features/integrations/okf.md#carry-memory-to-another-machine)).
+full server. A git repository can hold its memory and restore it on another machine
+([keep memory in a git repository](../features/integrations/okf.md#keep-memory-in-a-git-repository)).
 
 `loom lite` starts it, and the `clickhouse-loom-lite` package installs it with
 everything it runs. That package is published once the chdb-core release it pins

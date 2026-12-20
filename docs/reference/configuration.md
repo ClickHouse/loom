@@ -1148,6 +1148,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_WINDOW_TOKENS_CJK` | `int` | `400` | live | Tokens in one window of text whose letters are 30% or more Chinese, Japanese or Korean, context included; at most the embedder's limit less 10%. |
 | `LOOM_KNOWLEDGE_WINDOW_STRIDE_SHARE` | `float` | `0.82` | live | Share of a window's length from its start to the next window's start: 1.0 leaves no overlap, 0.82 overlaps by 18%. |
 | `LOOM_KNOWLEDGE_ORPHAN_CHUNK_MIN_AGE_SECONDS` | `int` | `3600` |  | Seconds a no-row source's chunks must have aged before a delete retires them (a first write's are younger); never less than an ingest pass plus 5 minutes of clock skew. |
+| `LOOM_KNOWLEDGE_SECRET_POLICY_DEFAULT` | `'redact' \| 'hold' \| 'refuse'` | `'redact'` | live | What a document write does with a credential-shaped value in its text when its source sets no secret policy: redact masks it, hold seals it apart and leaves a placeholder that agent reads never serve, refuse stores no such document. |
 
 ### Server-side ingestion (knowledge.upload, knowledge.ingest)
 

@@ -48,6 +48,8 @@ SEALED: tuple[tuple[str, str, tuple[str, ...], str, str], ...] = (
         "",
     ),
     ("loom.analysis_secrets", "sealed", (), "analysis.secrets", ""),
+    ("loom.knowledge_hold_key", "sealed", (), "knowledge.hold_key", ""),
+    ("loom.knowledge_held_items", "sealed_span", (), "knowledge.held_span", ""),
     ("loom.assistant_service", "sealed", (), "assistant.service", ""),
     # A live session's identity-provider refresh token. Sign-in state's sealed copies (a
     # code, a device grant, an approval or link in flight, in Keeper or under the Postgres
@@ -114,6 +116,8 @@ _KEYS = {
     "loom.oauth_state": ("record_type", "id"),
     "loom.analysis_secrets": ("id",),
     "loom.assistant_service": ("id",),
+    "loom.knowledge_hold_key": ("id",),
+    "loom.knowledge_held_items": ("org", "namespace", "source_uri", "match_hmac"),
 }
 
 
@@ -135,8 +139,23 @@ async def _assistant_lease(ch: Any) -> AsyncIterator[None]:
             yield
 
 
-# The rows a boot writes under a cluster lease, which the reseal takes too.
-_LEASED = {"loom.analysis_secrets": _analysis_lease, "loom.assistant_service": _assistant_lease}
+@contextlib.asynccontextmanager
+async def _hold_key_lease(ch: Any) -> AsyncIterator[None]:
+    from server.core import leases
+    from server.core.ch import statement_timeout
+
+    # The first write that holds a value draws the key under this lease.
+    async with leases.cluster_lease("knowledge.hold_key", ttl_s=60, wait_s=120, ch=ch):
+        with statement_timeout(leases.statement_bound(60)):
+            yield
+
+
+# The rows a boot or a first write writes under a cluster lease, which the reseal takes too.
+_LEASED = {
+    "loom.analysis_secrets": _analysis_lease,
+    "loom.assistant_service": _assistant_lease,
+    "loom.knowledge_hold_key": _hold_key_lease,
+}
 
 
 class NotTheRoot(RuntimeError):
