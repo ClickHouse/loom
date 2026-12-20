@@ -84,14 +84,14 @@ export's markers. Such a map has no participants, so only a name finds the perso
 
 Each namespace's `unchecked` lines name a source and a count, per reason:
 
-| Reason                      | Means                                                                                                                                              |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope. |
-| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.            |
-| `names_only`                | Meet exports, which carry names only.                                                                                                              |
-| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                    |
-| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                |
-| `mirrored_source`           | A Google Drive source shared per file. Its documents live in the namespace's mirror, which no read of this op opens; the line has no count.        |
+| Reason                      | Means                                                                                                                                                                                                 |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_participant_emails`     | Transcripts whose participant list holds no email: an email cannot find the person there. The hint says when the app lacks the participants scope.                                                    |
+| `no_participants_stored`    | Transcripts with no participant list at all: no map yet, none kept, or a Zoom app without the participants scope, which the hint names.                                                               |
+| `names_only`                | Meet exports, which carry names only.                                                                                                                                                                 |
+| `slack_email_scope_missing` | Slack documents of a workspace whose token may not read emails.                                                                                                                                       |
+| `slack_unreachable`         | Slack documents of a workspace that did not answer.                                                                                                                                                   |
+| `mirrored_source`           | A Google Drive source shared per file, or a source assigned to a worker with `access: mirrored`. Its documents live in the namespace's mirror, which no read of this op opens; the line has no count. |
 
 When nothing matched and something could not be checked, `leads_with_unchecked` is true
 and every surface shows the lines before the empty result. Name suggestions come from the

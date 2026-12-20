@@ -3982,6 +3982,11 @@ settings:
   # seconds; missing or older evidence admits nobody. [restart]
   # knowledge_source_acl_stale_seconds: 3600
 
+  # Most seconds a source assigned to a worker with mirrored access may trust a copy's
+  # access list after the worker read it. A larger permission_lag_bound_s is refused,
+  # and one stored before this was lowered is read as this value. [live]
+  # knowledge_source_permission_lag_max_seconds: 604800
+
   # Maximum team and member rows read for one project's complete permission list. A
   # larger list refuses publication rather than granting from a partial page. [restart]
   # knowledge_source_acl_max_entries: 10000

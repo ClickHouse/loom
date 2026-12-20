@@ -3286,6 +3286,19 @@ async def _commit_bulk_rows(b: _Bulk, pending: list[_BulkStored]) -> None:
             b.outcomes[moved.source_uri] = _entry_settled(moved.source_uri, settled)
 
 
+def _refuse_access_lists(entries: Sequence[Any]) -> None:
+    """Refuse the whole call, before any read, for an entry that carries an access list:
+    only a mirrored source's upload stores one, and a bulk write names no source."""
+    for i, entry in enumerate(entries):
+        if entry.access is not None:
+            raise ValidationError(
+                f"entries[{i}].access: a bulk write names no source, and only an upload "
+                "to a mirrored source stores an access list",
+                field="source",
+                reason="access_needs_source",
+            )
+
+
 async def handle_knowledge_bulk_add(
     input: KnowledgeBulkAddInput,
 ) -> KnowledgeBulkAddOutput:
@@ -3298,6 +3311,7 @@ async def handle_knowledge_bulk_add(
     others proceed. The entries written are stored under their sources' claims, held
     together (`_store_bulk_under_claim`); every entry answers its outcome."""
     # not served: a write's prior row; the write serves no text
+    _refuse_access_lists(input.entries)
     stamp = authorship(input)
     uris = [e.source_uri for e in input.entries]
     _refuse_repeated(uris)

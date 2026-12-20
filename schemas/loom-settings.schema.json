@@ -4422,6 +4422,13 @@
           "type": "integer",
           "description": "Days a followed Slack channel may wait for its notice before ops.incidents names its source and the Slack follow gauge's notice_overdue check rises above 0."
         },
+        "knowledge_source_permission_lag_max_seconds": {
+          "default": 604800,
+          "maximum": 604800,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Most seconds a source assigned to a worker with mirrored access may trust a copy's access list after the worker read it. A larger permission_lag_bound_s is refused, and one stored before this was lowered is read as this value."
+        },
         "knowledge_source_probe_timeout_s": {
           "default": 20.0,
           "exclusiveMinimum": 0,

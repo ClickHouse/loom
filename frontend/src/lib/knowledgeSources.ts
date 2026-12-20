@@ -3834,10 +3834,21 @@ export interface AssignmentDraft {
   changedSince: boolean;
   maxDocuments: string;
   paused: boolean;
+  /** Who reads the copies: every reader of the namespace, or each copy's own list. */
+  access: "namespace" | "mirrored";
+  /** How long a mirrored copy's list is trusted, in `trustUnit`; "" for the default. */
+  trust: string;
+  trustUnit: "hours" | "minutes";
+}
+
+/** Seconds in words, as a whole number of hours, else of minutes. */
+export function durationWords(seconds: number): string {
+  const unit = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+  return seconds % 3600 === 0 ? unit(seconds / 3600, "hour") : unit(Math.round(seconds / 60), "minute");
 }
 
 /** An untyped assignment: documents named one by one, the server's default document
- *  limit, not paused. */
+ *  limit, not paused, read by every reader of the namespace. */
 export function emptyAssignmentDraft(): AssignmentDraft {
   return {
     workerSubject: "",
@@ -3851,6 +3862,9 @@ export function emptyAssignmentDraft(): AssignmentDraft {
     changedSince: false,
     maxDocuments: "2000",
     paused: false,
+    access: "namespace",
+    trust: "",
+    trustUnit: "hours",
   };
 }
 
@@ -3888,6 +3902,18 @@ export const ASSIGN_WORDS = {
   changedSinceNote: "Each pass asks the container only for what changed since the last pass.",
   paused: "Start paused",
   pausedNote: "Nothing is imported until the source is resumed from its row.",
+  whoReads: "Who reads",
+  everyone: "Everyone in this namespace",
+  listedPeople: "Only the people each document's list names",
+  needsFleet: "Needs every replica on this release",
+  trust: "Trust each list for",
+  trustUnit: "Unit",
+  hours: "Hours",
+  minutes: "Minutes",
+  trustWrong: "Enter a whole number from 1, or leave it empty.",
+  limitsLater: "Limits show when you review",
+  limits: (floor: number, ceiling: number, fallback: number) =>
+    `Between ${durationWords(floor)} and ${durationWords(ceiling)} on this deployment; ${durationWords(fallback)} when left empty`,
   ofThePeople: (title: string) => `Of the people who can see ${title}:`,
   named: (count: number, listed: boolean) =>
     listed
