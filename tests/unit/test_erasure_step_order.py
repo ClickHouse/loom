@@ -742,7 +742,6 @@ USER_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
             (D, "loom.instance_transfer_orgs"),
         ),
     ),
-    ("authority_copy.forget", ()),
 ]
 
 
@@ -772,15 +771,18 @@ def _claims(
 
 
 PEOPLE = "document_people.scrub"
+COPY = "authority_copy.forget"
 
 
 async def test_user_saga_trace(run: Any) -> None:
     """The user's name on others' documents, as `<erased>`, is rewritten after the last
-    backend's step and before the record of held documents."""
+    backend's step, and the removal from a pre-copy follows it, before the record of
+    held documents."""
     assert await run("user_id", "alice") == [
         *USER_TRACE,
         *[(b, _SILENT) for b in USER_BACKENDS],
         (PEOPLE, ((U, "loom.documents"),)),
+        (COPY, _SILENT),  # no pre-copy exists
         # no namespace of the fakes is held, so the step records no wait
         ("erasure_hold_waits.record", _SILENT),
         ("verify.residue", _SILENT),
@@ -789,13 +791,14 @@ async def test_user_saga_trace(run: Any) -> None:
 
 
 @pytest.mark.parametrize("postgres", [False, True])
-async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_other_step(
+async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_step_but_a_pre_copys_removal(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """Fails when `document_people.scrub` is not the last Loom step of a user saga under
-    either authority, or when the saga runs it anywhere but right after the last
-    backend's step and right before the record of held documents: the step fails while
-    a name is still stored, so only the two steps that must follow it stand behind it."""
+    """Fails when a step of a user saga other than the removal from a pre-copy, which
+    only a ClickHouse-authority saga runs, follows `document_people.scrub`, or when the
+    saga runs the rewrite anywhere but right after the last backend's step: the step
+    fails while a name is still stored, so only the steps that must follow it stand
+    behind it, the copy's removal, the record of held documents and the census."""
     from types import SimpleNamespace
 
     from server.core import pg
@@ -814,14 +817,16 @@ async def test_a_user_saga_rewrites_the_users_name_on_documents_after_every_othe
     monkeypatch.setattr(saga, "_do_step", recorded)
     monkeypatch.setattr("server.core.namespace_write_marks.bump", noop)
     names = [name for name, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
-    assert names[-1] == PEOPLE and names.count(PEOPLE) == 1
+    copy = [] if postgres else [COPY]
+    assert names[names.index(PEOPLE) :] == [PEOPLE, *copy] and names.count(PEOPLE) == 1
     assert PEOPLE in saga_steps.DOCUMENT_STEPS  # a legal hold's release leg runs it
     assert PEOPLE not in [name for name, _ in saga_steps.NAMESPACE_STEPS]
     await saga._saga_user_id("o", "alice", completed=set(), row={})
     assert calls == [
-        *names[:-1],
+        *names[: names.index(PEOPLE)],
         *USER_BACKENDS,
         PEOPLE,
+        *copy,
         "erasure_hold_waits.record",
         "verify.residue",
     ]

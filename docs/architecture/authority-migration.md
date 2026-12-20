@@ -322,7 +322,10 @@ erasure's scope, after it deletes them (`server/erasure/app/hold_waits.py`). A u
 erasure touches the namespaces of the user's rows and of any writer's document heads that
 name the user in a people column, and its census counts both in the copy, leaving out the
 documents a legal hold keeps, as it does in ClickHouse, and the names kept in base64
-(below). Refusals stay, as an erasure under the Postgres authority keeps them. An org's
+(below). It runs the step after its external backends and its rewrite of that name, by
+which the copy finds a head: an attempt that stops before the step leaves the copy as it
+was, and the next attempt reaches it. Refusals stay, as an erasure under the Postgres
+authority keeps them. An org's
 deletion (the `org_delete` worker), once ClickHouse holds none of the org's rows, deletes
 all of them from the copy, its refusals first, then marks all its mover rows, in
 transactions of at most `LOOM_ORG_DELETE_BATCH_ROWS` rows walked in primary-key order, each
@@ -440,7 +443,10 @@ before anything irreversible.
 
 A document head is `pg_documents.encode_row` over the `loom.documents FINAL` row, with the
 version, revision, deleted flag (`superseded_at` set) and user a commit writes, and
-`committed_at` from the version's time. It records no chunks: `chunks_revision` and
+`committed_at` from the version's time. Its `first_committed_at` is the time of the copy,
+not of the document's first version
+([knowledge documents](storage-authority.md#knowledge-documents)). It records no chunks:
+`chunks_revision` and
 `chunks_version` stay NULL, and serving judges such a head by its revision alone ([knowledge
 search](storage-authority.md#knowledge-search)). That is a lasting state, "a migrated head,
 until its next write that inserts chunks", not one a later build repairs. It differs from
@@ -472,8 +478,9 @@ another writer's documents without deleting them; the copy's removal takes their
 and the next pass copies them with the blank name. A copied head keeps a name Postgres
 cannot store in base64, where no spelling matches it: while one of the user's spellings is
 such a name, the removal also takes out every head holding a name in base64, and the census,
-like the Postgres authority's, does not count them. That is safe: the removal runs before
-the census, under the org's lock, and a pass after it copies ClickHouse's blank.
+like the Postgres authority's, does not count them. That is safe: the removal runs after
+the erasure's rewrite of the name and before the census, under the org's lock, and a pass
+after it copies ClickHouse's blank.
 
 A changed scope whose org or namespace holds text Postgres cannot store refuses the pass
 before any copy, naming it, and `--status` lists such scopes: leaving the scope out would

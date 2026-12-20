@@ -1243,7 +1243,8 @@ async def forget_copy_by_ns(org: str, namespace: _NS) -> int:
 async def forget_copy_by_user(org: str, user_id: str) -> int:
     """The user's namespaces out of a `loom authority migrate` pre-copy, if one exists:
     those holding a row of the user or a document head of any writer that names the user,
-    whose name `documents.tombstone` blanks in ClickHouse; counts those rows."""
+    whose name `document_people.scrub` rewrites in ClickHouse before this runs; counts
+    those rows."""
     from server.core import authority_copy
 
     if (copy := await authority_copy.marker()) is None:
@@ -1526,15 +1527,16 @@ USER_STEPS: tuple[UserStep, ...] = (
     # row back, and the user's later calls write a new one.
     ("subject_last_seen.delete", memory_steps.delete_last_seen_by_user),
     *_LATE_STEPS_USER,
-    # After every step that removes memory content: the pre-copy's next pass copies the
-    # user's namespaces again from what they left.
-    ("authority_copy.forget", forget_copy_by_user),
-    # Last, and the saga runs it after the external backends too: it fails while a read
-    # after its last rewrite still finds a name, so only the record of held documents
-    # and the census stand behind it. Every run of the saga runs it, whatever the
-    # checkpoint holds: a name stored after a checkpointed rewrite is counted under
-    # `documents.tombstone`, which rewrites none.
+    # The saga runs it after the external backends too: it fails while a read after its
+    # last rewrite still finds a name, so only the removal from a pre-copy, the record
+    # of held documents and the census stand behind it. Every run of the saga runs it,
+    # whatever the checkpoint holds: a name stored after a checkpointed rewrite is
+    # counted under `documents.tombstone`, which rewrites none.
     (DOCUMENT_PEOPLE_STEP, _step_scrub_document_people_by_user),
+    # Last, after every step that removes memory content and after the rewrite of the
+    # user's name, which changes rows the copy holds: the pre-copy's next pass copies
+    # the user's namespaces again from what they left.
+    ("authority_copy.forget", forget_copy_by_user),
 )
 
 # The loom-side steps of a namespace erasure over (org, namespace or list), in

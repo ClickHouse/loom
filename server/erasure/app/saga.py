@@ -1053,6 +1053,8 @@ async def _saga_user_id(
 
     steps = dict(authority_steps(USER_STEPS))
     people = steps.pop(DOCUMENT_PEOPLE_STEP)  # held back: run after the backends
+    # Held back behind the rewrite; a ClickHouse-authority saga's step alone.
+    copy = steps.pop("authority_copy.forget", None)
     for name, fn in steps.items():
         if name in DOCUMENT_STEPS and name != "chunk_vectors.drop":
             await _step(name, _beside_holds_by_user, fn, org, user_id)
@@ -1073,8 +1075,13 @@ async def _saga_user_id(
         )
     # The user's name on other writers' documents, after the deletes and the external
     # backends and before the record of held documents and the census: the step fails
-    # while a name is still stored, and no delete waits behind it.
+    # while a name is still stored, and no delete of a store that serves waits behind it.
     await _step(DOCUMENT_PEOPLE_STEP, _beside_holds_by_user, people, org, user_id)
+    # The user's namespaces out of a pre-copy, after the rewrite: a pass that copies
+    # between the two then copies the rewritten name. A run that stops before this
+    # leaves the copy, which serves no read, as it was, and the next run reaches it.
+    if copy is not None:
+        await _step("authority_copy.forget", copy, org, user_id)
     # The held documents the steps skipped, kept until their holds are released.
     await _step(
         HOLD_WAITS_STEP,

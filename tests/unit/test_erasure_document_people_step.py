@@ -26,6 +26,7 @@ from tests.unit.clock_fake import ManualClock
 
 ORG = "acme"
 STEP = "document_people.scrub"  # stored in the ledger's `steps_completed`
+COPY = "authority_copy.forget"  # the removal from a pre-copy, which follows the rewrite
 A, B = ("docs", "kb://a.md"), ("team", "kb://b.md")
 WAIT_S = SOURCE_CLAIM_S + saga_steps._CLAIM_MARGIN_S
 
@@ -410,10 +411,12 @@ def _saga_over(monkeypatch: pytest.MonkeyPatch, *, postgres: bool) -> list[str]:
 async def test_a_name_that_stays_fails_the_saga_after_every_other_step_and_backend(
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
-    """Fails when a name still found after the last rewrite stops a user erasure with
-    another Loom step or an external backend's step not run, or when the record of held
-    documents or the census runs after it: the rewrite fails while a name is still
-    stored, so only the two steps that must follow it stand behind it."""
+    """Fails when a name still found after the last rewrite stops a user erasure with an
+    external backend's step not run, or another Loom step but the removal from a
+    pre-copy, which follows the rewrite because the copy finds a head by the name, or
+    when that removal, the record of held documents or the census runs after it: the
+    rewrite fails while a name is still stored, so only the steps that must follow it
+    stand behind it."""
     stores = _Stores(monkeypatch)
     stores.found = [[A]] * (saga_steps._PEOPLE_PASSES + 1)
     ran = _saga_over(monkeypatch, postgres=postgres)
@@ -423,8 +426,10 @@ async def test_a_name_that_stays_fails_the_saga_after_every_other_step_and_backe
     assert failed.value.step == STEP and isinstance(failed.value.cause, StepClaimBusy)
     assert str(failed.value).startswith(f"{STEP}: BACKEND_UNAVAILABLE: documents still name")
     assert not saga._gives_back_attempt(failed.value)  # the attempt counts
-    others = [n for n, _ in saga_steps.authority_steps(saga_steps.USER_STEPS) if n != STEP]
+    names = [n for n, _ in saga_steps.authority_steps(saga_steps.USER_STEPS)]
+    others = [n for n in names if n not in (STEP, COPY)]
     assert ("pg_knowledge.delete" in others) == postgres
+    assert (COPY in names) != postgres  # a ClickHouse-authority saga's step alone
     assert ran == [*others, "langfuse.delete_user", "clickstack.delete_user", STEP]
     assert completed == set(ran[:-1])  # every step that ran but the rewrite
     principal = {
@@ -441,13 +446,20 @@ async def test_with_no_name_left_the_rewrite_runs_between_the_backends_and_the_r
     monkeypatch: pytest.MonkeyPatch, postgres: bool
 ) -> None:
     """Fails when the saga runs the rewrite anywhere but right after the last backend's
-    step and right before the record of held documents, or when a run that finds no name
-    reads the names more than once or waits for a write."""
+    step, when anything but the removal from a pre-copy stands between it and the record
+    of held documents, or when a run that finds no name reads the names more than once or
+    waits for a write."""
     stores = _Stores(monkeypatch)
     ran = _saga_over(monkeypatch, postgres=postgres)
     await saga._saga_user_id("o", "alice", completed=set(), row={})
+    copy = [] if postgres else [COPY]
     at = ran.index(STEP)
-    assert ran[at - 1 : at + 2] == ["clickstack.delete_user", STEP, "erasure_hold_waits.record"]
+    assert ran[at - 1 : at + 2 + len(copy)] == [
+        "clickstack.delete_user",
+        STEP,
+        *copy,
+        "erasure_hold_waits.record",
+    ]
     assert stores.log == ["read"] and stores.clock.sleeps == []
 
 
