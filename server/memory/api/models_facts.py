@@ -210,13 +210,13 @@ class FactsTraverseInput(BaseModel):
     max_nodes: int = Field(default=400, ge=1, le=5000)
     # Only edges valid at this time; `None` keeps the edges still valid now.
     as_of: datetime | None = None
-    # Walk the TYPED graph (loom.entity_triples: subject -relation-> object,
-    # with provenance in entity_triple_memories) instead of the co-occurrence
-    # table. `relations` restricts the walk to those labels (canonical,
-    # lower_snake); `labeled=True` walks every typed edge. Either switches
-    # the edge set; each returned node then carries `via_relation`, the label
-    # of the edge that reached it, and `via_direction` ("out" = seed side is
-    # the subject, "in" = seed side is the object). Default off: the
+    # Walk only these labels (canonical, lower_snake) of the TYPED graph
+    # (loom.entity_triples: subject -relation-> object) instead of the co-occurrence
+    # table; a blank entry is ignored, so a list of only blanks walks as no list does.
+    # Each edge's provenance is in entity_triple_memories, and `labeled=True` walks every
+    # typed edge. Either switches the edge set; each returned node then carries
+    # `via_relation`, the label of the edge that reached it, and `via_direction` ("out" =
+    # seed side is the subject, "in" = seed side is the object). Default off: the
     # co-occurrence walk.
     relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge a live memory states (see `relations` above); False
@@ -334,10 +334,11 @@ class FactsPathInput(BaseModel):
     min_co_occur: int = Field(default=1, ge=1)
     # Only edges valid at this time; `None` keeps the edges still valid now.
     as_of: datetime | None = None
-    # Typed graph (loom.entity_triples) instead of co-occurrence: `relations`
-    # restricts to those labels, `labeled=True` walks every typed edge. Each
-    # returned edge then carries `relation` and `direction` ("out" = entity_a
-    # is the subject). Same switch, same meaning as facts.traverse.
+    # Typed graph (loom.entity_triples) instead of co-occurrence: `relations` restricts
+    # to those labels and ignores a blank entry, so a list of only blanks searches as no
+    # list does; `labeled=True` walks every typed edge. Each returned edge then carries
+    # `relation` and `direction` ("out" = entity_a is the subject). Same switch, same
+    # meaning as facts.traverse.
     relations: Relations = Field(default_factory=list, max_length=20)
     # True walks every typed edge (see `relations` above); False walks co-occurrence.
     labeled: bool = False
