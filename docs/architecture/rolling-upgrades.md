@@ -11508,8 +11508,16 @@ in ClickHouse as before.
      list, and N's `registry_row` carries the stored list on every other write. N-1 ignores
      the new fields and `dry_run` and names them in `ignored_args`, so `loom namespace set`
      sends a dry run with the previewed fields alone and the stored owner and tags, which
-     N-1 writes back unchanged. The new sync block reason `optout_unreadable` is dropped
-     from N-1's stored `blocked` list by `merge_blocked`, which keeps the reasons it knows.
+     N-1 writes back unchanged. N-1 answers 422 to a `collection.settings_set` that sends
+     no archive field. `APPLIED_FIELDS` names both lists and `dry_run` on both ops, told
+     by `ignored_args` alone, so the SDKs raise their not-applied error on N-1's answer to
+     any of them, a dry run N-1 wrote included, and `loom namespace set` prints the
+     not-applied line and exits 1 (`tests/unit/test_sdk_not_applied.py`).
+     `attribution_preview` proves nothing: N answers it null for empty lists, which change
+     nothing, and `loom namespace set` refuses an empty list. A `dry_run: false` raises
+     the error on N-1 too, so the command's confirmed write leaves `dry_run` out. The new
+     sync block reason `optout_unreadable` is dropped from N-1's stored `blocked` list by
+     `merge_blocked`, which keeps the reasons it knows.
      `MATCHING_BY_HASH`'s new `kind` parameter defaults to every kind. A rollback leaves
      the column, which N-1 does not serve; after it, an N-1 `namespace.register` resets a
      list set while N served, which is set again once N serves, and the rewrite of the
@@ -11675,7 +11683,21 @@ in ClickHouse as before.
      fields of N-1's ops, and with `source_worker/tests/test_sync_budget.py` checks both
      directions; the mixed-version gate does not check this rule.
 
-557. **In `login@host:path` the digits after the `:` are a part of the path** (no
+557. **`policy.check` says whether any call to an operation is judged, and a rule's
+     answer names the actions that judge none** (`judged` on `policy.check`;
+     `unjudged_actions` on the rule in the answers of `policy.set` and `policy.list`; no
+     migration, no stored form): N answers `judged: false` with `decision: "allow"` and
+     `would_enforce: false` for an operation no call to which a namespace's rules judge,
+     and its rule answers carry `unjudged_actions`. Both fields are defaulted, `judged` to
+     `true` and `unjudged_actions` to an empty list: a reader takes an answer without
+     `judged` as a judged one and a rule without `unjudged_actions` as one with none, as
+     N's dashboard does, and a reader that knows neither field ignores both. No stored
+     rule changes and no call is judged differently, so a rollback leaves nothing behind.
+     `tests/unit/test_policy_check_unjudged_ops.py` and
+     `frontend/src/views/admin/Policies.test.tsx` check N's side; the mixed-version gate
+     does not check this rule.
+
+558. **In `login@host:path` the digits after the `:` are a part of the path** (no
      migration, no stored form): N reduces a remote or a reference written
      `login@host:path`, with no scheme and no `:` in its login, without reading a port,
      so `git@host:1234/name.git` names `host/1234/name` and the id of that text, as
@@ -11736,7 +11758,7 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-558. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
+559. **A host in brackets, a login that holds an `@` and a remote-helper prefix reduce
      to the host, owner and name git reads** (no migration, no stored form): N reads
      three forms of a remote or a reference as git reads them. A host written in
      brackets is one part of the reduction, with the `:` it holds:
@@ -11790,7 +11812,7 @@ in ClickHouse as before.
      side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 
-559. **A path on the machine names no repository** (no migration, no stored form): N
+560. **A path on the machine names no repository** (no migration, no stored form): N
      derives no `host/owner/name`, no id and no name from a repository reference that
      is a path on the machine, or whose reduction holds a `\` in a part. A path on the
      machine starts, after any remote-helper prefix, with `/`, `~/`, `./`, `../`,
@@ -11840,7 +11862,7 @@ in ClickHouse as before.
      `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the plugins; the
      mixed-version gate does not check this rule.
 
-560. **A percent-encoded `@`, `?` or `#` names no repository** (no migration, no
+561. **A percent-encoded `@`, `?` or `#` names no repository** (no migration, no
      stored form): N derives no `host/owner/name`, no id and no name from a repository
      reference whose reduction holds `%40`, `%3F` or `%23`, with hex digits in either
      case, in any part, the first three or one past them: the escape is ruled as the
@@ -11895,7 +11917,7 @@ in ClickHouse as before.
      N's side, and `integrations/claude-code-plugin/tests/repo-identity.test.mjs` the
      plugins; the mixed-version gate does not check this rule.
 
-561. **A registry entry over a path on the machine has the id of its name** (no
+562. **A registry entry over a path on the machine has the id of its name** (no
      migration, no stored form): N derives the id, the `repo:<id>` tag and the
      `host/owner/name` of a registry entry whose remote is a path on the machine (a path
      or a `file` URL, after any remote-helper prefix, as the rule "A path on the machine

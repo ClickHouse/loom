@@ -9611,6 +9611,15 @@ export interface KnowledgeSearchInput {
 }
 
 export interface SearchHit {
+  ref?: string;
+  created_at?: string | null;
+  authority?: "primary" | "authoritative" | "corroborating" | "unrated";
+  evidence?: "discovery" | "complete" | "partial";
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title">;
+  text_range?: TextRange | null;
+  rerank_score?: number | null;
+  ranked_by?: string | null;
+  next?: NextCall | null;
   use_guidance?: UseGuidance | null;
   source_uri: string;
   chunk_idx: number;
@@ -9663,8 +9672,16 @@ export interface SearchHit {
   hidden?: string;
 }
 
+export interface TextRange {
+  char_start: number;
+  char_end: number;
+  line_start?: number | null;
+  line_end?: number | null;
+}
+
 export interface SyncedFrom {
   name?: string;
+  kind?: string;
   document_id?: string;
   synced_at?: string;
   uploaded_by?: string;
@@ -10981,7 +10998,7 @@ export interface KnowledgeSourceWorkerClaimInput {
   readers: string[];
   /** The SHA-256 digests of the reader profiles this worker holds, 1-64; a source approved on another profile is not offered. */
   profile_digests: string[];
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
 }
 
@@ -11092,7 +11109,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   reader_options?: Record<string, boolean | number | string | Record<string, boolean | number | string> | null> | null;
   /** With `done`: the reader's own counts for the turn, such as Markdown fallbacks and redirects followed or refused; None keeps the last turn's. */
   reader_stats?: Record<string, number> | null;
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
   rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
@@ -11136,7 +11153,7 @@ export interface KnowledgeSourceWorkerPutInput {
   payload: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
   rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
@@ -11157,7 +11174,7 @@ export interface KnowledgeSourceWorkerRenewInput {
   name: string;
   /** The claim the turn was answered with. */
   claim: string;
-  /** The upstream calls a second the turn could use; the answer's `budget` is the share it may spend. */
+  /** The reader steps a second the turn could use; the answer's `budget` is the share it may spend. */
   budget_want_rps: number;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
   rate_limit_answers?: KnowledgeSourceWorkerRateLimitAnswer[];
@@ -11183,7 +11200,7 @@ export interface KnowledgeSourceWorkerStoredInput {
   limit?: number;
   /** The host's ids of the documents to answer the copies of, at most 500; empty for every copy of the source. */
   document_ids?: string[];
-  /** The upstream calls a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the an */
+  /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
 }
 
@@ -18644,6 +18661,7 @@ export interface PolicyCheckInput {
 }
 
 export interface PolicyCheckOutput {
+  judged?: boolean;
   decision: "allow" | "deny";
   would_enforce: boolean;
   mode: string;
@@ -18702,6 +18720,7 @@ export interface PolicyRuleOut {
   policy_id: string;
   effect: string;
   actions: string[];
+  unjudged_actions?: string[];
   condition: Record<string, unknown>;
   description: string;
   enabled: boolean;
@@ -23048,7 +23067,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"attribution_opt_out_add": "", "attribution_opt_out_remove": "", "dry_run": ""} },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "conflicts.bulk_accept", group: "conflicts", method: "bulkAccept", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
@@ -23371,7 +23390,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": ""} },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "link_suggestions": "", "preferred_namespaces": "", "protected_prefixes": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },

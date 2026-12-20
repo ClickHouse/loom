@@ -706,6 +706,7 @@
  "knowledge_gaps_max_pass_seconds": 3600,
  "knowledge_gaps_merge_similarity": 0.85,
  "knowledge_gaps_min_askers": 3,
+ "knowledge_hit_authors_max": 20,
  "knowledge_ingest_enabled": true,
  "knowledge_ingest_idle_interval_seconds": 15,
  "knowledge_ingest_interval_seconds": 2,

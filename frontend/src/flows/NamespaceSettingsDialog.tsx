@@ -30,6 +30,7 @@ import type { BudgetAlertsHandle } from "./NamespaceBudgetAlerts";
 import type { PolicyControlsHandle, ReviewPolicy } from "./NamespacePolicyControls";
 import { AnswersTab } from "./namespaceSettings/AnswersTab";
 import { GeneralTab } from "./namespaceSettings/GeneralTab";
+import type { Hold } from "./namespaceSettings/fields";
 import { GovernanceTab } from "./namespaceSettings/GovernanceTab";
 import { readOnlySections, SETTINGS_TAB_TITLE, tabsShown, type SettingsTab } from "./namespaceSettings/tabs";
 import { VectorSearchTab } from "./namespaceSettings/VectorSearchTab";
@@ -245,6 +246,26 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
     return refused;
   };
 
+  // The namespace read again after a setting row's save; the dialog shows it unless it
+  // moved on.
+  const reread = async () => {
+    const savedKey = key;
+    const next = await getNamespace({ org, namespace });
+    if (keyRef.current === savedKey) setLoaded({ key: savedKey, info: next });
+    return next;
+  };
+
+  // A setting row's save holds the lock every save here holds: namespace.register sends
+  // back every setting it read, so a save that overlapped another could undo it.
+  const hold: Hold = async (run) => {
+    setSaving(true);
+    try {
+      return await run();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const editPrefixes = (edit: PrefixEdit) =>
     saveDocumentRules((held) => {
       const next = prefixesAfter(held, edit);
@@ -312,7 +333,18 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
   const stacked = readOnlySections(subject, canManage);
   const body = (t: SettingsTab, info: NamespaceInfo) => {
     if (t === "answers") return <AnswersTab />;
-    if (t === "governance") return <GovernanceTab />;
+    if (t === "governance")
+      return (
+        <GovernanceTab
+          key={`governance:${openKey}`}
+          subject={subject}
+          info={info}
+          locked={locked}
+          reread={reread}
+          hold={hold}
+          repository={isRepo}
+        />
+      );
     if (t === "vector_search")
       return <VectorSearchTab key={`vector:${openKey}`} org={org} namespace={namespace} repository={isRepo} />;
     return (
@@ -349,6 +381,8 @@ export function NamespaceSettingsDialog({ open, onOpenChange, org, namespace, la
         saveReviewPolicy={saveReviewPolicy}
         saveDocumentRules={saveDocumentRules}
         editPrefixes={editPrefixes}
+        reread={reread}
+        hold={hold}
         onDelete={() => void onDelete()}
       />
     );

@@ -8087,6 +8087,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "tags": "card",
     },
     "code.repo.set_pr_decisions": {"read_back": "read_back"},
+    "collection.settings_set": {
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
+        "dry_run": "",
+    },
     "cost.summary": {"measures": ""},
     "decision.precedents": {"namespaces": ""},
     "decision.record": {"depends_on": "", "supersedes": ""},
@@ -8094,9 +8099,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.register": {
         "archived_down_rank_factor": "",
         "archived_on": "",
+        "attribution_opt_out_add": "",
+        "attribution_opt_out_remove": "",
         "document_auto_anchors": "document_rules",
         "document_repo": "document_rules",
         "document_review": "document_rules",
+        "dry_run": "",
         "link_suggestions": "",
         "preferred_namespaces": "",
         "protected_prefixes": "document_rules",
@@ -21388,6 +21396,15 @@ class KnowledgeSearchOutput(TypedDict, total=False):
 
 
 class SearchHit(TypedDict, total=False):
+    ref: NotRequired[str]
+    created_at: NotRequired[Optional[str]]
+    authority: NotRequired[Literal["primary", "authoritative", "corroborating", "unrated"]]
+    evidence: NotRequired[Literal["discovery", "complete", "partial"]]
+    matched_by: NotRequired[list[Literal["literal", "words", "meaning", "key", "title"]]]
+    text_range: NotRequired[Optional["TextRange"]]
+    rerank_score: NotRequired[Optional[float]]
+    ranked_by: NotRequired[Optional[str]]
+    next: NotRequired[Optional["NextCall"]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
     source_uri: Required[str]
     chunk_idx: Required[int]
@@ -21442,10 +21459,20 @@ class SearchHit(TypedDict, total=False):
     hidden: NotRequired[str]
 
 
+class TextRange(TypedDict, total=False):
+    "Where a hit's text sits in the text a default read serves of its document."
+
+    char_start: Required[int]
+    char_end: Required[int]
+    line_start: NotRequired[Optional[int]]
+    line_end: NotRequired[Optional[int]]
+
+
 class SyncedFrom(TypedDict, total=False):
-    "Where a hit's copy came from: an assigned source's upload or an MCP worker copy."
+    "Where a hit's copy came from: the source that wrote it, read once per page."
 
     name: NotRequired[str]
+    kind: NotRequired[str]
     document_id: NotRequired[str]
     synced_at: NotRequired[str]
     uploaded_by: NotRequired[str]
@@ -22772,7 +22799,7 @@ class KnowledgeSourceWorkerAttention(TypedDict, total=False):
 
 
 class KnowledgeSourceWorkerBudget(TypedDict, total=False):
-    "The share of the source's upstream budget the turn may spend: the worker sends at"
+    "The share of the source's upstream budget the turn may spend: the worker starts at"
 
     rps: Required[float]
     ends_in_s: Required[float]
@@ -33336,6 +33363,7 @@ class PolicyCheckBody(TypedDict, total=False):
 
 
 class PolicyCheckOutput(TypedDict, total=False):
+    judged: NotRequired[bool]
     decision: Required[Literal["allow", "deny"]]
     would_enforce: Required[bool]
     mode: Required[str]
@@ -33419,6 +33447,7 @@ class PolicyRuleOut(TypedDict, total=False):
     policy_id: Required[str]
     effect: Required[str]
     actions: Required[list[str]]
+    unjudged_actions: NotRequired[list[str]]
     condition: Required[dict[str, Any]]
     description: Required[str]
     enabled: Required[bool]

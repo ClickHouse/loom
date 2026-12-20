@@ -307,8 +307,10 @@ operation.
   Each card shows a mirrored source's items as its copies' access lists allow
   ([catalogue](#catalogue)).
 - `collection.settings_set` ([reference](../reference/operations/collection.md#collectionsettings_set)):
-  `loom call collection.settings_set`; over MCP, through `loom_op`. Not in the dashboard
-  yet. It sets a collection's archive ([archived sources](#archived-sources)).
+  in the dashboard, Library → a collection's menu → Settings…, on the General (archive) and
+  Governance (attribution opt-out) tabs; `loom call collection.settings_set`; over MCP,
+  through `loom_op`. It sets a collection's archive ([archived sources](#archived-sources))
+  and its [attribution opt-out](namespaces-and-sharing.md#attribution-opt-out).
 - `knowledge.source.worker.renew` ([reference](../reference/operations/knowledge.md#knowledgesourceworkerrenew)):
   the worker package calls it while a turn's reader holds a page;
   `loom call knowledge.source.worker.renew`; over MCP, through `loom_op`. Not in the
@@ -1312,18 +1314,20 @@ host's tool channel alone:
 It runs them for a service account as a process an operator deploys, over `POST /v1/{op}`:
 [a document worker as a service](../guides/document-worker-as-a-service.md).
 
-A turn paces its calls to the upstream to a share of the worker connection's
+A turn paces its reader's steps (a page of the listing, a fetch, a removal or move
+check) to a share of the worker connection's
 [upstream budget](../architecture/upstream-budgets.md#remote-holders), which every turn on
-the connection splits. Every claim lists `budget_reservations` in `server_features`. A
-claim that sends `budget_want_rps` is answered the turn's share in `budget`: `rps`
-calls a second for `ends_in_s` seconds, `paused_for_s` while the upstream asked every
-caller to wait, and `declared` when a namespace admin declared the source's rate. `put`,
-`stored` and `commit` renew the share when they send `budget_want_rps`, and
-`knowledge.source.worker.renew` (experimental) renews it between them, writing nothing
-of the turn. `put`, `commit` and `renew` may report the upstream's rate-limit answers
-the turn met in `rate_limit_answers`, which pause every caller of the connection as the
-upstream asked, and the turn's last commit releases the share. A worker that sends none
-of these fields paces as its readers do.
+the connection splits. It counts a step as one call, and a step that sends more than one
+request sends the rest at the reader's own pace. Every claim lists `budget_reservations`
+in `server_features`. A claim that sends `budget_want_rps` is answered the turn's share
+in `budget`: `rps` calls a second for `ends_in_s` seconds, `paused_for_s` while the
+upstream asked every caller to wait, and `declared` when a namespace admin declared the
+source's rate. `put`, `stored` and `commit` renew the share when they send
+`budget_want_rps`, and `knowledge.source.worker.renew` (experimental) renews it between
+them, writing nothing of the turn. `put`, `commit` and `renew` may report the upstream's
+rate-limit answers the turn met in `rate_limit_answers`, which pause every caller of the
+connection as the upstream asked, and the turn's last commit releases the share. A
+worker that sends none of these fields paces as its readers do.
 
 Inside a turn the worker subject uploads each document with
 `knowledge.source.worker.put` (experimental) and reads what Loom holds with
@@ -1744,7 +1748,7 @@ owner-only changes. A crawl source takes none, since its fetches follow its craw
 options. A source assigned to a worker subject takes it alone or beside `paused`, as
 `declared_rps` and `burst`, with `classes` naming only `default`; it is kept in the
 source's sync state, outside the assignment, and inspect shows it, and its worker paces
-its own requests to it: each turn holds a share of the worker connection's budget,
+its reader's steps to it: each turn holds a share of the worker connection's budget,
 which its exchanges renew ([turns](#turns)).
 
 The op stores `rate_budget` whole, so a call that sends `declared_rps` alone drops a stored
@@ -3526,6 +3530,14 @@ document's format. A chunk of an [ingested file](#ingesting-files) also carries 
 `block_type` and its `locator` (its lines, a key path, a PDF's pages or a deck's slides,
 a sheet and its rows), so a caller opens the passage in the source.
 
+Each hit also carries its evidence fields: a stable `ref`, when its item was created
+(`created_at`), its source's `authority`, how it matched (`matched_by`), where its text
+sits in the document a read serves (`text_range`), what ranked it (`ranked_by`,
+`rerank_score`) and the read that opens the whole document (`next`). The
+[read envelope reference](../reference/read-envelope.md#evidence-fields) lists them and
+when each is `null`. A hit of a copy a source wrote also names where it came from in
+`synced_from` (imported copies, below).
+
 In hybrid mode each leg ranks three times the page, and at least 20 hits. The vector
 leg and the exact-key leg return their hits with their text. The BM25 leg returns keys
 and scores: the text of a passage only that leg found is read once fusion has put it
@@ -3544,8 +3556,9 @@ when there were more). `turn_count` counts them, `speakers` lists each speaker a
 in the order they first speak, and `offset_text` says where the first starts ("12:34
 into the recording", "0:05 into recording 2 of 2"). Each turn's `char_start` and
 `char_end` count code points of the hit's `content`. With `narrow_spans` a hit lists the
-turns of its sentence window. A chunk that records no place in its document (one without
-a section) names no turn.
+turns of its sentence window. A chunk whose metadata records no place in its document
+(no `char_start`) names no turn. The hit's `locator.authors` names the author of each
+passage it cites ([evidence fields](../reference/read-envelope.md#evidence-fields)).
 
 The link a hit carries depends on its document: a meeting hit with no link of its own
 takes its recording's, which opens at the recording's start (`offset_text` says where to
@@ -4068,24 +4081,37 @@ the search has ranked: the statements that rank chunks read no title. A search w
 makes no such read, and a hit whose document was deleted between the two reads keeps `""`
 and `null`s.
 
-**Imported copies.** A hit of a document the worker of an
-[assigned source](#a-source-assigned-to-a-worker-subject) uploaded, or of the private
-copy an MCP worker source's turn keeps for its owner
+**Imported copies.** A hit of a document a source wrote also carries `synced_from`; every
+other hit carries `null`. A source writes the upload of an
+[assigned source](#a-source-assigned-to-a-worker-subject)'s worker, the private copy an
+MCP worker source's turn keeps for its owner
 ([stored copies](../architecture/mcp-source-worker-boundary.md#stored-copies-and-refresh)),
-also carries `synced_from`; every other hit carries `null`:
+the copy a connected or crawled source's sync keeps at its item's own address, and a
+repository's Markdown files the code index keeps ([searching a repository's
+documents](#searching-a-repositorys-documents)):
 
 | Field         | Meaning                                                                 |
 | ------------- | ----------------------------------------------------------------------- |
-| `name`        | The source's name in the hit's namespace.                               |
+| `name`        | The source's name in the hit's namespace; `repo:<id>` for a repository. |
+| `kind`        | The kind of origin (below).                                             |
 | `document_id` | The host's id of the document: the host's own read tool takes it.       |
 | `synced_at`   | How old the copy's text is at most (below); `""` when unknown.          |
-| `uploaded_by` | The worker subject that uploaded the copy; `""` for an MCP worker copy. |
+| `uploaded_by` | The worker subject that uploaded the copy; `""` for any other copy.     |
+
+| Origin                                | `kind`                                      | `synced_at`                                                                                               |
+| ------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| An assigned source's upload           | the reader its worker ran                   | The source's last verified turn.                                                                          |
+| An MCP worker source's copy           | `mcp_mapped`                                | When a turn last read that resource's text and the copy matched it.                                       |
+| A chat source's thread or channel day | `slack`                                     | The channel's last listing of its recent days for an item in them, else the channel's last finished walk. |
+| Any other source's copy               | the source's kind (`gdrive`, `notion`, ...) | The end of the source's last turn that completed with no error.                                           |
+| A repository's file                   | `repo_file`                                 | `""`: unknown.                                                                                            |
 
 The copy's title and its link at the host are the hit's own `title` and `source_link`.
 For an MCP worker copy, `document_id` is the selected resource's id, `synced_at` is when
 a turn last read that resource's text and the copy matched it (an access check reads no
 text, so it does not move it), and `uploaded_by` is `""`: the owner's worker account
-reads the copy, and no worker subject uploads it.
+reads the copy, and no worker subject uploads it. A connected source's copy names the
+host's id of the item it was read from.
 
 The copy is a snapshot: `synced_at` bounds how old its text is. For an assigned source it is
 the last time the source's connection was verified, so every copy of the source is at most
@@ -4093,14 +4119,19 @@ that old; for an MCP worker copy it is that copy's own last read that matched it
 `ingested_at` is when this copy was written. To read the document as it is now, open the
 hit's `source_link` or pass `document_id` to the host's own read tool. A removed assigned
 source's copies keep the time of its last verified turn until they are retired. Only a
-document the sync wrote gets the object: a member's own document that carries the same
-metadata keys has `null`, and no other writer's re-save changes the keys the sync recorded
-(`SOURCE_METADATA_LOCKED`). The object is filled from the page's document read above, at a
-hit whose address is a copy's (`source-doc:<source id>:…`, or for an MCP worker copy its
-mirror row at `mcp-resource:<digest>#<source id>`), and costs one read of the sources' sync
-state per namespace (an MCP worker source's is under the mirror and the source's id), and
-none when the page holds no such hit; when that state cannot be read, `synced_at` is `""`
-and the response's `degraded` lists `knowledge: synced_at_unread`.
+document the sync or the code index wrote gets the object: a member's own document that
+carries the same metadata keys has `null`, and no other writer's re-save changes the keys
+the sync recorded (`SOURCE_METADATA_LOCKED`). An address of a worker's copy
+(`source-doc:<source id>:…`, or for an MCP worker copy its mirror row at
+`mcp-resource:<digest>#<source id>`) holds only that worker's copy: any other row there has
+`null`. The object is filled from the page's document read above and costs one read of
+the sources' sync state per namespace (a mirrored source's is under the mirror and the
+source's id), and none when the page holds no such hit. A copy at its item's own address
+finds its source's id in the namespace's live sources: the read the search's coverage
+block makes, which each server process keeps for `runtime_overrides_refresh_seconds`, so
+a search that makes no coverage read (one about another time) reads them at most once per
+namespace in that time. When either read fails, `synced_at` is `""` and the response's
+`degraded` lists `knowledge: synced_at_unread`.
 
 A copy's hit also says whether its source is syncing: `use_guidance.freshness.source`
 reads `unchanged`, `not_syncing` or `unknown`, from the same sync state and with no

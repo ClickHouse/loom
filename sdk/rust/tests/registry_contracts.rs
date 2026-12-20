@@ -18446,6 +18446,11 @@ fn policy_check() {
     let value: clickhouse_loom::PolicyCheckOutput = serde_json::from_str("{\"decision\":\"allow\",\"would_enforce\":false,\"mode\":\"sample\",\"write_shaped\":false,\"determining_rules\":[],\"errors\":[],\"rules\":[],\"latency_ms\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["judged"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "policy.check:judged"
+    );
 }
 #[test]
 fn policy_decisions() {

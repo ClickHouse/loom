@@ -99,6 +99,10 @@ class Planned:
     held: int
     mirrored: bool
     attribution_hash: str
+    # The people the list gains and loses, counted on the list the change leaves: an
+    # added person already listed, or a removed one not listed, is in neither.
+    joining: int
+    leaving: int
 
 
 async def plan_change(
@@ -135,6 +139,7 @@ async def plan_change(
     heads = await speaker_documents.version_heads(org, namespace, uris)
     maps = tuple(sorted((u, heads[u]) for u in uris if u in heads and u not in held))
     mirrored = bool(await mirrors_of(org, [namespace], live_only=True))
+    listed, kept = {e.sha256 for e in current}, {e.sha256 for e in entries}
     return Planned(
         entries,
         added,
@@ -143,6 +148,8 @@ async def plan_change(
         len(held),
         mirrored,
         attribution_hash(org, namespace, added, removed, maps),
+        joining=len(kept - listed),
+        leaving=len(listed - kept),
     )
 
 
@@ -383,7 +390,7 @@ async def optout_leg(*, stop_at: float) -> LegTally:
     after = ("", "")
     while True:
         listed = await store.namespaces_with_lists(after=after)
-        states = await store.read_states([(n.org, n.namespace) for n in listed])
+        states = await store.read_leg_states([(n.org, n.namespace) for n in listed])
         now = utc_now()
         for n in listed:
             if _fresh(states.get((n.org, n.namespace)), n.digest, now):
@@ -419,7 +426,7 @@ async def _run_listed(n: store.Listed, now: datetime, *, stop_at: float) -> Tall
     """One listed namespace's rewrite, its digest and time recorded when it settled."""
     done = await rewrite_namespace(n.org, n.namespace, stop_at=stop_at, actor=ACTOR)
     if done.settled():
-        await store.write_state(n.org, n.namespace, digest=n.digest, ran_at=now)
+        await store.write_leg_state(n.org, n.namespace, digest=n.digest, ran_at=now)
     return done
 
 

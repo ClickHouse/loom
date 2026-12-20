@@ -534,7 +534,7 @@ Optional: `--config local_first=true` (or `LOOM_CODE_LOCAL_FIRST=on` in your env
 Optional: `--config prompt_pack=off` stops the code index's pointers, which a prompt gets
 where its checkout is indexed: a bug report keeps the repository's test cost, command
 conventions and command cost lines. `--config prompt_context=false` stops everything the plugin adds to a
-prompt, those lines too ([what a prompt gets](#what-a-prompt-gets)).
+prompt, those lines too, and a subagent's recall ([what a prompt gets](#what-a-prompt-gets)).
 
 Optional: `--config test_report=false` stops the plugin from adding its result-file
 option to `PYTEST_ADDOPTS` in the session's shell commands
@@ -688,7 +688,7 @@ starts neither lookup.
 | ---------------- | --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `prompt_pack`    | `LOOM_PROMPT_PACK`    | `auto`  | `auto`: where the Loom the session talks to holds the checkout's own repository in its code index, each prompt is searched there and up to three pointers (paths and line ranges) are added; where it does not, no prompt text is sent. `on`: each prompt is searched in whatever index Loom matches to the checkout. `off`: never. |
 | `prompt_recall`  | `LOOM_PROMPT_RECALL`  | `first` | `first`: the first qualifying prompt of a session is searched in memory. `on`: every qualifying prompt. With either, so is each subagent's task at its start. `off`: none, and the SessionStart primer of a new session searches memory for the project instead of listing its pinned and newest rows.                              |
-| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: the plugin adds nothing to a prompt and sends its text to no lookup, whatever the two rows above say. A bug report gets no test cost, command conventions or command cost line either.                                                                                                                                         |
+| `prompt_context` | `LOOM_PROMPT_CONTEXT` | on      | Off: the plugin adds nothing to a prompt or a subagent's start and sends their text to no lookup, whatever the two rows above say. A bug report gets no test cost, command conventions or command cost line either.                                                                                                                 |
 
 A prompt that reads as a bug report (twelve words or more, or the vocabulary
 of a failure, and no named question, slash command or prompt that

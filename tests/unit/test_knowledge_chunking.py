@@ -82,7 +82,12 @@ def test_chunk_document_sections_never_straddle_a_heading() -> None:
     assert json.dumps(electoral[0].meta, sort_keys=True)  # serialisable for chunk_metadata
     pre = [c for c in chunks if not c.section_path]
     assert pre and "Preamble" in pre[0].text
-    assert pre[0].meta == {"content_class": "prose", "tokens": pre[0].tokens}
+    assert pre[0].meta == {
+        "char_start": 0,
+        "line_start": 1,
+        "content_class": "prose",
+        "tokens": pre[0].tokens,
+    }
 
 
 def test_unstructured_text_chunks_as_one_window_plan_over_the_text() -> None:
@@ -94,7 +99,9 @@ def test_unstructured_text_chunks_as_one_window_plan_over_the_text() -> None:
         (c.char_start, c.text, c.tokens) for c in chunks
     ]
     assert [c.idx for c in chunks] == list(range(len(chunks)))
-    assert all(set(c.meta) == {"content_class", "tokens"} for c in chunks)
+    assert all(
+        set(c.meta) == {"char_start", "line_start", "content_class", "tokens"} for c in chunks
+    )
     # small text is one chunk; empty content is one empty chunk
     assert [c.text for c in chunk_document("short", spec=window_spec(64))] == ["short"]
     assert [c.text for c in chunk_document("", spec=window_spec(64))] == [""]
@@ -108,6 +115,38 @@ def test_an_empty_document_s_one_chunk_carries_its_context() -> None:
 def test_headings_only_document_keeps_one_chunk() -> None:
     chunks = chunk_document("# A\n## B\n### C\n", spec=window_spec(100))
     assert len(chunks) == 1 and chunks[0].idx == 0
+
+
+def test_a_headingless_document_s_chunks_record_their_character_and_line() -> None:
+    """Fails when a chunk of a document with no heading records no place: a hit of it
+    could then say where its text sits only by guessing."""
+    text = "".join(f"line {n} of the notes, with some words.\n" for n in range(1, 200))
+    chunks = chunk_document(text, spec=window_spec(32))
+    assert len(chunks) > 2
+    for c in chunks:
+        assert c.meta["char_start"] == c.char_start and text[c.char_start :].startswith(c.text)
+        assert c.meta["line_start"] == text.count("\n", 0, c.char_start) + 1
+        assert "section_path" not in c.meta
+
+
+def test_every_chunk_s_line_is_the_line_its_first_character_is_on() -> None:
+    """Fails when a chunk's recorded line drifts from its text over a long document, or
+    when a sectioned chunk loses its section keys for its place."""
+    lines = [
+        f"# Part {n}" if n % 500 == 1 else f"row {n}: the value is {n * 7}" for n in range(5_000)
+    ]
+    text = "\n".join(lines) + "\n"
+    chunks = chunk_document(text, spec=window_spec(256))
+    assert len(chunks) > 10
+    for c in chunks:
+        assert c.line_start == text.count("\n", 0, c.char_start) + 1
+        assert text[c.char_start :].startswith(c.text)
+        assert c.meta["line_start"] == c.line_start
+    sectioned = [c for c in chunks if c.section_path]
+    assert sectioned and all(
+        {"section_path", "section_depth", "section_idx", "char_start"} <= set(c.meta)
+        for c in sectioned
+    )
 
 
 def test_outline_lists_sections_in_document_order_with_chunk_indices() -> None:

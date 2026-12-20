@@ -820,25 +820,27 @@ source is what the sync recorded, and a search hit's `synced_from` reads it from
 A copy is `imported`, so the mining workers, which read conversation content, never
 mine it.
 
-**Pacing.** The worker calls its upstream itself, so a turn paces its calls to a share
-of the worker connection's upstream budget rather than drawing one call at a time
-([remote holders](upstream-budgets.md#remote-holders)). Every claim answer lists the
-protocol words the server serves in `server_features`, `budget_reservations` among
-them; the worker sends a budget field after its claim only to a server that lists it,
-and every claim sends `budget_want_rps`, which a server without shares ignores. A claim
-that sends it reserves the turn's share under the turn lease and answers it in `budget`.
-`stored`, `put` and `commit` renew it when they send `budget_want_rps`, and `renew`
-renews it while the reader holds a page and no other exchange is due: it proves the
-turn as `stored` does and writes nothing of it, so the next commit's `seq` is the one
+**Pacing.** The worker calls its upstream itself, so a turn paces its reader's steps,
+each a page of the listing, a fetch, or a removal or move check, to a share of the worker
+connection's upstream budget rather than drawing one request at a time. The share counts
+a step once: the few steps that send more than one request send the rest at the reader's
+own pace ([remote holders](upstream-budgets.md#remote-holders)). Every claim answer
+lists the protocol words the server serves in `server_features`, `budget_reservations`
+among them; the worker sends a budget field after its claim only to a server that lists
+it, and every claim sends `budget_want_rps`, which a server without shares ignores. A
+claim that sends it reserves the turn's share under the turn lease and answers it in
+`budget`. `stored`, `put` and `commit` renew it when they send `budget_want_rps`, and
+`renew` renews it while the reader holds a page and no other exchange is due: it proves
+the turn as `stored` does and writes nothing of it, so the next commit's `seq` is the one
 the turn expects. `put`, `commit` and `renew` may report the upstream's rate-limit
 answers the turn met (`rate_limit_answers`), which the budget learns before it answers
-the share; the worker reports a rate limit that ended its turn on the last commit, which
-releases the share. A `renew` answered 404, by a replica of the build before, or 429, by
-the poll bucket, holds the worker for one share's length or the wait asked, then it
-renews again: neither ends the turn. The worker logs one line for each turn a share
-paced, `budget: rps=<r> renewals=<n> paused=<s>s`, and never a claim or a header value. A
-reader whose upstream answers no rate limit, the table reader, paces only to a rate a
-namespace admin declared, which the share's `declared` says.
+the share; a rate limit of the upstream ends the turn, and the worker reports it on the
+last commit, which releases the share. A `renew` answered 404, by a replica of the build
+before, or 429, by the poll bucket, holds the worker for one share's length or the wait
+asked, then it renews again: neither ends the turn. The worker logs one line for each
+turn a share paced, `budget: rps=<r> renewals=<n> paused=<s>s`, and never a claim or a
+header value. A reader whose upstream answers no rate limit, the table reader, paces only
+to a rate a namespace admin declared, which the share's `declared` says.
 
 **When a source is due.** The schedule is pure
 (`server/knowledge/domain/source_worker_schedule.py`). A source is due at once when it

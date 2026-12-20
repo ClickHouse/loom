@@ -381,8 +381,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    `run.begin` records on the run it opens. The header names a session only when it is 1
    to 1,024 visible ASCII characters (`session_id_of` in `mcp_identity.py`); any other
    value is read as no header, so it opens no run.
-4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
-   in its arguments, popped before validation.
+4. **Idempotency key.** A tool whose op is not read-only and not declared `replays=False`
+   takes `_idempotency_key` (or `idempotency_key`) in its arguments, popped before
+   validation; the replay gate ignores the key on any other op.
 5. **Arguments** (`_validated_input`). The misspelled-argument refusal, then validation. A
    failure is an `isError` result with the field errors, the likely intended field for
    each unknown key, the op's arguments and an example call (`arg_feedback.py`), in which

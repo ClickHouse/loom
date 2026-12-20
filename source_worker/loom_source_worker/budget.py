@@ -1,19 +1,24 @@
 """A turn's share of its source's upstream budget, which each reader step waits for.
 
-A server that serves budget reservations lists `FEATURE` in its claim's
+A step is one call of the reader: a page of its listing, a fetch, or a removal or move
+check. A server that serves budget reservations lists `FEATURE` in its claim's
 `server_features` and answers the turn's exchanges with the share it may spend: `rps`
 upstream calls a second until `ends_in_s` after the answer, and `paused_for_s` when the
-upstream asked every caller of the credential to wait. The pacer reads those times on its
-own clock when the answer arrives, spaces the reader's steps `1 / rps` apart, never steps
+upstream asked every caller of the credential to wait. The pacer counts each step as one
+call, however many requests it sends the upstream: most send one, and a step that sends
+more sends the rest at the reader's own pace
+(docs/architecture/upstream-budgets.md#remote-holders). It reads those times on its own
+clock when the answer arrives, spaces the reader's steps `1 / rps` apart, never steps
 past the share's end without a renewal, and renews at a random point between RENEW_LOW
 and RENEW_HIGH of the share, so turns that started together do not renew together. It
-asks for WANT_FACTOR times the turn's recent send rate, WANT_FLOOR at least, so a share
+asks for WANT_FACTOR times the turn's recent step rate, WANT_FLOOR at least, so a share
 follows what the reader uses.
 
-A rate-limit answer of the upstream pauses the steps, for its Retry-After or else until
-the next renewal, and is reported on the next exchange, so every process drawing on the
-budget waits as the upstream asked. Only the rate-limit headers in HEADER_NAMES leave
-the worker, each value printable ASCII of at most VALUE_MAX characters.
+A rate-limit answer of the upstream ends the turn, so no step follows it. The turn's
+last commit reports it (`report`): the server teaches the budget before it releases the
+share, so every process drawing on the budget, and the next turn's share, waits as the
+upstream asked. Only the rate-limit headers in HEADER_NAMES leave the worker, each value
+printable ASCII of at most VALUE_MAX characters.
 
 Against a server that answers no budget the pacer is inactive: a step goes at once and
 the readers' own pacing is all there is.
@@ -28,25 +33,24 @@ import re
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from email.utils import parsedate_to_datetime
 from typing import Any, Final
 
 # The word a server lists in `server_features` when it answers a turn's share.
 FEATURE: Final = "budget_reservations"
 # Renew at this share of the time the reservation has left, drawn at random.
 RENEW_LOW, RENEW_HIGH = 0.6, 0.8  # not a setting: spreads the renewals of a fleet
-# Ask for this many times the turn's recent send rate, and at least WANT_FLOOR a second.
+# Ask for this many times the turn's recent step rate, and at least WANT_FLOOR a second.
 WANT_FACTOR = 1.2  # not a setting: a share grows while the reader uses all of it
 WANT_FLOOR = 1.0  # not a setting: what a claim asks for, before anything was sent
 WANT_MAX = 1000.0  # not a setting: the ops' bound on `budget_want_rps`
-# The window the recent send rate is measured over, in seconds.
-RATE_WINDOW_S = 60.0  # not a setting: a few renewals' worth of sends
+# The window the recent step rate is measured over, in seconds.
+RATE_WINDOW_S = 60.0  # not a setting: a few renewals' worth of steps
 # A reservation's length until an answer names one: the server's default.
 LEASE_S = 5.0  # not a setting: replaced by the first share answered
 # The ops' bounds on the rate-limit answers one exchange carries, and on a header value.
 ANSWERS_MAX = 16  # not a setting: the wire bound
 VALUE_MAX = 64  # not a setting: the wire bound
-# The longest pause one upstream answer sets.
+# The longest pause a share's `paused_for_s` sets.
 PAUSE_MAX_S = 3600.0  # not a setting: the server's bound on a pause
 # The rate-limit headers an answer may carry to the server: the ops' allow-list.
 HEADER_NAMES: Final = frozenset(
@@ -78,21 +82,6 @@ class Observation:
     def wire(self) -> dict[str, Any]:
         return {"status": self.status, "headers": dict(self.headers)}
 
-    def retry_after_s(self) -> float | None:
-        """The wait Retry-After asks for: a count of seconds, or an HTTP date less the
-        answer's own Date, so no clock of the worker's is read; None for neither. A year
-        or a zone offset too large for a datetime raises OverflowError, read as no date."""
-        headers = dict(self.headers)
-        value = headers.get("retry-after", "").strip()
-        if value.isdecimal():
-            return float(value)
-        try:
-            return (
-                parsedate_to_datetime(value) - parsedate_to_datetime(headers["date"])
-            ).total_seconds()
-        except (KeyError, TypeError, ValueError, IndexError, OverflowError):
-            return None
-
 
 def observation(status: int, headers: Mapping[str, str]) -> Observation:
     """`status` and `headers` as the server may be told them: only the names in
@@ -107,7 +96,7 @@ def observation(status: int, headers: Mapping[str, str]) -> Observation:
 
 
 class Step(enum.Enum):
-    """What a reader step may do: send its call, renew the share first, or stop."""
+    """What a reader step may do: go, renew the share first, or stop."""
 
     GO = "go"
     RENEW = "renew"
@@ -141,13 +130,16 @@ class Pacer:
         # The length of the last share answered outside a pause.
         self.lease_s = LEASE_S
         # For the turn's log line: the last rate answered, the renewals that answered a
-        # share and the seconds steps waited out a pause.
+        # share and the seconds steps waited out a pause the server answered.
         self.rps = 0.0
         self.renewals = 0
         self.paused_s = 0.0
         self._ends = self._renew_at = self._paused_until = self._next_at = 0.0
         self._started = now()
-        self._sends: deque[float] = deque()
+        self._steps: deque[float] = deque()
+        # The rate-limit answers the next exchange carries: the newest ANSWERS_MAX, the
+        # bound of one exchange, which say what the upstream asks now, while an older
+        # answer's wait has partly run.
         self._answers: list[dict[str, Any]] = []
 
     def take(self, answer: Mapping[str, Any], *, features: frozenset[str] | None = None) -> bool:
@@ -173,8 +165,8 @@ class Pacer:
         elif rps > 0 and ends_in > 0:
             self.lease_s = ends_in
         if rps > 0:
-            # The next call is due one interval of this rate from now at the latest: the
-            # spacing of a slower share before it holds no call back.
+            # The next step is due one interval of this rate from now at the latest: the
+            # spacing of a slower share before it holds no step back.
             self._next_at = min(self._next_at, now + 1 / rps)
         if features is None:
             self.renewals += 1
@@ -186,13 +178,13 @@ class Pacer:
         self.active = False
 
     def want(self) -> float:
-        """The rate to ask for: WANT_FACTOR times the sends of the last RATE_WINDOW_S,
+        """The rate to ask for: WANT_FACTOR times the steps of the last RATE_WINDOW_S,
         over the part of the window the turn has run, WANT_FLOOR at least."""
         now = self._now()
-        while self._sends and self._sends[0] <= now - RATE_WINDOW_S:
-            self._sends.popleft()
+        while self._steps and self._steps[0] <= now - RATE_WINDOW_S:
+            self._steps.popleft()
         span = min(RATE_WINDOW_S, max(now - self._started, 1.0))
-        return round(min(WANT_MAX, max(WANT_FLOOR, WANT_FACTOR * len(self._sends) / span)), 3)
+        return round(min(WANT_MAX, max(WANT_FLOOR, WANT_FACTOR * len(self._steps) / span)), 3)
 
     def renewal_due(self) -> bool:
         return self.active and self._now() >= self._renew_at
@@ -207,27 +199,22 @@ class Pacer:
         if renewal:
             fields["budget_want_rps"] = self.want()
         if answers and self._answers:
-            fields["rate_limit_answers"] = self._answers[:ANSWERS_MAX]
-            del self._answers[:ANSWERS_MAX]
+            fields["rate_limit_answers"], self._answers = self._answers, []
         return fields
 
     def unsent(self, fields: Mapping[str, Any]) -> None:
-        """Queue again the rate-limit answers of an exchange that was not answered, so
-        the next one carries them."""
+        """Queue again, before any answer queued since, the rate-limit answers of an
+        exchange that was not answered, so the next one carries them."""
         self._answers[:0] = fields.get("rate_limit_answers", [])
-        del self._answers[ANSWERS_MAX:]
+        del self._answers[:-ANSWERS_MAX]
 
-    def throttled(self, seen: Observation | None) -> None:
-        """The upstream asked for a wait: steps pause for its Retry-After, else until the
-        next renewal, and the answer is reported on the next exchange."""
-        if not self.active:
-            return
-        now = self._now()
-        wait = seen.retry_after_s() if seen is not None else None
-        until = now + min(max(wait, 0.0), PAUSE_MAX_S) if wait is not None else self._renew_at
-        self._paused_until = max(self._paused_until, until)
-        if seen is not None:
-            self._answers = [*self._answers, seen.wire()][-ANSWERS_MAX:]
+    def report(self, seen: Observation) -> None:
+        """Queue the upstream's rate-limit answer for the next exchange. It sets no pause:
+        the reader's rate limit ends the turn, and the server answers the budget's pause
+        to every share after it, the next turn's included."""
+        if self.active:
+            self._answers.append(seen.wire())
+            del self._answers[:-ANSWERS_MAX]
 
     def hold(self, seconds: float) -> None:
         """No share for `seconds`, then renew: an exchange that answered none."""
@@ -235,10 +222,10 @@ class Pacer:
         self._ends = self._renew_at = self._now() + seconds
 
     async def step(self, deadline: float) -> Step:
-        """Wait until the share allows one more upstream call, and answer GO; RENEW when
-        the share ends or is due for renewal first, and SPENT at `deadline`. A share of 0,
-        or one whose next call falls past its end, waits for its renewal point: a share
-        slower than its own length is then renewed once a point, not again at once."""
+        """Wait until the share allows one more step, and answer GO; RENEW when the share
+        ends or is due for renewal first, and SPENT at `deadline`. A share of 0, or one
+        whose next step falls past its end, waits for its renewal point: a share slower
+        than its own length is then renewed once a point, not again at once."""
         if not self.active:
             return Step.GO
         while True:
@@ -261,5 +248,5 @@ class Pacer:
             if at > now:
                 await self._sleep(at - now)
             self._next_at = at + 1 / self.rps
-            self._sends.append(at)
+            self._steps.append(at)
             return Step.GO
