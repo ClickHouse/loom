@@ -367,7 +367,7 @@ async def test_a_register_reaches_load_relations_at_once(
 
 
 async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
-    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The read answers its own caller, and the next read sees the registration."""
     read = store.read_snapshot
@@ -390,7 +390,7 @@ async def test_a_snapshot_read_under_way_across_a_register_is_not_kept(
 
 
 async def test_the_read_after_a_register_sees_an_insert_another_replica_holds(
-    table: Ontology, fleet: list[int], clock: list[datetime], monkeypatch: pytest.MonkeyPatch
+    table: Ontology, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A ClickHouse replica the insert has not reached yet answers it only to a
     sequentially consistent read."""
