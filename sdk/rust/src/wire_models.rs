@@ -39308,6 +39308,10 @@ pub enum KnowledgeAccessExplainOutputCodesItem {
     ItemNotFound,
     #[serde(rename = "namespace_grant")]
     NamespaceGrant,
+    #[serde(rename = "org_admin")]
+    OrgAdmin,
+    #[serde(rename = "platform_admin")]
+    PlatformAdmin,
     #[serde(rename = "no_namespace_grant")]
     NoNamespaceGrant,
     #[serde(rename = "not_a_person")]

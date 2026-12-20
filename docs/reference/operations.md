@@ -521,7 +521,7 @@ Fields for every `knowledge` op: [operations/knowledge.md](operations/knowledge.
 
 | Operation | Summary | Role | Kind | Listed under `all` | Audit |
 | --- | --- | --- | --- | --- | --- |
-| [`knowledge.access.explain`](operations/knowledge.md#knowledgeaccessexplain) | Say why a person can or cannot read one item of the namespace, as reason codes: the namespace grant and each copy's access list. | admin | idempotent, no replay | no |  |
+| [`knowledge.access.explain`](operations/knowledge.md#knowledgeaccessexplain) | Say why a person can or cannot read one item of the namespace, as reason codes. | admin | idempotent, no replay | no |  |
 | [`knowledge.add`](operations/knowledge.md#knowledgeadd) | WHAT: Ingest a document into the knowledge base for later retrieval via loom_search. | writer | idempotent | yes |  |
 | [`knowledge.bulk_add`](operations/knowledge.md#knowledgebulk_add) | Batched ingestion: many documents in one CH round-trip. | writer | idempotent | yes |  |
 | [`knowledge.bulk_delete`](operations/knowledge.md#knowledgebulk_delete) | Soft-delete multiple documents by source_uri, in one commit. | writer | idempotent | no | yes |

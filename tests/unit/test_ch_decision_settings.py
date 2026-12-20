@@ -205,8 +205,8 @@ async def _fresh_access_check(client: _SettingsRecorder) -> None:
 
 async def _access_explanation(client: _SettingsRecorder) -> None:
     """An admin's explanation of why a person can or cannot read an item: the registry,
-    the namespace's mirror, the copy, the person's verified identity and grant, the
-    source's listing and its group evidence."""
+    the namespace's mirror, the copy, the person's verified identity, grant and org admin
+    row, the source's listing and its group evidence."""
     record = client.query_all
     mirror = "acl-" + "1" * 24
     answers = {
@@ -246,8 +246,10 @@ async def _access_explanation(client: _SettingsRecorder) -> None:
     )
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(client, "query_all", query_all)
+        patch.setattr("server.core.org_admins.get_client", lambda: client)
         await access_explain.handle_knowledge_access_explain(body)
     assert any("loom.knowledge_group_members" in sql for sql, _ in client.sent)
+    assert any("loom.org_admins" in sql for sql, _ in client.sent)
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:

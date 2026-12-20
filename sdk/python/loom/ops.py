@@ -17498,7 +17498,7 @@ class InstanceTransferListOutput(TypedDict, total=False):
 
 
 class KnowledgeAccessExplainInput(TypedDict, total=False):
-    "Say why a person can or cannot read one item of the namespace, as reason codes:"
+    "Say why a person can or cannot read one item of the namespace, as reason codes."
 
     org: Required[str]
     namespace: Required[str]
@@ -17507,7 +17507,7 @@ class KnowledgeAccessExplainInput(TypedDict, total=False):
 
 
 class KnowledgeAccessExplainBody(TypedDict, total=False):
-    "Say why a person can or cannot read one item of the namespace, as reason codes:"
+    "Say why a person can or cannot read one item of the namespace, as reason codes."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -17522,6 +17522,8 @@ class KnowledgeAccessExplainOutput(TypedDict, total=False):
             Literal[
                 "item_not_found",
                 "namespace_grant",
+                "org_admin",
+                "platform_admin",
                 "no_namespace_grant",
                 "not_a_person",
                 "identity_ambiguous",

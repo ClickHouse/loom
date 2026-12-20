@@ -1921,7 +1921,7 @@ module ClickHouse
       # The `knowledge.*` operations.
       class KnowledgeOps < OpGroup
         # `knowledge.access.explain` (admin, Idempotency-Key, no replay, experimental).
-        # Say why a person can or cannot read one item of the namespace, as reason codes:
+        # Say why a person can or cannot read one item of the namespace, as reason codes.
         # Required: org, namespace, item, principal.
         def access_explain(body = nil, request_options: nil, **fields)
           call_op("knowledge.access.explain", body, fields, request_options)

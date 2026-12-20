@@ -17,11 +17,17 @@ AccessCode = Literal[
     # A grant gives the person viewer on the namespace (on a shared collection a group's or
     # everyone's counts too, there or above), or the namespace is their personal one.
     "namespace_grant",
-    # No grant gives the person viewer on the namespace.
+    # No grant, but the person is an org admin: viewer on a namespace that is not
+    # restricted, a repository or a shared collection.
+    "org_admin",
+    # No grant, but the deployment names the person a platform admin: viewer on a namespace
+    # that is not restricted.
+    "platform_admin",
+    # Neither a grant nor an admin role gives the person viewer on the namespace.
     "no_namespace_grant",
     # A bot, an agent or a group: an access list admits people, so only `anyone` admits it.
     "not_a_person",
-    # The address ties to more than one account: no list entry matches it.
+    # The address ties to more than one account, so nothing is judged for it.
     "identity_ambiguous",
     # The person has no verified email: email, domain and group entries cannot match.
     "no_verified_email",
@@ -45,10 +51,6 @@ AccessCode = Literal[
     "not_listed",
 ]
 ACCESS_CODES: tuple[AccessCode, ...] = get_args(AccessCode)
-# The codes that name the list entry a reader is admitted by.
-ADMITTING: frozenset[AccessCode] = frozenset(
-    {"anyone", "listed_owner", "listed_email", "listed_domain", "listed_group"}
-)
 
 
 def is_person(principal: str) -> bool:
@@ -108,4 +110,4 @@ def list_reasons(
     return reads, [code for code, hit in hits if hit]
 
 
-__all__ = ["ACCESS_CODES", "ADMITTING", "AccessCode", "is_person", "list_reasons"]
+__all__ = ["ACCESS_CODES", "AccessCode", "is_person", "list_reasons"]

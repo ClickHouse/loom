@@ -10,9 +10,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.auth import authz, fail_closed
+from server.auth import authz, fail_closed, sharing
 from server.auth.jwt import AuthInfo
 from server.auth.reader_identity import ReaderIdentity
+from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
 from server.core.principals import personal_name
 from server.knowledge.api.models_access_explain import (
@@ -34,6 +35,8 @@ NOW = datetime(2026, 1, 1, tzinfo=UTC)
 ANA = ReaderIdentity("ana", frozenset({"ana@example.com"}), frozenset({"example.com"}))
 BOB = ReaderIdentity("bob", frozenset({"bob@example.com"}), frozenset())
 ENG = "eng@example.com"
+# The grant read the fixture replaces, for the case that reads a collection's grants.
+SUBJECT_GRANT_ROLE = authz.subject_grant_role
 
 
 def _auth(roles: tuple[Role, ...], *, org: str = ORG, namespaces=(NS,), session="sid") -> AuthInfo:
@@ -102,6 +105,9 @@ def world(monkeypatch):
         members=[],
         readers={"ana@example.com": ANA, "bob@example.com": BOB},
         grants={"ana": Role.VIEWER},
+        org_admins=set(),
+        restricted=set(),
+        repositories=set(),
     )
 
     async def metadata(org, pairs):
@@ -132,9 +138,17 @@ def world(monkeypatch):
     w.group_members = AsyncMock(side_effect=group_members)
     w.grant_role = AsyncMock(side_effect=grant_role)
     w.resolve_reader = AsyncMock(side_effect=resolve_reader)
+    w.is_admin = AsyncMock(side_effect=lambda org, subject: subject in w.org_admins)
+    directory = SimpleNamespace(
+        is_restricted=AsyncMock(side_effect=lambda org, ns: ns in w.restricted),
+        is_repository=AsyncMock(side_effect=lambda org, ns, **_: ns in w.repositories),
+    )
     monkeypatch.setattr(ae, "current_auth", lambda: w.auth)
     monkeypatch.setattr(ae.settings, "knowledge_source_acl_stale_seconds", 3600)
     monkeypatch.setattr(ae.settings, "knowledge_source_worker_copies_enabled", False)
+    monkeypatch.setattr(ae.settings, "platform_admins", "")
+    monkeypatch.setattr(ae.org_admins, "is_admin", w.is_admin)
+    monkeypatch.setattr(ae, "directory", lambda: directory)
     monkeypatch.setattr(ae.source_access, "now", lambda: NOW)
     monkeypatch.setattr(ae.pg, "enabled", lambda: False)
     monkeypatch.setattr(
@@ -153,9 +167,11 @@ def world(monkeypatch):
     return w
 
 
-async def explain(principal: str, item: str = ITEM) -> KnowledgeAccessExplainOutput:
+async def explain(
+    principal: str, item: str = ITEM, namespace: str = NS
+) -> KnowledgeAccessExplainOutput:
     return await ae.handle_knowledge_access_explain(
-        KnowledgeAccessExplainInput(org=ORG, namespace=NS, item=item, principal=principal)
+        KnowledgeAccessExplainInput(org=ORG, namespace=namespace, item=item, principal=principal)
     )
 
 
@@ -350,20 +366,137 @@ async def test_an_assigned_copy_is_judged_by_its_own_lists_read_time(world, monk
     )
 
 
-async def test_a_bot_or_an_ambiguous_address_reads_only_an_open_list(world):
+async def test_a_bot_reads_only_an_open_list(world):
     world.copy(SHARED, AccessList(emails=("ana@example.com",)))
     world.grants["sa:fleet:scout"] = Role.VIEWER
 
     assert await explain("sa:fleet:scout") == KnowledgeAccessExplainOutput(
         reads=False, codes=["namespace_grant", "not_a_person", "not_listed"]
     )
-    assert await explain("shared@example.com") == KnowledgeAccessExplainOutput(
-        reads=False, codes=["no_namespace_grant", "identity_ambiguous", "not_listed"]
-    )
 
     world.copy(SHARED, AccessList(anyone=True))
     assert await explain("sa:fleet:scout") == KnowledgeAccessExplainOutput(
         reads=True, codes=["namespace_grant", "not_a_person", "anyone"]
+    )
+    world.is_admin.assert_not_awaited()
+
+
+async def test_an_address_of_several_accounts_is_judged_for_none_of_them(world):
+    # The fixture's directory ties `shared@example.com` to more than one account.
+    world.doc(NS, ITEM)
+    world.copy(SHARED, AccessList(anyone=True))
+    world.grants["shared@example.com"] = Role.VIEWER
+
+    assert await explain("shared@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["identity_ambiguous"]
+    )
+    world.grant_role.assert_not_awaited()
+    world.listings_read.assert_not_awaited()
+
+
+async def test_an_org_admin_reads_a_namespace_with_no_grant_as_the_gate_admits(world):
+    world.doc(NS, ITEM)
+    world.readers["olu@example.com"] = ReaderIdentity(
+        "olu", frozenset({"olu@example.com"}), frozenset()
+    )
+    world.org_admins.add("olu")
+
+    assert await explain("olu@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["org_admin"]
+    )
+    # The org admin row is read under the login handle, never the address.
+    world.is_admin.assert_awaited_with(ORG, "olu")
+
+    world.restricted.add(NS)
+    assert await explain("olu@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+    world.restricted.clear()
+    world.repositories.add(NS)
+    assert await explain("olu@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+
+    # A grant is the reason given first, and then no admin role is read.
+    world.is_admin.reset_mock()
+    world.grants["olu"] = Role.VIEWER
+    assert await explain("olu@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
+    )
+    world.is_admin.assert_not_awaited()
+
+
+async def test_a_platform_admin_the_deployment_names_reads_with_no_grant(world, monkeypatch):
+    world.doc(NS, ITEM)
+    world.readers["pat@example.com"] = ReaderIdentity(
+        "pat", frozenset({"pat@example.com"}), frozenset()
+    )
+    # An address no account verifies is no platform admin, whatever the list says.
+    world.readers["zed@example.com"] = ReaderIdentity("zed@example.com", frozenset(), frozenset())
+    monkeypatch.setattr(ae.settings, "platform_admins", "Pat@example.com, zed@example.com")
+    world.repositories.add(NS)
+
+    assert await explain("pat@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["platform_admin"]
+    )
+    assert await explain("zed@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+    world.restricted.add(NS)
+    assert await explain("pat@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+
+
+async def test_an_admin_role_read_that_failed_refuses(world):
+    world.doc(NS, ITEM)
+    world.is_admin.side_effect = RuntimeError("store down")
+
+    with pytest.raises(BackendUnavailableError):
+        await explain("bob@example.com")
+
+
+async def test_a_collection_is_read_through_a_groups_or_everyones_grant_above_it(
+    world, monkeypatch
+):
+    team, parent = "col-team", "col-eng"
+    world.sources = []
+    world.doc(team, ITEM)
+    world.readers["cy@example.com"] = ReaderIdentity("cy", frozenset(), frozenset())
+    world.org_admins.add("cy")
+    ranks = {"group:eng": {parent: 1}, "everyone": {}}
+    monkeypatch.setattr(authz, "subject_grant_role", SUBJECT_GRANT_ROLE)
+    monkeypatch.setattr(
+        sharing, "tree", AsyncMock(return_value=sharing.Tree(parent={team: parent, parent: ""}))
+    )
+    monkeypatch.setattr(
+        sharing,
+        "groups_of",
+        AsyncMock(side_effect=lambda org, s: ["group:eng"] if s == "ana" else []),
+    )
+    monkeypatch.setattr(
+        grant_cache,
+        "grant_map",
+        AsyncMock(side_effect=lambda org, s: grant_cache.GrantMap(dict(ranks.get(s, {})))),
+    )
+
+    # ana's group holds viewer on the collection above; bob holds nothing.
+    assert await explain("ana@example.com", namespace=team) == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
+    )
+    assert await explain("bob@example.com", namespace=team) == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+    # An org admin reads no collection without a grant.
+    assert await explain("cy@example.com", namespace=team) == KnowledgeAccessExplainOutput(
+        reads=False, codes=["no_namespace_grant"]
+    )
+
+    world.is_admin.assert_not_awaited()
+
+    ranks["everyone"] = {team: 1}
+    assert await explain("bob@example.com", namespace=team) == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant"]
     )
 
 

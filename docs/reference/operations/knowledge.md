@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `knowledge.access.explain`
 
-Say why a person can or cannot read one item of the namespace, as reason codes: the namespace grant and each copy's access list.
+Say why a person can or cannot read one item of the namespace, as reason codes.
 
 `POST /v1/knowledge.access.explain` · MCP `loom_knowledge_access_explain` · role `admin` · idempotent, no replay · not listed under the MCP `all` toolset · experimental
 
@@ -24,7 +24,7 @@ Say why a person can or cannot read one item of the namespace, as reason codes: 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `reads` | `bool` | Whether the person can read the item now. |
-| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'not_listed']]` | Why, each code once, in the order the reference lists them. |
+| `codes` | `list[Literal['item_not_found', 'namespace_grant', 'org_admin', 'platform_admin', 'no_namespace_grant', 'not_a_person', 'identity_ambiguous', 'no_verified_email', 'list_unread', 'list_stale', 'anyone', 'listed_owner', 'listed_email', 'listed_domain', 'listed_group', 'membership_stale', 'not_listed']]` | Why, each code once, in the order the reference lists them. |
 
 ## `knowledge.add`
 

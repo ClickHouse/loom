@@ -8,15 +8,12 @@ import random
 
 import pytest
 
-from server.knowledge.domain.access_explain import (
-    ACCESS_CODES,
-    ADMITTING,
-    is_person,
-    list_reasons,
-)
+from server.knowledge.domain.access_explain import ACCESS_CODES, is_person, list_reasons
 from server.knowledge.domain.access_list import AccessList, allows
 
 ANA = "ana@example.com"
+# The codes that name the list entry a reader is admitted by.
+ADMITTING = frozenset({"anyone", "listed_owner", "listed_email", "listed_domain", "listed_group"})
 
 
 @pytest.mark.parametrize(
@@ -137,7 +134,7 @@ def _some(rng: random.Random, values: tuple[str, ...]) -> frozenset[str]:
 
 
 def test_the_codes_agree_with_the_rule_a_read_admits_by():
-    rng = random.Random(20261220)
+    rng = random.Random(1)
     for _ in range(2000):
         unread = rng.random() < 0.1
         access = (

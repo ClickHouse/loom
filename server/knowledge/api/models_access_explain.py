@@ -19,10 +19,12 @@ def _stripped(*, max_length: int) -> StringConstraints:
 
 
 class KnowledgeAccessExplainInput(BaseModel):
-    """Say why a person can or cannot read one item of the namespace, as reason codes:
-    the namespace grant and each copy's access list. A namespace admin explains the items
-    of the namespace's shared sources, a platform admin any item; a missing item and one
-    the caller may not explain both answer `item_not_found`."""
+    """Say why a person can or cannot read one item of the namespace, as reason codes.
+
+    The codes name what gives the person viewer on the namespace and judge each copy's
+    access list. A namespace admin explains the items of the namespace's shared sources, a
+    platform admin any item; a missing item and one the caller may not explain both answer
+    `item_not_found`."""
 
     model_config = ConfigDict(hide_input_in_errors=True)
 

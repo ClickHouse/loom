@@ -5,11 +5,13 @@ The item is the namespace's own document at the address, and each copy its mirro
 sources keep of it in the namespace's mirror. Which copies the caller may explain is
 decided from the registry before any document row is read: a namespace admin's are those
 of the sources no person owns, a platform admin's every source's, so a personal copy costs
-the same reads, and gets the same answer, as a missing item. Each copy is judged with the
-rule a read admits it by (`access_list.allows`): the person's verified identity, the
-list's canonical owner, the source's freshness bound and its group evidence. The answer
-never holds a title, a text, a name or a count, and nothing is written. A read that fails
-refuses 503, never a code it did not establish."""
+the same reads, and gets the same answer, as a missing item. The person reads the
+namespace through a grant, their personal namespace, or the org admin or platform admin
+role a sign-in of theirs carries. Each copy is judged with the rule a read admits it by
+(`access_list.allows`): the person's verified identity, the list's canonical owner, the
+source's freshness bound and its group evidence. The answer never holds a title, a text, a
+name or a count, and nothing is written. A read that fails refuses 503, never a code it
+did not establish."""
 
 from __future__ import annotations
 
@@ -17,11 +19,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.auth import authz, fail_closed
+from server.auth import authz, fail_closed, sharing
 from server.auth.aliases import canonical_subject
 from server.auth.context import current_auth
+from server.auth.directory import directory
+from server.auth.login import platform_roles
 from server.auth.reader_identity import ReaderIdentity, resolve_reader
-from server.core import pg
+from server.core import org_admins, pg
+from server.core.cell import ORG_FREE
 from server.core.ch import decision_reads, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, LoomServerError
@@ -54,8 +59,8 @@ from server.operations.base import Role
 from server.settings import settings
 
 _UNREAD = (
-    "The grants, access lists or memberships that decide this answer could not be read; "
-    "resend the call."
+    "The grants, roles, access lists or memberships that decide this answer could not be "
+    "read; resend the call."
 )
 # Whom no list entry names: only a list open to anyone admits them.
 _NOBODY = ReaderIdentity("", frozenset(), frozenset())
@@ -88,9 +93,9 @@ class _Copy:
         row = self.source
         return row["credential_mode"] == "worker" and bool(row.get("worker_subject"))
 
-    def admits_only_owner(self, subject: str) -> bool:
-        """A copy a worker keeps for its owner, judged for someone else: a read admits
-        it to its owner alone, whatever its list names."""
+    def closed_to(self, subject: str) -> bool:
+        """Whether this is a copy a worker keeps for its owner and `subject` is someone
+        else: a read admits it to its owner alone, whatever its list names."""
         row = self.source
         return (
             row["credential_mode"] == "worker"
@@ -104,8 +109,8 @@ class _Person:
     # The subject grants are kept under: the login handle, else the principal as given.
     subject: str
     reader: ReaderIdentity
-    # Why no list entry can name them (`not_a_person`, `identity_ambiguous`), else None.
-    unnamed: AccessCode | None = None
+    # False for a bot, an agent or a group, whom no list entry names.
+    named: bool = True
 
 
 async def handle_knowledge_access_explain(
@@ -142,24 +147,27 @@ async def _explain(
     if not own and not held:
         return KnowledgeAccessExplainOutput(reads=False, codes=["item_not_found"])
     person = await _person(org, principal)
-    granted = await _granted(org, namespace, person.subject)
-    codes: set[AccessCode] = {"namespace_grant" if granted else "no_namespace_grant"}
+    if person is None:
+        return KnowledgeAccessExplainOutput(reads=False, codes=["identity_ambiguous"])
+    admitted = await _admitted(org, namespace, person)
+    codes: set[AccessCode] = {admitted or "no_namespace_grant"}
     listed = False
     if held:
-        if person.unnamed is not None:
-            codes.add(person.unnamed)
+        if not person.named:
+            codes.add("not_a_person")
         for reads, why in await _judged(org, held, docs, person.reader):
             listed |= reads
             codes.update(why)
     return KnowledgeAccessExplainOutput(
-        reads=granted and (own or listed), codes=sorted(codes, key=ACCESS_CODES.index)
+        reads=admitted is not None and (own or listed),
+        codes=sorted(codes, key=ACCESS_CODES.index),
     )
 
 
 async def _copies(org: str, namespace: str, item: str, *, every_source: bool) -> list[_Copy]:
     """Where the namespace's active mirrored sources would keep a copy of `item`, from
     the registry alone: every source's for a platform admin, else only those no person
-    owns. None while the namespace has no single live mirror, which no read binds."""
+    owns. No copy while the namespace has no single live mirror, which no read binds."""
     sources = [
         row
         for row in await store.active_sources(
@@ -195,14 +203,22 @@ async def _live(org: str, pairs: list[Pair]) -> dict[Pair, dict[str, Any]]:
     }
 
 
-async def _person(org: str, principal: str) -> _Person:
-    """The person `principal` names, with the verified identity a list entry matches."""
+async def _person(org: str, principal: str) -> _Person | None:
+    """The person `principal` names, with the verified identity a list entry matches; None
+    when the address ties to more than one account and so names no one person."""
     if not is_person(principal):
-        return _Person(principal, _NOBODY, "not_a_person")
+        return _Person(principal, _NOBODY, named=False)
     reader = await resolve_reader(org, principal)
-    if reader is None:
-        return _Person(await canonical_subject(org, principal), _NOBODY, "identity_ambiguous")
-    return _Person(reader.subject, reader)
+    return None if reader is None else _Person(reader.subject, reader)
+
+
+async def _admitted(org: str, namespace: str, person: _Person) -> AccessCode | None:
+    """What gives the person viewer on `namespace`, as the gate admits a sign-in of theirs:
+    a grant or their personal namespace, else the org admin or platform admin role the
+    sign-in carries; None when nothing does."""
+    if await _granted(org, namespace, person.subject):
+        return "namespace_grant"
+    return await _admin_role(org, namespace, person) if person.named else None
 
 
 async def _granted(org: str, namespace: str, subject: str) -> bool:
@@ -212,6 +228,42 @@ async def _granted(org: str, namespace: str, subject: str) -> bool:
         return True
     role = await authz.subject_grant_role(org, namespace, subject)
     return role is not None and role >= Role.VIEWER
+
+
+async def _admin_role(org: str, namespace: str, person: _Person) -> AccessCode | None:
+    """`platform_admin` or `org_admin` where that role reads `namespace` with no grant, as
+    the gate admits it (`authz._platform_covers`, `sharing.check`). A platform admin reads
+    any namespace of a tenant org but a restricted one. An org admin, by a live org admin
+    row, reads one that is also not a repository or a shared collection. A role that an
+    identity provider's group gives at sign-in is stored nowhere, so it is not counted. A
+    read that fails raises."""
+    if org in ORG_FREE:
+        return None
+    platform = _platform_admin(person.reader)
+    if sharing.is_collection(namespace):
+        return "platform_admin" if platform else None
+    if platform:
+        role: AccessCode = "platform_admin"
+    elif await org_admins.is_admin(org, person.subject):
+        role = "org_admin"
+    else:
+        return None
+    if await directory().is_restricted(org, namespace):
+        return None
+    if role == "org_admin" and await directory().is_repository(
+        org, namespace, self_service_off_too=True
+    ):
+        return None
+    return role
+
+
+def _platform_admin(reader: ReaderIdentity) -> bool:
+    """Whether a sign-in of the person carries platform_admin (`login.platform_roles`): the
+    deployment's list names their login handle or one of their verified emails."""
+    return any(
+        platform_roles(reader.subject, verified_email=email) == ["platform_admin"]
+        for email in reader.emails or ("",)
+    )
 
 
 async def _judged(
@@ -228,7 +280,7 @@ async def _judged(
     owners: dict[str, str] = {}
     judged: list[tuple[bool, list[AccessCode]]] = []
     for copy in held:
-        if copy.admits_only_owner(reader.subject):
+        if copy.closed_to(reader.subject):
             judged.append((False, ["not_listed"]))
             continue
         access = lists[copy.pair]
