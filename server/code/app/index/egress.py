@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 from server.core.hosts import vet_host
 from server.settings import settings
+from server.settings.catalog import ascii_host
 
 logger = logging.getLogger("loom.code_index.egress")
 
@@ -55,9 +56,11 @@ async def vet_connect(
     port = int(port_text)
     if not 1 <= port <= 65535 or port not in allowed_ports:
         return 403, f"port {port} is not allowed", "", 0
-    refusal, address = await vet_host(
-        host, private_listed=host.lower() in settings.code_egress_private_host_set()
-    )
+    try:
+        listed = ascii_host(host) in settings.code_egress_private_host_set()
+    except ValueError:  # IDNA cannot encode it: no entry names it
+        listed = False
+    refusal, address = await vet_host(host, private_listed=listed)
     if refusal:
         return 403, refusal, "", 0
     return 200, "", address, port

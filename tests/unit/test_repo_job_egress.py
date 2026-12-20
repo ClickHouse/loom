@@ -33,8 +33,9 @@ NAMES = {
 @pytest.fixture(autouse=True)
 def _resolver(monkeypatch: pytest.MonkeyPatch) -> None:
     def resolve(host: str) -> list[str]:
-        if host in NAMES:
-            return NAMES[host]
+        name = host.lower().rstrip(".")  # a resolver answers both spellings of a name
+        if name in NAMES:
+            return NAMES[name]
         return [host]  # an address literal resolves to itself
 
     resolves(monkeypatch, resolve)
@@ -91,6 +92,22 @@ async def test_a_listed_private_host_is_vetted_to_its_address_on_the_allowed_por
     )
     assert (await egress.vet_connect("CONNECT 127.0.0.1:22 HTTP/1.1", ALLOWED))[0] == 200
     assert (await egress.vet_connect("CONNECT private.example:8080 HTTP/1.1", ALLOWED))[0] == 403
+
+
+@pytest.mark.parametrize(
+    ("listed", "line"),
+    [
+        ("Private.Example.", "CONNECT Private.Example.:443 HTTP/1.1"),
+        ("Private.Example.", "CONNECT private.example:443 HTTP/1.1"),
+        ("Private.Example", "CONNECT PRIVATE.EXAMPLE.:443 HTTP/1.1"),
+    ],
+)
+async def test_a_listed_host_matches_with_or_without_its_final_dot(
+    monkeypatch: pytest.MonkeyPatch, listed: str, line: str
+) -> None:
+    """The setting is read without the final dot, so the host asked for is too."""
+    monkeypatch.setattr(settings, "code_egress_private_hosts", listed)
+    assert await egress.vet_connect(line, ALLOWED) == (200, "", "10.0.0.5", 443)
 
 
 @pytest.mark.parametrize(
