@@ -52,6 +52,8 @@ TABLE_CLASSES: Mapping[str, str] = {
     "memory_deliveries": "empty by design",
     "memory_unconfirmed": "empty by design",
     "memory_journal": "empty by design",
+    # The mover copies no control documents: the feature writes its document again in Postgres.
+    "control_state": "empty by design",
     "memory_journal_floor": "derived at the switch",
     "memory_vector_stage": "empty by design",
     "memory_redactions": "empty by design",
@@ -118,6 +120,7 @@ TABLE_CLASSES: Mapping[str, str] = {
     "records": "empty by design",
     "record_fields": "empty by design",
     "knowledge_reports": "empty by design",
+    "corrections": "empty by design",
     "idempotency": "copied in the window",
     "idempotency_fences": "empty by design",
     "erased_memories": "empty by design",

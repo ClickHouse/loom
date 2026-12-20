@@ -6694,6 +6694,24 @@ export interface InstanceTransferListOutput {
   transfers: Transfer[];
 }
 
+export interface KnowledgeAccessExplainInput {
+  /** The org. */
+  org: string;
+  /** The namespace whose source holds the item. */
+  namespace: string;
+  /** The item's address as its source names it. */
+  item: string;
+  /** The person: an email or a sign-in subject. */
+  principal: string;
+}
+
+export interface KnowledgeAccessExplainOutput {
+  /** Whether the person can read the item now. */
+  reads: boolean;
+  /** Why, each code once, in the order the reference lists them. */
+  codes: Array<"item_not_found" | "namespace_grant" | "org_admin" | "platform_admin" | "no_namespace_grant" | "not_a_person" | "identity_ambiguous" | "no_verified_email" | "list_unread" | "list_stale" | "anyone" | "listed_owner" | "listed_email" | "listed_domain" | "listed_group" | "membership_stale" | "not_listed">;
+}
+
 export interface DerivedFromIn {
   namespace?: string | null;
   source_uri: string;
@@ -6809,6 +6827,21 @@ export interface KnowledgeBulkEntry {
   replaces?: string[] | null;
   change_note?: string;
   expected_draft_sha256?: string | null;
+  /** An access list, refused with the whole call (422 VALIDATION_FAILED, reason `access_needs_source`): only an upload to a mirrored source stores one. An entry with */
+  access?: AccessListIn | null;
+}
+
+export interface AccessListIn {
+  /** Addresses that may read the document, each 1-320 characters. */
+  emails?: string[];
+  /** Upstream group names, each 1-256 characters; a group admits nobody until the source's memberships are known. */
+  groups?: string[];
+  /** Mail domains whose verified addresses may read the document, each 1-253 characters. */
+  domains?: string[];
+  /** Every signed-in reader may read the document. */
+  anyone?: boolean;
+  /** When the list was read upstream, ISO 8601 with an offset. */
+  checked_at: string; // date-time
 }
 
 export interface KnowledgeBulkAddInput {
@@ -8115,6 +8148,7 @@ export interface KnowledgeGetOutput {
   hidden_omitted?: number;
   hidden_note?: string;
   hidden_passages?: HiddenPassageOut[];
+  bidi_controls?: number;
   discussion?: DiscussionDocument | null;
   on_hold?: boolean | null;
   hold_ids?: string[] | null;
@@ -9327,7 +9361,7 @@ export interface KnowledgeReportsListOutput {
   reports?: KnowledgeReport[];
   /** With `group_by` target: the reported revisions, the one reported last first; `reports` is then empty. */
   targets?: KnowledgeReportTarget[];
-  /** True when more reports, or with `group_by` more reported revisions, match than `limit`; narrow the filters to see the rest. */
+  /** True when more reports, or with `group_by` more reported revisions, match than `limit`, or the read reached its scan cap before it saw every matching report; na */
   truncated?: boolean;
 }
 
@@ -9688,6 +9722,7 @@ export interface SearchHit {
   keys_matched?: string[];
   glossary_name?: string;
   noise?: boolean;
+  hidden_spans?: number;
   synced_from?: SyncedFrom | null;
   code_state?: "" | "fresh" | "moved" | "changed" | "unresolved" | "missing" | "unknown";
   code_changed_since?: string;
@@ -9950,6 +9985,8 @@ export interface KnowledgeSourceAccessRule {
   stores_copy?: boolean | null;
   later_matches?: boolean | null;
   limits?: string[];
+  permission_lag_bound_s?: number | null;
+  capped?: boolean;
 }
 
 export interface KnowledgeSourceAddOutput {
@@ -10198,6 +10235,12 @@ export interface KnowledgeSourceSync {
   comments_cut?: number;
   /** Drive only, with `kind_options.include_comments`: the files the last sync pass wrote without their comments, because the store refused or failed to list them; e */
   comments_unread?: number;
+  /** The credential-shaped values the last sync pass masked in the documents it wrote (`[secret removed: <kind>]`), a link that lost a credential's signature counted */
+  secrets_masked?: number;
+  /** The credential-shaped values the last sync pass held: each document stores a placeholder, and the value is kept sealed apart, out of search and fetch. */
+  secrets_held?: number;
+  /** The documents the last sync pass did not write because they hold a credential-shaped value and the source's secret policy is `refuse`; each is given up on its r */
+  documents_refused?: number;
   skipped?: number;
   error?: string;
   /** The files whose write a required regression suite holds, by address, at most 20: each with the suite, its revision, the state and counts of the file's text unde */
@@ -10446,6 +10489,10 @@ export interface KnowledgeSourceInspectOutput {
   recording_links?: boolean;
   /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
   optout_reaction?: string;
+  /** What the source's document writes do with a credential-shaped value: redact, hold or refuse; '' for the deployment default (`knowledge_secret_policy_default`). */
+  secret_policy?: string;
+  /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
+  secret_allow_pattern_count?: number;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -10540,6 +10587,10 @@ export interface KnowledgeSourceEntry {
   recording_links?: boolean;
   /** slack only: the emoji name whose reaction on a thread's first message keeps the thread out of Loom; '' when none is set, for other kinds, and when the source's  */
   optout_reaction?: string;
+  /** What the source's document writes do with a credential-shaped value: redact, hold or refuse; '' for the deployment default (`knowledge_secret_policy_default`). */
+  secret_policy?: string;
+  /** How many allow patterns the source keeps: identifiers that look like credentials and are kept as written. The patterns themselves are not answered. */
+  secret_allow_pattern_count?: number;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -10991,6 +11042,10 @@ export interface KnowledgeSourceUpdateInput {
   preferred_sources?: string[] | null;
   /** Namespace admins only, and for a connected source its owner, sent with no other change (beside `paused` for a source assigned to a worker): the source's declare */
   rate_budget?: KnowledgeSourceRateBudget | null;
+  /** Namespace admins only, sent with no other change but `secret_allow_patterns`: what the source's document writes do with a credential-shaped value. redact masks  */
+  secret_policy?: "" | "redact" | "hold" | "refuse" | null;
+  /** Namespace admins only, sent with no other change but `secret_policy`: RE2 patterns of identifiers that look like credentials and are not; a detected value a pat */
+  secret_allow_patterns?: string[] | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -11052,6 +11107,8 @@ export interface KnowledgeSourceWorkerTurn {
   checkpoint?: string;
   remaining_documents?: number;
   excluded?: string[];
+  access?: "namespace" | "mirrored";
+  permission_lag_bound_s?: number;
 }
 
 export interface KnowledgeSourceWorkerItem {
@@ -11100,6 +11157,10 @@ export interface KnowledgeSourceWorkerCounts {
   over_budget?: number;
   /** Copies the turn's complete listing no longer names, all of them: the total its `absent` observations add up to over the turn's commits; 0 until the listing comp */
   absent?: number;
+  /** Documents not stored: a mirrored source's upload had no usable access list. */
+  access_missing?: number;
+  /** Documents the worker kept back: they carry an access list and the server stores none. */
+  withheld_n1?: number;
 }
 
 export interface KnowledgeSourceWorkerObservation {
@@ -11188,6 +11249,8 @@ export interface KnowledgeSourceWorkerPutInput {
   payload: string;
   /** How `payload` carries the text. */
   payload_encoding?: "identity" | "gzip";
+  /** Who may read the document, as the upstream listed it: required on a mirrored source, refused on a namespace source. */
+  access?: AccessListIn | null;
   /** The reader steps a second the turn could use, sent when its budget share is due for renewal; the answer's `budget` is the share it may spend. Left out, the answ */
   budget_want_rps?: number | null;
   /** The upstream's rate-limit answers the turn met since its last exchange, at most 16; every process that calls the upstream with the source's credential waits as  */
@@ -11197,6 +11260,7 @@ export interface KnowledgeSourceWorkerPutInput {
 export interface KnowledgeSourceWorkerPutOutput {
   status: string;
   source_uri?: string;
+  reason?: string;
   budget?: KnowledgeSourceWorkerBudget | null;
 }
 
@@ -11244,6 +11308,7 @@ export interface KnowledgeSourceWorkerStoredItem {
   revision: string;
   content_sha256: string;
   searchable: boolean;
+  access_checked_at?: string;
 }
 
 export interface KnowledgeSourceWorkerStoredOutput {
@@ -11357,6 +11422,10 @@ export interface KnowledgeSourceWorkerAssignInput {
   max_documents?: number;
   /** Keep the assignment and stop its sync. */
   paused?: boolean;
+  /** `namespace`: every reader of the namespace reads the copies. `mirrored`: each copy is read only by the readers its upload's access list admits, through the name */
+  access?: "namespace" | "mirrored" | null;
+  /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. */
+  permission_lag_bound_s?: number | null;
 }
 
 export interface KnowledgeSourceWorkerAssignOutput {
@@ -11393,6 +11462,10 @@ export interface KnowledgeSourceWorkerAssignPreviewInput {
   max_documents?: number;
   /** Keep the assignment and stop its sync. */
   paused?: boolean;
+  /** `namespace`: every reader of the namespace reads the copies. `mirrored`: each copy is read only by the readers its upload's access list admits, through the name */
+  access?: "namespace" | "mirrored" | null;
+  /** Seconds a copy's access list is trusted after the worker read it: at least twice the sync interval and at most LOOM_KNOWLEDGE_SOURCE_PERMISSION_LAG_MAX_SECONDS. */
+  permission_lag_bound_s?: number | null;
 }
 
 export interface KnowledgeSourceWorkerAssignPreviewOutput {
@@ -11404,6 +11477,9 @@ export interface KnowledgeSourceWorkerAssignPreviewOutput {
   stores_copy: boolean;
   includes_later_matches: boolean;
   item_count: number;
+  permission_lag_bound_min_s?: number;
+  permission_lag_bound_max_s?: number;
+  permission_lag_bound_default_s?: number;
 }
 
 export interface KnowledgeSourceWorkerCapabilitiesInput {
@@ -18123,6 +18199,7 @@ export interface OpsCapabilitiesOutput {
   extractors?: ExtractorRoute[];
   hidden_text_unchecked?: string[];
   egress?: "off" | "report" | "pending" | "enforced";
+  access_lists?: "pending" | "enforced";
 }
 
 export interface OpsHealthInput {
@@ -20109,7 +20186,21 @@ export interface SearchSection {
 export interface SearchSectionHit {
   use_guidance?: UseGuidance | null;
   discussion?: DiscussionHit | null;
+  /** Where a mined decision's quote was said; first page only, absent at another time, for an unreadable document or past the guidance bound; memory.get reads it. */
+  quote?: DecisionQuoteHit | null;
   [key: string]: unknown;
+}
+
+export interface DecisionQuoteHit {
+  source_title?: string;
+  speaker?: string;
+  said_at?: string | null;
+  offset_start_ms?: number | null;
+  recording_file?: number;
+  offset_text?: string;
+  link?: string;
+  link_kind?: "recording" | "transcript" | "chat" | "";
+  next?: NextCall | null;
 }
 
 export interface SearchQueryOutput {
@@ -22067,6 +22158,7 @@ export type OpName =
   | "instance.transfer.delete"
   | "instance.transfer.get"
   | "instance.transfer.list"
+  | "knowledge.access.explain"
   | "knowledge.add"
   | "knowledge.bulk_add"
   | "knowledge.bulk_delete"
@@ -22632,6 +22724,7 @@ export interface OpMap {
   "instance.transfer.delete": { input: InstanceTransferDeleteInput; output: Transfer };
   "instance.transfer.get": { input: InstanceTransferGetInput; output: Transfer };
   "instance.transfer.list": { input: InstanceTransferListInput; output: InstanceTransferListOutput };
+  "knowledge.access.explain": { input: KnowledgeAccessExplainInput; output: KnowledgeAccessExplainOutput };
   "knowledge.add": { input: KnowledgeAddInput; output: KnowledgeAddOutput };
   "knowledge.bulk_add": { input: KnowledgeBulkAddInput; output: KnowledgeBulkAddOutput };
   "knowledge.bulk_delete": { input: KnowledgeBulkDeleteInput; output: KnowledgeBulkDeleteOutput };
@@ -23197,6 +23290,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "instance.transfer.delete", group: "instance", method: "transferDelete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false, replays: false },
   { name: "instance.transfer.get", group: "instance", method: "transferGet", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, replays: false },
   { name: "instance.transfer.list", group: "instance", method: "transferList", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false, replays: false },
+  { name: "knowledge.access.explain", group: "knowledge", method: "accessExplain", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false },
   { name: "knowledge.add", group: "knowledge", method: "add", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 115, audit: false, readOnly: false, appliedFields: {"change_note": "", "decisions": "", "derived_from": "", "expected_draft_sha256": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.bulk_add", group: "knowledge", method: "bulkAdd", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: false, readOnly: false, appliedFields: {"entries[].derived_from": "sources_linked", "entries[].expected_revision": "outcomes", "entries[].replaces": "replaces_linked"} },
   { name: "knowledge.bulk_delete", group: "knowledge", method: "bulkDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
@@ -23274,8 +23368,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.worker.stored", group: "knowledge", method: "sourceWorkerStored", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker_accounts", group: "knowledge", method: "sourceWorkerAccounts", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
   { name: "knowledge.source.worker_approve", group: "knowledge", method: "sourceWorkerApprove", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
-  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false },
+  { name: "knowledge.source.worker_assign", group: "knowledge", method: "sourceWorkerAssign", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"access": "", "permission_lag_bound_s": ""} },
+  { name: "knowledge.source.worker_assign_preview", group: "knowledge", method: "sourceWorkerAssignPreview", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false, replays: false, appliedFields: {"access": "", "permission_lag_bound_s": ""} },
   { name: "knowledge.source.worker_capabilities", group: "knowledge", method: "sourceWorkerCapabilities", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
   { name: "knowledge.source.worker_disconnect", group: "knowledge", method: "sourceWorkerDisconnect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.worker_enroll", group: "knowledge", method: "sourceWorkerEnroll", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, replays: false },

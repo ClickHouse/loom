@@ -213,6 +213,19 @@ def test_a_batch_splits_by_namespace_only_while_an_endpoint_may_hold_a_call(
     assert not ep.keeps_namespaces_apart()
 
 
+def test_a_root_the_settings_do_not_name_splits_a_batch_as_a_setting_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A provider switch's rebuild target, which the settings name only once it serves."""
+    assert ep.keeps_namespaces_apart("http://emb.internal:8080/v1")
+    assert not ep.keeps_namespaces_apart("https://emb.internal/v1", "http://localhost:8080/v1", "")
+    monkeypatch.setattr(
+        settings, "model_endpoint_insecure_allowed", '{"emb.internal": "lab model server"}'
+    )
+    assert not ep.keeps_namespaces_apart("http://emb.internal:8080/v1")
+    assert ep.observed() == {}  # naming a root is not a call to it
+
+
 def test_the_token_exchange_is_not_a_content_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "inference_token_url", "http://idp.example/token")
     assert "inference_token_url" not in dict(settings.model_endpoints())

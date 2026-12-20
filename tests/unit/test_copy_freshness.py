@@ -260,6 +260,15 @@ async def test_a_paused_source_is_judged_the_same_way() -> None:
     assert "worker_subject != ''" in sql
 
 
+async def test_a_mirrored_source_is_read_for_no_stamp() -> None:
+    """Fails when the stamp read takes a source assigned with mirrored access: it keeps
+    no copy in the namespace itself, so its stamp would withhold nothing there and only
+    turn the namespace's counted reads into the form that reads twice the rows."""
+    ch = _store([], [])
+    assert not await copy_freshness.withheld(ORG, ["docs"], ch=ch)
+    assert "'mirrored'" not in ch.statements(REGISTRY)[0].sql
+
+
 async def test_a_restarted_process_reads_the_store_before_it_answers() -> None:
     """Fails when a process with no stamps answers without reading them."""
     states = [_state("docs", "notes", timedelta(hours=1))]

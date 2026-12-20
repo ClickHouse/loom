@@ -60,8 +60,8 @@ Commands fall into three kinds:
   `<server-url>` and adds `an @ in its path is written %40`. The commands send no
   credential to a proxy in front of the server, so such a proxy has to let the Loom
   token through; a forward proxy is named by the `HTTPS_PROXY`, `HTTP_PROXY` and
-  `NO_PROXY` variables, which the commands read. `memory-search`, `export-okf`,
-  `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+  `NO_PROXY` variables, which the commands read. `memory-search`, `export`,
+  `import` and `reextract`, and `import-recall` and `import-brain` with
   `--base-url`, print the line of an address they do not take alone on standard error
   and exit 1 before they send anything; a `--dry-run` of `reextract`, `import-recall` or
   `import-brain`, which sends nothing, does not, and neither does an `import-recall`
@@ -93,7 +93,7 @@ Commands fall into three kinds:
     `LOOM_BASE_URL` or the config file's `url`, and name it as `--server-url`. A value is
     judged as the command uses it: without the white space around it and, for the address,
     without its trailing slashes.
-  - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
+  - `memory-search`, `ingest-transcript`, `import-native-memory`, `export`, `import`,
     `workers status` and the `knowledge source`, `knowledge vector-search`,
     `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
     spelled `--server`), `--token` and `--profile`, and put the session `loom login` stored into
@@ -135,7 +135,7 @@ Commands fall into three kinds:
     which made the source, `...; the server stored the source without it`, then, for
     recording links, retention and exclusion rules, how to set them after the upgrade) and
     exits 1. `ingest-transcript`, `import-native-memory`,
-    `export-okf`, `import-okf` and `reextract`, and `import-recall` and `import-brain` with
+    `export`, `import` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error
     after its own output, one line for each distinct note its answers carried and the
     number of calls that carried it,
@@ -483,18 +483,18 @@ sentence names what to pass or whom to ask), or a server that does not serve
 ### Export and import
 
 ```bash
-loom export-okf --namespace support --out ./support-okf            # a namespace as a Markdown bundle
-loom okf-lint ./support-okf --strict                               # offline lint; exit 2 on a critical finding or, with --strict, a warning
-loom import-okf ./support-okf --namespace support-copy
+loom export --namespace support --out ./support-okf                # a namespace as a Markdown bundle
+loom lint ./support-okf --strict                                   # offline lint; exit 2 on a critical finding or, with --strict, a warning
+loom import ./support-okf --namespace support-copy
 loom export-actions --format cedar -o loom.cedarschema             # the registry as a policy schema
 ```
 
-`export-okf` leaves rows with `sensitivity=high`, or with no known sensitivity, out
+`loom export` leaves rows with `sensitivity=high`, or with no known sensitivity, out
 unless you pass `--include-high`, because a mirror repository is a wider audience
 than the namespace's grants. The raw chunks and digests linked to such a row, and raw
 text that holds a high shape (a credential, card number, SSN or stated PIN), stay
 home with it; `--include-high` releases them, and the server audits each released item.
-See [OKF](../features/integrations/okf.md) and
+See [Export memory to Markdown](../features/integrations/okf.md) and
 [Exporting the action schema](./mcp.md#exporting-the-action-schema).
 
 ### Diagnose and repair
@@ -918,7 +918,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source update` | Add and remove a source's items, read a Slack channel again, confirm the notice of its followed channels or change its backfill window, change its file kinds or turn its decision mining on or off… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item`, `--item-json`, `--include`, `--remove-link`, `--remove-item`, `--remove-item-json`, `--read-again`, `--backfill-days`, `--confirm-channel`, `--notice-sha256`, `--mining`, `--no-mining`, `--pause`, `--resume`, `--members-notified`, `--description`, `--tag`, `--add-tag`, `--remove-tag`, `--clear-tags`, `--item-description`, `--item-tag`, `--authority`, `--example-json`, `--clear-examples`, `--archived-on`, `--preferred`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps`, `--no-rate-budget` |
 | `loom knowledge source rotate` | Replace a source's credential, probed before it is stored; a probe that fails stores nothing (knowledge.source.rotate). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--credential-file` |
 | `loom knowledge source sync-now` | Record a request to sync a source and print when its sync pass starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
-| `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--dry-run` |
+| `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; who reads the copies is set by --access (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--access`, `--permission-lag-bound-s`, `--dry-run` |
 | `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents`, `--reason`, `--requester` |
 | `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's sync passes store the document no more. --id is a document's address, its source_uri as… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove`, `--reason`, `--requester` |
 | `loom knowledge source push` | Read, start, confirm and end the change notifications a source's provider sends; the source keeps polling beside them. |  |
@@ -954,9 +954,9 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge query-history list` | List the namespace's registered ClickHouse sources, one line each: name, host and port, databases, and whether the query log is read (knowledge.query_history.list, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
 | `loom knowledge query-history remove` | Remove a source's registration and clear its stored password (knowledge.query_history.remove, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<name>`, `--apply`, `--dry-run` |
 | `loom knowledge migrate-originals` | Move the document originals still held in ClickHouse, that a document, upload or ingestion needs, to LOOM_DOCUMENT_S3_BUCKET: each is copied to its own object, hash-verified and switched, fenced by… | `--org`, `--namespace`, `--dry-run` |
-| `loom export-okf` | Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--out`, `--title`, `--include-tombstoned`, `--limit`, `--dry-run`, `--no-evidence`, `--no-links`, `--include-high` |
-| `loom import-okf` | Write the concepts of an OKF v0.2 bundle into a namespace via memory.set. | `<path>`, `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--keep-sessions`, `--verify`, `--dry-run`, `--no-evidence`, `--no-lint`, `--force-import`, `--no-links`, `--prune` |
-| `loom okf-lint` | Lint an OKF bundle directory offline — the compile gate a mirror repository's CI runs. | `<path>`, `--json`, `--strict` |
+| `loom export` | Write a namespace's memories, or every namespace's, to a folder as Markdown files, one per memory, ready to commit to git. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--out`, `--title`, `--include-tombstoned`, `--limit`, `--dry-run`, `--no-evidence`, `--no-links`, `--include-high` |
+| `loom import` | Write the memories in a folder from `loom export` into a namespace, or each namespace's folder into its namespace. | `<path>`, `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--keep-sessions`, `--verify`, `--dry-run`, `--no-evidence`, `--no-lint`, `--force-import`, `--no-links`, `--prune` |
+| `loom lint` | Check a folder `loom export` wrote, offline: the gate a memory repository's CI runs. | `<path>`, `--json`, `--strict` |
 | `loom up` | Boot the local stack (Loom, its document extractor and ClickHouse) and print how to connect: creates .env and the ClickHouse config from their templates, runs docker compose up --build, waits for… | `--root`, `--file`, `--env-file`, `--no-build`, `--rebuild`, `--port`, `--timeout`, `--subject`, `--org`, `--namespace`, `--open` |
 | `loom down` | Stop the local stack while preserving data; --delete-data performs a confirmed reset. | `--root`, `--file`, `--env-file`, `--delete-data`, `--yes` |
 | `loom ch-setup` | Prepare a self-managed ClickHouse or a ClickHouse Cloud service for Loom: create the loom database and the read-only reader user, or print the SQL for an admin. | `--print-sql`, `--print-analyst-sql`, `--apply-analyst-sql` |

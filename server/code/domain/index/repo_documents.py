@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any, Final, Literal
 from urllib.parse import quote
 
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.principals import COLLECTION_PREFIX
 from server.knowledge.domain import source_fields
@@ -423,9 +423,9 @@ def _pairs(value: Any) -> tuple[tuple[str, str], ...]:
 
 
 def repo_id(git_remote: str, repo: str) -> str:
-    """The id of a repository's `repo:<id>` tag, which its documents' addresses carry;
-    '' for an entry whose remote names no host, owner and name."""
-    return repo_tag(git_remote or repo).removeprefix("repo:")
+    """The id of a repository's `repo:<id>` tag (`entry_tag`), which its documents'
+    addresses carry; '' for an entry that names no host, owner and name."""
+    return entry_tag(git_remote, repo).removeprefix("repo:")
 
 
 def is_markdown(path: str) -> bool:

@@ -979,7 +979,7 @@ def _add_mint_token_parser(sub: Any) -> None:
         default=None,
         metavar="PATH",
         help="Write the token to PATH (default ~/.loom/token — the file the "
-        "SDK, `loom import-*`, `loom okf` and the Claude Code hooks read) "
+        "SDK, `loom export`, `loom import`, `loom import-*` and the Claude Code hooks read) "
         "with mode 0600, creating ~/.loom as 0700, and print the path "
         "instead of the token.",
     )

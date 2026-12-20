@@ -80,6 +80,7 @@ _anchoring_rows: Any = None
 _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
 _hidden_marked: Any = None
+_secrets: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
@@ -88,6 +89,7 @@ _document_purge: Any = None
 _governance_removed: Any = None
 _governance_deferred: Any = None
 _store_check_checked: Any = None
+_access_withheld: Any = None
 _catalog_lint_findings: Any = None
 _catalog_requests: Any = None
 _source_clock_lag: Any = None
@@ -213,9 +215,11 @@ def init_domain_metrics(meter: Any) -> None:
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
         _init_governance_instruments(meter)
+        _init_access_instruments(meter)
         _init_catalog_instruments(meter)
         _init_revalidation_instruments(meter)
         _init_hidden_text_instruments(meter)
+        _init_screen_instruments(meter)
         _init_document_purge_instruments(meter)
         _init_lineage_instruments(meter)
         _init_discussion_instruments(meter)
@@ -505,6 +509,17 @@ def _init_governance_instruments(meter: Any) -> None:
     )
 
 
+def _init_access_instruments(meter: Any) -> None:
+    """The instrument of the uploads an access list kept out of the store."""
+    global _access_withheld
+    _access_withheld = meter.create_counter(
+        name="loom.knowledge.access.withheld",
+        description="Uploads to a mirrored source not stored because their access list was "
+        "absent, too long or read ahead of the server's clock, by reason",
+        unit="1",
+    )
+
+
 def _init_catalog_instruments(meter: Any) -> None:
     """The instruments of the source card lint, the catalogue's reads and its clocks."""
     global _catalog_lint_findings, _catalog_requests, _source_clock_lag
@@ -559,6 +574,18 @@ def _init_lineage_instruments(meter: Any) -> None:
         description="Mined decisions the decision_cascade pass acted on after their document "
         "left every read or came back, by action: retired, deleted (purged), kept (a person "
         "stood behind it), restored",
+        unit="1",
+    )
+
+
+def _init_screen_instruments(meter: Any) -> None:
+    """The instrument of the document write path's secret screen."""
+    global _secrets
+    _secrets = meter.create_counter(
+        name="loom.knowledge.secrets",
+        description="Credential-shaped values document writes screened, by action: masked, "
+        "held, refused (a document or a bulk call not stored) or detector_error (a text "
+        "held, or refused before every replica screens, because the detector failed)",
         unit="1",
     )
 
@@ -1938,6 +1965,16 @@ def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
         pass
 
 
+def record_secrets(action: str, n: int = 1) -> None:
+    """Count `n` values the document screen took `action` on; nothing for 0."""
+    if _secrets is None or n <= 0:
+        return
+    try:
+        _secrets.add(n, attributes={"action": str(action)[:24]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
     """Count the hidden passages one write stored as its caller marked them, by (reason,
     excluded)."""
@@ -1967,6 +2004,18 @@ def record_governance_removals(
             _governance_removed.add(removed, attributes=attributes)
         if _governance_deferred is not None and deferred > 0:
             _governance_deferred.add(deferred, attributes=attributes)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_access_withheld(reason: str, n: int) -> None:
+    """Add `n` uploads to a mirrored source an access list kept out of the store.
+    `reason`: absent, too_many_entries or checked_at. No org, namespace, source or
+    address. Never raises."""
+    try:
+        if _access_withheld is not None and n > 0:
+            _access_withheld.add(n, attributes={"reason": reason[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

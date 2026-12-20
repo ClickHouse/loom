@@ -108,7 +108,7 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "memory.bulk_set",
         "memory.bulk_get",
         # A sync job's reads and deletes: one answer of every key in the namespace, and a
-        # delete of one exact version (import-okf --prune).
+        # delete of one exact version (`loom import --prune`).
         "memory.keys",
         "memory.delete_version",
         # Deferred-batch lifecycle across the namespace (every agent's and user's

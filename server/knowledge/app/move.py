@@ -50,6 +50,7 @@ from server.knowledge.app import (
     legal_holds,
     link_effects,
     protection,
+    screening,
     source_claims,
     suppression,
     writes,
@@ -67,7 +68,7 @@ from server.knowledge.domain.discussion import (
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, json_object
-from server.knowledge.store import blobs, discussion_turns
+from server.knowledge.store import blobs, discussion_turns, held_items
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
@@ -119,6 +120,8 @@ class _Copy:
     there: DocumentRow | None
     # False while its row is committed and still owed to ClickHouse (Postgres authority).
     published: bool = True
+    # The held values and decisions it copied (`_copy_held`): its take-back undoes them.
+    held: screening.HeldWrite = screening.NO_HELD
 
 
 async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutput:
@@ -653,6 +656,8 @@ async def _copy(
         )
         if not landed:
             raise _TakenBack
+        copy = replace(copy, held=await _copy_held(doc, dst, revision))
+        await copy.held.insert()
         for catalog, table in zip(catalogs, copy.tables, strict=True):
             if not await datasets_repo.copy_snapshot(
                 catalog,
@@ -688,6 +693,15 @@ async def _copy(
             await _take_back_held(copy)
         raise
     return copy
+
+
+async def _copy_held(doc: DocumentRow, dst: str, revision: int) -> screening.HeldWrite:
+    """The document's held values and the decisions on them, as rows of its copy in `dst`
+    at `revision`: the copy's text keeps every placeholder where it stood, so each row
+    keeps its places, preview and sealed value. The source's rows go with its purge, as a
+    deleted document's do."""
+    rows = await held_items.rows_of(doc.org, doc.namespace, doc.source_uri)
+    return await screening.held_write([{**r, "namespace": dst, "revision": revision} for r in rows])
 
 
 def _arrival(copy: _Copy | None, there: DocumentRow | None) -> WriteContext | None:
@@ -853,6 +867,7 @@ async def _remove_copy(copy: _Copy) -> None:
         await datasets_repo.forget(org, dst, [uri], only=version)
         for t in copy.tables:
             await datasets_repo.forget_snapshot(t)
+    await copy.held.undo()
 
 
 async def _store_originals(doc: DocumentRow, dst: str) -> dict[str, Any]:

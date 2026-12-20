@@ -125,6 +125,7 @@ _DATA_TABLES = frozenset(
         "loom.idempotency",
         "loom.knowledge_gaps",
         "loom.knowledge_group_members",
+        "loom.knowledge_held_items",
         "loom.knowledge_ingest_cancels",
         "loom.knowledge_ingestions",
         "loom.knowledge_mirrors",

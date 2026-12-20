@@ -1,4 +1,4 @@
-"""`import-okf` counts a failed write against its one concept, link or batch
+"""`loom import` counts a failed write against its one concept, link or batch
 and carries on, so the client raises RuntimeError for every failure: no
 answer, a non-200 (named by the error envelope, never the raw body, which
 quotes the concept back) and a body that is not JSON."""
@@ -111,7 +111,7 @@ async def test_a_call_the_request_pool_refused_is_sent_once_more_after_its_wait(
 async def test_a_200_answer_is_counted_into_the_run_and_a_refusal_is_not(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Fails when the client of `export-okf` and `import-okf` does not count the notes of
+    """Fails when the client of `loom export` and `loom import` does not count the notes of
     an answered call into the open run, or counts a refusal's body: two 200 answers and
     one 422 that carry the same keys are two calls."""
     answers = iter(
@@ -157,7 +157,8 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
 
     def _planned(memory_key: str, path: str) -> tuple[okf_bundle.Concept, dict[str, Any]]:
         concept = okf_bundle.Concept(id=path, type="note", title=path, description="")
-        payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
+        payload = {"memory_key": memory_key, "memory_type": "semantic"}
+        payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
         return concept, {**payload, "tags": []}
 
     args = argparse.Namespace(dry_run=False, verify=False, namespace="n", org="o", no_links=True)
@@ -207,7 +208,8 @@ async def test_a_write_over_an_accepted_fact_is_counted_apart(
 
     def _planned(memory_key: str) -> tuple[okf_bundle.Concept, dict[str, Any]]:
         concept = okf_bundle.Concept(id=f"ops/{memory_key}", type="note", title="", description="")
-        payload = {"memory_key": memory_key, "session_id": "-", "memory_type": "semantic"}
+        payload = {"memory_key": memory_key, "memory_type": "semantic"}
+        payload |= {"agent": "okf-sync", "user_id": "-", "session_id": "-"}
         return concept, {**payload, "tags": [], "value": "SECRET"}
 
     async def _imported(*keys: str) -> Any:

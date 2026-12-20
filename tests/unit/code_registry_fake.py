@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from server.code.domain.index import repos
-from server.code.domain.index.remote import repo_tag
+from server.code.domain.index.remote import entry_tag
 from server.code.domain.index.repos import RegistryUnread
 
 
@@ -26,7 +26,7 @@ def entry(
 
 def repo_id(configured: Any) -> str:
     """The id the registry derives for `configured`."""
-    return repo_tag(configured.git_remote or configured.repo).removeprefix("repo:")
+    return entry_tag(configured.git_remote, configured.repo).removeprefix("repo:")
 
 
 @dataclass

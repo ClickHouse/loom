@@ -23,7 +23,7 @@ from server.code.api.models_repos import CodeReposInput
 from server.code.app import repo_scope
 from server.code.app import repos as repos_mod
 from server.code.app.repos import repo_slug
-from server.code.domain.index.remote import identity_parts
+from server.code.domain.index.remote import identity_parts, parse_remote, remote_parts
 from tests.unit import code_registry_fake
 
 _TABLE = json.loads(
@@ -35,11 +35,13 @@ SHARED = [value for row in _TABLE["rows"] for value in row] + [
     ref for ref, _ in _TABLE["identities"]
 ]
 
-# A repository whose URL has a port or a login and a path of one part.
+# A repository whose URL has a port or a login, one that holds an `@` too, and a path of
+# one part.
 ONE_PART = [
     "https://git.example:8443/api.git",
     "ssh://git@git.example:2222/api.git",
     "git@git.example:api.git",
+    "ci@corp@git.example:api.git",
 ]
 
 LAST_TWO = "the last two parts of the reduction"
@@ -49,6 +51,7 @@ SUFFIX = "`.git` is dropped in any letter case"
 INVISIBLE = "a character that renders as nothing is dropped"
 HOST_ALONE = "a host alone has no key"
 COLON = "only the first `:` left after the port separates two parts"
+BRACKETS = "a host in brackets is one part with the `:` it holds"
 PORT_KEPT = "a port the reduction does not read stays in the key"
 PATH = "a value with no `:` before its first `/` is a path, and a path holds no login"
 NO_IDENTITY = "a value with no repository identity is keyed by the same two parts"
@@ -93,9 +96,10 @@ KEYS: dict[str, tuple[str, str]] = {
     "ssh://git.example:2222/api.git": ("git.example/api", PORT),
     "git.example:8443/api": ("git.example/api", PORT),
     "https://git.example:8443/api/": ("git.example/api", PORT),
-    # An all-digit first part of the path of `user@host:path` is read as a port.
-    "git@git.example:2222/api.git": ("git.example/api", PORT),
+    # In `login@host:path` the digits after the `:` are an owner, never a port.
+    "git@git.example:2222/api.git": ("2222/api", LAST_TWO),
     "git@git.example:api.git": ("git.example/api", LOGIN),
+    "ci@corp@git.example:api.git": ("git.example/api", LOGIN),
     "ssh://git@git.example/api.git": ("git.example/api", LOGIN),
     "https://made-up@git.example/api.git": ("git.example/api", LOGIN),
     "ci:made-up@git.example/api": ("git.example/api", LOGIN),
@@ -116,15 +120,16 @@ KEYS: dict[str, tuple[str, str]] = {
     "https://a:b@c:d@e:f/g@h": ("", HOST_ALONE),
     # What stands before the `@` is read as a login, and a host is all that is left.
     "helper::address@thing": ("", HOST_ALONE),
-    # A second `:` in the last two parts: a host in brackets, or a `:` in a part.
-    "https://[2001:db8::1]/api.git": ("db8::1]/api", COLON),
-    "https://[2001:db8::1]:8443/api.git": ("db8::1]/api", COLON),
+    "https://[2001:db8::1]/api.git": ("[2001:db8::1]/api", BRACKETS),
+    "https://[2001:db8::1]:8443/api.git": ("[2001:db8::1]/api", BRACKETS),
+    # A second `:` in the last two parts.
     "acme:team/api:v2": ("team/api:v2", COLON),
     "https://git.example/acme:team/api:v2": ("team/api:v2", COLON),
     "git@git.example:acme/api:v2": ("acme/api:v2", COLON),
-    # After a remote-helper prefix the `:` of the scheme is read where a port stands,
-    # so the port stays in the key.
-    "helper::https://git.example:8443/api": ("git.example:8443/api", COLON),
+    # In `login@host:path` digits after a `:` are a part of the path, never a port.
+    "git@git.example:acme/api:80/x": ("api:80/x", COLON),
+    # A remote-helper prefix is no part of the reduction: the port of the URL is dropped.
+    "helper::https://git.example:8443/api": ("git.example/api", PORT),
     # The reduction reads no scheme that holds a character other than a letter and a
     # `+`, and no port that no `/` follows.
     "x-proto://git.example:8443/api": ("8443/api", PORT_KEPT),
@@ -167,23 +172,58 @@ KEYS: dict[str, tuple[str, str]] = {
     "ci@@/acme/api": ("acme/api", NO_IDENTITY),
     "  ": ("", NO_IDENTITY),
     " \u200b ": ("", NO_IDENTITY),
+    # A path on the machine, in each form the shared table holds.
+    "FILE:///srv/git/acme/api.git": ("acme/api", NO_IDENTITY),
+    "f\u0131le:///srv/git/acme/api.git": ("acme/api", NO_IDENTITY),
+    "F\u0130LE:///srv/git/acme/api.git": ("acme/api", NO_IDENTITY),
+    "helper::/srv/git/acme/api.git": ("acme/api", NO_IDENTITY),
+    "helper::file:///srv/git/acme/api.git": ("acme/api", NO_IDENTITY),
+    "../acme/api.git": ("acme/api", NO_IDENTITY),
+    "./git/acme/api": ("acme/api", NO_IDENTITY),
+    "~/git/acme/api": ("acme/api", NO_IDENTITY),
+    "//corp/acme/api": ("acme/api", NO_IDENTITY),
+    "C:/Users/ci/acme/api": ("acme/api", NO_IDENTITY),
+    "\u017f:/srv/acme/api": ("acme/api", NO_IDENTITY),
+    "\u0130:/srv/acme/api": ("acme/api", NO_IDENTITY),
+    "\u0131:/srv/acme/api": ("acme/api", NO_IDENTITY),
+    "\u212a:/srv/acme/api": ("acme/api", NO_IDENTITY),
+    "ci@/srv/git/acme/api.git": ("acme/api", NO_IDENTITY),
+    "ci@./git/acme/api": ("acme/api", NO_IDENTITY),
+    "ci@../acme/api": ("acme/api", NO_IDENTITY),
+    "ci@~/git/acme/api": ("acme/api", NO_IDENTITY),
+    "C:\\Users\\ci@corp/acme/api": ("acme/api", NO_IDENTITY),
+    "\\Users\\ci@corp/acme/api": ("acme/api", NO_IDENTITY),
+    "\\\\corp\\share\\ci@team/acme/api": ("acme/api", NO_IDENTITY),
+    # A `\\` in a part of the reduction.
+    "git.example/acme/api\\1234": ("acme/api\\1234", NO_IDENTITY),
+    # A percent-encoded `@`, `?` or `#` in a part of the reduction.
+    "ssh://ci:made-up%40git.example/acme/api.git": ("acme/api", NO_IDENTITY),
+    "https://ci:made-up%40git.example/acme/api.git": ("acme/api", NO_IDENTITY),
+    "ci%40git.example:acme/api.git": ("acme/api", NO_IDENTITY),
+    "https://git.example/acme/api%3Fmade-up": ("acme/api%3fmade-up", NO_IDENTITY),
+    "git.example/acme/api%3fmade-up": ("acme/api%3fmade-up", NO_IDENTITY),
+    "https://git.example/acme/api%23made-up": ("acme/api%23made-up", NO_IDENTITY),
+    "git.example/acme/api%40team": ("acme/api%40team", NO_IDENTITY),
+    "https://git.example/acme/api/team%40made-up": ("api/team%40made-up", NO_IDENTITY),
+    "acme/api%3Fteam": ("acme/api%3fteam", NO_IDENTITY),
+    # A user info written with no scheme before a host in brackets.
+    "ci@corp:made-up@[2001:db8::1]/acme/api": ("acme/api", NO_IDENTITY),
 }
 SWEPT = list(dict.fromkeys([*SHARED, *KEYS]))
 _PATHS = [value for value, (_, why) in KEYS.items() if why == PATH]
 
 # Each swept value whose key is read as another key, and that key: a key that holds a
-# `:` is read as a remote or split at it, one that ends in `.git` loses the suffix, and
-# one with white space at an end loses that white space. The pattern that drops `.git`
-# in any letter case reads a dotless `\u0131` as an `i`, so a key that ends in
-# `.g\u0131t` loses a suffix too. Its key names no entry: such a repository is named by
-# the value its entry holds, by its `repo:<id>` or by its code namespace.
+# `:` outside a host in brackets is read as a remote or split at it, one that ends in
+# `.git` loses the suffix, and one with white space at an end loses that white space.
+# The pattern that drops `.git` in any letter case reads a dotless `\u0131` as an `i`,
+# so a key that ends in `.g\u0131t` loses a suffix too. Its key names no entry: such a
+# repository is named by the value its entry holds, by its `repo:<id>` or by its code
+# namespace.
 READ_AGAIN = {
-    "https://[2001:db8::1]/api.git": ":1]/api",
-    "https://[2001:db8::1]:8443/api.git": ":1]/api",
     "acme:team/api:v2": "api/v2",
     "https://git.example/acme:team/api:v2": "api/v2",
     "git@git.example:acme/api:v2": "api/v2",
-    "helper::https://git.example:8443/api": "git.example/api",
+    "git@git.example:acme/api:80/x": "api/x",
     "acme/api.git.git": "acme/api",
     "acme/api.g\u0131t.git": "acme/api",
     "git.example/ acme/api": "acme/api",
@@ -236,6 +276,23 @@ def test_two_entries_on_two_ports_of_one_host_share_a_key(
     assert repo_scope.repo_trunk("acme", "git.example/api")[0] == "code-api-8443"
 
 
+def test_the_entry_of_an_owner_of_digits_is_found_by_the_name_of_its_checkout() -> None:
+    """Fails when the name the Python client gives a checkout whose origin is written
+    `login@host:path` with an owner of digits alone does not find the entry
+    `code.repo.add` stores for that remote and one configured by its owner/name, or
+    finds an entry whose `repo` is such a remote with another owner."""
+    origin = "git@git.example:1234/api.git"
+    candidate = _checkout.owner_name(origin)
+    assert candidate == "1234/api"
+    slugs = repos_mod._candidate_slugs(CodeReposInput(org="acme", repos=[candidate]))
+    assert slugs == ["1234/api"]
+    stored = SimpleNamespace(repo=parse_remote(origin).repo)
+    assert stored.repo == "git.example/1234/api"
+    configured = SimpleNamespace(repo="1234/api")
+    other = SimpleNamespace(repo="git@git.example:5678/api.git")
+    assert repos_mod._rows_for([stored, configured, other], slugs[0]) == [stored, configured]
+
+
 def test_the_key_of_every_listed_value_is_the_one_its_row_gives() -> None:
     """Fails when a value of `KEYS` has another key than its row, or when a swept value
     with no row has no repository identity: the key of a value with one is the last two
@@ -249,15 +306,16 @@ def test_the_key_of_every_listed_value_is_the_one_its_row_gives() -> None:
 
 def test_a_key_with_no_colon_no_git_suffix_and_no_white_space_at_an_end_is_its_own_key() -> None:
     """Fails when the key of a swept value is read as another key, so that the key of
-    an entry would not name it; when a key that holds a `:`, ends in `.git`, written
-    with an `i` or with a dotless one (U+0131), or has white space at an end is read as
-    another key than its row of `READ_AGAIN` gives; or when a value listed there has a
-    key that is its own key after all."""
+    an entry would not name it; when a key that holds a `:` outside a host in brackets,
+    ends in `.git`, written with an `i` or with a dotless one (U+0131), or has white
+    space at an end is read as another key than its row of `READ_AGAIN` gives; or when
+    a value listed there has a key that is its own key after all."""
     assert set(READ_AGAIN) <= set(SWEPT)
     for value in SWEPT:
         key = repo_slug(value)
         assert repo_slug(key) == READ_AGAIN.get(value, key), ascii(value)
-        read_again = ":" in key or key.endswith((".git", ".g\u0131t")) or key != key.strip()
+        colon = ":" in key.rpartition("]")[2]
+        read_again = colon or key.endswith((".git", ".g\u0131t")) or key != key.strip()
         assert (value in READ_AGAIN) == read_again, ascii(value)
     assert all(repo_slug(value) != again for value, again in READ_AGAIN.items())
 
@@ -284,6 +342,26 @@ def test_the_key_of_a_reference_with_an_identity_is_the_name_the_client_gives_it
         assert key == ("/".join(parts[-2:]) if len(parts) >= 2 else ""), ascii(value)
         assert key == _checkout.owner_name(value), ascii(value)
         assert "@" not in key, ascii(value)
+
+
+def test_the_first_part_of_the_reduction_of_every_swept_value_holds_no_at_sign() -> None:
+    """Fails when the first part of the registry's reduction (`remote_parts`) of a swept
+    value holds an `@`: that part is read after its last `@`, for an entry's remote as
+    for a reference. No swept value is the one exception, a path on the machine of two
+    parts, which tests/unit/test_code_remote_spec.py pins."""
+    reduced = [(value, remote_parts(value)) for value in SWEPT]
+    assert sum(1 for _, parts in reduced if parts) > 150
+    for value, parts in reduced:
+        assert not parts or "@" not in parts[0], ascii(value)
+
+
+def test_the_key_of_a_file_url_of_two_folders_is_the_key_of_its_path() -> None:
+    """Fails when the key of a `file` URL of two folders whose first holds an `@` is not
+    the key of the same path written with no scheme: the two folders, the first with
+    its `@`, as the key of a longer path holds its last two."""
+    assert repo_slug("file:///team@corp/api.git") == "team@corp/api"
+    assert repo_slug("/team@corp/api.git") == "team@corp/api"
+    assert repo_slug("file:///srv/git/team@corp/api.git") == "team@corp/api"
 
 
 def test_a_path_of_two_parts_keeps_an_at_sign_in_its_first_part() -> None:

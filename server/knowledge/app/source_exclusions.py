@@ -79,10 +79,9 @@ async def refuses(src: KnowledgeSource, uri: str) -> bool:
     return any(entry.source_uri == uri for entry in await held(src))
 
 
-def _retirement(src: KnowledgeSource) -> queue.Retirement:
-    """The retirement of `src`'s listed copies where they live: the namespace, or a mirrored
-    source's mirror (`mirrors.homed` names it)."""
-    home, _tag = domain.home(src)
+def _retirement(src: KnowledgeSource, home: str) -> queue.Retirement:
+    """The retirement of `src`'s listed copies where they live, `home`: the namespace, or
+    a mirrored source's mirror."""
     return queue.Retirement(
         src.org, src.namespace, src.name, src.source_id, src.kind, home, reason=queue.EXCLUDED
     )
@@ -92,10 +91,19 @@ async def retire_held(src: KnowledgeSource, listed: tuple[Exclusion, ...]) -> in
     """Retire the live copies the assigned source `src` holds of the documents on its
     list `listed` (`held`), and answer how many: for a list that names any, one read of
     the addresses and one bulk delete for each 500 entries. Only an address in the
-    source's own key range is looked at. The caller holds the source's turn lease."""
+    source's own key range is looked at. An entry names the copy's address in the
+    namespace, which a mirrored source's copy carries with its mirror suffix, in its
+    mirror (`domain.stored_uri`). The caller holds the source's turn lease."""
     prefix = assigned_prefix(src.source_id)
-    uris = [entry.source_uri for entry in listed if entry.source_uri.startswith(prefix)]
-    item = _retirement(src)
+    uris = [
+        domain.stored_uri(src, entry.source_uri)
+        for entry in listed
+        if entry.source_uri.startswith(prefix)
+    ]
+    home = await mirrors.assigned_home(src) if uris else ""
+    if not home:
+        return 0
+    item = _retirement(src, home)
     decided = source_retirements.decided_of(item, src)
     retired = 0
     for page in itertools.batched(uris, source_retirements.ASSIGNED_PAGE):
@@ -127,10 +135,12 @@ def _addresses(
 def _require_own_copies(src: KnowledgeSource) -> None:
     """The op serves a source whose copies live in the namespace, or that the sync writes
     into the namespace's mirror (`domain.governed`). A source worker's registration is
-    refused as its other operations refuse it; any other mirrored source has no list."""
-    if domain.is_assigned(src) or domain.governed(src):
+    refused as its other operations refuse it; any other mirrored source, an assigned one
+    included, has no list."""
+    if domain.governed(src) or (domain.is_assigned(src) and src.access == domain.NAMESPACE_ACCESS):
         return
-    source_ops._require_native(src)
+    if not domain.is_assigned(src):
+        source_ops._require_native(src)
     raise ValidationError(
         f"source {src.name!r} keeps its copies in a mirror, where each reader's own access "
         "decides what is read; it has no exclusion list"
@@ -212,7 +222,7 @@ async def handle_knowledge_source_exclude(
         detail = _encoded(src, after)  # a list past a bound is refused before any write
         # An excluded copy is deleted: one under legal hold refuses the call, which
         # writes nothing.
-        item = _retirement(src) if copies else None
+        item = _retirement(src, domain.home(src)[0]) if copies else None
         if item is not None:
             await legal_holds.assert_not_held(src.org, item.home, list(copies), verb="delete")
         if listed.intersection(remove):

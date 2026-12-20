@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration import _in_process
+from tests.integration import _in_process, _knowledge_reports
 from tests.integration._eventually import (
     ACL_OPS,
     acl_change_adopted,
@@ -2983,8 +2983,9 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
     quote (the words, the speaker, the time said) to anyone who may read Y. Its recording
     link, the meeting's file count and title reach only a caller who may also read X:
     a viewer of Y alone finds none of them in `memory.get`, `memory.get_by_id`,
-    `decision.precedents` or `context.pack`, and a viewer of both gets the link. Both
-    read `origin` `meeting`."""
+    `decision.precedents`, `context.pack` or `search.query`, whose memory hit has no
+    `quote`, and a viewer of both gets the link, and on the search hit the meeting's
+    title. Both read `origin` `meeting`."""
     from server.core.ch import get_client
     from server.memory.domain.lineage import EXTRACTOR_AGENT
     from tests.integration import _lineage as lineage
@@ -3039,8 +3040,10 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
                 found = await call(token, "decision.precedents", query)
                 mine = [p for p in found["precedents"] if p["memory_key"] == key]
                 pack = await call(token, "context.pack", {"agent": "a", **query})
-                if mine and "speaker=Ben" in pack["rendered"]:
-                    return {"precedent": mine[0], "pack": pack}
+                search = await call(token, "search.query", {**query, "sections": ["memory"]})
+                hit = [h for h in search["memory"]["results"] if h["memory_key"] == key]
+                if mine and hit and "speaker=Ben" in pack["rendered"]:
+                    return {"precedent": mine[0], "pack": pack, "search": search}
                 return None
 
             found = await eventually(
@@ -3064,12 +3067,33 @@ async def test_a_decision_quoting_another_namespaces_meeting_links_it_only_for_i
         # The pack's decision line says who said it, and links nothing of X.
         (line,) = [ln for ln in alone["pack"]["rendered"].splitlines() if key in ln]
         assert " speaker=Ben" in line and " link=" not in line, line
+        # The search hit says nothing of where it was said: no quote, nothing to count.
+        (hit,) = [h for h in alone["search"]["memory"]["results"] if h["memory_key"] == key]
+        assert hit["origin"] == "meeting" and "quote" not in hit, hit
 
-        both = await reads(person([ns_x, ns_y]))
+        reader = person([ns_x, ns_y])
+        both = await reads(reader)
         for name in ("get", "get_by_id", "precedent"):
             assert both[name]["origin"] == "meeting", both[name]
             assert both[name]["quote"]["link"] == lineage.RECORDING_LINK, both[name]["quote"]
         assert f"link={lineage.RECORDING_LINK}" in both["pack"]["rendered"], both["pack"]
+
+        async def quoted() -> dict[str, Any] | None:
+            search = await call(
+                reader,
+                "search.query",
+                {"query": "ship the export on Friday", "top_k": 5, "sections": ["memory"]},
+            )
+            hits = search["memory"]["results"]
+            return next((h["quote"] for h in hits if h["memory_key"] == key and "quote" in h), None)
+
+        quote = await eventually(quoted, max_wait=30, description="the search hit's quote")
+        assert quote is not None
+        assert (quote["source_title"], quote["link"]) == (
+            lineage.MEETING_TITLE,
+            lineage.RECORDING_LINK,
+        ), quote
+        assert quote["next"]["arguments"] == {"source_uri": uri, "namespace": ns_x}, quote
 
 
 async def test_a_meetings_attendee_who_reads_only_the_decision_confirms_it_learning_nothing_of_x(
@@ -5408,15 +5432,11 @@ class _ReportedItem:
             "created_at": self.now,
             **columns,
         }
-        self.ch.insert(
-            "loom.knowledge_reports", [[row[c] for c in _REPORT_ROW]], column_names=_REPORT_ROW
+        _knowledge_reports.seed(self.ch, {c: row[c] for c in _REPORT_ROW})
+        held = _in_process.run(
+            lambda: _knowledge_reports.held(self.ch, self.org, "report_id", self.ns)
         )
-        held = self.ch.query(
-            "SELECT count() FROM loom.knowledge_reports FINAL WHERE org = {org:String}"
-            " AND namespace = {ns:String} AND report_id = {id:String}",
-            parameters={"org": self.org, "ns": self.ns, "id": report_id},
-        ).result_rows
-        assert held == [(1,)]
+        assert (report_id,) in held
 
 
 def _no_report_fields(answer: dict[str, Any]) -> None:
@@ -14842,3 +14862,58 @@ def test_a_maintainer_not_admin_of_the_collection_is_answered_as_for_a_missing_o
     listed = _post(base, owner, "code.repos", {"org": p.org})
     (row,) = [row for row in listed.json()["repos"] if row["namespace"] == p.code_ns]
     assert row["documents"]["collection"] == ""
+
+
+async def test_knowledge_access_explain_out_of_reach_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """Namespace A holds a mirrored copy whose list names member m. The admin of namespace
+    B asks why m can or cannot read it. Fails when the answer about A differs from the one
+    about a namespace nobody has but the name and the request's id, when the same address
+    asked in B answers anything but `item_not_found`, or when either names the source, its
+    mirror or the copy; A's admin is told the list names m (the positive control)."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-explain"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"exp-a-{tag}", f"exp-b-{tag}", f"exp-x-{tag}"
+    member = f"member-{tag}@example.com"
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns_a, "a private plan", AccessList(owner=member), name=f"private-{tag}"
+        )
+
+    def admin(ns: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["admin"],
+                subject=f"admin-{ns}",
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def explain(token: str, ns: str) -> tuple[int, str]:
+        body = {"org": org, "namespace": ns, "item": copy.public_uri, "principal": member}
+        r = _post(control_plane_url, token, "knowledge.access.explain", body)
+        rid = r.headers.get("X-Request-ID", "")
+        text = r.text.replace(rid, "<id>") if rid else r.text
+        return r.status_code, text.replace(ns, "<ns>")
+
+    seen = explain(admin(ns_a), ns_a)
+    assert seen[0] == 200, seen
+    assert json.loads(seen[1]) == {
+        "reads": False,
+        "codes": ["no_namespace_grant", "no_verified_email", "listed_owner"],
+    }
+    admin_b = admin(ns_b)
+    theirs, absent = explain(admin_b, ns_a), explain(admin_b, nobody)
+    assert theirs[0] == 403, theirs
+    assert theirs == absent
+    own = explain(admin_b, ns_b)
+    assert own[0] == 200 and json.loads(own[1]) == {"reads": False, "codes": ["item_not_found"]}
+    for trace in (copy.mirror, copy.source, copy.uri, f"private-{tag}", "private plan"):
+        assert trace not in theirs[1] + own[1], trace

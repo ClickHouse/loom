@@ -1410,6 +1410,7 @@ def _as_search_hits(
                 keys_matched=list(h.keys_matched),
                 noise=h.noise,
                 hidden=h.hidden,
+                hidden_spans=h.hidden_spans,
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at

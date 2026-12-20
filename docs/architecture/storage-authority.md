@@ -1779,6 +1779,11 @@ lost runs again by scope, with no bound in time, so the reconcile refuses when i
 holds a write committed after it completed, and the copy is then restored from a backup to
 the point instead
 ([after a Postgres failover](../operations/backup-and-recovery.md#after-a-postgres-failover)).
+One step of a user erasure is bounded in time: run again, it takes the user off the
+attribution opt-out entries they added by the second the erasure completed in, and leaves
+an entry they added later as it is. The reconcile counts no entry of a list: adding one
+writes the registry row, which counts only when it is the user's personal collection or a
+collection that names them as its owner.
 
 With the standby detached, a claim waits up to `LOOM_PG_STATEMENT_TIMEOUT_MS` plus one
 second and the pass ends as a Postgres outage does; a claim whose wait was cut keeps its
@@ -2262,8 +2267,10 @@ head it was read from is overtaken. Every other write answers 503 `PUBLICATION_P
 decision or kind op, whose `memory.set` answers it only for a `high` row, still writes the
 row's record and the rest of the call, then answers it with the `memory_key` and
 `record_id`; `question.answer` closes its question on that decision first. A row deleted
-meanwhile retires its record: a kind op names it all the same, and a decision op answers as
-`memory.set`'s fence does for a key deleted during a conditional write.
+meanwhile retires its record: a kind op names it all the same, and a decision op, pending or
+not, answers as `memory.set`'s fence does for a key deleted during a conditional write. The
+decision extractor takes a decision's pending as written: it writes the call's audit row and
+goes on with the run.
 
 `memory.bulk_get` (and the OKF export, which reads values through it) answers from the
 authority's heads, as `memory.get` does, and so does `erasure.export`'s memory section.
@@ -3245,3 +3252,37 @@ Under Postgres a forget takes its user's advisory lock exclusively
 (`refusals.lock_postgres`), and that cost stays open: a writer only tries its namespace's
 lock and answers `RefusalLocked` while another holds it exclusively, so a forget holding the
 namespace lock would refuse those writes instead of queueing them.
+
+## Control state
+
+A feature that has to change several values together, or order a change against a reader that
+may not have seen it yet, keeps its control state as one JSON document per subject in
+`loom.control_state` (`server/core/control_state.py`). The contract (`ControlStore`) is `read`,
+`read_prefix` (ordered by key, with a limit), `create` (a key that is absent), `cas` and
+`delete_if` (at the `rev` and `gen` read), and `mutate`, the loop on top: read, decide the new
+body, write it with one compare-and-set, and when another writer got there first decide again
+from the key as it is then. `rev` is the document's version, the fence a reader waits on and
+never a clock; `gen` is its incarnation, random and set at create. Of two writers that read
+one value one lands. A delete removes the key; a key created again has a new `gen` and starts at
+revision 1, so a write that read the earlier document matches nothing. One backend serves each
+authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
+
+1. ClickHouse authority, Loom Lite included: `KeeperControlState`, a key of the KeeperMap table
+   (the `control_state` migration in `schemas/migrations`) under `keeper_map_strict_mode = 1`,
+   as `server/core/leases.py` takes a lease. Keeper runs everywhere and chDB embeds one
+   (`server/core/chdb.py`). A ClickHouse-authority server imports no Postgres backend and opens
+   no Postgres connection. A `create` reads the key back after its insert, whatever the insert
+   answered, and decides from that one read: a `gen` that begins with this call's is revision 1,
+   another key is False, and no key raises. The server adds a UUID to `gen` in the insert itself,
+   so an insert the client sends again after the key was deleted is another incarnation.
+2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name
+   (the `control_state` migration in `schemas/pg_migrations`) written by
+   `UPDATE … WHERE key = $1 AND rev = $2 AND gen = $3`, imported only under `pg.enabled()`.
+
+A write checks the write deadline once before its statement, and `mutate` calls `before_write`
+(a seeder's entry lease) once before each write.
+
+`tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
+races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
+with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`
+classes the table empty by design) nor the new table until its feature writes them again.

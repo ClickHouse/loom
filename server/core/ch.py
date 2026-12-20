@@ -617,9 +617,17 @@ _attempt_check: ContextVar[Callable[[], None] | None] = ContextVar("ch_attempt_c
 
 @contextmanager
 def checked_attempts(check: Callable[[], None]) -> Iterator[None]:
-    """Run `check` before every attempt of each insert and statement the block sends; what
-    it raises ends the call without sending that attempt."""
-    token = _attempt_check.set(check)
+    """Run `check` before every attempt of each insert and statement the block sends, after
+    the check of a block around this one; what either raises ends the call without sending
+    that attempt."""
+    outer = _attempt_check.get()
+
+    def both() -> None:
+        if outer is not None:
+            outer()
+        check()
+
+    token = _attempt_check.set(both)
     try:
         yield
     finally:

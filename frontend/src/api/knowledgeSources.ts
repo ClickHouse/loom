@@ -87,7 +87,17 @@ export interface KnowledgeSourceUpdateChanges {
   /** A namespace admin's declared upstream rate, sent with no other change (beside
    *  `paused` for a source assigned to a worker); {} clears it. */
   rate_budget?: Partial<KnowledgeSourceRateBudget>;
+  /** A namespace admin's secret policy, sent with no other change but
+   *  `secret_allow_patterns`: "" follows the deployment default. */
+  secret_policy?: SecretPolicy;
+  /** RE2 patterns of identifiers that look like credentials and are kept as written;
+   *  [] clears them. Sent with no other change but `secret_policy`. */
+  secret_allow_patterns?: string[];
 }
+
+/** What a source's document writes do with a credential-shaped value; "" follows the
+ *  deployment default. */
+export type SecretPolicy = "" | "redact" | "hold" | "refuse";
 
 export interface KnowledgeSourceUpdateResult {
   name: string;
@@ -413,11 +423,18 @@ export interface SourceAssignment {
   items: { id: string }[];
   max_documents: number;
   paused: boolean;
+  /** Who reads the copies: `namespace`, every reader of the namespace; `mirrored`, the
+   *  readers each upload's access list names. Left out, a held source keeps its own. */
+  access?: "namespace" | "mirrored";
+  /** With `mirrored`: seconds a copy's list is trusted after the worker read it; left
+   *  out, the deployment's default. */
+  permission_lag_bound_s?: number;
 }
 
 /** What an assignment would do: whether it makes or changes the source, who reads the
  *  copies, whether a copy is stored, whether later matches are included and how many
- *  items it names. */
+ *  items it names. A mirrored plan also answers the deployment's limits on its bound,
+ *  0 otherwise and from a server that does not send them. */
 export interface AssignmentPreview {
   name: string;
   source_id: string;
@@ -427,6 +444,9 @@ export interface AssignmentPreview {
   stores_copy: boolean;
   includes_later_matches: boolean;
   item_count: number;
+  permission_lag_bound_min_s?: number;
+  permission_lag_bound_max_s?: number;
+  permission_lag_bound_default_s?: number;
 }
 
 export interface AssignmentSaved {
@@ -447,6 +467,13 @@ export function previewAssignment(
     { org: id.org, namespace: id.namespace, ...assignment },
     opts.signal,
   );
+}
+
+/** Whether every live process stores and checks a mirrored source's access lists
+ *  (`ops.capabilities`' `access_lists`): until then no source is assigned as mirrored. */
+export async function accessListsEnforced(signal?: AbortSignal): Promise<boolean> {
+  const out = await post<{ access_lists?: string }>("/v1/ops.capabilities", {}, signal);
+  return out.access_lists === "enforced";
 }
 
 /** Send a source's whole assignment; only the subject that assigned it is answered. */

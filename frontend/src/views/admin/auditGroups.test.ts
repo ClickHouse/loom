@@ -221,14 +221,40 @@ describe("groupRows", () => {
     ]);
   });
 
-  // Fails when an attribution opt-out's purge of older versions reads as purged documents:
-  // every meeting it touched stays.
-  it("labels an attribution opt-out's purge of older versions", () => {
-    const purged = ["a", "b"].map((h) =>
-      row("knowledge.document.purged", { address_sha256: h, purge_cause: "attribution_opt_out", pass_id: "oo_1" }),
+  // Fails when a purge of older versions reads as purged documents, for any cause: every
+  // document it touched stays. An opt-out row written before rows said so reads the same.
+  it("labels a pass's purge of older versions by its cause", () => {
+    const passes: [Record<string, unknown>, string][] = [
+      [{ purge_cause: "erasure", pass_id: "e_1", older_versions: true }, "from 2 documents by an erasure"],
+      [
+        { purge_cause: "attribution_opt_out", pass_id: "oo_1", older_versions: true },
+        "from 2 meetings for the attribution opt-out",
+      ],
+      [{ purge_cause: "attribution_opt_out", pass_id: "oo_2" }, "from 2 meetings for the attribution opt-out"],
+    ];
+    for (const [subject, want] of passes) {
+      const purged = ["a", "b"].map((h) => row("knowledge.document.purged", { address_sha256: h, ...subject }));
+      const [item] = groupRows(purged, false);
+      expect(labelText(item)).toBe(`Older versions purged ${want}`);
+    }
+  });
+
+  // Fails when one erasure's purges of kept documents' older versions and of deleted
+  // documents whole share a line, which can name only one of them.
+  it("splits an erasure's older-version purges from its whole purges", () => {
+    const purged = [true, false, true].map((older, i) =>
+      row("knowledge.document.purged", {
+        address_sha256: `h${i}`,
+        purge_cause: "erasure",
+        pass_id: "e_2",
+        mechanism: "erasure",
+        ...(older ? { older_versions: true } : {}),
+      }),
     );
-    const [item] = groupRows(purged, false);
-    expect(labelText(item)).toBe("Older versions purged from 2 meetings for the attribution opt-out");
+    expect(groupRows(purged, false).map((i) => labelText(i))).toEqual([
+      "Older versions purged from 2 documents by an erasure",
+      "Purged 1 document",
+    ]);
   });
 
   it("leaves a row of no pass as it is", () => {

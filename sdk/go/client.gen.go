@@ -8,6 +8,9 @@ import (
 	"github.com/ClickHouse/loom/sdk/go/wire"
 )
 
+// AccessListIn is a model used by Loom operations.
+type AccessListIn = wire.AccessListIn
+
 // ActiveRun is a model used by Loom operations.
 type ActiveRun = wire.ActiveRun
 
@@ -1490,6 +1493,9 @@ type DecisionPrecedentsInput = wire.DecisionPrecedentsInput
 // DecisionPrecedentsOutput is the response from decision.precedents.
 type DecisionPrecedentsOutput = wire.DecisionPrecedentsOutput
 
+// DecisionQuoteHit is a model used by Loom operations.
+type DecisionQuoteHit = wire.DecisionQuoteHit
+
 // DecisionRecordInput is the request to decision.record.
 type DecisionRecordInput = wire.DecisionRecordInput
 
@@ -2176,6 +2182,12 @@ type KindCoverage = wire.KindCoverage
 
 // KindState is a model used by Loom operations.
 type KindState = wire.KindState
+
+// KnowledgeAccessExplainInput is the request to knowledge.access.explain.
+type KnowledgeAccessExplainInput = wire.KnowledgeAccessExplainInput
+
+// KnowledgeAccessExplainOutput is the response from knowledge.access.explain.
+type KnowledgeAccessExplainOutput = wire.KnowledgeAccessExplainOutput
 
 // KnowledgeAddInput is the request to knowledge.add.
 type KnowledgeAddInput = wire.KnowledgeAddInput
@@ -8843,6 +8855,17 @@ func (s InstanceService) TransferList(ctx context.Context, opts ...Option[Instan
 	return callOperation[InstanceTransferListOutput](s.client, ctx, "instance.transfer.list", in)
 }
 
+// AccessExplain calls knowledge.access.explain.
+func (s KnowledgeService) AccessExplain(ctx context.Context, in KnowledgeAccessExplainInput) (*KnowledgeAccessExplainOutput, error) {
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeAccessExplainOutput](s.client, ctx, "knowledge.access.explain", in)
+}
+
 // Add calls knowledge.add.
 func (s KnowledgeService) Add(ctx context.Context, in KnowledgeAddInput) (*KnowledgeAddOutput, error) {
 	if in.Agent == nil && s.client.identity.Agent != "" {
@@ -14165,6 +14188,7 @@ var operationPolicies = map[string]operationPolicy{
 	"instance.transfer.delete":               {idempotent: true, readOnly: false, replays: false},
 	"instance.transfer.get":                  {idempotent: true, readOnly: false, replays: false},
 	"instance.transfer.list":                 {idempotent: true, readOnly: false, replays: false},
+	"knowledge.access.explain":               {idempotent: true, readOnly: false, replays: false},
 	"knowledge.add":                          {idempotent: true, readOnly: false, replays: true},
 	"knowledge.bulk_add":                     {idempotent: true, readOnly: false, replays: true},
 	"knowledge.bulk_delete":                  {idempotent: true, readOnly: false, replays: true},
@@ -14629,43 +14653,45 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"audit.list":                 {{"document", ""}, {"document_day", ""}, {"document_source", ""}},
-	"code.review_brief":          {{"order", ""}},
-	"code.repo.set_documents":    {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}},
-	"code.repo.set_pr_decisions": {{"read_back", "read_back"}},
-	"collection.settings_set":    {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
-	"cost.summary":               {{"measures", ""}},
-	"decision.precedents":        {{"namespaces", ""}},
-	"decision.record":            {{"depends_on", ""}, {"supersedes", ""}},
-	"erasure.list":               {{"person_email", ""}},
-	"namespace.register":         {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
-	"namespace.list_mine":        {{"include_review_counts", ""}},
-	"knowledge.source.add":       {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}},
-	"knowledge.source.update":    {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}},
-	"knowledge.add":              {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
-	"knowledge.bulk_add":         {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
-	"knowledge.delete":           {{"expected_revision", "outcome"}},
-	"knowledge.get":              {{"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"turns_cursor", ""}},
-	"knowledge.citations.check":  {{"include_turns", ""}},
-	"knowledge.grep":             {{"include_hidden", ""}},
-	"knowledge.inspect":          {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}},
-	"knowledge.list":             {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
-	"knowledge.ingest":           {{"recheck_hidden", ""}},
-	"knowledge.outline":          {{"include_hidden", ""}},
-	"knowledge.search":           {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}},
-	"knowledge.synthesize":       {{"include_hidden", ""}, {"include_turns", ""}},
-	"knowledge.update_metadata":  {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
-	"knowledge.upsert":           {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
-	"memory.for_file":            {{"include_documents", ""}},
-	"memory.search":              {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
-	"memory.search_trace":        {{"exclude_tags", ""}, {"tags_every", ""}},
-	"memory.link":                {{"reaffirm", ""}, {"successor_key", ""}},
-	"memory.set_from_messages":   {{"source_class", ""}},
-	"namespace.worklist":         {{"upstream_key", ""}},
-	"run.active":                 {{"my_repos", ""}, {"pr_number", ""}},
-	"search.query":               {{"contains", ""}, {"contains_whole", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
-	"session.brief_list":         {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
-	"skill.decide":               {{"dry_run", "dry_run"}},
-	"task.counts":                {{"question_namespaces", ""}},
-	"task.list":                  {{"for_me", ""}},
+	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}},
+	"code.review_brief":                      {{"order", ""}},
+	"code.repo.set_documents":                {{"auto_anchor_exclude", ""}, {"auto_anchors", ""}, {"body_marks", ""}, {"description", "card"}, {"item_descriptions", "card"}, {"tags", "card"}},
+	"code.repo.set_pr_decisions":             {{"read_back", "read_back"}},
+	"collection.settings_set":                {{"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"dry_run", ""}},
+	"cost.summary":                           {{"measures", ""}},
+	"decision.precedents":                    {{"namespaces", ""}},
+	"decision.record":                        {{"depends_on", ""}, {"supersedes", ""}},
+	"erasure.list":                           {{"person_email", ""}},
+	"namespace.register":                     {{"archived_down_rank_factor", ""}, {"archived_on", ""}, {"attribution_opt_out_add", ""}, {"attribution_opt_out_remove", ""}, {"document_auto_anchors", "document_rules"}, {"document_repo", "document_rules"}, {"document_review", "document_rules"}, {"dry_run", ""}, {"link_suggestions", ""}, {"preferred_namespaces", ""}, {"protected_prefixes", "document_rules"}},
+	"namespace.list_mine":                    {{"include_review_counts", ""}},
+	"knowledge.source.add":                   {{"repo", ""}, {"members_notified", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}},
+	"knowledge.source.update":                {{"repo", ""}, {"members_notified", ""}, {"read_again", ""}, {"backfill_days", ""}, {"recording_links", ""}, {"confirm", ""}, {"optout_reaction", ""}, {"archived_on", ""}, {"authority", "card"}, {"description", "card"}, {"examples", ""}, {"item_descriptions", "card"}, {"item_tags", "card"}, {"kind_options", ""}, {"preferred_sources", ""}, {"tags", "card"}},
+	"knowledge.add":                          {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
+	"knowledge.bulk_add":                     {{"entries[].derived_from", "sources_linked"}, {"entries[].expected_revision", "outcomes"}, {"entries[].replaces", "replaces_linked"}},
+	"knowledge.delete":                       {{"expected_revision", "outcome"}},
+	"knowledge.get":                          {{"draft", ""}, {"draft_id", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lines", ""}, {"turns_cursor", ""}},
+	"knowledge.citations.check":              {{"include_turns", ""}},
+	"knowledge.grep":                         {{"include_hidden", ""}},
+	"knowledge.inspect":                      {{"check_texts", ""}, {"decisions_of", ""}, {"document_budget_bytes", ""}, {"finding", ""}, {"sample_cursor", ""}, {"section_budget_bytes", ""}},
+	"knowledge.list":                         {{"cause", ""}, {"deleted_only", ""}, {"delimiter", ""}, {"exclude_replaced", ""}, {"has_open_draft", ""}, {"hidden_not_checked", ""}, {"holds_hidden_text", ""}, {"mine", ""}, {"my_drafts", ""}, {"property_equals", ""}, {"protected", ""}, {"repo", ""}, {"rests_on", ""}, {"stale", ""}},
+	"knowledge.ingest":                       {{"recheck_hidden", ""}},
+	"knowledge.outline":                      {{"include_hidden", ""}},
+	"knowledge.search":                       {{"contains_whole", ""}, {"exclude_tags", ""}, {"include_hidden", ""}, {"include_turns", ""}, {"lifecycle", ""}},
+	"knowledge.source.worker_assign":         {{"access", ""}, {"permission_lag_bound_s", ""}},
+	"knowledge.source.worker_assign_preview": {{"access", ""}, {"permission_lag_bound_s", ""}},
+	"knowledge.synthesize":                   {{"include_hidden", ""}, {"include_turns", ""}},
+	"knowledge.update_metadata":              {{"auto_anchors", ""}, {"check", ""}, {"confirm", "confirm_results"}, {"expected_revision", "outcome"}, {"hidden_visible", "hidden_visible"}, {"replaces", ""}, {"protected", "protected"}},
+	"knowledge.upsert":                       {{"change_note", ""}, {"decisions", ""}, {"derived_from", ""}, {"expected_draft_sha256", ""}, {"expected_revision", "outcome"}, {"replaces", ""}},
+	"memory.for_file":                        {{"include_documents", ""}},
+	"memory.search":                          {{"exclude_tags", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}},
+	"memory.search_trace":                    {{"exclude_tags", ""}, {"tags_every", ""}},
+	"memory.link":                            {{"reaffirm", ""}, {"successor_key", ""}},
+	"memory.set_from_messages":               {{"source_class", ""}},
+	"namespace.worklist":                     {{"upstream_key", ""}},
+	"run.active":                             {{"my_repos", ""}, {"pr_number", ""}},
+	"search.query":                           {{"contains", ""}, {"contains_whole", ""}, {"exclude_tags", ""}, {"include_turns", ""}, {"lifecycle", ""}, {"live_deadline_ms", ""}, {"match", ""}, {"since", ""}, {"tags_every", ""}, {"until", ""}, {"uri_prefix", ""}},
+	"session.brief_list":                     {{"branch", ""}, {"key_prefixes", ""}, {"repo", ""}, {"saved_within_days", ""}, {"state", ""}},
+	"skill.decide":                           {{"dry_run", "dry_run"}},
+	"task.counts":                            {{"question_namespaces", ""}},
+	"task.list":                              {{"for_me", ""}},
 }

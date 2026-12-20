@@ -749,9 +749,9 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
 
 
 def _governance_bypass_check() -> OpsHealthCheck:
-    """This process's governance writes outside `governance_journal.governed_write` and
-    fields the inventory does not classify: code sites and table names of every org, so a
-    platform admin's alone."""
+    """This process's governance writes outside `governance_journal.governed_write`, and
+    fields and values the inventory does not classify: code sites, table names and enum
+    words of every org, so a platform admin's alone."""
     from server.core import governance_journal
 
     sites = governance_journal.bypasses()
@@ -760,14 +760,15 @@ def _governance_bypass_check() -> OpsHealthCheck:
         status="fail" if sites else "ok",
         detail=(
             f"{len(sites)} governance write site(s) bypass the journal or write an "
-            "unclassified field"
+            "unclassified field or value"
             if sites
             else "every governance write went through the journal"
         ),
         data={"sites": sites},
         repair=(
             "route each site's write through governance_journal.governed_write, or classify "
-            "the field in server/core/governance_fields.py"
+            "the field in server/core/governance_fields.py; for a value a per_value field "
+            "does not list, add it to the field's values with its effect"
             if sites
             else ""
         ),
@@ -893,7 +894,7 @@ async def handle_projection_failures_retry(
 
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
-    from server.knowledge.app import extractors
+    from server.knowledge.app import assigned_sources, extractors
     from server.observability import egress
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
@@ -929,4 +930,5 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
             {f for r in routes if r.hidden_text is False for f in r.formats}
         ),
         egress=await egress.egress_state(),
+        access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
     )

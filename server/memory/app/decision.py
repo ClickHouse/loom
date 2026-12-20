@@ -341,8 +341,9 @@ async def _write_decision(
     read: a re-record since then may leave the row's hash as it was, so the record is
     checked again before the row and before the record are written. A row whose publication
     is pending (`set_kind_row`) still gets its record and is returned as Postgres holds it,
-    with `WrittenDecision.pending`; if it was deleted before that read, the call refuses
-    with 409 once its record is written and retired.
+    with `WrittenDecision.pending`. Under Postgres a row deleted before the record write,
+    which retires the record, refuses with 409 once the record is written, and so does a
+    pending row deleted before its head is read.
 
     The record holds every SCHEMA_FIELDS name, so the schema gains the fields it lacks
     first, for an outcome as for a record. The schema reads, there and in the record
@@ -419,22 +420,14 @@ async def _write_decision(
             raise_pending=False,
         )
     record_id = str(rec_out.record_id)
+    if rec_out._retired:
+        raise _deleted_meanwhile(key)
     if stored is None:
         # The row as Postgres holds it: ClickHouse does not yet.
         ident = (org, namespace, agent, user_id or "-", session_id or "-", key)
         head = (await memory_rows_by_identity_keys([ident])).get(ident)
         if head is None:
-            # Deleted meanwhile: the record write or the delete retired the record. It has
-            # the shape of memory.set's fence refusal for a delete, so callers handle both
-            # alike.
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "PRECONDITION_FAILED",
-                    "message": f"decision {key!r} was deleted while this call recorded it, "
-                    "and its record was retired; send the call again",
-                },
-            )
+            raise _deleted_meanwhile(key)  # the delete retired the record
         # What the call made, as memory.record.write's pending names its record.
         pending = pg_lease.PublicationPending(memory_key=key, record_id=record_id)
         return WrittenDecision(record_id, head.model_dump(), pending)
@@ -447,6 +440,20 @@ async def _write_decision(
         except Exception as e:  # noqa: BLE001 — the decision is written
             log.warning("decision: closing record check failed for %s: %s", key, e)
     return WrittenDecision(record_id, stored._row)
+
+
+def _deleted_meanwhile(key: str) -> HTTPException:
+    """The refusal of a decision whose row was deleted while the call wrote it, its record
+    retired (under Postgres). It has the shape of memory.set's fence refusal for a delete,
+    so callers handle both alike."""
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "PRECONDITION_FAILED",
+            "message": f"decision {key!r} was deleted while this call recorded it, "
+            "and its record was retired; send the call again",
+        },
+    )
 
 
 def _edge_options(input: DecisionRecordInput) -> dict[str, Any]:
@@ -849,7 +856,11 @@ async def rewrite_decision(
     When the decision took effect (a mined meeting decision: when it was said) stays, and
     so do its files, source and pin: the record holds none of them, so a rewrite of its
     text cannot swap them. decision.outcome and a reviewer's correction (decision.review)
-    write through it. Returns what it wrote, a pending publication included."""
+    write through it. Returns what it wrote, a pending publication included. A record
+    retired or replaced since `writer` was read, found before the row write or the record
+    write, refuses with NoActiveDecisionError or DecisionChangedError; memory.set's hash
+    check or fence, or a row found deleted once the record is written, refuses with
+    HTTPException 409 PRECONDITION_FAILED. Each caller answers them in its own terms."""
     return await _write_decision(
         org=row.org,
         namespace=row.namespace,
@@ -870,14 +881,22 @@ async def rewrite_decision(
     )
 
 
-def _decision_changed() -> PreconditionFailedError:
-    return PreconditionFailedError(
+class DecisionChangedError(PreconditionFailedError):
+    """The decision's live record is another than the one the caller read."""
+
+
+class NoActiveDecisionError(NotFoundError):
+    """The decision has no live record."""
+
+
+def _decision_changed() -> DecisionChangedError:
+    return DecisionChangedError(
         "the decision changed while its outcome was being written; call decision.outcome again"
     )
 
 
-def _no_active_decision(org: str, namespace: str, key: str) -> NotFoundError:
-    return NotFoundError(f"no active decision {key!r} in {org}/{namespace}", memory_key=key)
+def _no_active_decision(org: str, namespace: str, key: str) -> NoActiveDecisionError:
+    return NoActiveDecisionError(f"no active decision {key!r} in {org}/{namespace}", memory_key=key)
 
 
 async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcomeOutput:
@@ -920,8 +939,8 @@ async def handle_decision_outcome(input: DecisionOutcomeInput) -> DecisionOutcom
         )
     except HTTPException as e:
         # memory.set's hash mismatch, its write fence finding the key deleted since the
-        # check, a pin since the read, or a pending row found deleted after its record; the
-        # lease's busy PreconditionFailedError passes.
+        # check, a pin since the read, or a row found deleted once its record was written;
+        # the lease's busy PreconditionFailedError passes.
         mismatch = isinstance(e.detail, dict) and e.detail.get("code") == "PRECONDITION_FAILED"
         if not mismatch and _pin_refusal(e) is None:
             raise

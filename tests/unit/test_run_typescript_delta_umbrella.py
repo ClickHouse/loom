@@ -16,6 +16,9 @@ _SCRIPT = (
     Path(__file__).resolve().parents[2] / "scripts" / "scip_harness" / "run_typescript_delta.sh"
 )
 
+# Discovery, plan and merge read project file lists with the TypeScript compiler.
+pytestmark = pytest.mark.usefixtures("ts_compiler")
+
 _FAKE_SCIP = """#!/usr/bin/env bash
 {
   printf 'run'
@@ -1697,3 +1700,16 @@ def test_delta_hub_inside_a_member_reindexes_every_member(tmp_path: Path) -> Non
     convert_args = _convert_args(log)
     assert "--full" in convert_args
     assert "--changed-files" not in convert_args
+
+
+def test_a_pass_that_cannot_read_the_compiler_stops_before_indexing(tmp_path: Path) -> None:
+    """scip-typescript ships the compiler the harness reads project file lists
+    with: without it there is no index, so the pass stops with a message."""
+    repo = _repo(tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    proc, log = _run_status(
+        tmp_path, repo, "--full", head, {"SCIP_TS_NODE": str(tmp_path / "no-node")}
+    )
+    assert proc.returncode != 0
+    assert "cannot read the TypeScript projects" in proc.stderr
+    assert _runs(log) == []

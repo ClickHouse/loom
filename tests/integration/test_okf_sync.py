@@ -1,14 +1,17 @@
-"""export-okf → import-okf from one tenant to another, as the scheduled private → public
-copy runs it, with a viewer token on the source and a writer token on the target: a second
-import of the same bundle writes no version and no audit row, a `high` row stays home, and
-`--prune` removes a copy whose source was deleted while rows other writers put in the
-target, under another agent or under the import's own agent name, stay."""
+"""`loom export` → `loom import` against a server: from one tenant to another, as the
+scheduled private → public copy runs it, with a viewer token on the source and a writer
+token on the target (a second import of the same bundle writes no version and no audit row,
+a `high` row stays home, and `--prune` removes a copy whose source was deleted while rows
+other writers put in the target, under another agent or under the import's own agent name,
+stay); every namespace into one folder and back under each row's writer; and a bundle
+coming home to the namespace it was exported from."""
 
 from __future__ import annotations
 
 import os
 import subprocess
 import sys
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -29,7 +32,7 @@ def _op(url: str, token: str, org: str, op: str, body: dict[str, Any]) -> dict[s
     return dict(r.json())
 
 
-def _loom(url: str, token: str, *argv: str) -> str:
+def _loom(url: str, token: str, *argv: str, rc: int = 0) -> str:
     env = {**os.environ, "LOOM_ENV_FILE": ""}
     p = subprocess.run(
         [sys.executable, "-m", "server.cli", *argv, "--server-url", url, "--token", token],
@@ -39,8 +42,8 @@ def _loom(url: str, token: str, *argv: str) -> str:
         text=True,
         timeout=120,
     )
-    assert p.returncode == 0, p.stdout + p.stderr
-    return p.stdout
+    assert p.returncode == rc, p.stdout + p.stderr
+    return p.stdout + p.stderr
 
 
 def _versions(url: str, token: str, ns: str, key: str) -> int:
@@ -145,7 +148,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
         _loom(
             url,
             reader,
-            "export-okf",
+            "export",
             "--org",
             SRC_ORG,
             "--namespace",
@@ -157,7 +160,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
         return _loom(
             url,
             writer,
-            "import-okf",
+            "import",
             str(bundle),
             "--org",
             DST_ORG,
@@ -212,3 +215,105 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
     assert restored.status_code == 422, restored.text
     assert restored.json()["detail"]["reason"] == "forgotten"
     assert not get("okf-sync", keys[2])["found"]
+
+
+def test_every_namespace_comes_back_under_the_identity_it_was_exported_with(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """`loom export` of every namespace into one folder, then `loom import` of it into
+    another org: each namespace lands under its own name, registered by its first write,
+    and each row under its writer's agent, user and session; a second import writes no
+    version."""
+    url = control_plane_url
+    src_org, dst_org = unique_org("okfallsrc"), unique_org("okfalldst")
+    work, home = (f"okf-{name}-{uuid.uuid4().hex[:6]}" for name in ("work", "home"))
+    seed = mint_test_token(org=src_org, namespaces=[work, home], subject="seeder")
+    reader = mint_test_token(org=src_org, namespaces=[work, home], roles=["viewer"], subject="rd")
+    writer = mint_test_token(org=dst_org, namespaces=[work, home], subject="restorer")
+    rows = {
+        (work, "claude", "alice", "s1", "deploy-window"): "Deploys run Tuesday and Thursday.",
+        (home, "codex", "-", "-", "lint-rule"): "Run the linter before every push.",
+    }
+    for (ns, agent, user_id, session_id, key), value in rows.items():
+        identity = {"agent": agent, "user_id": user_id, "session_id": session_id}
+        body = {"namespace": ns, **identity, "memory_key": key, "value": value}
+        _op(url, seed, src_org, "memory.set", {**body, "memory_type": "semantic"})
+
+    repo = tmp_path / "repo"
+    _loom(url, reader, "export", "--org", src_org, "--out", str(repo))
+    assert sorted(p.name for p in repo.iterdir()) == sorted([work, home])
+    _loom(url, writer, "import", str(repo), "--org", dst_org)
+
+    def stored(ns: str, agent: str, user_id: str, session_id: str, key: str) -> dict[str, Any]:
+        identity = {"agent": agent, "user_id": user_id, "session_id": session_id}
+        return _op(
+            url, writer, dst_org, "memory.get", {"namespace": ns, **identity, "memory_key": key}
+        )
+
+    def versions(ns: str, agent: str, user_id: str, session_id: str, key: str) -> int:
+        identity = {"agent": agent, "user_id": user_id, "session_id": session_id}
+        body = {"namespace": ns, **identity, "memory_key": key}
+        return len(_op(url, writer, dst_org, "memory.history", body)["rows"])
+
+    for (ns, agent, user_id, session_id, key), value in rows.items():
+        got = stored(ns, agent, user_id, session_id, key)
+        identity = (got["agent"], got["user_id"], got["session_id"])
+        assert (got["value"], *identity, got["source_class"]) == (
+            value,
+            agent,
+            user_id,
+            session_id,
+            "imported",
+        )
+    before = {row: versions(*row) for row in rows}
+    assert all(before.values())
+    assert "0 written" in _loom(url, writer, "import", str(repo), "--org", dst_org)
+    assert {row: versions(*row) for row in rows} == before
+
+
+def test_a_bundle_coming_home_writes_only_the_edit_and_leaves_a_later_revision(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """`loom export` of a namespace, then `loom import` of it back into that namespace with
+    no --agent: an unedited round trip writes no version, an edited file rewrites its row
+    under its writer, and a row revised after the export is left alone (exit 1)."""
+    url = control_plane_url
+    org, ns = unique_org("okfhome"), f"okf-home-{uuid.uuid4().hex[:6]}"
+    token = mint_test_token(org=org, namespaces=[ns], subject="homer")
+    identity = {"namespace": ns, "agent": "claude", "user_id": "alice"}
+    keys = ("kept", "edited", "revised")
+    for key in keys:
+        body = {**identity, "memory_key": key, "value": f"{key} holds", "memory_type": "semantic"}
+        _op(url, token, org, "memory.set", body)
+
+    def row(key: str) -> dict[str, Any]:
+        return _op(url, token, org, "memory.get", {**identity, "memory_key": key})
+
+    def versions(key: str) -> int:
+        return len(_op(url, token, org, "memory.history", {**identity, "memory_key": key})["rows"])
+
+    repo = tmp_path / "repo"
+    _loom(url, token, "export", "--org", org, "--namespace", ns, "--out", str(repo))
+    before = {key: versions(key) for key in keys}
+    assert all(before.values())
+    assert "0 written" in _loom(url, token, "import", str(repo), "--org", org, "--namespace", ns)
+    assert {key: versions(key) for key in keys} == before
+
+    time.sleep(1.1)  # updated_at holds whole seconds: the revision lands in a later one
+    _op(
+        url,
+        token,
+        org,
+        "memory.set",
+        {**identity, "memory_key": "revised", "value": "revised again"},
+    )
+    edited = repo / "semantic" / "edited.md"
+    edited.write_text(edited.read_text().replace("edited holds", "edited holds twice"))
+    out = _loom(url, token, "import", str(repo), "--org", org, "--namespace", ns, rc=1)
+    assert "semantic/revised.md: changed in Loom since the export" in out
+    assert row("revised")["value"] == "revised again"
+    got = row("edited")
+    written = (got["value"], got["agent"], got["user_id"], got["session_id"])
+    assert written == ("edited holds twice", "claude", "alice", "-")
+    assert (got["source_class"], got["source_trace"]) == ("imported", "okf:semantic/edited.md")
+    assert versions("kept") == before["kept"]

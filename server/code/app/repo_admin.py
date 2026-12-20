@@ -1503,8 +1503,8 @@ async def handle_code_repo_set_documents(
     repo_id = docs.repo_id(cfg.git_remote, cfg.repo)
     if not repo_id:
         raise ValidationError(
-            f"{cfg.repo} has no remote that names a host, an owner and a name, so its "
-            "files have no document address"
+            "the entry names no host, owner and name, by its remote or, over a path on the "
+            "machine, by its name, so its files have no document address"
         )
     paths = [p.strip() for p in input.paths] or list(docs.DEFAULT_PATHS)
     if problem := docs.glob_problem(paths):

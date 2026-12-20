@@ -114,6 +114,14 @@ def _locked(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any,
     return tx[2:]
 
 
+def _planned(tx: list[tuple[str, tuple[Any, ...]]]) -> list[tuple[str, tuple[Any, ...]]]:
+    """A user page's read and writes after its lock: the read alone runs under the settings
+    that keep it on the GIN index with a plan for the user's keys."""
+    gin_only, read, scans_back, *writes = _locked(tx)
+    assert (gin_only, scans_back) == ((steps_pg._GIN_ONLY, ()), (steps_pg._SCANS_BACK, ()))
+    return [read, *writes]
+
+
 def _ids(n: int, size: int, start: int = 0) -> list[dict[str, Any]]:
     return [{"report_id": f"r{start + i:04}", "size": size} for i in range(n)]
 
@@ -230,7 +238,7 @@ def test_a_user_page_deletes_what_the_user_filed_and_clears_the_user_from_the_re
     conn = _Conn([page])
     _run(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_reports_by_user("o", ["u1", "ünn", "u\x00"])) == 10
-    (read, drop, clear), mark = (_locked(tx) for tx in conn.transactions)
+    (read, drop, clear), mark = _planned(conn.transactions[0]), _locked(conn.transactions[1])
     assert read == (
         steps_pg._REPORTS_USER_PAGE,
         ("o", ["o/u1", "o/ünn"], settings.pg_erasure_page_rows),
@@ -282,7 +290,8 @@ def test_a_user_page_keeps_its_leading_rows_and_reads_the_rest_next(
     conn = _Conn([rows, rows[2:]])
     _run(monkeypatch, conn)
     assert asyncio.run(steps_pg.delete_pg_reports_by_user("o", ["u1"])) == 3
-    first, second, mark = (_locked(tx) for tx in conn.transactions)
+    first, second = (_planned(tx) for tx in conn.transactions[:2])
+    mark = _locked(conn.transactions[2])
     assert first[1][1][2] == ["r0", "r1"] and second[1][1][2] == ["r2"]
     assert mark == [("MARK", ("o",))]
 
@@ -334,7 +343,7 @@ def _counting(monkeypatch: pytest.MonkeyPatch) -> _CountConn:
     async def _dedicated(**_: Any) -> AsyncIterator[_CountConn]:
         yield conn
 
-    async def _held(org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+    async def _held(_conn: Any, org: str, pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
         return set()
 
     monkeypatch.setattr(pg, "enabled", lambda: True)

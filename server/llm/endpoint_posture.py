@@ -185,13 +185,15 @@ async def _refuse_if_held(url: str, host: str, seen: Posture, org: str, namespac
         raise ModelEndpointInsecure(refusal_text(url, seen), hold_s=HOLD_S)
 
 
-def keeps_namespaces_apart() -> bool:
+def keeps_namespaces_apart(*roots: str) -> bool:
     """Whether a job's batch keeps each namespace's rows apart (`identity.split_by`), so
     each call is judged by its own namespace: while some endpoint may hold a call (one of
     `insecure_hosts` that is not allowed), a call for the whole org would hold every
-    namespace's rows. With none, an org's rows share calls."""
+    namespace's rows. With none, an org's rows share calls. `roots` are API roots the job
+    calls that the settings do not name: a provider switch's rebuild target."""
     exempt = allowed()
-    found = insecure_hosts(settings.model_endpoints(), observed())
+    endpoints = [*settings.model_endpoints(), *(("", root) for root in roots)]
+    found = insecure_hosts(endpoints, observed())
     return any(host not in exempt for host in found)
 
 

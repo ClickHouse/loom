@@ -148,7 +148,7 @@ export function Access({
           </MetaRow>
         ) : null}
         <MetaRow label="Who reads">
-          {[rule.policy, ...rule.limits, rule.token].filter(Boolean).map((line) => (
+          {[rule.policy, ...rule.limits, rule.bound, rule.token].filter(Boolean).map((line) => (
             <div key={line}>{line}</div>
           ))}
         </MetaRow>

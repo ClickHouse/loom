@@ -33,7 +33,14 @@ from server.core.datetimes import as_aware_utc, utc_now
 from server.core.errors import HoldsUnreadableError, LegalHoldError
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeBulkDeleteInput
-from server.knowledge.app import document_removals, legal_holds, private_sync, source_sync, writes
+from server.knowledge.app import (
+    document_removals,
+    legal_holds,
+    mirrors,
+    private_sync,
+    source_sync,
+    writes,
+)
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.restore import RESTORE_WINDOW
@@ -54,6 +61,7 @@ from server.knowledge.domain.removals import (
 )
 from server.knowledge.domain.source_controls import Change, decode_change, new_pass_id
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     SYNC_WORKER_ACTOR,
     TURN_LEASE_TTL_S,
     KnowledgeSource,
@@ -149,9 +157,9 @@ async def run_once() -> None:
             await _run_once(found)
     finally:
         # Outside the private scope, whose pass row holds a code and these counts only:
-        # they count assigned sources, whose copies live in their own namespace, never a
-        # mirror's. Declared on every pass, a failed one's and zeros included, so a
-        # count of 0 says a pass ran and saw none.
+        # they count assigned sources, whose registrations every reader of their namespace
+        # lists, never their copies. Declared on every pass, a failed one's and zeros
+        # included, so a count of 0 says a pass ran and saw none.
         pass_context.public_counts(
             expired_silent=found.silent,
             expired_waiting=found.waiting,
@@ -254,7 +262,10 @@ async def _judge(row: store.AssignedRow, stored: dict[str, str], found: Expired)
             found.silent_over_day += 1
         return
     with sequential_reads():  # a replica behind the retirement would say a copy is held
-        if not await store.assigned_copies(row.org, row.namespace, row.source_id, "", 1):
+        home = row.namespace
+        if row.access == MIRRORED_ACCESS:
+            home = await mirrors.live_mirror(row.org, row.namespace)
+        if not home or not await store.assigned_copies(row.org, home, row.source_id, "", 1):
             return
     if await leases.has_live_holder(turn_lease_name(row.org, row.namespace, row.name)):
         return  # its turn may end verified: the next pass reads the state it leaves
@@ -654,7 +665,7 @@ class Deferrals:
             after = ("", "")
             while page := await document_removals.removals_where(
                 item.org,
-                item.namespace,
+                item.home,
                 state="deferred",
                 cause=self.cause,
                 change_id=self.change_id,
@@ -671,7 +682,7 @@ class Deferrals:
             return 0
         written = await document_removals.defer_restorable(
             item.org,
-            item.namespace,
+            item.home,
             todo,
             cause=self.cause,
             source_name=item.name,
@@ -687,9 +698,10 @@ class Deferrals:
 async def retire_copies(
     item: queue.Retirement, spent: Callable[[], bool], decided: Decided
 ) -> bool:
-    """Retire the live copies of an assigned source, a page of its key range at a time:
-    one commit, one record insert before and one after, and one audit row a page, never
-    a row a document, each record naming `decided` (`decided_of`). True once a page ends
+    """Retire the live copies of an assigned source where they live (`item.home`), a page
+    of its key range at a time: one commit, one record insert before and one after, and
+    one audit row a page, never a row a document, each record naming `decided`
+    (`decided_of`). True once a page ends
     the range, False when `spent()` stopped it first. Under the Postgres authority the
     range also covers the copies whose newest commit has not reached ClickHouse yet. The
     caller holds the source's turn lease."""
@@ -697,7 +709,7 @@ async def retire_copies(
     async def published(after: str) -> list[str]:
         with sequential_reads():  # a replica behind an upload would end the range early
             return await store.assigned_copies(
-                item.org, item.namespace, item.source_id, after, ASSIGNED_PAGE
+                item.org, item.home, item.source_id, after, ASSIGNED_PAGE
             )
 
     async def owed(after: str) -> list[str]:
@@ -741,7 +753,7 @@ async def _owed(
 ) -> list[str]:
     return await documents.copies_owed(
         item.org,
-        item.namespace,
+        item.home,
         assigned_prefix(item.source_id),
         SYNC_WORKER_ACTOR,
         after,
@@ -913,9 +925,9 @@ async def copies_left(item: queue.Retirement) -> int:
         owed = set(await _owed(item, "", ASSIGNED_PAGE))
         if owed:
             owed -= set(
-                await store.assigned_held(item.org, item.namespace, item.source_id, sorted(owed))
+                await store.assigned_held(item.org, item.home, item.source_id, sorted(owed))
             )
-        live = await store.count_assigned_copies(item.org, item.namespace, item.source_id)
+        live = await store.count_assigned_copies(item.org, item.home, item.source_id)
     return live + len(owed)
 
 
@@ -924,9 +936,9 @@ async def copies_at(item: queue.Retirement, uris: list[str]) -> list[str]:
     copies, in address order: those ClickHouse holds and, under the Postgres authority,
     those whose newest commit has not reached ClickHouse yet."""
     # Postgres first: a copy it no longer names as owed is in ClickHouse by then.
-    owed = await documents.copies_owed_at(item.org, item.namespace, uris, SYNC_WORKER_ACTOR)
+    owed = await documents.copies_owed_at(item.org, item.home, uris, SYNC_WORKER_ACTOR)
     with sequential_reads():  # a replica behind an upload would say not held
-        held = await store.assigned_held(item.org, item.namespace, item.source_id, uris)
+        held = await store.assigned_held(item.org, item.home, item.source_id, uris)
     return sorted({*owed, *held})
 
 
@@ -938,9 +950,16 @@ def _aged(item: queue.Retirement) -> bool:
     return age.total_seconds() > bound
 
 
-async def _settled(item: queue.Retirement) -> bool:
-    """Whether nothing of the source is left to retire. The caller holds the sources
-    lease and reads sequentially."""
+def _uploaded(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
+    """Whether the copies `item` retires are a worker's uploads: the registration of its
+    source id, `current`, is an assignment, mirrored or not."""
+    return current is not None and current.source_id == item.source_id and is_assigned(current)
+
+
+async def _settled(item: queue.Retirement, current: KnowledgeSource | None) -> bool:
+    """Whether nothing of the source is left to retire; `current` is the latest
+    registration of its name. The caller holds the sources lease and reads
+    sequentially."""
     if item.assigned:
         # An empty range alone does not clear the entry: an upload in flight at the
         # removal lands after it, so the entry also outlives a sync turn. Under the
@@ -950,6 +969,10 @@ async def _settled(item: queue.Retirement) -> bool:
         if not _aged(item) or await _owed(item, "", 1, tombstones=True):
             return False
         return not await store.assigned_copies(item.org, item.namespace, item.source_id, "", 1)
+    # A mirrored assignment's copies are uploads too, each a request of its own, which
+    # the turn's lease does not hold: the entry outlives a sync turn as above.
+    if _uploaded(item, current) and item.queued_at and not _aged(item):
+        return False
     if await store.count_documents(item.org, *home(item.source())):
         return False
     if await documents.publications_owed(item.org, item.home, mirror_uri_suffix(item.source_id)):
@@ -967,7 +990,7 @@ async def _finish(item: queue.Retirement) -> None:
             current = await store.latest_source(item.org, item.namespace, item.name)
             if _blocks_retirement(item, current):
                 return
-            if not await _settled(item):
+            if not await _settled(item, current):
                 return
         if current is not None and current.source_id == item.source_id and current.pending_delete:
             await store.insert_source(dataclasses.replace(current, pending_delete=False))

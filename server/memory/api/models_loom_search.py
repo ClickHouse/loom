@@ -29,7 +29,7 @@ from pydantic import (
 )
 from typing_extensions import TypedDict
 
-from server.core.read_envelope import Applied, Coverage, CoverageView
+from server.core.read_envelope import Applied, Coverage, CoverageView, NextCall
 from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import (
@@ -41,6 +41,7 @@ from server.knowledge.api.models_docset import (
 )
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
+from server.memory.domain.quote_turns import LinkKind
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
@@ -214,6 +215,35 @@ def _preserve_section_order(value: Any, handler: ValidatorFunctionWrapHandler) -
     return {key: parsed[key] for key in value if key in parsed}
 
 
+# The characters of a quoted document's title a search hit serves.
+SOURCE_TITLE_CHARS = 200
+
+
+class DecisionQuoteHit(BaseModel):
+    """Where a mined decision's outcome quote was said, without the quoted words."""
+
+    # The quoted document's title: the meeting, thread, ticket or page, cut at
+    # SOURCE_TITLE_CHARS characters.
+    source_title: str = ""
+    # Who said the quoted words, as the transcript or chat labels them; '' when unknown.
+    speaker: str = ""
+    # When the quoted turn was said, ISO 8601 UTC; null when unknown.
+    said_at: datetime | None = None
+    # Milliseconds from the start of the turn's recording file to the turn; null for chat.
+    offset_start_ms: int | None = None
+    # The recording file the turn is in, from 1; 0 for chat and a quote with no turn.
+    recording_file: int = 0
+    # Where the quote starts, for people: "12:34 into the recording"; '' with no offset.
+    offset_text: str = ""
+    # Where the quote can be opened: the recording, the transcript or the chat message;
+    # '' when none is known.
+    link: str = ""
+    # What `link` opens: recording, transcript or chat; '' with no link.
+    link_kind: LinkKind = ""
+    # The read of the quoted document, whole.
+    next: NextCall | None = None
+
+
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))
 class SearchSectionHit(TypedDict, total=False):
     """A plane's hit with guidance for the maintained revision it serves."""
@@ -221,6 +251,14 @@ class SearchSectionHit(TypedDict, total=False):
     use_guidance: UseGuidance | None
     # A knowledge hit of a meeting or chat: who said the cited text and when.
     discussion: DiscussionHit | None
+    quote: Annotated[
+        DecisionQuoteHit | None,
+        Field(
+            description="Where a mined decision's quote was said; first page only, absent at "
+            "another time, for an unreadable document or past the guidance bound; memory.get "
+            "reads it."
+        ),
+    ]
 
 
 @with_config(ConfigDict(extra="allow", json_schema_extra={"additionalProperties": {}}))

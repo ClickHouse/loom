@@ -144,7 +144,10 @@ def _whole(values: Mapping[str, Any]) -> dict[str, Any]:
     source again (`Settings.validated`): the values the validators settle on for the
     names in `values` and for every other LIVE field they move off its value in force.
     Raises pydantic's ValidationError."""
-    whole = Settings.validated({**settings.model_dump(), **values})
+    whole = Settings.validated(
+        {**settings.model_dump(), **values},
+        dashboard_local_llm_root=settings._dashboard_local_llm_root,
+    )
     return {n: getattr(whole, n) for n in values} | {
         n: getattr(whole, n)
         for n in _LIVE - values.keys()

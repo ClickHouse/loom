@@ -352,6 +352,9 @@ MOVED: dict[str, dict[str, str]] = {
         "server/auth/reader_identity.py:resolve_reader": "pg:server.auth.pg_sso_links.reader_rows",
         "server/auth/scim.py:_subjects": "pg:server.auth.pg_sso_links.reaching",
         "server/auth/scim.py:_held_by_another_inactive": "pg:server.auth.pg_scim.inactive_reaching",
+        "server/auth/scim_people.py:_Decision.linked_since": (
+            "pg:server.auth.pg_sso_links.linked_since"
+        ),
         "server/cli/instance_export.py:_identity_sections": (
             "pg:server.auth.pg_sso_links.export_rows"
         ),
