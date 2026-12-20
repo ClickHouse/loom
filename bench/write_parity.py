@@ -111,8 +111,8 @@ MASKED_SETTINGS = frozenset({"insert_deduplication_token", "log_comment"})
 # Settings that follow the ClickHouse release, so a line with them would change with it.
 UNLISTED_SETTINGS = frozenset(
     {
-        # Set while the oldest replica is older than 26.12 (server/core/ch.py); its own
-        # tests cover it.
+        # Set on every connection while the oldest replica is older than 26.12
+        # (server/core/ch.py); its own tests cover it.
         "use_query_condition_cache",
         # The driver's wait_end_of_query on a buffered query; only newer releases log it.
         "http_wait_end_of_query",
