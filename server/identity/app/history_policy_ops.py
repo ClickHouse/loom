@@ -174,8 +174,8 @@ async def handle_policy_check(input: PolicyCheckInput) -> PolicyCheckOutput:
     # The three as they are sent, an empty one included: the gate binds the leaves over
     # the event trace of a call recorded under an empty label to that label. An absent
     # one is the model's `-`. A `breadth_within` leaf takes `-` for an empty one, as the
-    # transports' gate hands it (`gates.policy`): an exposure row holds an empty user or
-    # session as `-`.
+    # transports' gate hands it (`gates.policy`): an exposure row holds an empty agent,
+    # user or session as `-`.
     ctx = policy_rules.CallContext(
         org=input.org,
         namespace=input.namespace,

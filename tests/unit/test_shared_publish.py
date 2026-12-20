@@ -394,5 +394,5 @@ async def test_the_publish_loop_retries_a_batch_whose_send_failed(
     job = _job(_payload(vector=_vector()))
     publisher = pg_publish_jobs.Publisher(pg_shared.KIND, "loom.shared", send=send)
     result = pg_publish_jobs.PublishRun()
-    assert await pg_publish_jobs._publish(publisher, [job], result)
+    assert await pg_publish_jobs._publish(publisher, [job], result) is None
     assert retried == [([job], "RuntimeError")]

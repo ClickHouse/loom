@@ -284,6 +284,52 @@ def test_the_deployments_model_named_again_runs_on_its_provider(
     assert settings.provider_of("gpt-6-luna") == "openai"
 
 
+@pytest.mark.parametrize(
+    ("model", "expected_model"),
+    [
+        ("", "qwen3:4b"),
+        ("   ", "qwen3:4b"),
+        ("llama3.2:3b", "llama3.2:3b"),
+    ],
+)
+def test_blank_model_uses_the_deployment_default_without_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    model: str,
+    expected_model: str,
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "llm_provider", "local")
+    monkeypatch.setattr(settings, "llm_model", "qwen3:4b")
+
+    llm_client.reset()
+    try:
+        client = llm_client.get_llm_client_without_fallback(model)
+
+        assert client.provider == "local"
+        assert client.model == expected_model
+    finally:
+        llm_client.reset()
+
+
+def test_blank_model_and_default_return_fake_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.llm.fake import FakeLLMClient
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "llm_provider", "local")
+    monkeypatch.setattr(settings, "llm_model", "")
+
+    llm_client.reset()
+    try:
+        client = llm_client.get_llm_client_without_fallback("")
+
+        assert isinstance(client, FakeLLMClient)
+    finally:
+        llm_client.reset()
+
+
 def test_the_setup_check_and_the_runtime_name_one_provider() -> None:
     from server.core.llm_provider import provider_of
 
