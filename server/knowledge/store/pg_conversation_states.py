@@ -146,9 +146,10 @@ class Head(NamedTuple):
     tombstoned_at: datetime | None
     summary_msg_id: str
     released: bool
-    # The releasing user and the head's ts then. A release that names no user, as a
-    # flag-clearing unsave by the saver '-' leaves, has None; a removing unsave by '-'
-    # stores '-'.
+    # The releasing user and the head's ts then: '-' for a removing unsave by the saver '-',
+    # None for its flag-clearing unsave, after the releaser's erasure and in a head a
+    # restore inserted. A restore runs the removing unsave again when it is not None
+    # (`state_restore._send`).
     released_by: str | None
     released_ts: datetime | None
     ts: datetime
