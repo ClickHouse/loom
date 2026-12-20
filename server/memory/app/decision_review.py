@@ -1031,9 +1031,9 @@ async def _correct(
 async def _correction_refused(
     head: MemoryRow, *, no_record: bool
 ) -> NotFoundError | PreconditionFailedError:
-    """The refusal of a correction that found the decision moved since `head` was read,
-    decided on its head read again: a decision deleted since answers as one that is not
-    there, whenever the delete landed; a live one whose writer has no live record
+    """The refusal of a correction its record read or its write turned down, decided on
+    its head read again: a decision deleted since `head` was read answers as one that is
+    not there, whenever the delete landed; a live one whose writer has no live record
     (`no_record`) answers `_NO_RECORD`, and any other the 409 with its current hash."""
     mid = str(head.memory_id)
     now = await _head(head.org, head.namespace, mid)

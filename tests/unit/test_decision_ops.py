@@ -473,8 +473,8 @@ def test_under_postgres_a_row_deleted_before_its_record_refuses_pending_or_not(
     """Fails when a decision whose row was deleted before its record write, which retires
     the record it wrote, links, supersedes or answers anything but the 409 of a pending row
     found gone: a 200 would let question.answer close its question on a deleted decision.
-    A pending row's head read finds the key's row, as one written again since: the
-    retirement alone refuses."""
+    The pending row's head, were it read, is the key's row written again since; the
+    retirement refuses before that read."""
     from fastapi import HTTPException
 
     from server.memory.app.decision_supersede import SupersedeResult

@@ -227,28 +227,21 @@ async def test_a_correction_whose_row_is_pending_converges_and_answers_pending(
         lambda row: HTTPException(409, detail={"code": "PRECONDITION_FAILED", "message": "gone"}),
         # The write's check finds another writer's record, written since the delete.
         lambda row: decision._decision_changed(),
-        None,  # the record read above the write finds none
     ],
-    ids=["retired", "fenced", "changed", "unread"],
+    ids=["retired", "fenced", "changed"],
 )
 async def test_a_correction_whose_row_was_deleted_answers_as_a_missing_decision(
     m: _Marks, monkeypatch: pytest.MonkeyPatch, refusal: Any
 ) -> None:
-    """Fails when a correction whose row was deleted, wherever the delete lands in it,
-    answers anything but the review's 404 for a decision that is not there, or writes its
-    `correct` record: one cause, one answer."""
+    """Fails when a correction whose row was deleted, wherever the delete lands in its
+    write, answers anything but the review's 404 for a decision that is not there, or
+    writes its `correct` record: one cause, one answer."""
 
     async def deleted(row: Any, writer: Any, payload: Any, **kw: Any) -> Any:
         m.op.world.heads.pop(MID)
         raise refusal(row)
 
-    async def unread(org: str, ns: str, key: str, **kw: Any) -> None:
-        m.op.world.heads.pop(MID)
-
-    if refusal is None:
-        monkeypatch.setattr(dr, "live_writer_record", unread)
-    else:
-        monkeypatch.setattr(dr, "rewrite_decision", deleted)
+    monkeypatch.setattr(dr, "rewrite_decision", deleted)
     with pytest.raises(NotFoundError) as e:
         await _correct(outcome="Keep the in-process cache at 80 MB")
     assert e.value.to_detail() == {
@@ -257,6 +250,53 @@ async def test_a_correction_whose_row_was_deleted_answers_as_a_missing_decision(
         "memory_id": MID,
     }
     assert m.op.world.records == []
+
+
+async def test_a_correction_whose_record_read_finds_the_decision_gone_answers_as_missing(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a correction whose writer's record read finds none because the decision
+    was deleted answers anything but the review's 404 for a decision that is not there,
+    or writes anything."""
+
+    async def deleted(org: str, ns: str, key: str, **kw: Any) -> None:
+        m.op.world.heads.pop(MID)
+
+    monkeypatch.setattr(dr, "live_writer_record", deleted)
+    with pytest.raises(NotFoundError) as e:
+        await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert e.value.to_detail() == {
+        "code": "RESOURCE_NOT_FOUND",
+        "message": "no decision with that id",
+        "memory_id": MID,
+    }
+    assert m.rewrites == [] and m.op.world.records == []
+
+
+@pytest.mark.parametrize(
+    "found",
+    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0)],
+    ids=["none", "other-writer"],
+)
+async def test_a_correction_whose_writer_has_no_live_record_answers_its_not_found(
+    m: _Marks, monkeypatch: pytest.MonkeyPatch, found: WriterRecord | None
+) -> None:
+    """Fails when a correction whose record read finds no live record of the decision's
+    writer, none or another writer's, with the decision still there, answers anything but
+    the review's 404 naming the missing record and its memory_id, or writes anything."""
+
+    async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> WriterRecord | None:
+        return found
+
+    monkeypatch.setattr(dr, "live_writer_record", live_writer_record)
+    with pytest.raises(NotFoundError) as e:
+        await _correct(outcome="Keep the in-process cache at 80 MB")
+    assert e.value.to_detail() == {
+        "code": "RESOURCE_NOT_FOUND",
+        "message": "the decision has no live record to correct; read it again",
+        "memory_id": MID,
+    }
+    assert m.rewrites == [] and m.op.world.records == []
 
 
 async def test_a_correction_whose_record_was_retired_during_its_write_answers_its_not_found(
