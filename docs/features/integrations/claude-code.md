@@ -53,8 +53,8 @@ separate from measurements with no project guidance.
 ## Data handling
 
 This section covers the Claude Code plugin and the Codex plugin, which run the same
-scripts; Codex wires most of them, and a send marked Claude Code only is one Codex does
-not make. The hooks and the plugin's scripts send
+scripts; Codex wires most of them, and a send marked "Claude Code only" is one Codex
+does not make. The hooks and the plugin's scripts send
 data only to the Loom server the plugin is configured with; the two skills named at the
 end of this section are the exceptions. The plugin sends:
 
@@ -154,7 +154,7 @@ end of this section are the exceptions. The plugin sends:
   the namespace's logging is off none is sent until a session start told you so once
   ([needs attention at session start](#needs-attention-at-session-start));
   `capture_asked_decisions=false` (or `LOOM_CAPTURE_ASKED_DECISIONS=off`), code mode and
-  `LOOM_RUN_LEDGER=off` each stop it;
+  `LOOM_RUN_LEDGER=off` each stop it; Claude Code only;
 - the checks the session's shell calls ran, to `run.progress` as each call ends and again
   to `run.complete` at the session's end: each check's name, such as `pytest` or
   `go test` and never a command's arguments, its result, the runner's summary line

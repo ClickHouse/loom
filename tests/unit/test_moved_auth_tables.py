@@ -376,7 +376,7 @@ MOVED: dict[str, dict[str, str]] = {
         ),
         "server/boot.py:_copy_types": "copy",
         # The types commit in the head's transaction (`_write_registered`).
-        "server/identity/app/namespace.py:handle_namespace_register": (
+        "server/identity/app/namespace.py:_after_registered": (
             "pg:server.core.pg_namespace_types.put"
         ),
         "server/identity/app/namespace_snapshot.py:_restore_types": (
