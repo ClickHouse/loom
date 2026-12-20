@@ -11271,7 +11271,21 @@ in ClickHouse as before.
      `tests/unit/test_catalog_refresh_phase.py` check the gate; the mixed-version gate
      does not check this rule.
 
-542. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
+542. **An org other than a token's own decides the token's names by the person's
+     account** (`scim.refuses_auth`, on a cell that requires SCIM provisioning; no
+     migration, no stored form): on N an org other than a token's own decides a name of
+     the token (its subject, creator, parents and bearer, where one is neither an
+     address nor an `sa:` subject) through the account the token's org holds under it
+     and one owner of its own accounts that holds, verified, an address that account
+     holds verified. A call is answered by the build of the replica it reaches, so the
+     rule holds for every call once every replica runs N. A token, a session and a
+     refresh grant are the same on both builds, and the decision is memoized per
+     process and stored nowhere, so a rollback needs no step.
+     `tests/unit/test_scim_people.py` and
+     `tests/unit/test_org_decision_follows_the_person.py` check N's side; the
+     mixed-version gate does not check this rule.
+
+543. **A commit an N-1 ingest worker is publishing** (`code.branch.diff`'s `heads_stable`):
      N sets a slice cursor before the first row and clears it after `git_head` moves.
      N-1 may omit that cursor for a one-round commit and clear it before publishing the
      head. The reader repeats the file and definition reads to detect changes during the call.

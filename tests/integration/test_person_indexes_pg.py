@@ -177,8 +177,12 @@ def _reads(person: str) -> dict[str, Read]:
             {grants},
         ),
         "JIT accounts": (lambda: jit.accounts_naming(ORG, person), {contact}),
-        "SCIM owner": (lambda: _decision(person).owner(person), {owner, contact}),
-        "SCIM contacts": (lambda: _decision(person).contacts(person, set(), set()), {owner}),
+        "SCIM owner": (lambda: _decision(person).owner(ORG, person), {owner, contact}),
+        "SCIM contacts": (
+            lambda: _decision(person).contacts(ORG, person, set(), set()),
+            {owner},
+        ),
+        "SCIM holder": (lambda: _decision(person).holder([person]), {contact}),
     }
 
 

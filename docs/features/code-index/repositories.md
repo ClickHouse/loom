@@ -792,6 +792,22 @@ is such a value as one with no origin that names a repository. Name the reposito
 no id, and `--repo host/name` names it. `loom why` and
 `loom catch-up` take the code namespace as `--namespace` too; `--namespace` of
 `loom runs` names the namespaces whose runs are listed, and no repository.
+The repository options of `loom holds` (`--repository`, `--add-repository`,
+`--remove-repository`, `--if-removed-repository`) are read by the same rule: a value
+that names a `host/owner/name` is sent and printed as its host and path alone, and a
+`repo:<id>` or an id as given. A hold's repository id is derived from the value sent
+alone, so a value whose host and path the server would read as another repository (a
+host in brackets, such as `https://[2001:db8::1]/acme/api.git`) or as none (a host and
+path whose name is `.git` alone, as for `git.example/acme/.git.git`) is sent and
+printed as read, without the user info of its URL. A value that names no
+`host/owner/name` and holds `://`, an `@`, a `?` or a `#`, or that would be sent as read
+and holds an `@`, is sent nowhere and printed nowhere: the command exits 2 before any
+request, with a line
+that holds none of the value and names the option and the forms a hold takes (a
+`repo:<id>`, an id, a `host/owner/name` with no `@`, `?` or `#`, or a URL of a host, an
+owner and a name with none of them after the host). The legal hold operations refuse
+any other value that names no repository, an `owner/name` included, with their own
+texts ([what a hold covers](../../architecture/legal-holds.md#what-a-hold-covers)).
 `loom pr decisions` sends the `host/owner/name` of the value, of gh's default repository
 or of the checkout's remote.
 Its `--repo` takes a `host/owner/name`, or a URL that names one, and no other name, so
