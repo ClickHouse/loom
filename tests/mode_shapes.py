@@ -632,22 +632,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq("erasure.app.handlers.handle_erasure_request", "erasure_hold_waits"),
         "an erasure's documents waiting on a legal hold: a ClickHouse table in both modes",
     ),
-    # Whether every replica reads the decision links (`decision_gate.links_open`), which a
-    # parse, a read of a document's anchors and the anchor reconcile ask, cached 30 s a
-    # process: the replicas' heartbeats, and the schema version each runs, are KeeperMap
-    # rows in both modes.
-    *_kept(
-        (
-            "knowledge.add",
-            "knowledge.get",
-            "knowledge.delete",
-            "knowledge.restore",
-            "erasure.request.user_id",
-        ),
-        ["keeper:instances"],
-        "a rolling-upgrade gate's read of the replicas' heartbeats",
-        sent_by="some_request",
-    ),
 )
 
 # A search's read of how the rows spell its words, one UNION ALL branch a word, as the

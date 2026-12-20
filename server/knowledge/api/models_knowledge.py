@@ -30,6 +30,7 @@ from server.core.read_envelope import (
     CoverageView,
     SourceCoverage,
 )
+from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_anchors import (
     AnchorOut,
     AnchorWarningOut,
@@ -539,10 +540,13 @@ class KnowledgeSearchInput(BaseModel):
     # Natural-language query; it is embedded for the vector leg and tokenized for BM25.
     query: str
     # Keep only chunks carrying at least one of these tags, exact case; empty = no tag
-    # filter.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # filter. A blank tag is dropped.
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
     # Require every one of `tags` on the chunk's document instead of any one; default off.
     tags_every: bool = False
+    # Leave out chunks whose document carries any one of these tags, exact case, at most
+    # 64; empty (the default) leaves none out. A blank tag is dropped.
+    exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
     # Keep only chunks Loom wrote in the last this many seconds: the write time, whatever
     # the source's date. Unset = any age.
     since_seconds: int | None = None

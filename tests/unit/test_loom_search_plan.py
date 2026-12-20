@@ -178,14 +178,18 @@ async def test_a_read_the_tracker_cannot_answer_lists_it_unprepared(
         ({"live": True, "since": datetime(2026, 1, 1, tzinfo=UTC)}, False),
         ({"live": True, "page": "next"}, False),
         ({"live": True, "tags": ["deploy"]}, False),
+        ({"live": True, "exclude_tags": ["wip"]}, False),
+        # The every-tag switch with no tag narrows nothing.
+        ({"live": True, "tags_every": True}, True),
     ],
-    ids=["asked", "not_asked", "reviewed_only", "window", "page", "tags"],
+    ids=["asked", "not_asked", "reviewed_only", "window", "page", "tags", "exclude_tags", "every"],
 )
 async def test_the_live_section_runs_only_for_an_undated_first_page(
     asked: _Asked, fields: dict[str, Any], live: bool
 ) -> None:
-    """Fails when live sources, whose hits carry no date, are asked under a date window,
-    tags, a later page or `reviewed_only`, or are not asked when the request wants them."""
+    """Fails when live sources, whose hits carry no date or tag, are asked under a date
+    window, tags, excluded tags, a later page or `reviewed_only`, or are not asked when
+    the request wants them."""
     plan = await loom_plan.build_plan(_input(**fields))
     assert ("live" in plan.sections) is live
 

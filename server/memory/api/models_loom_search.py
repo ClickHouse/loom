@@ -30,6 +30,7 @@ from pydantic import (
 from typing_extensions import TypedDict
 
 from server.core.read_envelope import Applied, Coverage, CoverageView
+from server.core.tag_sql import BlankFreeTags
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.domain.lifecycle import LifecycleOption
 from server.live.domain.model import LegResult
@@ -61,8 +62,16 @@ class SearchInput(BaseModel):
     # At most this many hits per section (1-100); tracker search caps it at 50,
     # duplicate checks at 10.
     top_k: int = Field(default=5, ge=1, le=100)
-    # Tag filter for the memory and knowledge legs; profile and conversations ignore it.
-    tags: list[str] = Field(default_factory=list, fail_fast=True)
+    # Tag filter for the memory and knowledge legs, any one of these (every one under
+    # `tags_every`); profile, conversations and tracker search ignore it.
+    tags: BlankFreeTags = Field(default_factory=list, fail_fast=True)
+    # Require every one of `tags` instead of any one, in the memory and knowledge legs;
+    # default off.
+    tags_every: bool = False
+    # Leave out memory rows and documents carrying any one of these tags, as written (at
+    # most 64, default none); profile, conversations and tracker search ignore it, and
+    # live sources are not searched with it.
+    exclude_tags: BlankFreeTags = Field(default_factory=list, max_length=64)
     # The first page's memory rows whose `kind:<name>` tag names one of these come first,
     # around the rows that keep their places (the home fact that leads, rows placed by
     # something other than rank), each group in rank order; empty = rank order.
@@ -95,7 +104,7 @@ class SearchInput(BaseModel):
     # Every section unwithheld, and the ranking terms of each memory hit.
     explain: bool = False
     # Search the asker's connected sources without storing their results; off by default.
-    # Not run with tags, `since`, `until`, `reviewed_only` or a page.
+    # Not run with tags, `exclude_tags`, `since`, `until`, `reviewed_only` or a page.
     live: StrictBool = False
     # Milliseconds the live sources may take, default `knowledge_live_search_timeout_s`,
     # clamped to `knowledge_live_search_timeout_max_s` and named in `applied` when clamped.
